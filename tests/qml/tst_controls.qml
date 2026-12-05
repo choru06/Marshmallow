@@ -1817,6 +1817,26 @@ Item {
             verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
             compare(scene.actions.length, 0);
         }
+        function test_session_confirmation_reverses_without_restarting_or_enabling_stale_action() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12, fades: true, speed: 0.5}));
+            const footer = findChild(controls, "sessionFooter");
+            const pose = footer.transition;
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            tryVerify(() => pose.running && footer.confirmReveal > 0 && footer.confirmReveal < 1);
+            controls.closeSessionConfirmation(true);
+            verify(!bar.enabled);
+            const old = footer.confirmReveal;
+            controls.openSessionConfirmation("logout", true, button("session_logout"));
+            fuzzyCompare(footer.confirmReveal, old, 0.001);
+            verify(bar.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(footer.confirmReveal, 1);
+            compare(footer.confirmEffect, 1);
+            compare(scene.actions.length, 0);
+        }
         function test_session_confirmation_reduced_motion_keeps_identity_geometry() {
             scene.standaloneMode = true;
             scene.sessionActions = ["lock", "logout", "suspend"];

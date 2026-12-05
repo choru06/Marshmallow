@@ -91,7 +91,7 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
     assert.doesNotMatch(qml("Surface.qml"), /#3d493239|pageSlide\.restart\(/i);
     assert.match(qml("Surface.qml"), /pageMotion\.replayContinuous\(\)/);
     assert.match(qml("Controls.qml"), /DisclosureMotion\s*\{\s*id: pose/);
-    assert.match(qml("Controls.qml"), /Behavior on confirmEffect/);
+    assert.match(qml("Controls.qml"), /ConfirmationMotion\s*\{\s*id: sessionExchange/);
     assert.match(qml("ToastCard.qml"), /onClicked: card\.requestClose\(\)/);
     assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
     assert.match(qml("AppearanceSettings.qml"), /visible: selected \|\| entry\.running/);
@@ -100,7 +100,8 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
 test("common layout templates never interpolate spatial reveal in reduced motion", () => {
     const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell/templates", name), "utf8");
     assert.match(qml("DisclosureSection.qml"), /readonly property real reveal: bodyPose\.progress/);
-    for (const [name, property] of [["InlineConfirmBar.qml", "reveal"], ["ScreenPageTemplate.qml", "emptyReveal"]]) {
+    assert.match(qml("InlineConfirmBar.qml"), /readonly property real reveal: exchange\.progress/);
+    for (const [name, property] of [["ScreenPageTemplate.qml", "emptyReveal"]]) {
         const source = qml(name);
         assert.match(source, new RegExp("Behavior on " + property + " \\{\\s*enabled: [^\\n]*motion\\.spatial"), name);
     }
@@ -231,4 +232,19 @@ test("dock entries and window previews keep stable identity and share presentati
     assert.match(dock, /id: previewArrival[\s\S]*?presentationActive: dock\.bubbleShown && dock\.bubbleMenu/);
     assert.match(dock, /ListSync\.syncKeyed\(windowCardRows, "windowKey"/);
     assert.match(dock, /runningIndicator\.opacity = Qt\.binding\(\(\) => pinned\.row\.running !== "" \? 1 : pinned\.launchPending \? 0\.55 : 0\)/);
+});
+
+test("confirmation faces share finite complementary effects and dock order follows real keyed buttons", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const common = qml("ConfirmationMotion.qml");
+    assert.match(common, /entryFade: 0\s+exitFade: 0/);
+    assert.match(common, /effect: style\.fade \? Math\.max\(0, Math\.min\(1, fadeAmount\)\)/);
+    assert.match(qml("templates/InlineConfirmBar.qml"), /enabled: bar\.confirming\s+Accessible\.ignored: !bar\.confirming/);
+    assert.match(qml("Controls.qml"), /enabled: controls\.confirming\s+Accessible\.ignored: !controls\.confirming/);
+    const dock = qml("ScreenShell.qml");
+    assert.match(dock, /const poses = changed \? snapshotIconOrder\(\) : null/);
+    assert.match(dock, /transform: Translate \{ x: pinned\.orderOffset \}/);
+    assert.match(dock, /Motion\.boundedPoseVelocity\(delta, old\.velocity, lower, upper\)/);
+    assert.match(dock, /onCanPresentIconOrderChanged: if \(!canPresentIconOrder\) settleIconOrder\(\)/);
+    assert.match(dock, /if \(!canReorderIcons\) icon\.freezeOrder\(\);\s+else icon\.resumeOrder\(\)/);
 });

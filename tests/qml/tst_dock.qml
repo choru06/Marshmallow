@@ -1123,6 +1123,29 @@ Item {
             part("dockApps").forceActiveFocus(Qt.TabFocusReason);
             tryCompare(dock, "bubbleMenu", false, 1000, "the menu closes when the keyboard leaves it");
         }
+        function test_keyed_icon_reorder_retargets_and_keeps_button_identity() {
+            testTheme.durationLimit = 1200;
+            const icon = part("pinned-test.app1");
+            const original = scene.pinnedEntries.slice();
+            const oldX = icon.x;
+            const swapped = original.slice();
+            swapped[0] = original[1];
+            swapped[1] = original[0];
+            scene.pinnedEntries = swapped;
+            tryCompare(icon, "x", 0);
+            compare(part("pinned-test.app1"), icon);
+            verify(icon.reordering);
+            verify(icon.orderOffset > 0 && icon.orderOffset <= oldX + 0.01);
+            const paintedX = icon.x + icon.orderOffset;
+            scene.pinnedEntries = original;
+            compare(part("pinned-test.app1"), icon);
+            fuzzyCompare(icon.x + icon.orderOffset, paintedX, 0.01);
+            testTheme.reducedMotion = true;
+            compare(icon.reordering, false);
+            compare(icon.orderOffset, 0);
+            compare(icon.x, oldX);
+            verify(icon.width >= 48 && icon.height >= 48);
+        }
         function test_pinned_apps_move_forward_and_back_from_their_menu() {
             testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2"];
             const dock = part("dock");

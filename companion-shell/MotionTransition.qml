@@ -36,6 +36,8 @@ Item {
     property real poseScale: 1
     property real entryRotation: 0
     property real poseRotation: 0
+    property real entryFade: style.entryOpacity
+    property real exitFade: style.exitOpacity
     property real fadeAmount: 1
     property real reveal: 1
     property bool initialized: false
@@ -83,7 +85,7 @@ Item {
         anchorScale = fresh ? entryScale : poseScale;
         anchorRotation = fresh ? entryRotation : poseRotation;
         anchorReveal = fresh ? 0 : Math.max(0, Math.min(1, reveal));
-        anchorFade = fresh ? style.entryOpacity : Math.max(0, Math.min(1, fadeAmount));
+        anchorFade = fresh ? entryFade : Math.max(0, Math.min(1, fadeAmount));
     }
     function follow() {
         restingClosed = false;
@@ -110,7 +112,7 @@ Item {
         poseY = shown ? 0 : exitY;
         poseScale = shown ? 1 : exitScale;
         poseRotation = 0;
-        fadeAmount = shown || !style.fade ? 1 : style.exitOpacity;
+        fadeAmount = shown || !style.fade ? 1 : exitFade;
         restingClosed = !shown;
     }
     function moveToTarget(restartEntry) {
@@ -137,7 +139,7 @@ Item {
             poseY = entryY;
             poseScale = entryScale;
             poseRotation = entryRotation;
-            fadeAmount = style.fade ? style.entryOpacity : 1;
+            fadeAmount = style.fade ? entryFade : 1;
         }
         restingClosed = false;
         // Set every target before starting. A shownChanged handler can run
@@ -161,7 +163,7 @@ Item {
             [progressAnimation.to, xAnimation.to, yAnimation.to, scaleAnimation.to, 0],
             inherited || [(1 - anchorReveal) * velocity, -anchorX * velocity, -anchorY * velocity, (1 - anchorScale) * velocity, -anchorRotation * velocity],
             role, 0, inherited !== null) : null;
-        fade.to = shown ? 1 : style.exitOpacity;
+        fade.to = shown ? 1 : exitFade;
         fade.duration = style.duration("fade");
         fade.easing.bezierCurve = style.fadeCurve(shown && !kinetic);
         if (plans) kineticMovement.start(plans);

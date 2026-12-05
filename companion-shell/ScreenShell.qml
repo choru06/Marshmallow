@@ -2298,6 +2298,7 @@ Scope {
                 if (edgeSwipe) edgeSwipe.cancel();
                 if (edgeDwell) edgeDwell.stop();
                 dockReboundMotion.stop();
+                dock.settleIconOrder();
                 dock.restingSwipeOffset = 0;
                 dock.swipeStartOffset = 0;
                 dock.snappingMotion = false;
@@ -2468,6 +2469,38 @@ Scope {
         readonly property var entryByKey: ({})
         property int entryVersion: 0
         property bool pinnedReady: false
+        readonly property bool canPresentIconOrder: scene.dockShown && dockMotion.spatial
+            && !!pinnedScroll && !pinnedScroll.moving
+        readonly property bool canReorderIcons: canPresentIconOrder && pinnedScroll.interactionLocks === 0
+        onCanPresentIconOrderChanged: if (!canPresentIconOrder) settleIconOrder()
+        onCanReorderIconsChanged: {
+            if (!canPresentIconOrder || !pinnedRepeater) return;
+            // A press must not move its own hit target. Hold the real
+            // delegate at its current pose until the pointer releases it.
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (!icon) continue;
+                if (!canReorderIcons) icon.freezeOrder();
+                else icon.resumeOrder();
+            }
+        }
+        function settleIconOrder() {
+            if (!pinnedRepeater) return;
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (icon) icon.settleOrder();
+            }
+        }
+        function snapshotIconOrder() {
+            const poses = Object.create(null);
+            if (!pinnedRepeater || !canReorderIcons || !pinnedReady) return poses;
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (icon) poses[icon.appKey] = {paintX: icon.x + icon.orderOffset,
+                    targetX: icon.x, velocity: icon.orderVelocity()};
+            }
+            return poses;
+        }
         function rowFor(key, running, pinnedApp, version) {
             return {entry: entryByKey[key] || null, pinned: pinnedApp === true, running: running || ""};
         }
@@ -2493,7 +2526,17 @@ Scope {
                 values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
+            const oldKeys = [];
+            for (let i = 0; i < pinnedRows.count; ++i) oldKeys.push(pinnedRows.get(i).appKey);
+            const changed = oldKeys.length !== keys.length || oldKeys.some((key, i) => key !== keys[i]);
+            const poses = changed ? snapshotIconOrder() : null;
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
+            if (poses && canReorderIcons) {
+                for (let i = 0; i < pinnedRepeater.count; ++i) {
+                    const icon = pinnedRepeater.itemAt(i);
+                    if (icon && poses[icon.appKey]) icon.retargetOrder(poses[icon.appKey]);
+                }
+            } else if (changed) settleIconOrder();
             pinnedReady = true;
             overflowCount = overflow;
             for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
@@ -2789,11 +2832,18 @@ Scope {
                     boundsBehavior: Flickable.StopAtBounds
                     onMovementStarted: dock.hideBubble()
                     QQC.ScrollIndicator.horizontal: QQC.ScrollIndicator {}
-                    RowLayout {
+                    Item {
                         id: pinnedRow
                         height: pinnedScroll.height
                         width: implicitWidth
-                        spacing: 4
+                        readonly property int spacing: 4
+                        implicitWidth: pinnedRows.count > 0
+                            ? pinnedRows.count * dock.buttonSize + (pinnedRows.count - 1) * spacing : 0
+                        onWidthChanged: if (!dock.canReorderIcons) dock.settleIconOrder()
+                        Connections {
+                            target: dock
+                            function onButtonSizeChanged() { dock.settleIconOrder(); }
+                        }
                         Repeater {
                             id: pinnedRepeater
                             model: pinnedRows
@@ -2828,8 +2878,45 @@ Scope {
                                     entryY: dockMotion.spatial ? Math.min(6, dockMotion.travel) : 0
                                     entryScale: dockMotion.spatial ? 0.94 : 1
                                 }
-                                Layout.preferredWidth: dock.buttonSize
-                                Layout.preferredHeight: dock.buttonSize
+                                x: index * (dock.buttonSize + pinnedRow.spacing)
+                                width: dock.buttonSize
+                                height: dock.buttonSize
+                                property real orderOffset: 0
+                                readonly property bool reordering: orderDriver.running
+                                // The real button moves, so focus, hit testing and
+                                // window launch anchors follow the same paint.
+                                transform: Translate { x: pinned.orderOffset }
+                                z: activeFocus || down ? 2 : reordering ? 1 : 0
+                                function orderVelocity() { return orderDriver.currentVelocities()[0] || 0; }
+                                function freezeOrder() { if (orderDriver) orderDriver.stop(); }
+                                function resumeOrder() {
+                                    if (orderDriver && !orderDriver.running && Math.abs(orderOffset) >= 0.01)
+                                        retargetOrder({paintX: x + orderOffset, targetX: NaN, velocity: 0});
+                                }
+                                function settleOrder() {
+                                    freezeOrder();
+                                    orderOffset = 0;
+                                }
+                                function retargetOrder(old) {
+                                    const lower = -x;
+                                    const upper = Math.max(0, pinnedRow.width - width) - x;
+                                    if (Math.abs(old.targetX - x) < 0.01
+                                            && old.paintX >= 0 && old.paintX + width <= pinnedRow.width + 0.01) return;
+                                    const delta = Math.max(lower, Math.min(upper, old.paintX - x));
+                                    if (!dock.canReorderIcons || Math.abs(delta) < 0.01) { settleOrder(); return; }
+                                    const velocity = Math.abs(delta - (old.paintX - x)) < 0.01
+                                        ? Motion.boundedPoseVelocity(delta, old.velocity, lower, upper) : 0;
+                                    const time = dockMotion.duration("settle");
+                                    if (time <= 0) { settleOrder(); return; }
+                                    const recipe = Object.assign({}, dockMotion.resolved, {gestureMomentum: 1});
+                                    orderDriver.start([Motion.limitKineticPlan(
+                                        Motion.kineticPlan(Motion.axisRecipe(recipe, "x"), delta, 0, velocity, time, "settle"),
+                                        lower, upper, 1)]);
+                                }
+                                KineticDriver {
+                                    id: orderDriver
+                                    onSampled: values => pinned.orderOffset = values[0]
+                                }
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
@@ -2872,7 +2959,7 @@ Scope {
                                 onVisualFocusChanged: {
                                     if (visualFocus) {
                                         pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
-                                            Math.max(x + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x))));
+                                            Math.max(x + orderOffset + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x + orderOffset))));
                                         dock.showBubble(row.entry.name, pinned, row, false);
                                     } else dock.leaveBubble(pinned);
                                 }

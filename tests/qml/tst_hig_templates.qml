@@ -85,6 +85,26 @@ Item {
             tryCompare(pose, "running", false, 1000);
             verify(!drawer.presentationActive);
         }
+        function test_inline_confirmation_shared_effect_endpoints_and_input() {
+            const bar = createTemporaryObject(confirmFixture, root);
+            const actions = findChild(bar, "confirmActions");
+            const face = findChild(bar, "confirmBar");
+            bar.ask(null);
+            verify(!actions.enabled && face.enabled);
+            tryVerify(() => bar.transition.running && bar.reveal > 0 && bar.reveal < 1);
+            bar.cancelConfirmation();
+            verify(actions.enabled && !face.enabled);
+            const progress = bar.reveal;
+            bar.ask(null);
+            fuzzyCompare(bar.reveal, progress, 0.001);
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            compare(bar.reveal, 1);
+            compare(bar.effectProgress, 1);
+            bar.cancelConfirmation();
+            compare(bar.reveal, 0);
+            tryCompare(bar, "effectProgress", 0, 1000);
+            verify(!face.visible && actions.enabled);
+        }
         function test_tray_loader_survives_close_and_reversal() {
             const drawer = createTemporaryObject(drawerFixture, root);
             verify(drawer !== null);

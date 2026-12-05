@@ -3644,36 +3644,19 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: controls.sessionActions.length > 0
-        property bool snappingMotion: false
-        property real confirmReveal: controls.confirming ? 1 : 0
-        property real confirmEffect: controls.confirming ? 1 : 0
-        Behavior on confirmEffect {
-            enabled: motion.fade && controls.visible && !sessionFooter.snappingMotion
-            NumberAnimation {
-                duration: motion.duration("fade")
-                easing.bezierCurve: motion.fadeCurve(controls.confirming)
-            }
-        }
-        readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
+        readonly property alias transition: sessionExchange
+        readonly property real confirmReveal: sessionExchange.progress
+        readonly property real confirmEffect: sessionExchange.effect
+        readonly property real shown: confirmReveal
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
-        clip: (confirmReveal > 0 && confirmReveal < 1) || (motion.fade && confirmEffect > 0 && confirmEffect < 1)
-        Behavior on confirmReveal {
-            enabled: motion.spatial && controls.visible && !sessionFooter.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(controls.confirming ? "enter" : "exit")
-                easing.type: motion.easing(controls.confirming ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(controls.confirming ? "enter" : "exit")
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                sessionFooter.snappingMotion = true;
-                sessionFooter.confirmReveal = Qt.binding(() => controls.confirming ? 1 : 0);
-                sessionFooter.confirmEffect = Qt.binding(() => controls.confirming ? 1 : 0);
-                sessionFooter.snappingMotion = false;
-            }
+        clip: sessionExchange.clipping
+        ConfirmationMotion {
+            id: sessionExchange
+            objectName: "sessionConfirmationTransition"
+            style: motion
+            shown: controls.confirming
+            presentationActive: controls.visible && sessionFooter.visible
         }
         Rectangle {
             anchors.left: parent.left
@@ -3694,8 +3677,8 @@ Item {
             anchors.top: parent.top
             implicitHeight: sessionRowContent.implicitHeight + 6
             height: implicitHeight
-            visible: !controls.confirming || sessionFooter.confirmReveal < 1
-                || (motion.fade && sessionFooter.confirmEffect < 1)
+            visible: sessionExchange.normalVisible
+            Accessible.ignored: controls.confirming
             enabled: !controls.confirming
             opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             transform: [
@@ -3767,8 +3750,9 @@ Item {
             anchors.top: parent.top
             implicitHeight: confirmColumn.implicitHeight + 24
             height: implicitHeight
-            visible: controls.confirming || sessionFooter.confirmReveal > 0
-                || (motion.fade && sessionFooter.confirmEffect > 0)
+            visible: sessionExchange.confirmationVisible
+            enabled: controls.confirming
+            Accessible.ignored: !controls.confirming
             radius: Math.min(controls.cardRadius, 24)
             color: controls.theme.card
             opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
