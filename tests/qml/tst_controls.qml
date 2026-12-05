@@ -1021,9 +1021,15 @@ Item {
             controls.infoExpanded = false;
             controls.infoExpanded = true;
             const row = {name:"DP-1",rotation:"normal",scale:1};
-            finishRequest(preview,{canApply:true,expectedState:"a".repeat(64),outputs:[row]});
+            const serial = preview.serial;
+            const previewWorker = findChild(preview,"bridgeWorker");
+            verify(previewWorker.running);
+            previewWorker.stdout.text = JSON.stringify({ok:true,value:{canApply:true,expectedState:"a".repeat(64),outputs:[row]}});
+            previewWorker.stdout.streamFinished();
+            previewWorker.running = false;
+            previewWorker.exited(0,0);
+            tryVerify(() => preview.running && preview.serial > serial);
             compare(controls.editableOutput,null);
-            tryVerify(() => preview.running);
             finishRequest(preview,{canApply:true,expectedState:"b".repeat(64),outputs:[row]});
             compare(controls.displayExpectedState,"b".repeat(64));
             verify(controls.changeDisplay("--rotation","90"));

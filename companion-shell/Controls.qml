@@ -180,7 +180,7 @@ Item {
     readonly property string displayNames: JSON.stringify(displayLayout.map(row => row.name))
     onDisplayNamesChanged: {
         displayPreviewEpoch++;
-        if (displayApply.running) answerDisplay(false);
+        if (displayRequest !== null && displayApply.running) answerDisplay(false);
         if (displayOpen) refreshDisplay();
     }
     property var editableOutput: null
