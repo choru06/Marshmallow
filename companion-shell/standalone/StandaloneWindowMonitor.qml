@@ -69,7 +69,8 @@ QtObject {
     property var pendingOwner: null
     property string pendingVerb: ""
     property string pendingService: ""
-    property string pendingSetting: ""
+    // A setting string, or {name, bssid} for a secured Wi-Fi join. Never a password.
+    property var pendingSetting: ""
     readonly property bool radioBusy: pending !== 0 && pendingService !== ""
     signal actionFinished(var owner, string verb, bool ok, string message)
     signal deviceActionFinished(var owner, string verb, var result)
@@ -131,12 +132,32 @@ QtObject {
         const controls = Object.assign({}, radioControls);
         controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
+        controls[service + "Join"] = service === "network" && !!record && !!record.value && value.value.joinControl === true;
         radioControls = controls;
     }
     function canRadio(verb) {
         if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
-        return !!service && radioControls[service + (["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "")] === true && helper.running && !terminating;
+        const kind = verb === "wifi-join-secure" ? "Join" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
+        return !!service && radioControls[service + kind] === true && helper.running && !terminating;
+    }
+    // Join a scanned secured network. The password goes into this one
+    // request line and nowhere else: not the pending setting, not a result.
+    function sendWifiJoin(network, password, owner) {
+        const setting = Logic.wifiJoinSetting(network);
+        if (!setting || !Logic.validWifiPassword(password) || !canRadio("wifi-join-secure") || actionBusy) return false;
+        serial = serial >= 2147483646 ? 1 : serial + 1;
+        pendingService = "network";
+        pendingSetting = setting;
+        pendingOwner = owner || null;
+        pendingVerb = "wifi-join-secure";
+        pending = serial;
+        deadline.restart();
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:serial,verb:"wifi-join-secure",
+                                           setting:{name:setting.name,bssid:setting.bssid,password:password}}) + "\n"); }
+        catch (_) { stopUnresponsive("Wi-Fi 연결 요청을 전달하지 못했습니다."); }
+        // A failed write might have reached the daemon. Never replay it.
+        return true;
     }
     function sendRadio(verb, setting, owner) {
         if (verb === "brightness") {

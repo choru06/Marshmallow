@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! One system-bus connection, event-driven device state and typed radio controls.
 //! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
+//! The only secret handled is a Wi-Fi passphrase passed through to NetworkManager
+//! once (see wifi_join.rs); it never appears in a published record.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
@@ -28,6 +30,9 @@ const SESSION_SERVICES: [(&str, &str); 4] = [
     ("fcitx5", "org.fcitx.Fcitx5"),
 ];
 const DEADLINE: Duration = Duration::from_secs(4);
+
+#[path = "wifi_join.rs"]
+mod wifi_join;
 
 const BACKLIGHT: &str = "backlight";
 const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
@@ -200,7 +205,7 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     }
     let state = wifi_state(hardware, &states);
     let connection = if state == "connected" { nm.get_property::<u32>("Connectivity").await.ok() } else { None };
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"radioSetting":enabled}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -422,7 +427,8 @@ fn record(service: &str, value: Option<Value>) -> Value {
 }
 
 // Typed device requests; paths and methods are resolved from current service state.
-#[derive(Clone,Debug)]
+// Not Clone: a join request owns a passphrase that must exist only once.
+#[derive(Debug)]
 pub struct RadioRequest {
     id: u64,
     service: &'static str,
@@ -430,6 +436,7 @@ pub struct RadioRequest {
     target: Option<String>,
     expires: Instant,
     level: Option<u32>,
+    join: Option<wifi_join::JoinTarget>,
 }
 
 impl RadioRequest {
@@ -438,7 +445,12 @@ impl RadioRequest {
         let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
         if v["verb"] == "brightness" {
             let level = v["setting"].as_u64().filter(|n| *n <= 100)? as u32;
-            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level)});
+            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level),join:None});
+        }
+        if v["verb"] == "wifi-join-secure" {
+            let join = wifi_join::JoinTarget::parse(&v["setting"])?;
+            return Some(Self{id,service:NM,enabled:true,target:Some(join.name.clone()),
+                expires:Instant::now()+wifi_join::JOIN_TIMEOUT,level:None,join:Some(join)});
         }
         let setting=v["setting"].as_str()?;
         let (service,enabled,target)=match v["verb"].as_str()?{
@@ -449,7 +461,7 @@ impl RadioRequest {
             _=>return None
         };
         let timeout=if target.is_some(){25}else{8};
-        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None})
+        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None,join:None})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
         json!({"version":1,"kind":"device-action","requestId":self.id,
@@ -459,7 +471,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -619,6 +631,37 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
     match result {Ok(Ok(v))=>v,Ok(Err(e))=>(None,e),Err(_)=>(None,"unconfirmed")}
 }
 
+// Join a scanned network, then report the refreshed state. Unlike
+// radio_action, the join keeps its own deadline so that a failed profile is
+// always deleted before the request expires.
+async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    let Some(target)=req.join.as_ref() else {return (None,"invalid-action");};
+    if req.expires<=Instant::now(){return (None,"expired");}
+    let owner=match tokio::time::timeout(DEADLINE,unique_owner(conn,NM)).await{
+        Ok(Ok(Some(owner)))=>owner,
+        _=>return (None,"unavailable"),
+    };
+    let deadline=req.expires.checked_sub(wifi_join::CLEANUP_RESERVE).unwrap_or_else(Instant::now);
+    let joined=wifi_join::join(conn,&owner,target,deadline).await;
+    let refreshed=tokio::time::timeout(DEADLINE,async{
+        let mut value=None;
+        for attempt in 0..4{
+            if unique_owner(conn,NM).await.ok().flatten().as_deref()!=Some(owner.as_str()){return Err("unavailable");}
+            value=network(conn,&owner).await.ok();
+            if joined.is_err()||value.as_ref().is_some_and(|v|matches_request(req,v))||attempt==3{break;}
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        Ok(value)
+    }).await;
+    let value=match refreshed{Ok(Ok(value))=>value,Ok(Err(e))=>return (None,e),Err(_)=>None};
+    let error=match joined{
+        Err(e)=>e,
+        Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
+        Ok(())=>"unconfirmed",
+    };
+    (value,error)
+}
+
 fn relevant(service: &str, message: &Message) -> bool {
     let header = message.header();
     let member = header.member().map(|m| m.as_str()).unwrap_or("");
@@ -710,7 +753,9 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             }
             req = requests.recv() => {
                 let req=req?;
-                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await } else { radio_action(&conn,&req).await };
+                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await }
+                    else if req.join.is_some() { join_action(&conn,&req).await }
+                    else { radio_action(&conn,&req).await };
                 let v=record(req.service,value.clone());
                 if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
                 let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
@@ -794,6 +839,10 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 }
 
 #[cfg(test)]
+#[path = "wifi_join_tests.rs"]
+mod wifi_join_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -818,15 +867,15 @@ mod tests {
     }
     // Use a newly spawned private D-Bus server, not the user's session or
     // system bus. All writes target synthetic interfaces and memory only.
-    struct PrivateBus {
+    pub(super) struct PrivateBus {
         child: std::process::Child,
-        address: String,
+        pub(super) address: String,
     }
     impl Drop for PrivateBus {
         fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
     }
     impl PrivateBus {
-        fn start()->Self{
+        pub(super) fn start()->Self{
             use std::{io::{BufRead,BufReader},process::{Command,Stdio}};
             let child=Command::new("dbus-daemon")
                 .args(["--session","--nofork","--nopidfile","--address=unix:tmpdir=/tmp","--print-address=1"])
@@ -839,7 +888,7 @@ mod tests {
             assert!(bus.address.starts_with("unix:"),"private bus did not start");
             bus
         }
-        async fn client(&self)->Connection{
+        pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
         }
     }
@@ -1078,12 +1127,12 @@ mod tests {
         drop(server);
     }
 
-    const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
-    const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
+    pub(super) const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
+    pub(super) const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
     const FAKE_DUPLICATE:&str="/org/freedesktop/NetworkManager/Settings/2";
     const FAKE_ACTIVE:&str="/org/freedesktop/NetworkManager/ActiveConnection/1";
-    fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
-    fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
+    pub(super) fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
+    pub(super) fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
     #[derive(Clone)]
     struct FakeActivation{active:Arc<AtomicBool>,writes:Arc<AtomicUsize>}
     #[zbus::interface(name="org.freedesktop.NetworkManager")]
