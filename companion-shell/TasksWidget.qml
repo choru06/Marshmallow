@@ -19,6 +19,49 @@ ColumnLayout {
     // may drop or commit the hand-added syllable while the field is read-only.
     property string submittedBase: ""
     property string submissionMessage: ""
+    // Only the full task page opts in; desktop cards keep their own editors.
+    property string draftKey: ""
+    property string claimedDraftKey: ""
+    property int draftOwner: 0
+    property bool draftReady: false
+    readonly property var draftSnapshot: {
+        if (!draftReady || !entry) return null;
+        let text = draftText().slice(0, tasks.textLimit);
+        const last = text.charCodeAt(text.length - 1);
+        if (last >= 0xd800 && last <= 0xdbff) text = text.slice(0, -1);
+        if (!text && !editId && !addDraft && !submitting) return null;
+        return {text:text, editId:editId, editOriginal:editOriginal, addDraft:addDraft,
+            pendingAdd:pendingAdd, pendingEditText:pendingEditText,
+            submittedDraft:submittedDraft, submittedBase:submittedBase};
+    }
+    onDraftSnapshotChanged: {
+        if (draftReady && draftOwner)
+            theme.checkpointTaskEditor(claimedDraftKey, draftOwner, draftSnapshot);
+    }
+    Component.onCompleted: {
+        if (!draftKey || typeof theme.claimTaskEditor !== "function") return;
+        claimedDraftKey = draftKey;
+        const record = theme.claimTaskEditor(claimedDraftKey);
+        if (!record) return;
+        draftOwner = record.owner;
+        const saved = record.draft;
+        if (saved) {
+            editId = saved.editId;
+            editOriginal = saved.editOriginal;
+            addDraft = saved.addDraft;
+            pendingAdd = saved.pendingAdd;
+            pendingEditText = saved.pendingEditText;
+            submittedDraft = saved.submittedDraft;
+            submittedBase = saved.submittedBase;
+            entry.text = saved.text;
+            // A write may have completed while there was no editor. Resolve
+            // by the original stable ID/text, never by submitting again.
+            submissionMessage = submitting ? "" : "작성하던 내용을 되살렸습니다.";
+            resolveSubmission();
+        }
+        draftReady = true;
+        theme.checkpointTaskEditor(claimedDraftKey, draftOwner, draftSnapshot);
+    }
     property var clearTarget: []
     property var pendingClear: []
     readonly property string completedSignature: JSON.stringify(tasks.completedSnapshot())
