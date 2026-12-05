@@ -19,9 +19,9 @@ class QmlTests(unittest.TestCase):
         QQuickStyle.setStyle("Basic")
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
-    def load(self, name):
+    def load(self, name, **options):
         self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
-        self.host = make_host(name, reduced_motion=True,
+        self.host = make_host(name, reduced_motion=True, **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
         self.warnings = []
@@ -53,6 +53,10 @@ class QmlTests(unittest.TestCase):
             pending.extend(item.childItems())
         self.fail("Missing visual item: " + name)
 
+    def shortcut(self, key):
+        QTest.keyClick(self.window, key, Qt.KeyboardModifier.ControlModifier)
+        QTest.qWait(50)
+
     def click(self, name):
         item = self.item(name)
         p = item.mapToScene(item.boundingRect().center())
@@ -72,7 +76,15 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         QTest.qWait(30)
         self.assertEqual(self.item("result").property("text"), "0.3")
+        self.assertFalse(self.item("assistantCard").property("visible"))
+        self.assertFalse(self.item("copyFeedback").property("visible"))
         self.click("copy")
+        self.assertEqual(self.app.clipboard().text(), "0.3")
+        self.assertEqual(self.item("copyFeedback").property("text"), "복사했습니다")
+        QTest.qWait(2200)
+        self.assertFalse(self.item("copyFeedback").property("visible"))
+        self.assertFalse(self.host.copyText(""))
+        self.assertFalse(self.host.copyText("x" * 257))
         self.assertEqual(self.app.clipboard().text(), "0.3")
         field.setProperty("text", "")
         self.click("key7")
@@ -89,9 +101,10 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
     def test_ai_calculator(self):
-        self.load("calculator")
+        self.load("calculator", ai_demo=True)
         self.window.resize(390, 1100)
         QTest.qWait(80)
+        self.assertTrue(self.item("assistantCard").property("visible"))
         field = self.item("expression")
         field.setProperty("text", "12+1")
         self.click("toggleAssistant")
@@ -140,8 +153,8 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "작업 초안")
         body.setProperty("text", "미저장")
         self.assertTrue(self.window.property("dirty"))
-        self.assertFalse(self.item("newNote").property("enabled"))
-        self.assertFalse(self.item("backToNotes").property("enabled"))
+        self.assertTrue(self.item("newNote").property("enabled"))
+        self.assertTrue(self.item("backToNotes").property("enabled"))
         self.click("discardNote")
         self.assertEqual(body.property("text"), "작업 초안")
         self.click("moveTrash")
@@ -170,6 +183,96 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(other.get(self.window.property("noteId"))["body"], "내 초안")
         finally:
             other.close()
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_shortcuts_and_unsaved_switching(self):
+        self.load("notes")
+        title = lambda: self.item("noteTitle")
+        body = lambda: self.item("noteBody")
+
+        def stored(note_id):
+            return self.host.readNote(note_id)["value"]["body"]
+
+        self.shortcut(Qt.Key.Key_N)
+        title().setProperty("text", "첫째")
+        body().setProperty("text", "하나")
+        self.shortcut(Qt.Key.Key_S)
+        first = self.window.property("noteId")
+        self.assertEqual(stored(first), "하나")
+        self.assertEqual(self.item("noteState").property("text"), "저장됨")
+        self.shortcut(Qt.Key.Key_N)
+        title().setProperty("text", "둘째")
+        body().setProperty("text", "둘")
+        self.shortcut(Qt.Key.Key_S)
+        second = self.window.property("noteId")
+        self.assertNotEqual(first, second)
+
+        # Find leaves the compact editor and focuses the search field.
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(self.item("noteSearch").property("activeFocus"))
+        self.assertRegex(self.item("noteDate_" + first).property("text"),
+                         r"^20\d\d\. \d{1,2}\. \d{1,2}\. \d\d:\d\d$")
+        self.click("note_" + first)
+
+        # Cancel keeps the draft and returns to it.
+        body().setProperty("text", "하나 수정")
+        self.click("backToNotes")
+        self.assertTrue(self.item("note_" + second).property("enabled"))
+        self.click("note_" + second)
+        self.click("cancelButton")
+        self.assertEqual(self.window.property("noteId"), first)
+        self.assertEqual(body().property("text"), "하나 수정")
+        self.assertTrue(body().property("visible"))
+
+        # Choosing the edited note again needs no confirmation.
+        self.click("backToNotes")
+        self.click("note_" + first)
+        self.assertEqual(body().property("text"), "하나 수정")
+        self.assertTrue(self.window.property("dirty"))
+
+        self.click("backToNotes")
+        self.click("note_" + second)
+        self.click("discardAndMove")
+        self.assertEqual(self.window.property("noteId"), second)
+        self.assertEqual(body().property("text"), "둘")
+        self.assertEqual(stored(first), "하나")
+
+        body().setProperty("text", "둘 수정")
+        self.click("backToNotes")
+        self.click("note_" + first)
+        self.click("confirmButton")
+        self.assertEqual(stored(second), "둘 수정")
+        self.assertEqual(self.window.property("noteId"), first)
+        self.assertFalse(self.window.property("dirty"))
+
+        body().setProperty("text", "하나 저장")
+        self.shortcut(Qt.Key.Key_N)
+        self.click("confirmButton")
+        self.assertEqual(stored(first), "하나 저장")
+        self.assertEqual(self.window.property("noteId"), "")
+        self.assertFalse(self.window.property("dirty"))
+
+        # An unsaved new note stays reachable from the compact list.
+        body().setProperty("text", "새 초안")
+        self.click("backToNotes")
+        self.click("resumeDraft")
+        self.assertEqual(body().property("text"), "새 초안")
+        self.click("newNote")
+        self.click("discardAndMove")
+        self.assertEqual(body().property("text"), "")
+
+        # A failed save must not move away from or lose the draft.
+        self.click("backToNotes")
+        self.click("note_" + first)
+        latest = self.host.readNote(first)["value"]
+        body().setProperty("text", "내 초안")
+        self.assertTrue(self.host.saveNote(first, latest["revision"], latest["title"], "외부")["ok"])
+        self.shortcut(Qt.Key.Key_N)
+        self.click("confirmButton")
+        self.assertEqual(self.window.property("noteId"), first)
+        self.assertEqual(body().property("text"), "내 초안")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(stored(first), "외부")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

@@ -19,6 +19,9 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    // Destination waiting on the unsaved-changes dialog; "" means a new note.
+    property string pendingId: ""
+    readonly property bool dialogOpen: switchDialog.visible || closeDialog.visible || trashDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -41,37 +44,71 @@ MallowWindow {
         pane.detailSelected = true
         navigating = false
     }
-    function selectNote(id) {
-        if (dirty) {
-            statusText = qsTr("먼저 편집한 메모를 저장하거나 변경을 취소하세요.")
-            return
-        }
+    function openNote(id) {
         const result = host.readNote(id)
-        if (result.ok) {
-            fill(result.value)
-            statusText = ""
-        } else statusText = result.error
-    }
-    function newNote() {
-        if (dirty) {
-            statusText = qsTr("먼저 편집한 메모를 저장하거나 변경을 취소하세요.")
-            return
+        if (!result.ok) {
+            statusText = result.error
+            return false
         }
+        fill(result.value)
+        statusText = ""
+        return true
+    }
+    function startNote() {
         trashView = false
         fill({id:"", revision:0, title:"", body:"", trashed:0})
         statusText = qsTr("새 메모입니다. 저장을 눌러 보관하세요.")
         refresh()
         titleField.forceActiveFocus()
     }
+    function askBeforeLeaving(id) {
+        pendingId = id
+        switchDialog.open()
+    }
+    function selectNote(id) {
+        if (!dirty) openNote(id)
+        // Choosing the note already being edited just returns to the draft.
+        else if (id === noteId) pane.detailSelected = true
+        else askBeforeLeaving(id)
+    }
+    function newNote() {
+        if (dirty) askBeforeLeaving("")
+        else startNote()
+    }
+    function saveAndMove() {
+        if (!save()) {
+            // Keep the draft in view next to the reason and recovery actions.
+            pane.detailSelected = true
+            return
+        }
+        if (!pendingId) startNote()
+        else if (openNote(pendingId)) statusText = qsTr("저장하고 이동했습니다.")
+    }
+    function discardAndMove() {
+        if (composing) {
+            statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
+            pane.detailSelected = true
+            return
+        }
+        // Opening replaces the editor text only once the target has loaded,
+        // so a failed read never loses the draft.
+        if (!pendingId) startNote()
+        else openNote(pendingId)
+    }
+    function findNotes() {
+        if (pane.compact) pane.detailSelected = false
+        searchField.forceActiveFocus()
+        searchField.selectAll()
+    }
     function save(asCopy = false) {
         if (!selected || noteTrashed || titleField.inputMethodComposing || editor.inputMethodComposing) {
             statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
-            return
+            return false
         }
         const result = host.saveNote(asCopy ? "" : noteId, asCopy ? 0 : revision, titleField.text, editor.text)
         if (!result.ok) {
             statusText = result.error
-            return
+            return false
         }
         // Do not reassign the editor text after saving; keep selection/cursor.
         noteId = result.value.id
@@ -80,6 +117,7 @@ MallowWindow {
         originalBody = result.value.body
         statusText = asCopy ? qsTr("별도 메모로 저장했습니다.") : qsTr("저장했습니다.")
         refresh()
+        return true
     }
     function discard() {
         if (composing) {
@@ -103,6 +141,19 @@ MallowWindow {
         refresh()
     }
 
+    // Laying the message out in a column avoids the Basic style's
+    // implicitHeight binding loop when a narrow window rewraps the dialog.
+    component NotesConfirmDialog: MallowConfirmDialog {
+        id: confirm
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: confirm.theme
+                text: confirm.message
+                Layout.fillWidth: true
+            }
+        }
+    }
+
     Component.onCompleted: refresh()
     onClosing: function(event) {
         if (dirty && !closeConfirmed) {
@@ -110,7 +161,7 @@ MallowWindow {
             closeDialog.open()
         }
     }
-    MallowConfirmDialog {
+    NotesConfirmDialog {
         id: closeDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -125,6 +176,38 @@ MallowWindow {
         }
     }
     MallowConfirmDialog {
+        id: switchDialog
+        objectName: "switchDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("저장하지 않은 메모")
+        message: qsTr("이동하기 전에 편집한 내용을 저장할까요?")
+        confirmationText: qsTr("저장하고 이동")
+        contentItem: ColumnLayout {
+            spacing: 12
+            MallowLabel {
+                theme: root.theme
+                text: switchDialog.message
+                Layout.fillWidth: true
+            }
+            MallowButton {
+                objectName: "discardAndMove"
+                theme: root.theme
+                text: qsTr("저장하지 않고 이동")
+                Layout.fillWidth: true
+                onClicked: {
+                    switchDialog.close()
+                    root.discardAndMove()
+                }
+            }
+        }
+        onAccepted: root.saveAndMove()
+        // Cancel means keep editing, also from the compact list.
+        onRejected: pane.detailSelected = true
+    }
+    NotesConfirmDialog {
         id: trashDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -134,6 +217,24 @@ MallowWindow {
         message: qsTr("휴지통에서 언제든지 복원할 수 있습니다.")
         confirmationText: qsTr("이동")
         onAccepted: root.setTrash(true)
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Save]
+        enabled: !root.dialogOpen
+        onActivated: {
+            if (root.selected && !root.noteTrashed && (root.dirty || !root.noteId)) root.save()
+        }
+    }
+    Shortcut {
+        sequences: [StandardKey.New]
+        enabled: !root.dialogOpen && root.host.notesAvailable
+        onActivated: root.newNote()
+    }
+    Shortcut {
+        sequences: [StandardKey.Find]
+        enabled: !root.dialogOpen
+        onActivated: root.findNotes()
     }
 
     ColumnLayout {
@@ -147,7 +248,6 @@ MallowWindow {
                 objectName: "backToNotes"
                 text: qsTr("뒤로")
                 visible: pane.compact && pane.detailSelected
-                enabled: !root.dirty
                 onClicked: pane.detailSelected = false
             }
             MallowLabel {
@@ -161,7 +261,9 @@ MallowWindow {
                 objectName: "newNote"
                 text: qsTr("새 메모")
                 primary: true
-                enabled: root.host.notesAvailable && !root.dirty
+                // Match the kit's width estimate so the label is not elided.
+                horizontalPadding: 12
+                enabled: root.host.notesAvailable
                 onClicked: root.newNote()
             }
         }
@@ -193,8 +295,8 @@ MallowWindow {
                         MallowField {
                             id: searchField
                             theme: root.theme
-                            placeholderText: qsTr("제목 검색")
-                            Accessible.name: qsTr("메모 제목 검색")
+                            placeholderText: qsTr("메모 검색")
+                            Accessible.name: qsTr("메모 검색")
                             objectName: "noteSearch"
                             maximumLength: 120
                             Layout.fillWidth: true
@@ -210,14 +312,39 @@ MallowWindow {
                             model: root.entries
                             ScrollBar.vertical: ScrollBar {}
                             delegate: MallowButton {
+                                id: entry
                                 required property var modelData
+                                // Stored in nanoseconds; QML dates take milliseconds.
+                                readonly property string updatedText:
+                                    Qt.formatDateTime(new Date(modelData.updated / 1000000), "yyyy. M. d. HH:mm")
                                 theme: root.theme
                                 width: ListView.view.width
                                 objectName: "note_" + modelData.id
                                 text: modelData.title || qsTr("제목 없음")
                                 primary: root.selected && root.noteId === modelData.id
-                                enabled: !root.dirty
+                                Accessible.description: qsTr("수정 %1").arg(updatedText)
                                 onClicked: root.selectNote(modelData.id)
+                                contentItem: ColumnLayout {
+                                    spacing: 2
+                                    Text {
+                                        textFormat: Text.PlainText
+                                        text: entry.text
+                                        font: entry.font
+                                        color: entry.primary ? root.theme.onAccent : root.theme.ink
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        objectName: "noteDate_" + entry.modelData.id
+                                        textFormat: Text.PlainText
+                                        text: entry.updatedText
+                                        font.family: entry.font.family
+                                        font.pixelSize: root.theme.caption
+                                        color: entry.primary ? root.theme.onAccent : root.theme.muted
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
                             }
                         }
                         MallowLabel {
@@ -225,6 +352,15 @@ MallowWindow {
                             Layout.fillWidth: true
                             visible: root.entries.length === 0
                             text: root.trashView ? qsTr("휴지통이 비어 있습니다.") : qsTr("메모가 없습니다.")
+                        }
+                        // An unsaved new note has no list row to return through.
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "resumeDraft"
+                            visible: pane.compact && root.dirty
+                            text: qsTr("편집 중인 메모로 돌아가기")
+                            Layout.fillWidth: true
+                            onClicked: pane.detailSelected = true
                         }
                         MallowButton {
                             theme: root.theme
@@ -279,7 +415,10 @@ MallowWindow {
                             theme: root.theme
                             visible: root.selected
                             Layout.fillWidth: true
-                            text: root.dirty ? qsTr("저장하지 않은 변경") : root.noteTrashed ? qsTr("휴지통의 메모") : qsTr("저장 상태 확인")
+                            objectName: "noteState"
+                            text: root.dirty ? qsTr("저장하지 않은 변경")
+                                  : root.noteTrashed ? qsTr("휴지통의 메모")
+                                  : root.noteId ? qsTr("저장됨") : qsTr("아직 저장하지 않은 새 메모")
                         }
                         RowLayout {
                             visible: root.selected && !root.noteTrashed

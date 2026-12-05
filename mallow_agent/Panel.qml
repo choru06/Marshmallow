@@ -20,6 +20,29 @@ ApplicationWindow {
         customTint: "바탕색", surfaceRoundness: "모서리", glossStrength: "광택",
         opacityPercent: "불투명도"
     })
+    readonly property bool canSend: assistant.ready && !assistant.busy && !assistant.hasProposal
+                                    && prompt.text.trim().length > 0 && prompt.text.length <= 4096
+    property string commandCopyStatus: ""
+
+    // The prompt is cleared only by onReplySucceeded, so failures keep it.
+    function submit() {
+        if (canSend) assistant.send(prompt.text)
+    }
+
+    Connections {
+        target: assistant
+        function onReplySucceeded() { prompt.clear() }
+    }
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        // Do not send while the input method still holds uncommitted text.
+        onActivated: if (!prompt.inputMethodComposing) window.submit()
+    }
+    Timer {
+        id: commandCopyTimer
+        interval: 2000
+        onTriggered: window.commandCopyStatus = ""
+    }
 
     ScrollView {
         id: scroll
@@ -77,6 +100,9 @@ ApplicationWindow {
             }
             TextField {
                 id: modelId
+                objectName: "modelId"
+                // Initial value only; later typing belongs to the user.
+                Component.onCompleted: text = assistant.lastModel
                 Layout.fillWidth: true
                 implicitHeight: 48
                 placeholderText: "OpenAI 모델 ID"
@@ -108,6 +134,49 @@ ApplicationWindow {
                 text: assistant.status
                 color: window.ink
             }
+            ColumnLayout {
+                objectName: "credentialHelp"
+                Layout.fillWidth: true
+                visible: assistant.needsCredential
+                spacing: 6
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: "터미널에서 아래 명령을 실행하고 비밀 입력 프롬프트에 API 키를 붙여 넣은 뒤 다시 보내세요. secret-tool이 없다면 libsecret과 Secret Service(KWallet, GNOME Keyring 등)가 필요합니다."
+                    color: window.ink
+                }
+                TextArea {
+                    objectName: "storeCommand"
+                    Layout.fillWidth: true
+                    readOnly: true
+                    selectByMouse: true
+                    text: assistant.storeCommand
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    font.family: "monospace"
+                    color: window.ink
+                    padding: 12
+                    background: Rectangle { color: window.paper; radius: 10 }
+                    Accessible.name: "API 키 등록 명령"
+                }
+                Button {
+                    objectName: "copyStoreCommand"
+                    Layout.fillWidth: true
+                    implicitHeight: 48
+                    text: "명령 복사"
+                    onClicked: {
+                        window.commandCopyStatus = assistant.copyStoreCommand() ? "복사했습니다" : "복사하지 못했습니다"
+                        commandCopyTimer.restart()
+                    }
+                }
+                Label {
+                    objectName: "commandCopyStatus"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: window.commandCopyStatus
+                    color: window.muted
+                }
+            }
             GridLayout {
                 Layout.fillWidth: true
                 columns: assistant.hasProposal && scroll.availableWidth >= 400 ? 2 : 1
@@ -127,6 +196,7 @@ ApplicationWindow {
             }
             TextArea {
                 id: prompt
+                objectName: "prompt"
                 Layout.fillWidth: true
                 Layout.preferredHeight: 92
                 enabled: assistant.ready && !assistant.busy && !assistant.hasProposal
@@ -136,15 +206,12 @@ ApplicationWindow {
                 Accessible.name: "말로에게 요청"
             }
             Button {
+                objectName: "send"
                 Layout.fillWidth: true
                 implicitHeight: 48
-                text: "보내기"
-                enabled: assistant.ready && !assistant.busy && !assistant.hasProposal
-                         && prompt.text.trim().length > 0 && prompt.text.length <= 4096
-                onClicked: {
-                    assistant.send(prompt.text);
-                    prompt.clear();
-                }
+                text: "보내기 (Ctrl+Enter)"
+                enabled: window.canSend
+                onClicked: window.submit()
             }
             Label {
                 Layout.fillWidth: true

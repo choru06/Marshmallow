@@ -10,7 +10,20 @@ MallowWindow {
     height: 620
     readonly property string answer: host.calculator.answer
     readonly property string errorText: host.calculator.error
+    property string copyStatus: ""
     onClosing: host.disableAssistant()
+    // Feedback describes the previous result only.
+    onAnswerChanged: copyStatus = ""
+
+    function copyAnswer() {
+        copyStatus = host.copyText(answer) ? qsTr("복사했습니다") : qsTr("복사하지 못했습니다")
+        copyStatusTimer.restart()
+    }
+    Timer {
+        id: copyStatusTimer
+        interval: 2000
+        onTriggered: root.copyStatus = ""
+    }
 
     function evaluate() {
         host.evaluateCalculator()
@@ -46,12 +59,23 @@ MallowWindow {
         ColumnLayout {
             width: scroll.availableWidth
             spacing: 10
-            MallowLabel {
-                theme: root.theme
-                heading: true
-                text: qsTr("계산기")
+            // Feedback shares the heading row so the keypad never jumps.
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.margins: 12
+                spacing: 8
+                MallowLabel {
+                    theme: root.theme
+                    heading: true
+                    text: qsTr("계산기")
+                    Layout.fillWidth: true
+                }
+                MallowLabel {
+                    theme: root.theme
+                    objectName: "copyFeedback"
+                    visible: text.length > 0
+                    text: root.copyStatus
+                }
             }
             MallowCard {
                 theme: root.theme
@@ -104,7 +128,7 @@ MallowWindow {
                             objectName: "copy"
                             enabled: root.answer.length > 0
                             Layout.fillWidth: true
-                            onClicked: root.host.copyText(root.answer)
+                            onClicked: root.copyAnswer()
                         }
                         MallowButton {
                             theme: root.theme
@@ -148,7 +172,10 @@ MallowWindow {
                 }
             }
             MallowCard {
+                objectName: "assistantCard"
                 theme: root.theme
+                // Developer-only surface, enabled by --ai-demo.
+                visible: root.host.assistant.demo
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12

@@ -122,12 +122,20 @@ class NotesStore:
         if type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool:
             raise NotesError("invalid-query")
         rows = self.db.execute(
-            "SELECT id,title,revision,updated,trashed FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
-            (int(trashed), MAX_NOTES + 1)).fetchall()
-        if len(rows) > MAX_NOTES:
-            raise NotesError("limit")
+            "SELECT id,title,body,revision,updated,trashed FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
+            (int(trashed), MAX_NOTES + 1))
         needle = query.casefold()
-        return [dict(row) for row in rows if needle in row["title"].casefold()]
+        found = []
+        # Walk the cursor so that large bodies are not all held at once. They
+        # are only matched here; list results never carry them.
+        for count, row in enumerate(rows, 1):
+            if count > MAX_NOTES:
+                raise NotesError("limit")
+            note = dict(row)
+            body = note.pop("body")
+            if needle in note["title"].casefold() or needle in body.casefold():
+                found.append(note)
+        return found
 
     def get(self, note_id):
         self._id(note_id)

@@ -28,6 +28,18 @@ class NotesTests(unittest.TestCase):
             other.close()
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_search_matches_body_without_returning_it(self):
+        body_hit = self.store.save("", 0, "장보기", "Straße 근처\n우유")
+        title_hit = self.store.save("", 0, "우유 기록", "")
+        self.store.save("", 0, "다른 메모", "관계 없음")
+        found = self.store.list("우유")
+        self.assertEqual([n["id"] for n in found], [title_hit["id"], body_hit["id"]])
+        self.assertTrue(all("body" not in n for n in found))
+        self.assertEqual(self.store.list("STRASSE")[0]["id"], body_hit["id"])
+        self.assertEqual(self.store.list("없는 말"), [])
+        self.store.set_trashed(body_hit["id"], 1, True)
+        self.assertEqual([n["id"] for n in self.store.list("우유", True)], [body_hit["id"]])
+
     def test_conflicting_windows_do_not_overwrite(self):
         note = self.store.save("", 0, "first", "body")
         other = NotesStore(self.path)

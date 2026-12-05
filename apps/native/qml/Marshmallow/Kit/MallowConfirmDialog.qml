@@ -25,10 +25,13 @@ Dialog {
         heading: true
         padding: 16
     }
-    contentItem: MallowLabel {
-        theme: control.theme
-        text: control.message
-        wrapMode: Text.Wrap
+    contentItem: ColumnLayout {
+        MallowLabel {
+            Layout.fillWidth: true
+            theme: control.theme
+            text: control.message
+            wrapMode: Text.Wrap
+        }
     }
     footer: Item {
         implicitHeight: actions.implicitHeight + 24

@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QSettings, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
@@ -13,6 +13,10 @@ from .protocol import MAX_FRAME, pairs, nonfinite
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
+# The command documented in docs/AI-PROVIDERS.ko.md. It prompts for the key,
+# so the secret itself never appears here or in the clipboard.
+STORE_COMMAND = 'secret-tool store --label="Marshmallow AI OpenAI" service marshmallow-ai provider openai'
+MODEL_SETTING = "openai/model"
 MESSAGES = {
     "credential-unavailable": "키를 읽을 수 없습니다. Secret Service와 키 등록을 확인하세요.",
     "provider-auth": "인증에 실패했습니다. API 키와 프로젝트 권한을 확인하세요.",
@@ -34,9 +38,19 @@ MESSAGES = {
 
 class AssistantHost(QObject):
     changed = Signal()
+    # Emitted only for a validated, in-time chat reply.
+    replySucceeded = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, settings=None):
         super().__init__(parent)
+        # Holds the model identifier only; never credentials or prompts.
+        self._settings = QSettings("Marshmallow", "mallow-ai") if settings is None else settings
+        stored = self._settings.value(MODEL_SETTING, "")
+        self._last_model = stored if type(stored) is str and MODEL.fullmatch(stored) else ""
+        self._needs_credential = False
+        self.chat_timeout_ms = 45000
+        self.chat_grace_ms = 15000
+        self._expired = False
         self._process = QProcess(self)
         self._process.setProgram(sys.executable)
         self._process.setWorkingDirectory(str(ROOT))
@@ -48,7 +62,7 @@ class AssistantHost(QObject):
         self._process.stateChanged.connect(lambda _: self.changed.emit())
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.timeout.connect(lambda: self._stop("응답 시간이 초과되어 세션을 종료했습니다."))
+        self._timer.timeout.connect(self._timed_out)
         self._kill_timer = QTimer(self)
         self._kill_timer.setSingleShot(True)
         self._kill_timer.timeout.connect(self._process.kill)
@@ -86,6 +100,26 @@ class AssistantHost(QObject):
     def provider(self):
         return self._provider
 
+    @Property(str, notify=changed)
+    def lastModel(self):
+        return self._last_model
+
+    @Property(bool, notify=changed)
+    def needsCredential(self):
+        return self._needs_credential
+
+    @Property(str, constant=True)
+    def storeCommand(self):
+        return STORE_COMMAND
+
+    @Slot(result=bool)
+    def copyStoreCommand(self):
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(STORE_COMMAND)
+        return True
+
     @Property(bool, notify=changed)
     def hasProposal(self):
         return self._proposal is not None
@@ -108,6 +142,7 @@ class AssistantHost(QObject):
 
     def _reset(self):
         self._timer.stop()
+        self._expired = False
         self._ready = False
         self._pending = None
         self._starting = False
@@ -127,7 +162,12 @@ class AssistantHost(QObject):
             self.changed.emit()
             return
         self._reset()
+        self._needs_credential = False
         self._provider = provider
+        if provider == "openai":
+            self._last_model = model
+            self._settings.setValue(MODEL_SETTING, model)
+            self._settings.sync()
         args = ["-B", "-m", "mallow_agent"]
         if provider == "openai":
             args += ["--openai-model", model]
@@ -156,7 +196,7 @@ class AssistantHost(QObject):
             self._stop("요청 크기가 너무 큽니다.")
             return
         self._pending = (request_id, op)
-        self._timer.start(45000 if op == "chat" else 8000)
+        self._timer.start(self.chat_timeout_ms if op == "chat" else 8000)
         self.changed.emit()
         if self._process.write(frame) != len(frame):
             self._stop("세션에 요청을 전송하지 못했습니다.")
@@ -171,6 +211,7 @@ class AssistantHost(QObject):
             return
         self._status = "응답 기다리는 중…"
         self._reply = ""
+        self._needs_credential = False
         self._send("chat", provider=self._provider, prompt=prompt)
 
     @Slot()
@@ -191,6 +232,21 @@ class AssistantHost(QObject):
     @Slot()
     def cancel(self):
         self._stop("연결을 종료했습니다. 가상 테마와 진행 중인 제안이 초기화되었습니다.")
+
+    def _timed_out(self):
+        if self._pending is not None and self._pending[1] == "chat":
+            if not self._expired:
+                # The virtual theme and undo history live in the agent process.
+                # Keep it, and give its own deadline time to return so the late
+                # reply can be discarded without ending the session.
+                self._expired = True
+                self._status = "응답 시간이 초과되었습니다. 가상 테마를 유지한 채 요청을 정리하는 중…"
+                self._timer.start(self.chat_grace_ms)
+                self.changed.emit()
+                return
+            self._stop("AI 프로세스가 응답하지 않아 세션을 종료했습니다. 입력한 요청은 남아 있습니다.")
+            return
+        self._stop("응답 시간이 초과되어 세션을 종료했습니다.")
 
     def _stop(self, status):
         self._reset()
@@ -248,6 +304,8 @@ class AssistantHost(QObject):
         request_id, op = self._pending
         self._pending = None
         self._timer.stop()
+        expired, self._expired = self._expired, False
+        succeeded = False
         try:
             response = json.loads(line.decode("utf-8"), object_pairs_hook=pairs,
                                   parse_constant=nonfinite)
@@ -255,10 +313,15 @@ class AssistantHost(QObject):
                     or response["version"] != 1 or response.get("id") != request_id
                     or type(response.get("ok")) is not bool):
                 raise ValueError("protocol")
-            if response["ok"]:
+            if expired:
+                # Never apply a reply the user was already told had timed out.
+                # Any proposal in it is left to expire inside the agent.
+                self._status = "응답 시간이 초과되었습니다. 가상 테마와 되돌리기 기록은 유지됩니다."
+            elif response["ok"]:
                 if type(response.get("result")) is not dict:
                     raise ValueError("result")
                 self._result(op, response["result"])
+                succeeded = op == "chat"
             else:
                 error = response.get("error")
                 code = error.get("code") if type(error) is dict else None
@@ -269,11 +332,14 @@ class AssistantHost(QObject):
                     return
                 if op in ("approval.accept", "approval.reject"):
                     self._proposal = None
+                self._needs_credential = code == "credential-unavailable"
                 self._status = MESSAGES.get(code, "요청을 처리하지 못했습니다.")
         except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
             self._stop("AI 응답을 검증할 수 없어 연결을 종료했습니다.")
             return
         self.changed.emit()
+        if succeeded:
+            self.replySucceeded.emit()
 
     def _snapshot(self, result):
         theme, revision = result.get("theme"), result.get("revision")

@@ -31,10 +31,12 @@ class AppHost(QObject):
             self.themeChanged.emit()
         return True
 
-    @Slot(str)
+    @Slot(str, result=bool)
     def copyText(self, text):
-        if len(text) <= 256:
-            QGuiApplication.clipboard().setText(text)
+        if not text or len(text) > 256:
+            return False
+        QGuiApplication.clipboard().setText(text)
+        return True
 
 
 class CalculatorHost(AppHost):
