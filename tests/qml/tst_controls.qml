@@ -46,6 +46,16 @@ Item {
         property string actionMessage: ""
         property var actions: []
         signal wifiOpenJoinFinished(bool ok, string message)
+        // Standalone Bluetooth pairing stand-in: records requests only.
+        property bool btPairingAvailable: false
+        property var btPairing: null
+        property bool btPairingOwned: false
+        property var btRequests: []
+        signal btPairingReplied(string verb, bool ok, string message)
+        function btPairingAction(verb, arg) {
+            btRequests = btRequests.concat([{verb: verb, arg: arg === undefined ? null : arg}]);
+            return true;
+        }
         function openPage(name) { page = name; }
         function openNotifications() {}
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
@@ -147,6 +157,12 @@ Item {
             pipewire.outputs = [];
             pipewire.defaultSink = null;
             scene.actions = [];
+            scene.btPairingAvailable = false;
+            scene.btPairing = null;
+            scene.btPairingOwned = false;
+            controls.btForgetAddress = "";
+            controls.btPairingNotice = "";
+            scene.btRequests = [];
             wait(20);
         }
         function cleanup() { countdown.cancel(); }
@@ -611,6 +627,130 @@ Item {
             controls.visible = false;
             controls.visible = true;
             verify(!drawer.visible);
+        }
+        readonly property string btHeadphones: "00:11:22:AA:BB:CC"
+        readonly property var btKeyboard: ({address: "AA:BB:CC:00:00:01", name: "키보드", kind: "keyboard", signal: 3})
+        function btState(extra) {
+            return Object.assign({discovering: false, nearby: [], pairing: null, result: null}, extra || {});
+        }
+        function openBluetooth(available) {
+            scene.device = {bluetooth: {enabled: true}, btDevices: [{address: btHeadphones, name: "헤드폰", connected: false}]};
+            scene.btPairingAvailable = available;
+            activate("bluetoothSettings");
+            verify(findChild(controls, "radioDrawer").visible);
+        }
+        function test_bluetooth_pairing_hidden_without_daemon_capability() {
+            openBluetooth(false);
+            verify(!findChild(controls, "btDiscover").visible, "Plasma and older daemons keep kcm_bluetooth only");
+            verify(!findChild(controls, "btForget_" + btHeadphones).visible);
+            verify(!findChild(controls, "btPairingPrompt").visible);
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null);
+            activate("bluetoothSettings");
+            scene.btPairingAvailable = true;
+            activate("wifiSettings");
+            verify(!findChild(controls, "btDiscover").visible, "the Wi-Fi list never offers Bluetooth discovery");
+            compare(scene.btRequests.length, 0);
+            activate("wifiSettings");
+            verify(!findChild(controls, "radioDrawer").visible);
+        }
+        function test_bluetooth_discovery_lists_nearby_devices_and_confirms_the_passkey() {
+            openBluetooth(true);
+            const discover = button("btDiscover");
+            compare(discover.text, "새 기기 찾기");
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "opening the list does not scan");
+            compare(scene.btRequests.length, 0);
+            activate("btDiscover");
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            scene.btPairingOwned = true;
+            scene.btPairing = btState({discovering: true});
+            compare(findChild(controls, "btNearbyHeading").text, "주변 기기를 찾는 중…");
+            compare(discover.text, "찾기 멈추기");
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard, {address: "AA:BB:CC:00:00:02", name: "스피커", kind: "audio", signal: null}]});
+            compare(findChild(controls, "btNearbyHeading").text, "주변 기기");
+            const keyboard = button("btNearby_" + btKeyboard.address);
+            compare(keyboard.status, "키보드 · 신호 강함");
+            compare(keyboard.symbol, "keyboard");
+            compare(button("btNearby_AA:BB:CC:00:00:02").status, "오디오");
+            activate("btNearby_" + btKeyboard.address);
+            compare(scene.btRequests[1], {verb: "pair", arg: btKeyboard.address});
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "pairing", passkey: ""}});
+            compare(keyboard.status, "페어링 중…");
+            verify(!keyboard.enabled && !discover.enabled && !findChild(controls, "btForget_" + btHeadphones).enabled,
+                   "one pairing at a time");
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            verify(findChild(controls, "btPairingPrompt").visible);
+            compare(findChild(controls, "btPairingStep").text, "두 기기에 같은 숫자가 보이나요?");
+            compare(findChild(controls, "btPairingPasskey").text, "123456");
+            const reject = button("btPairingReject");
+            const accept = button("btPairingAccept");
+            tryVerify(() => reject.activeFocus, 1000, "keyboard users land on cancel, not on accepting");
+            activate("btPairingAccept");
+            compare(scene.btRequests[2], {verb: "confirm", arg: true});
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "connecting", passkey: ""}});
+            compare(findChild(controls, "btPairingStep").text, "‘키보드’ 기기에 연결하는 중…");
+            verify(!reject.visible && !accept.visible, "connecting cannot be cancelled halfway");
+            scene.btPairing = btState({result: {address: btKeyboard.address, name: "키보드", ok: true, error: "", connected: true}});
+            verify(!findChild(controls, "btPairingPrompt").visible);
+            compare(findChild(controls, "btPairingMessage").text, "‘키보드’ 기기를 페어링하고 연결했습니다.");
+            compare(scene.btRequests.length, 3, "no automatic retry or follow-up");
+            activate("bluetoothSettings");
+        }
+        function test_bluetooth_pairing_failures_and_display_passkey() {
+            openBluetooth(true);
+            activate("btDiscover");
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "display", passkey: "654321"}});
+            compare(findChild(controls, "btPairingStep").text, "‘키보드’ 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.");
+            compare(findChild(controls, "btPairingPasskey").text, "654321");
+            verify(!findChild(controls, "btPairingAccept").visible, "nothing to confirm on this side");
+            activate("btPairingReject");
+            compare(scene.btRequests[1], {verb: "cancel", arg: null});
+            for (const [error, text] of [["rejected", "페어링이 거절되었습니다."], ["cancelled", "페어링을 취소했습니다."],
+                                         ["already-exists", "이미 페어링된 기기입니다. 목록에서 연결하세요."]]) {
+                scene.btPairing = btState({nearby: [btKeyboard], result: {address: btKeyboard.address, name: "키보드", ok: false, error: error, connected: false}});
+                compare(findChild(controls, "btPairingMessage").text, text);
+            }
+            scene.btPairing = btState({nearby: [btKeyboard], result: {address: btKeyboard.address, name: "키보드", ok: false, error: "timeout", connected: false}});
+            verify(findChild(controls, "btPairingMessage").text.includes("제때 응답하지"));
+            verify(button("btNearby_" + btKeyboard.address).enabled, "a failure waits for another tap");
+            scene.btPairingReplied("discover-start", false, "블루투스가 꺼져 있습니다.");
+            compare(findChild(controls, "btPairingMessage").text, "블루투스가 꺼져 있습니다.");
+            activate("bluetoothSettings");
+        }
+        function test_bluetooth_closing_the_list_stops_what_this_screen_started() {
+            openBluetooth(true);
+            activate("btDiscover");
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            activate("bluetoothSettings");
+            compare(scene.btRequests.length, 1, "another screen's discovery is left alone");
+            scene.btPairingOwned = true;
+            openBluetooth(true);
+            activate("bluetoothSettings");
+            compare(scene.btRequests[1], {verb: "discover-stop", arg: null});
+            openBluetooth(true);
+            scene.btPairing = btState({pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            controls.visible = false;
+            compare(scene.btRequests[2], {verb: "cancel", arg: null}, "an unanswered prompt is cancelled with the sheet");
+            controls.visible = true;
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "the nearby list starts closed again");
+        }
+        function test_forgetting_a_paired_device_asks_first() {
+            openBluetooth(true);
+            const forget = button("btForget_" + btHeadphones);
+            compare(forget.label, "헤드폰 기기 지우기");
+            activate("btForget_" + btHeadphones);
+            verify(findChild(controls, "btForgetConfirm").visible);
+            tryVerify(() => findChild(controls, "btForgetCancel").activeFocus, 1000);
+            activate("btForgetCancel");
+            verify(!findChild(controls, "btForgetConfirm").visible);
+            compare(scene.btRequests.length, 0);
+            activate("btForget_" + btHeadphones);
+            activate("btForgetAccept");
+            compare(scene.btRequests, [{verb: "remove", arg: btHeadphones}]);
+            verify(!findChild(controls, "btForgetConfirm").visible);
+            scene.btPairingReplied("remove", true, "");
+            compare(findChild(controls, "btPairingMessage").text, "기기를 지웠습니다. 다시 쓰려면 새 기기 찾기로 페어링하세요.");
+            activate("bluetoothSettings");
         }
         function test_radio_drawer_bounds_long_lists_and_follows_focus() {
             const profiles = Array.from({length: 25}, (_, i) => ({name: "Network " + i, active: i === 0}));

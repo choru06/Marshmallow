@@ -169,6 +169,9 @@ Scope {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
             scene.finishNativeRadio(result);
         }
+        function onBtPairingReplied(owner, verb, ok, message) {
+            if (owner === scene) scene.btPairingReplied(verb, ok, message);
+        }
         function onActionFinished(owner, verb, ok, message) {
             if (owner !== scene) return;
             if (!ok) { scene.actionMessage = message; scene.showNotice(message); }
@@ -544,6 +547,15 @@ Scope {
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
+    // New Bluetooth devices: discovery and pairing exist only where the
+    // standalone daemon reports pairingControl. Plasma keeps kcm_bluetooth.
+    readonly property bool btPairingAvailable: standaloneMonitor && taskMonitor.canBtPairing === true
+    readonly property var btPairing: btPairingAvailable ? taskMonitor.btPairing : null
+    readonly property bool btPairingOwned: btPairingAvailable && taskMonitor.btPairingOwner === scene
+    signal btPairingReplied(string verb, bool ok, string message)
+    function btPairingAction(verb, arg) {
+        return btPairingAvailable && taskMonitor.sendBtPairing(verb, arg, scene);
+    }
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     // One bounded in-memory observation per output. Only a permanently
     // visible dock can safely publish a new task's delegate after launch.

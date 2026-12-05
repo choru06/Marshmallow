@@ -73,6 +73,37 @@ QtObject {
     readonly property bool radioBusy: pending !== 0 && pendingService !== ""
     signal actionFinished(var owner, string verb, bool ok, string message)
     signal deviceActionFinished(var owner, string verb, var result)
+    // Bluetooth discovery and pairing run beside window and radio actions:
+    // a pairing prompt must stay answerable while Pair() is in flight.
+    property var btPairing: null
+    property var btPairingOwner: null
+    property var btPairingRequests: ({})
+    property int btPairingSerial: 0
+    readonly property bool canBtPairing: radioControls.bluetoothPairing === true && helper.running && !terminating
+    signal btPairingReplied(var owner, string verb, bool ok, string message)
+    function sendBtPairing(verb, arg, owner) {
+        if (!canBtPairing || Object.keys(btPairingRequests).length >= 8) return false;
+        const id = btPairingSerial >= 2147483646 ? 1 : btPairingSerial + 1;
+        const request = Logic.btPairingRequest(id, verb, arg);
+        if (!request) return false;
+        btPairingSerial = id;
+        const pending = Object.assign({}, btPairingRequests);
+        pending[id] = {owner: owner || null, verb: verb};
+        btPairingRequests = pending;
+        if (verb === "discover-start" || verb === "pair") btPairingOwner = owner || null;
+        try { helper.write(JSON.stringify(request) + "\n"); }
+        catch (_) { stopUnresponsive("블루투스 요청을 전달하지 못했습니다."); }
+        // Like radio requests, a failed write may still have arrived. Never replay.
+        return true;
+    }
+    function resetBtPairing(message) {
+        const pending = btPairingRequests;
+        btPairing = null;
+        btPairingOwner = null;
+        btPairingRequests = ({});
+        for (const id of Object.keys(pending))
+            btPairingReplied(pending[id].owner, pending[id].verb, false, message);
+    }
     function complete(ok, message) {
         if (!pending) return;
         if (radioBusy) { completeRadio({ok:false,message:message}); return; }
@@ -131,6 +162,7 @@ QtObject {
         const controls = Object.assign({}, radioControls);
         controls[service] = !!record && !!record.value && (value.value.radioControl === true || (service === "power-profiles" && value.value.profileControl === true));
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
+        if (service === "bluetooth") controls.bluetoothPairing = !!record && !!record.value && value.value.pairingControl === true;
         radioControls = controls;
     }
     function canRadio(verb) {
@@ -166,6 +198,7 @@ QtObject {
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
+        resetBtPairing(message);
         invalidate(message);
         complete(false,message);
         initialDeadline.stop();
@@ -192,6 +225,7 @@ QtObject {
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
+        resetBtPairing("시스템 데몬이 종료되었습니다.");
         connectionState = "restarting";
         if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
         invalidate("창 데몬이 종료되었습니다.");
@@ -231,6 +265,23 @@ QtObject {
             return;
         }
         if (value && value.kind === "device") { updateDevice(value); return; }
+        if (value && value.kind === "bt-pairing") {
+            const state = Logic.decodeBtPairing(value);
+            if (!state) stopUnresponsive("블루투스 페어링 상태 형식이 올바르지 않습니다.");
+            else btPairing = state;
+            return;
+        }
+        if (value && value.kind === "bt-pairing-action") {
+            const reply = Logic.btPairingReply(value);
+            const pending = reply ? btPairingRequests[reply.requestId] : undefined;
+            if (!reply && value.requestId !== null) { stopUnresponsive("블루투스 페어링 응답 형식이 올바르지 않습니다."); return; }
+            if (!pending) return;
+            const rest = Object.assign({}, btPairingRequests);
+            delete rest[reply.requestId];
+            btPairingRequests = rest;
+            btPairingReplied(pending.owner, pending.verb, reply.ok, reply.ok ? "" : Logic.btPairingReplyMessage(reply.error));
+            return;
+        }
         if (value && value.kind === "device-action") {
             if (radioBusy && value.requestId === pending && value.service === pendingService) {
                 const result = pendingVerb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, pendingVerb, pendingSetting);

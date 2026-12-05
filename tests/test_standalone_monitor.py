@@ -208,6 +208,56 @@ QtObject {
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker,"writes")),2)
 
+    def test_bluetooth_pairing_is_capability_gated_and_independent_of_radio_actions(self):
+        bt={"version":1,"kind":"device","service":"bluetooth","ok":True,
+            "value":{"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True,"connectionControl":True,"pairingControl":False}}
+        self.accept(SNAPSHOT)
+        self.accept(bt)
+        self.assertFalse(prop(self.monitor,"canBtPairing"))
+        self.assertFalse(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.assertEqual(prop(self.worker,"writes"),[])
+        self.accept({**bt,"value":{**bt["value"],"pairingControl":True}})
+        self.assertTrue(prop(self.monitor,"canBtPairing"))
+        replies=[]
+        self.monitor.btPairingReplied.connect(lambda owner, verb, ok, message: replies.append((verb,ok,message)))
+        # A pending window action does not block pairing, and the reverse.
+        self.assertTrue(self.action())
+        self.assertTrue(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.assertFalse(call(self.monitor,"sendBtPairing","pair","not-an-address",None))
+        self.assertFalse(call(self.monitor,"sendBtPairing","confirm","yes",None))
+        request=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(request,{"version":1,"kind":"bt-pairing-action","requestId":request["requestId"],"verb":"discover-start"})
+        self.accept({"version":1,"kind":"bt-pairing","discovering":True,"pairing":None,"result":None,
+                     "nearby":[{"address":"AA:BB:CC:00:00:01","name":"키보드","kind":"keyboard","signal":3}]})
+        self.assertEqual(prop(self.monitor,"btPairing")["nearby"][0]["name"],"키보드")
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":request["requestId"],"verb":"discover-start","ok":True,"error":""})
+        self.assertEqual(replies,[("discover-start",True,"")])
+        self.assertTrue(call(self.monitor,"sendBtPairing","pair","aa:bb:cc:00:00:01",None))
+        pair=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(pair["address"],"AA:BB:CC:00:00:01")
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":pair["requestId"],"verb":"pair","ok":False,"error":"powered-off"})
+        self.assertEqual(replies[-1],("pair",False,"블루투스가 꺼져 있습니다."))
+        # Unknown or repeated replies are ignored; nothing is replayed.
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":pair["requestId"],"verb":"pair","ok":True,"error":""})
+        self.assertEqual(len(replies),2)
+        self.assertEqual(prop(self.worker,"kills"),0)
+        self.assertTrue(call(self.monitor,"sendBtPairing","cancel",None,None))
+        self.worker.setProperty("running",False)
+        self.assertEqual(replies[-1][0:2],("cancel",False),"a lost daemon fails pending pairing requests")
+        self.assertIsNone(prop(self.monitor,"btPairing"))
+        self.assertFalse(prop(self.monitor,"canBtPairing"))
+
+    def test_malformed_bluetooth_pairing_state_restarts_without_replay(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"bluetooth","ok":True,
+                     "value":{"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True,"connectionControl":True,"pairingControl":True}})
+        self.assertTrue(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.accept({"version":1,"kind":"bt-pairing","discovering":True,"nearby":[{"address":"AA:BB:CC:00:00:01","name":"","kind":"keyboard","signal":3}],"pairing":None,"result":None})
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertIsNone(prop(self.monitor,"btPairing"))
+        QTest.qWait(60)
+        self.assertEqual(len(prop(self.worker,"writes")),1)
+
     def test_backend_mismatch_invalidates_pending_window_action(self):
         self.accept(SNAPSHOT)
         self.assertTrue(call(self.monitor, "activateApp", "firefox", None, None))

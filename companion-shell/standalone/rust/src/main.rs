@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod services;
+mod bt_pairing;
 mod idle;
 mod session_lifecycle;
 mod native_sleep_guard;
@@ -104,6 +105,9 @@ fn run() -> io::Result<u8> {
     let devices=env::args().any(|arg|arg=="--devices");
     // Retain one sender so a read-only --devices process can keep subscribing.
     let radio_client=radio_sender.clone();
+    // Pairing prompts must reach the worker while Pair() is in flight, so it
+    // has its own queue and thread instead of sharing the radio request slot.
+    let (pairing_client,pairing_receiver)=tokio::sync::mpsc::channel(8);
     let active_epoch = Arc::new(AtomicU32::new(0));
     if env::args().any(|arg| arg == "--interactive") {
         let backend = Arc::clone(&backend);
@@ -118,6 +122,18 @@ fn run() -> io::Result<u8> {
                     Ok(_) => (),
                 }
                 let reply = match serde_json::from_slice::<Value>(&line) {
+                    Ok(request) if request["kind"]==bt_pairing::ACTION => {
+                        match bt_pairing::PairingRequest::parse(&request){
+                            Some(req) if devices=>{
+                                match pairing_client.try_send(req){
+                                    Ok(())=>continue,
+                                    Err(error)=>error.into_inner().reply("busy")
+                                }
+                            }
+                            Some(req)=>req.reply("unavailable"),
+                            None=>bt_pairing::invalid(&request)
+                        }
+                    }
                     Ok(request) if request["kind"]=="device-action" => {
                         match services::RadioRequest::parse(&request){
                             Some(req) if devices=>{
@@ -139,6 +155,7 @@ fn run() -> io::Result<u8> {
     }
     if devices {
         thread::spawn(move || services::run(emit,radio_receiver));
+        thread::spawn(move || bt_pairing::run(emit,pairing_receiver));
         if env_value("MARSHMALLOW_STANDALONE") == "1" {
             // Independent from compositor events: no extra process or stdin
             // reader. The worker stops when the pinned logind identity changes.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! One system-bus connection, event-driven device state and typed radio controls.
-//! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
+//! No network scan, secret retrieval, arbitrary method calls or privilege elevation; Bluetooth
+//! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
@@ -155,7 +156,7 @@ fn label(service: &str) -> &str {
     match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", PPD => "power-profiles", BACKLIGHT => "backlight", _ => "unknown" }
 }
 
-async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
+pub(crate) async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
     let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
     if !present {return Ok(None);}
@@ -213,7 +214,7 @@ fn string<'a>(props: &'a Properties, key: &str) -> Option<&'a str> {
     props.get(key).and_then(|v| <&str>::try_from(v).ok())
 }
 
-fn valid_mac(value: &str) -> bool {
+pub(crate) fn valid_mac(value: &str) -> bool {
     value.len() == 17 && value.split(':').count() == 6 &&
         value.split(':').all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -223,6 +224,7 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let objects: zbus::fdo::ManagedObjects = proxy.call("GetManagedObjects", &()).await?;
     let mut adapters = 0;
     let mut powered = false;
+    let mut agent_manager = false;
     let mut paired = BTreeMap::new();
     for interfaces in objects.values() {
         for (interface, properties) in interfaces {
@@ -231,6 +233,7 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
                     adapters += 1;
                     powered |= boolean(properties, "Powered").unwrap_or(false);
                 }
+                "org.bluez.AgentManager1" => agent_manager = true,
                 "org.bluez.Device1" if boolean(properties,"Paired") == Some(true) => {
                     let Some(address) = string(properties,"Address").filter(|s| valid_mac(s)) else {continue};
                     let address = address.to_ascii_uppercase();
@@ -243,7 +246,9 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
         }
     }
     Ok(json!({"bluetooth":if adapters == 0 {Value::Null} else {json!({"enabled":powered})},
-              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1,"connectionControl":adapters>0}))
+              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1,"connectionControl":adapters>0,
+              // Discovery and pairing (bt_pairing.rs) need one adapter and an agent manager.
+              "pairingControl":adapters==1 && agent_manager}))
 }
 
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -1201,7 +1206,9 @@ mod tests {
         assert_eq!(state.writes.load(Ordering::SeqCst),0);
         state.paired.store(true,Ordering::SeqCst);
         let (value,error)=radio_action(&client,&request("bt-connect",address)).await;
-        assert_eq!(error,"");assert_eq!(value.unwrap()["btDevices"][0]["connected"],true);
+        let value=value.unwrap();
+        assert_eq!(error,"");assert_eq!(value["btDevices"][0]["connected"],true);
+        assert_eq!(value["pairingControl"],false,"no AgentManager1, no pairing UI");
         assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
         assert_eq!(radio_action(&client,&request("bt-disconnect",address)).await.1,"");
         assert_eq!(state.writes.load(Ordering::SeqCst),2);
