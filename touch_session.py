@@ -31,10 +31,11 @@ PRODUCT = "marshmallow-touch"
 STANDALONE_PRODUCT = "marshmallow-standalone"
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSquareRound.txt")
+PLASMA_WEATHER = "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather"
 BUNDLE_FILES = (
     "companion-shell", "native-notifications", "source/dark-palettes.json", "source/palettes.json",
     "apps/__init__.py", "apps/run_app.py", "apps/styles", "apps/lab", "apps/gtk3/gtk.css.in",
-    "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather", "typography/SUIT-Variable.ttf",
+    PLASMA_WEATHER, "typography/SUIT-Variable.ttf",
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md", "docs/SESSION-COMFORT.ko.md",
 )
@@ -351,12 +352,53 @@ def standalone_daemon():
     return daemon
 
 
+# Only modules reached exclusively through the Plasma branch. Preserve
+# KWin pairing, shared WindowStateLogic.js and its license, native
+# notifications (NotifyCenter.qml), and shared weather assets.
+PLASMA_SHELL_ENTRIES = frozenset({"NotificationAction.qml", "ClockWindowState.qml", "notification-center"})
+PLASMA_WINDOW_ENTRIES = frozenset({
+    "ActiveWindowState.qml", "ActiveWindowMonitor.qml", "KWinWindowFeed.qml",
+    "qmldir", "windowstate.py", "windowstate.js",
+})
+
+
+def standalone_shell_sources(shell):
+    """Select sources before fingerprinting and staging, not after install."""
+    result = {}
+    for child in sorted(shell.iterdir()):
+        if child.name in PLASMA_SHELL_ENTRIES or build_artifact(child):
+            continue
+        if child.name == "window-state":
+            if child.is_symlink() or not child.is_dir():
+                raise ValueError("독립 셸 window-state 경로는 일반 디렉터리여야 합니다.")
+            for entry in sorted(child.iterdir()):
+                if entry.name not in PLASMA_WINDOW_ENTRIES and not build_artifact(entry):
+                    result["companion-shell/window-state/" + entry.name] = entry
+        elif child.name == "bin":
+            # Avoid overlapping source payloads when the build supplies
+            # marshmallow-daemon separately. Preserve other bin entries.
+            for entry in sorted(child.iterdir()):
+                if not build_artifact(entry):
+                    result["companion-shell/bin/" + entry.name] = entry
+        else:
+            result["companion-shell/" + child.name] = child
+    return result
+
+
 def sources(layout, requested):
     if layout.standalone and requested:
         raise ValueError("독립 셸 설치는 공유 데스크톱 옵션을 지원하지 않습니다.")
-    names = BUNDLE_FILES + STANDALONE_DOCS if layout.standalone else BUNDLE_FILES
+    names = BUNDLE_FILES
+    if layout.standalone:
+        # The companion weather sources are already in companion-shell.
+        # A standalone distribution need not contain the Plasma mirror at all.
+        names = tuple(name for name in names if name != PLASMA_WEATHER) + STANDALONE_DOCS
     result = {"bundle": {name: SOURCE / name for name in names}}
     daemon = standalone_daemon() if layout.standalone else built_daemon()
+    if layout.standalone:
+        del result["bundle"]["companion-shell"]
+        del result["bundle"]["native-notifications"]
+        result["bundle"].update(standalone_shell_sources(SOURCE / "companion-shell"))
     if daemon and daemon != SOURCE / "companion-shell/bin/marshmallow-daemon":
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:

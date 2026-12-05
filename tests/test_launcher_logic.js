@@ -200,7 +200,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -372,4 +372,16 @@ test('recent results reject malformed or duplicate rows and nonlocal or unsafe U
     for (const uri of ['https://example.org/a', 'file://remote/a', 'file:////remote/a', 'file:///a/../b',
         'file:///a/%2e%2e/b', 'file:///a%00', 'file:///a%ZZ', 'file:///a?x', 'file:///a#x'])
         assert.equal(logic.validRecentUri(uri), false);
+});
+
+test('default app search only navigates to the independent session control', () => {
+    for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'default-apps'), false);
+        const found = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'default-apps');
+        assert.ok(found, word);
+        assert.equal(logic.settingFocusTarget(found), 'defaultAppsToggle');
+        assert.equal(found.page, 'controls');
+        assert.equal(found.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
+    }
 });

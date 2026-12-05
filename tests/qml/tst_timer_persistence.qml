@@ -131,6 +131,82 @@ TestCase {
         finishBothWrites();
         compare(config.doNotDisturb, false);
     }
+    function test_manual_quiet_off_on_revokes_focus_ownership_in_one_snapshot() {
+        countdown.startFocus();
+        verify(countdown.quietOwned);
+        verify(config.setOption("doNotDisturb", false));
+        verify(!countdown.quietOwned);
+        verify(config.setOption("doNotDisturb", true));
+        verify(!config.currentOptions().timerSession.quietOwned);
+        countdown.pause();
+        verify(!config.currentOptions().timerSession.quietOwned);
+        finishBothWrites();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession.quietOwned, false);
+        countdown.resume();
+        store.finishSave();
+        countdown.tick(countdown.endsAt);
+        store.finishSave();
+        compare(config.timerSession, null);
+        compare(config.doNotDisturb, true);
+    }
+    function test_manual_quiet_choice_survives_restart_and_cancel() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        store.finishSave();
+        config.setOption("doNotDisturb", true);
+        store.finishSave();
+        compare(config.timerSession.quietOwned, false);
+        countdown.endsAt = 0;
+        countdown.restored = false;
+        countdown.restore();
+        verify(countdown.running);
+        verify(!countdown.quietOwned);
+        countdown.cancel();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession, null);
+    }
+    function test_failed_manual_quiet_write_does_not_lose_persisted_claim() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        verify(!countdown.quietOwned);
+        store.failSave();
+        tryVerify(() => !config.recoveringStore);
+        verify(countdown.quietOwned);
+        countdown.cancel();
+        store.finishSave();
+        compare(config.doNotDisturb, false);
+        compare(config.timerSession, null);
+    }
+    function test_failed_manual_choice_and_queued_clear_retry_original_claim() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        countdown.cancel();
+        verify(!config.currentOptions().doNotDisturb);
+        failClearAndRecover();
+        countdown.retryClear();
+        compare(config.currentOptions().doNotDisturb, false);
+        store.finishSave();
+        compare(config.doNotDisturb, false);
+        compare(config.timerSession, null);
+    }
+    function test_manual_choice_after_failed_clear_is_not_overwritten_by_retry() {
+        countdown.startFocus();
+        store.finishSave();
+        countdown.cancel();
+        failClearAndRecover();
+        config.setOption("doNotDisturb", true);
+        store.finishSave();
+        compare(config.timerSession.quietOwned, false);
+        countdown.retryClear();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession, null);
+    }
     function test_restart_before_saves_finish_keeps_the_new_focus_quiet() {
         countdown.startFocus();
         countdown.cancel();
