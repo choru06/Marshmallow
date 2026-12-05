@@ -23,6 +23,7 @@ Item {
         property var device: null
         property var liveVolume: null
         property var audioState: null
+        property var privacyState: null
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
@@ -44,6 +45,7 @@ Item {
         property string page: "controls"
         property string actionMessage: ""
         property var actions: []
+        signal wifiOpenJoinFinished(bool ok, string message)
         function openPage(name) { page = name; }
         function openNotifications() {}
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
@@ -74,6 +76,20 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_audio_input_indicator_is_not_a_mute_indicator() {
+            const label = findChild(controls, "audioInputPrivacyStatus");
+            verify(label !== null);
+            scene.device = {mic: {available: true, muted: false, value: 50}};
+            verify(!label.visible);
+            scene.privacyState = {active: true, activeInputStreams: 2};
+            verify(label.visible);
+            scene.device = {mic: {available: true, muted: true, value: 50}};
+            verify(label.visible, "a muted input can still have an active stream");
+            scene.privacyState = {active: false, activeInputStreams: 0};
+            verify(!label.visible);
+            scene.privacyState = null;
+            verify(!label.visible);
+        }
         function init() {
             countdown.cancel();
             config.pendingOptions = null;
@@ -111,12 +127,17 @@ Item {
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
             controls.diagnosticMessage = "";
+            // A saved-network or nearby join left pending by an earlier case
+            // would otherwise disable every Wi-Fi row in the next one.
+            controls.finishWifiConnect();
+            controls.nearbyJoining = "";
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
             scene.liveVolume = null;
             scene.audioState = null;
+            scene.privacyState = null;
             pipewire.percent = 30;
             pipewire.micPercent = 45;
             pipewire.muted = false;
@@ -415,6 +436,78 @@ Item {
             verify(!hint.visible);
             verify(button("radioDrawerSettings").visible);
         }
+        function test_nearby_wifi_scan_explicit_and_open_join() {
+            const open = {name: "Cafe", bssid: "00:11:22:33:44:55", signal: 78, open: true, active: false};
+            const secure = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, active: false};
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            activate("wifiSettings");
+            verify(!request.running, "opening saved networks must not scan");
+            activate("wifiNearbyScan");
+            verify(request.running);
+            compare(worker.command[worker.command.length - 1], "wifi-nearby");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open, secure]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            verify(!button("wifiNearby_" + secure.bssid).enabled, "no credential UI means no insecure fallback");
+            const item = activate("wifiNearby_" + open.bssid);
+            compare(scene.actions[1].action, "wifi-join-open");
+            compare(JSON.parse(scene.actions[1].value), {bssid: open.bssid, name: open.name});
+            compare(item.status, "연결 중…");
+            verify(!item.enabled);
+            scene.wifiOpenJoinFinished(true, "");
+            verify(controls.nearbyJoining === "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결했습니다. 다시 검색하세요.");
+            // A join whose new profile still autoconnects is not reported as success.
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open, secure]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiNearby_" + open.bssid);
+            compare(scene.actions[2].action, "wifi-join-open");
+            const warning = "연결했지만 자동 연결을 끄지 못했습니다. 인터넷 설정에서 이 네트워크의 자동 연결을 꺼 주세요.";
+            scene.wifiOpenJoinFinished(false, warning);
+            verify(controls.nearbyJoining === "");
+            compare(findChild(controls, "wifiNearbyMessage").text, warning);
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [open]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiNearby_" + open.bssid);
+            scene.wifiOpenJoinFinished(false, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결하지 못했습니다. 다시 검색하세요.");
+        }
+        function test_nearby_wifi_discards_late_results_and_rejects_malformed_rows() {
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiSettings");
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            const row = {name: "Cafe", bssid: "00:11:22:33:44:55", signal: 78, open: true, active: false};
+            activate("wifiNearbyScan");
+            activate("wifiSettings");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [row]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            activate("wifiSettings");
+            verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: [Object.assign({}, row, {signal: 101})]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("다시 시도"));
+            verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
@@ -674,6 +767,63 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_external_storage_is_read_only_and_rejects_late_replies() {
+            controls.width = 240;
+            controls.height = 320;
+            const request = findChild(controls,"externalStorageRequest");
+            const refresh = findChild(controls,"externalStorageRefresh");
+            verify(findChild(controls,"deviceInfoToggle").visible);
+            verify(!refresh.visible);
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(refresh.visible);
+            verify(!request.running);
+            activate("externalStorageRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["external-storage"]);
+            verify(!refresh.enabled);
+            const value = {rows:[
+                {device:"sdb1",label:"USB <b>fixture</b>",mounted:true,url:"file:///run/media/test/USB"},
+                {device:"sdb2",label:"Other",mounted:false,url:""}],truncated:false};
+            finishRequest(request,value);
+            compare(controls.externalStorage.rows.length,2);
+            compare(findChild(controls,"externalStorageLabel-0").text,"USB <b>fixture</b> · sdb1");
+            compare(findChild(controls,"externalStorageState-0").text,"마운트됨");
+            compare(findChild(controls,"externalStorageState-1").text,"마운트되지 않음");
+            verify(!findChild(controls,"externalStorageOpen-1").visible);
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            // Opening goes through the bridge, which re-checks the mount and
+            // hands it to the file manager; the shell never opens the URL itself.
+            activate("externalStorageOpen-0");
+            compare(findChild(request,"bridgeWorker").command.slice(-2),["open-external-storage","sdb1"]);
+            verify(!findChild(controls,"externalStorageManager").enabled);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorage.rows.length,2);
+            compare(controls.externalStorageMessage,"");
+            activate("externalStorageOpen-0");
+            const worker = findChild(request,"bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:false,error:"storage-changed",message:"x"});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => !request.running);
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("상태가 바뀌었습니다"));
+            activate("externalStorageManager");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["open-file-manager"]);
+            finishRequest(request,{requested:true});
+            compare(controls.externalStorageMessage,"");
+            activate("externalStorageRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,value);
+            compare(controls.externalStorage,null);
+            activate("externalStorageRefresh");
+            finishRequest(request,{rows:[{device:"sdb1",label:"bad",mounted:true,url:"https://example.com"}],truncated:false});
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
+            controls.infoExpanded = false;
+            compare(scene.actions.length,0);
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
@@ -721,9 +871,25 @@ Item {
             worker.exited(0,0);
             tryVerify(() => !request.running);
         }
+        function test_native_power_observations_fail_closed() {
+            scene.standaloneMode = true;
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{available:true,reboot:true,powerOff:true}};
+            compare(controls.powerActions, []);
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:false,reboot:true,powerOff:false}};
+            compare(controls.powerActions, ["reboot"]);
+            activate("session_reboot");
+            verify(controls.confirming);
+            scene.device = {powerCapabilities:{sessionVerified:false,available:false,suspend:false,reboot:false,powerOff:false}};
+            tryVerify(()=>!controls.confirming);
+            compare(controls.powerActions, []);
+            scene.device = null;
+            compare(controls.powerActions, []);
+            verify(!findChild(controls, "standaloneSessionRequest").running);
+        }
         function test_standalone_power_confirms_selected_operation() {
             scene.standaloneMode = true;
-            controls.powerActions = ["reboot","poweroff"];
+            scene.device = {powerCapabilities:{sessionVerified:true,available:true,suspend:true,reboot:true,powerOff:true}};
             const request = findChild(controls, "standaloneSessionRequest");
             for (const [kind, suffix] of [["reboot","Reboot"],["poweroff","Poweroff"]]) {
                 activate("session_" + kind);

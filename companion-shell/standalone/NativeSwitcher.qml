@@ -27,17 +27,33 @@ Scope {
     // the user while they cycle. Most recently used first.
     property var rows: []
     property int currentIndex: -1
+    property int presentationRevision: 0
     property bool shown: false
     // Opened from a held shortcut: releasing the modifier commits.
     property bool holdToCommit: false
     readonly property bool ready: !!monitor && monitor.ready === true
-    readonly property string message: !monitor ? "창 데몬이 연결되지 않았어요."
-        : !ready ? (monitor.connectionMessage || "창 데몬에 연결하는 중이에요.")
-        : rows.length === 0 ? "열린 창이 없어요." : ""
+    readonly property bool canActivate: ready && monitor.canActivate === true
+    readonly property int sessionEpoch: ready && monitor.snapshot ? (monitor.snapshot.sessionEpoch || 0) : 0
+    readonly property string message: !monitor ? "창 상태에 연결할 수 없습니다."
+        : !ready ? "창 상태를 확인하는 중입니다."
+        : !canActivate ? "이 환경에서는 창 전환을 지원하지 않습니다."
+        : rows.length === 0 ? "열린 창이 없습니다."
+        : !currentRow ? "전환할 창을 선택하세요." : ""
     readonly property var currentRow: currentIndex >= 0 && currentIndex < rows.length ? rows[currentIndex] : null
 
     // Most-recently-used order of window ids, kept for the whole session.
     property var recent: []
+    function resetSession() {
+        recent = [];
+        if (shown) hide();
+        rows = [];
+        currentIndex = -1;
+    }
+    onMonitorChanged: resetSession()
+    onReadyChanged: if (!ready) resetSession()
+    onSessionEpochChanged: resetSession()
+    onCanActivateChanged: if (!canActivate) resetSession()
+
     function noteActive() {
         if (!monitor || !monitor.ready) return;
         const list = monitor.windows || [];
@@ -58,33 +74,46 @@ Scope {
     Component.onCompleted: noteActive()
 
     function orderedRows() {
-        if (!ready) return [];
+        if (!canActivate) return [];
         const list = (monitor.windows || []).filter(row => row && row.id !== undefined && row.id !== null && row.id !== "");
         const rank = id => { const at = recent.indexOf(String(id)); return at < 0 ? recent.length : at; };
         return list.map((row, index) => ({row: row, index: index}))
             .sort((a, b) => rank(a.row.id) - rank(b.row.id) || a.index - b.index)
             .map(entry => ({id: String(entry.row.id), title: String(entry.row.title || entry.row.appId || "창"),
                             appId: String(entry.row.appId || ""), icon: String(entry.row.icon || entry.row.appId || ""),
-                            active: entry.row.active === true, output: String(entry.row.output || "")}));
+                            active: entry.row.active === true, output: String(entry.row.output || ""),
+                            revision: presentationRevision}));
+    }
+    function sameWindow(a, b) {
+        return !!a && !!b && String(a.id) === String(b.id)
+            && String(a.appId || "") === String(b.appId || "");
+    }
+    function liveWindow(row) {
+        if (!canActivate || !row) return null;
+        return (monitor.windows || []).find(item => sameWindow(item, row)) || null;
     }
     function prune() {
-        const live = (monitor && monitor.ready ? monitor.windows : []).map(row => String(row.id));
-        const keep = rows.filter(row => live.includes(row.id));
+        const selected = currentRow;
+        // Freeze ordering and metadata, but remove vanished/replaced targets.
+        const keep = rows.filter(row => liveWindow(row) !== null);
         if (keep.length === rows.length) return;
-        const selected = currentRow ? currentRow.id : "";
         rows = keep;
-        const at = keep.findIndex(row => row.id === selected);
-        currentIndex = keep.length === 0 ? -1 : at >= 0 ? at : Math.min(Math.max(0, currentIndex), keep.length - 1);
+        // Never silently choose a different window on modifier release.
+        // Another Tab, arrow key or explicit card selection chooses again.
+        currentIndex = keep.findIndex(row => sameWindow(row, selected));
+        if (keep.length === 0 && shown) emptyClose.restart();
     }
 
     // First press: the strip appears with the previous window chosen (the one
     // a quick Alt+Tab returns to). Later presses move the choice along.
     function open(reverse, hold) {
         noteActive();
+        presentationRevision = presentationRevision >= 2147483646 ? 1 : presentationRevision + 1;
         rows = orderedRows();
         holdToCommit = hold !== false;
         const count = rows.length;
-        currentIndex = count === 0 ? -1 : count === 1 ? 0 : reverse ? count - 1 : 1;
+        currentIndex = count === 0 ? -1 : reverse ? count - 1
+            : count > 1 && rows[0].active ? 1 : 0;
         shown = true;
         emptyClose.restart();
         return count > 0 ? "opened" : "empty";
@@ -97,18 +126,30 @@ Scope {
     function step(delta) {
         const count = rows.length;
         if (count === 0) return;
-        currentIndex = ((currentIndex < 0 ? 0 : currentIndex) + delta + count) % count;
+        currentIndex = currentIndex < 0 ? (delta < 0 ? count - 1 : 0)
+            : (currentIndex + delta + count) % count;
     }
     function select(index) {
         if (index >= 0 && index < rows.length) currentIndex = index;
     }
+    function selectRow(row) {
+        // A retiring delegate may still receive a queued tap. Match its
+        // actual target, not the index that a different card now occupies.
+        if (!shown || !row || row.revision !== presentationRevision || !liveWindow(row)) return false;
+        const index = rows.findIndex(item => sameWindow(item, row));
+        if (index < 0) return false;
+        select(index);
+        return true;
+    }
     function commit() {
         if (!shown) return "closed";
-        const row = currentRow;
+        const selected = currentRow;
+        const live = liveWindow(selected);
         hide();
-        if (!row) return "empty";
-        // The window already in front needs no request.
-        if (!row.active) activateRequested(row.id);
+        if (!selected) return "empty";
+        if (!live) return "cancelled";
+        // Active state belongs to the live snapshot, not the frozen card.
+        if (live.active !== true) activateRequested(selected.id);
         return "activated";
     }
     function cancel() {
@@ -232,7 +273,7 @@ Scope {
                     // would loop through the panel's own height.
                     height: switcher.rows.length > 0 ? Math.ceil((switcher.theme.typeScale.body + 1) * 1.5) : 0
                     verticalAlignment: Text.AlignVCenter
-                    text: switcher.currentRow ? switcher.currentRow.title : ""
+                    text: switcher.currentRow ? switcher.currentRow.title : switcher.message
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: switcher.theme.ink
@@ -240,7 +281,9 @@ Scope {
                     font.variableAxes: switcher.theme.fontAxes(Font.Bold)
                     font.weight: Font.Bold
                     font.pixelSize: switcher.theme.typeScale.body + 1
-                    Accessible.ignored: true
+                    Accessible.ignored: !!switcher.currentRow
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                 }
                 Text {
                     id: note
@@ -287,7 +330,7 @@ Scope {
                         Accessible.role: Accessible.ListItem
                         Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
                         Accessible.selected: selected
-                        Accessible.onPressAction: { switcher.select(card.index); switcher.commit(); }
+                        Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
 
                         // The chosen card lifts slightly; the same motion tokens, no fade.
                         property bool snappingLift: false
@@ -385,7 +428,7 @@ Scope {
                         HoverHandler { id: hover }
                         TapHandler {
                             id: tap
-                            onTapped: { switcher.select(card.index); switcher.commit(); }
+                            onTapped: if (switcher.selectRow(card.modelData)) switcher.commit()
                         }
                     }
                 }

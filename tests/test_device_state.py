@@ -138,6 +138,27 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_native_metrics_take_priority_and_failed_observation_stays_unknown(self):
+        reading = {"cpuPercent": 32, "memPercent": 75, "memUsedMb": 6, "memTotalMb": 8}
+        fallback = {**reading, "cpuPercent": 9}
+        self.complete({**FULL, "systemMetrics": fallback})
+        self.assertEqual(value(self.state, "systemMetrics"), fallback)
+        def events(fields):
+            result = self.engine.evaluate("deviceStateUnderTest.eventFields = JSON.parse("
+                                          + json.dumps(json.dumps(fields)) + ")")
+            self.assertFalse(result.isError(), result.toString())
+        diagnostics = {"systemMetrics": {**reading, "cpuPercent": 2}}
+        events({"systemMetrics": reading, "serviceDiagnostics": diagnostics})
+        self.assertEqual(value(self.state, "systemMetrics"), reading)
+        self.assertEqual(value(self.state, "displayValue")["systemMetrics"], reading)
+        events({"systemMetrics": None, "serviceDiagnostics": diagnostics})
+        self.assertIsNone(value(self.state, "systemMetrics"))
+        self.assertIsNone(value(self.state, "displayValue")["systemMetrics"])
+        events({"serviceDiagnostics": diagnostics})
+        self.assertEqual(value(self.state, "systemMetrics"), diagnostics["systemMetrics"])
+        events({})
+        self.assertEqual(value(self.state, "systemMetrics"), fallback)
+
     def test_many_screens_share_one_reader_and_coalesce_refreshes(self):
         for owner in self.owners:
             call(self.state, "watch", owner, True)

@@ -58,6 +58,9 @@ Item {
             store.persistedText = "";
             tasks.pendingAdd = "";
             tasks.pendingEditText = "";
+            tasks.pendingClear = [];
+            tasks.clearTarget = [];
+            tasks.rowLimit = 0;
             if (tasks.editId) tasks.finishEdit(false, "");
             tasks.submittedDraft = "";
             tasks.submissionMessage = "";
@@ -115,6 +118,70 @@ Item {
             compareDate(calendar.selectedDate, 2025, 0, 31);
             mouseClick(findChild(calendar, "calendarToday"));
             compareDate(calendar.selectedDate, 2024, 1, 28);
+        }
+        function test_calendar_month_navigation_remembers_original_day() {
+            calendar.select(new Date(2024, 0, 31, 12), false);
+            const next = findChild(calendar, "calendarNext");
+            const previous = findChild(calendar, "calendarPrevious");
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2024, 2, 31);
+            mouseClick(previous);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            mouseClick(previous);
+            compareDate(calendar.selectedDate, 2024, 0, 31);
+            calendar.select(new Date(2023, 0, 30, 12), false);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2023, 1, 28);
+            mouseClick(next);
+            compareDate(calendar.selectedDate, 2023, 2, 30);
+        }
+        function test_calendar_keyboard_year_navigation_and_new_day_reset_anchor() {
+            calendar.select(new Date(2024, 1, 29, 12), true);
+            wait(20);
+            for (let i = 0; i < 4; ++i) {
+                keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+                wait(20);
+                compareDate(calendar.selectedDate, 2025 + i, 1, i === 3 ? 29 : 28);
+            }
+            verify(selectedDay().activeFocus);
+            keyClick(Qt.Key_PageUp, Qt.ShiftModifier);
+            wait(20);
+            compareDate(calendar.selectedDate, 2027, 1, 28);
+            keyClick(Qt.Key_Left);
+            wait(20);
+            compareDate(calendar.selectedDate, 2027, 1, 27);
+            keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+            wait(20);
+            compareDate(calendar.selectedDate, 2028, 1, 27);
+            calendar.select(new Date(2024, 0, 31, 12), false);
+            calendar.moveMonth(1, false);
+            // An explicit tap on the clamped day establishes a new anchor.
+            mouseClick(selectedDay());
+            calendar.moveMonth(1, false);
+            compareDate(calendar.selectedDate, 2024, 2, 29);
+            calendar.showToday();
+            calendar.moveMonth(1, false);
+            compareDate(calendar.selectedDate, 2024, 2, 28);
+        }
+        function test_calendar_invalid_navigation_keeps_selection_and_anchor() {
+            calendar.select(calendar.dateAtNoon(9999, 10, 30), false);
+            verify(calendar.moveMonth(1, false));
+            compareDate(calendar.selectedDate, 9999, 11, 30);
+            verify(!calendar.moveMonth(1, false));
+            verify(!calendar.moveMonth(NaN, false));
+            verify(!calendar.moveMonth(0.5, false));
+            compareDate(calendar.selectedDate, 9999, 11, 30);
+            compare(calendar.monthAnchorDay, 30);
+            verify(calendar.moveMonth(-1, false));
+            compareDate(calendar.selectedDate, 9999, 10, 30);
+            calendar.select(calendar.dateAtNoon(1, 0, 31), false);
+            verify(!calendar.moveMonth(-1, false));
+            verify(calendar.moveMonth(1, false));
+            compareDate(calendar.selectedDate, 1, 1, 28);
+            verify(calendar.moveMonth(-1, false));
+            compareDate(calendar.selectedDate, 1, 0, 31);
         }
         function test_calendar_locale_and_week_start_override() {
             compare(calendar.firstWeekday, 1, "British locale starts Monday");
@@ -363,6 +430,90 @@ Item {
             compare(config.tasks.length, 0);
             compare(entry.text, "두 번째 쓰기의 할 일");
             compare(entry.readOnly, false);
+        }
+        function test_clear_completed_checks_snapshot_and_preserves_other_changes() {
+            config.applyOptions(config.normalized({animationsEnabled: false,
+                tasks: [{id:"a", text:"완료 하나", done:true}, {id:"b", text:"진행", done:false},
+                        {id:"c", text:"완료 둘", done:true}]}));
+            const snapshot = firstScreen.completedSnapshot();
+            verify(secondScreen.rename("a", "완료 하나", "다른 내용"));
+            verify(!firstScreen.clearCompleted(snapshot));
+            compare(firstScreen.items.length, 3);
+            const updated = firstScreen.completedSnapshot();
+            verify(secondScreen.toggle("b"));
+            verify(!firstScreen.clearCompleted(updated));
+            verify(secondScreen.toggle("b"));
+            verify(secondScreen.rename("b", "진행", "새 진행"));
+            const added = secondScreen.add("새 할 일");
+            verify(firstScreen.clearCompleted(updated));
+            compare(firstScreen.items.map(item => item.id).join(","), "b," + added);
+            compare(firstScreen.items[0].text, "새 진행");
+            finishWrites();
+            compare(config.tasks.length, 2);
+            compare(config.tasks[0].done, false);
+            verify(!firstScreen.clearCompleted(updated));
+            verify(!firstScreen.clearCompleted([]));
+        }
+        function test_clear_completed_confirmation_and_failure_retry() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled && action.height >= 48);
+            entry.text = "새 할 일 초안";
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.tasks.length, 2);
+            compare(action.activeFocus, true);
+            keyClick(Qt.Key_Return);
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            bar.accept();
+            compare(tasks.state.items.length, 2);
+            verify(secondScreen.toggle("b"));
+            finishWrites();
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.state.items.length, 1);
+            compare(config.tasks.length, 2);
+            verify(tasks.pendingClear.length > 0);
+            store.failSave();
+            tryCompare(tasks, "pendingClear", []);
+            compare(config.tasks.length, 2);
+            verify(tasks.submissionMessage.includes("저장하지 못했습니다"));
+            compare(entry.text, "새 할 일 초안");
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishWrites();
+            tryCompare(tasks, "pendingClear", []);
+            compare(config.tasks.length, 1);
+            compare(config.tasks[0].id, "b");
+            compare(entry.text, "새 할 일 초안");
+            compare(tasks.submissionMessage, "완료한 할 일 1개를 정리했습니다.");
+            verify(!action.visible);
+        }
+        function test_clear_completed_not_available_on_desktop_card_or_read_only() {
+            config.applyOptions(config.normalized({animationsEnabled:false,
+                tasks:[{id:"a", text:"완료", done:true}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            tasks.rowLimit = 3;
+            verify(!action.visible);
+            tasks.rowLimit = 0;
+            verify(action.visible);
+            config.settingsWritable = false;
+            verify(!action.enabled);
+            verify(!tasks.state.clearCompleted(tasks.state.completedSnapshot()));
+            compare(config.tasks.length, 1);
         }
         function test_task_filter_complete_delete_and_keyboard_focus() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: false,

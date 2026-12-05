@@ -18,6 +18,9 @@ const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
 const LOGIN: &str = "org.freedesktop.login1";
+const LOGIN_PATH: &str = "/org/freedesktop/login1";
+const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
+const LOGIN_SESSION: &str = "org.freedesktop.login1.Session";
 const SESSION_SERVICES: [(&str, &str); 4] = [
     ("notifications", "org.freedesktop.Notifications"),
     ("statusNotifierWatcher", "org.kde.StatusNotifierWatcher"),
@@ -32,14 +35,16 @@ const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 // Linux reports guest time inside user/nice; only the first eight counters
 // contribute to the total. Treat counter resets and wraps as a fresh baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CpuSample { total: u64, idle: u64 }
+struct CpuSample { total: u64, idle: u64, counters: [u64; 8], count: usize }
 
 fn parse_cpu(input: &str) -> Option<CpuSample> {
     let mut fields = input.lines().next()?.split_whitespace();
     if fields.next()? != "cpu" { return None; }
     let mut total = 0u64;
     let mut idle = 0u64;
-    for index in 0..8 {
+    let mut counters = [0; 8];
+    let mut count = 0;
+    for (index, counter) in counters.iter_mut().enumerate() {
         let value = match fields.next() {
             Some(field) => field.parse::<u64>().ok()?,
             None if index >= 4 => break,
@@ -47,11 +52,17 @@ fn parse_cpu(input: &str) -> Option<CpuSample> {
         };
         total = total.checked_add(value)?;
         if index == 3 || index == 4 { idle = idle.checked_add(value)?; }
+        *counter = value;
+        count += 1;
     }
-    Some(CpuSample { total, idle })
+    Some(CpuSample { total, idle, counters, count })
 }
 
 fn cpu_percent(previous: CpuSample, current: CpuSample) -> Option<u64> {
+    // Even when the sum grows, individual counters may reset (hotplug/iowait).
+    if previous.count != current.count || previous.counters.iter().zip(current.counters.iter()).any(|(old, new)| new < old) {
+        return None;
+    }
     let total = current.total.checked_sub(previous.total)?;
     let idle = current.idle.checked_sub(previous.idle)?;
     if total == 0 || idle > total { return None; }
@@ -265,31 +276,78 @@ async fn power_profiles(conn:&Connection,owner:&str)->zbus::Result<Value>{
 
 // logind returns "challenge" when authorization may be requested interactively.
 fn capability(value: Option<&str>) -> bool {
-    matches!(value, Some("yes" | "challenge"))
+    // The action path deliberately disallows interactive authorization.
+    value == Some("yes")
 }
 
-fn normalized_capabilities(suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
+fn normalized_capabilities(verified: bool, suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
     json!({"powerCapabilities":{
-        "available":suspend.is_some() || reboot.is_some() || power_off.is_some(),
-        "suspend":capability(suspend),"reboot":capability(reboot),"powerOff":capability(power_off)
+        "sessionVerified":verified,
+        "available":verified && (suspend.is_some() || reboot.is_some() || power_off.is_some()),
+        "suspend":verified && capability(suspend),
+        "reboot":verified && capability(reboot),
+        "powerOff":verified && capability(power_off)
     }})
+}
+
+async fn logind_bool(conn: &Connection, owner: &str, path: &str, interface: &str, property: &str) -> zbus::Result<bool> {
+    // Read the property directly, never from a potentially stale proxy cache.
+    let proxy = Proxy::new(conn, owner, path, "org.freedesktop.DBus.Properties").await?;
+    let value: OwnedValue = proxy.call("Get", &(interface, property)).await?;
+    bool::try_from(value).map_err(Into::into)
+}
+
+async fn active_local_session(conn: &Connection, owner: &str) -> zbus::Result<Option<OwnedObjectPath>> {
+    let manager = Proxy::new(conn, owner, LOGIN_PATH, LOGIN_MANAGER).await?;
+    let path: OwnedObjectPath = manager.call("GetSessionByPID", &(std::process::id(),)).await?;
+    let Some(id) = path.as_str().strip_prefix("/org/freedesktop/login1/session/") else {return Ok(None);};
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || matches!(id, "self" | "auto") {
+        return Ok(None);
+    }
+    let (active, remote, sleeping, shutdown) = tokio::join!(
+        logind_bool(conn, owner, path.as_str(), LOGIN_SESSION, "Active"),
+        logind_bool(conn, owner, path.as_str(), LOGIN_SESSION, "Remote"),
+        logind_bool(conn, owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForSleep"),
+        logind_bool(conn, owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForShutdown")
+    );
+    Ok(if active? && !remote? && !sleeping? && !shutdown? { Some(path) } else { None })
 }
 
 async fn power_capabilities(conn: &Connection) -> Value {
     let result = tokio::time::timeout(DEADLINE, async {
         let owner = unique_owner(conn, LOGIN).await?.ok_or_else(|| zbus::Error::Failure("logind unavailable".into()))?;
-        let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1", "org.freedesktop.login1.Manager").await?;
+        let Some(session) = active_local_session(conn, &owner).await? else {return Ok::<_, zbus::Error>(None);};
+        let proxy = Proxy::new(conn, owner.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
         let (suspend, reboot, power_off): (zbus::Result<String>, zbus::Result<String>, zbus::Result<String>) = tokio::join!(
             proxy.call("CanSuspend", &()), proxy.call("CanReboot", &()), proxy.call("CanPowerOff", &()));
-        if unique_owner(conn, LOGIN).await?.as_deref() != Some(owner.as_str()) {
-            return Err(zbus::Error::Failure("logind owner changed".into()));
+        // Permissions are observations, never authority to perform a write.
+        if active_local_session(conn, &owner).await?.as_ref() != Some(&session)
+            || unique_owner(conn, LOGIN).await?.as_deref() != Some(owner.as_str()) {
+            return Ok(None);
         }
-        Ok::<_, zbus::Error>((suspend, reboot, power_off))
+        Ok(Some((suspend, reboot, power_off)))
     }).await;
     match result {
-        Ok(Ok((s, r, p))) => normalized_capabilities(s.as_deref().ok(), r.as_deref().ok(), p.as_deref().ok()),
-        _ => normalized_capabilities(None, None, None),
+        Ok(Ok(Some((s, r, p)))) => normalized_capabilities(true, s.as_deref().ok(), r.as_deref().ok(), p.as_deref().ok()),
+        _ => normalized_capabilities(false, None, None, None),
     }
+}
+
+fn relevant_logind(message: &Message) -> bool {
+    let header = message.header();
+    let interface = header.interface().map(|i| i.as_str()).unwrap_or("");
+    let member = header.member().map(|m| m.as_str()).unwrap_or("");
+    if interface == LOGIN_MANAGER && header.path().map(|p| p.as_str()) == Some(LOGIN_PATH) {
+        return matches!(member, "SessionNew" | "SessionRemoved" | "PrepareForSleep" | "PrepareForShutdown");
+    }
+    if interface != "org.freedesktop.DBus.Properties" || member != "PropertiesChanged" { return false; }
+    let Ok((interface, changed, invalidated)) = message.body().deserialize::<(String, Properties, Vec<String>)>() else {return false;};
+    let fields: &[&str] = match interface.as_str() {
+        LOGIN_SESSION => &["Active", "Remote"],
+        LOGIN_MANAGER => &["PreparingForSleep", "PreparingForShutdown"],
+        _ => &[],
+    };
+    fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
 }
 
 async fn session_services() -> Value {
@@ -594,6 +652,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut bt = subscribe(&conn,BLUEZ).await.ok()?;
     let mut up = subscribe(&conn,POWER).await.ok()?;
     let mut ppd = subscribe(&conn,PPD).await.ok()?;
+    let mut login = subscribe(&conn,LOGIN).await.ok()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
     let mut last = BTreeMap::new();
@@ -608,7 +667,12 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
+    // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
+    // instead of collecting a burst of near-identical /proc samples.
+    let mut metrics_timer = tokio::time::interval(Duration::from_secs(5));
+    metrics_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut previous_cpu = None;
+    let mut latest_metrics = Value::Null;
     loop {
         let next = recovery.values().filter_map(|r|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
@@ -619,10 +683,16 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
                 continue;
             }
-            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
-                let metrics = system_metrics(&mut previous_cpu);
-                let record = diagnostic_record("system-metrics", json!({"systemMetrics":metrics.clone()}));
+            _ = metrics_timer.tick() => {
+                latest_metrics = system_metrics(&mut previous_cpu);
+                let record = diagnostic_record("system-metrics", json!({"systemMetrics":latest_metrics.clone()}));
                 if last.get("system-metrics") != Some(&record) { publish(&record).ok()?; last.insert("system-metrics", record); }
+                continue;
+            }
+            _ = diagnostic_timer.tick(), if diagnostic_read.is_none() => {
+                // Keep the old nested field for older shell versions; the new
+                // shell prioritizes the independently delivered reading.
+                let metrics = latest_metrics.clone();
                 diagnostic_read = Some(Box::pin(async {
                     let (power, mut session) = diagnostics(&conn).await;
                     session["sessionServices"]["systemMetrics"] = metrics;
@@ -652,9 +722,26 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} (BLUEZ,false) },
             m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} (POWER,false) },
             m = ppd.next() => { let m = m?.ok()?; if !relevant(PPD,&m) {continue;} (PPD,false) },
+            m = login.next() => {
+                let m = m?.ok()?;
+                if relevant_logind(&m) {
+                    diagnostic_read = None;
+                    let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
+                    if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
+                    diagnostic_timer.reset_immediately();
+                }
+                continue;
+            }
             m = owners.next() => {
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
+                if name == LOGIN {
+                    diagnostic_read = None;
+                    let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
+                    if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
+                    diagnostic_timer.reset_immediately();
+                    continue;
+                }
                 let Some(service) = SERVICES.iter().find(|s| **s == name) else {continue};
                 (*service,true)
             }
@@ -688,7 +775,7 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
                 if publish(&record(service,None)).is_err() {return;}
             }
             if publish(&record(BACKLIGHT,None)).is_err() { return; }
-            for service in ["power-capabilities", "session-services"] {
+            for service in ["power-capabilities", "session-services", "system-metrics"] {
                 if publish(&json!({"version":1,"kind":"device","service":service,"ok":false,"value":null})).is_err() { return; }
             }
             let delay=tokio::time::sleep(Duration::from_secs(5));
@@ -822,6 +909,115 @@ mod tests {
         assert_eq!(radio_action(&client,&expired).await.1,"expired");
         assert_eq!(state.writes.load(Ordering::SeqCst),4);
         drop(server);
+    }
+
+    #[derive(Clone)]
+    struct FakeLogind {
+        active: Arc<AtomicBool>,
+        remote: Arc<AtomicBool>,
+        sleeping: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+        change_during_read: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    const TEST_SESSION: &str = "/org/freedesktop/login1/session/_32";
+
+    #[zbus::interface(name="org.freedesktop.login1.Manager")]
+    impl FakeLogind {
+        #[zbus(name = "GetSessionByPID")]
+        fn get_session_by_pid(&self, pid: u32) -> OwnedObjectPath {
+            path(if pid == std::process::id() { TEST_SESSION } else { "/" })
+        }
+        #[zbus(property)]
+        fn preparing_for_sleep(&self) -> bool { self.sleeping.load(Ordering::SeqCst) }
+        #[zbus(property)]
+        fn preparing_for_shutdown(&self) -> bool { self.shutdown.load(Ordering::SeqCst) }
+        fn can_suspend(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            "challenge".into()
+        }
+        fn can_reboot(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.change_during_read.load(Ordering::SeqCst) {
+                self.active.store(false, Ordering::SeqCst);
+            }
+            "yes".into()
+        }
+        fn can_power_off(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            "yes".into()
+        }
+    }
+
+    struct FakeLoginSession(FakeLogind);
+    #[zbus::interface(name="org.freedesktop.login1.Session")]
+    impl FakeLoginSession {
+        #[zbus(property)]
+        fn active(&self) -> bool { self.0.active.load(Ordering::SeqCst) }
+        #[zbus(property)]
+        fn remote(&self) -> bool { self.0.remote.load(Ordering::SeqCst) }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_power_capabilities_require_live_local_session() {
+        let bus = PrivateBus::start();
+        let state = FakeLogind {
+            active: Arc::new(AtomicBool::new(true)),
+            remote: Arc::new(AtomicBool::new(false)),
+            sleeping: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            change_during_read: Arc::new(AtomicBool::new(false)),
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(LOGIN).unwrap()
+            .serve_at(LOGIN_PATH, state.clone()).unwrap()
+            .serve_at(TEST_SESSION, FakeLoginSession(state.clone())).unwrap()
+            .build().await.unwrap();
+        let client = bus.client().await;
+        let allowed = normalized_capabilities(true, Some("challenge"), Some("yes"), Some("yes"));
+        let denied = normalized_capabilities(false, None, None, None);
+        assert_eq!(power_capabilities(&client).await, allowed);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 3);
+        for (flag, value) in [(&state.active, false), (&state.remote, true),
+                              (&state.sleeping, true), (&state.shutdown, true)] {
+            flag.store(value, Ordering::SeqCst);
+            assert_eq!(power_capabilities(&client).await, denied);
+            assert_eq!(state.calls.load(Ordering::SeqCst), 3, "must not query Can* when session is ineligible");
+            flag.store(!value, Ordering::SeqCst);
+        }
+        state.change_during_read.store(true, Ordering::SeqCst);
+        assert_eq!(power_capabilities(&client).await, denied, "session loss during Can* invalidates the result");
+        state.change_during_read.store(false, Ordering::SeqCst);
+        state.active.store(true, Ordering::SeqCst);
+        assert_eq!(power_capabilities(&client).await, allowed);
+        server.release_name(LOGIN).await.unwrap();
+        assert_eq!(power_capabilities(&client).await, denied);
+    }
+
+    #[test]
+    fn logind_signals_refresh_only_relevant_diagnostics() {
+        for member in ["PrepareForSleep", "PrepareForShutdown", "SessionNew", "SessionRemoved"] {
+            let message = Message::signal(LOGIN_PATH, LOGIN_MANAGER, member).unwrap().build(&()).unwrap();
+            assert!(relevant_logind(&message));
+        }
+        let message = Message::signal(LOGIN_PATH, LOGIN_MANAGER, "UserNew").unwrap().build(&()).unwrap();
+        assert!(!relevant_logind(&message));
+        for (interface, property, expected) in [(LOGIN_SESSION, "Active", true), (LOGIN_SESSION, "Remote", true),
+            (LOGIN_SESSION, "IdleHint", false), (LOGIN_MANAGER, "PreparingForSleep", true),
+            (LOGIN_MANAGER, "PreparingForShutdown", true), ("org.example.Other", "Active", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.to_string(), OwnedValue::from(true))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal(TEST_SESSION, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+                    .unwrap().build(&(interface, changed, invalid)).unwrap();
+                assert_eq!(relevant_logind(&message), expected);
+            }
+        }
     }
 
     struct FakeIdle {
@@ -1068,13 +1264,26 @@ mod tests {
         assert_eq!(cpu_percent(first, next), Some(30));
         assert_eq!(cpu_percent(first, first), None);
         assert_eq!(cpu_percent(next, first), None);
-        assert_eq!(cpu_percent(CpuSample { total: 10, idle: 8 }, CpuSample { total: 20, idle: 19 }), None);
-        assert_eq!(cpu_percent(CpuSample { total: u64::MAX, idle: 0 }, CpuSample { total: 1, idle: 0 }), None);
-        assert_eq!(cpu_percent(CpuSample { total: 0, idle: 0 }, CpuSample { total: u64::MAX, idle: 0 }), Some(100));
-        assert_eq!(parse_cpu("cpu 1 2 3 4"), Some(CpuSample { total: 10, idle: 4 }));
+        let sample = |line| parse_cpu(line).unwrap();
+        assert_eq!(cpu_percent(sample("cpu 2 0 0 8"), sample("cpu 1 0 0 19")), None);
+        assert_eq!(cpu_percent(sample("cpu 18446744073709551615 0 0 0"), sample("cpu 1 0 0 0")), None);
+        assert_eq!(cpu_percent(sample("cpu 0 0 0 0"), sample("cpu 18446744073709551615 0 0 0")), Some(100));
+        let short = sample("cpu 1 2 3 4");
+        assert_eq!((short.total, short.idle, short.count), (10, 4, 4));
         for invalid in ["", "cpu0 1 2 3 4", "cpu 1 2 3", "cpu 1 2 nope 4", "cpu 18446744073709551615 1 0 0"] {
             assert_eq!(parse_cpu(invalid), None);
         }
+    }
+
+    #[test]
+    fn cpu_counter_resets_and_changed_shape_require_a_new_baseline() {
+        let first = parse_cpu("cpu 100 20 30 400 10 5 6 9").unwrap();
+        let reset = parse_cpu("cpu 90 20 80 450 10 5 6 9").unwrap();
+        assert_eq!(cpu_percent(first, reset), None);
+        let recovered = parse_cpu("cpu 100 20 80 490 10 5 6 9").unwrap();
+        assert_eq!(cpu_percent(reset, recovered), Some(20));
+        assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450 5 5 6 9").unwrap()), None);
+        assert_eq!(cpu_percent(first, parse_cpu("cpu 120 20 30 450").unwrap()), None);
     }
 
     #[test]
@@ -1107,11 +1316,11 @@ mod tests {
             (Some(2),"limited"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
             assert_eq!(connectivity(input), expected);
         }
-        for value in [Some("yes"), Some("challenge")] { assert!(capability(value)); }
-        for value in [None, Some("no"), Some("na"), Some(""), Some("YES"), Some("unknown")] { assert!(!capability(value)); }
-        assert_eq!(normalized_capabilities(None, None, None), json!({"powerCapabilities":{"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
-        assert_eq!(normalized_capabilities(Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"available":true,"suspend":true,"reboot":false,"powerOff":false}}));
-        assert_eq!(normalized_capabilities(Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
+        assert!(capability(Some("yes")));
+        for value in [None, Some("challenge"), Some("no"), Some("na"), Some(""), Some("YES"), Some("unknown")] { assert!(!capability(value)); }
+        assert_eq!(normalized_capabilities(false, Some("yes"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":false,"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(true, Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(true, Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
     }
 
     #[test]

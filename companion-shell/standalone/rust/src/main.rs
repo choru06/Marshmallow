@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod services;
 mod idle;
+mod session_lifecycle;
+mod native_sleep_guard;
 mod shell_bus;
 mod audio_spectrum;
 
@@ -43,6 +45,12 @@ fn run() -> io::Result<u8> {
     }
     if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
+    }
+    if args.first().is_some_and(|arg| arg == "--native-sleep-guard") {
+        return if args.len() == 1 { native_sleep_guard::run(emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--session-watch") {
+        return if args.len() == 1 { session_lifecycle::run(emit) } else { Ok(2) };
     }
     let env_value = |key: &str| env::var(key).unwrap_or_default();
     let name = match detect_backend(env_value) {
@@ -131,6 +139,11 @@ fn run() -> io::Result<u8> {
     }
     if devices {
         thread::spawn(move || services::run(emit,radio_receiver));
+        if env_value("MARSHMALLOW_STANDALONE") == "1" {
+            // Independent from compositor events: no extra process or stdin
+            // reader. The worker stops when the pinned logind identity changes.
+            thread::spawn(|| { let _ = session_lifecycle::observe(emit); });
+        }
     }
     if env::args().any(|arg|arg=="--displays") {
         thread::spawn(|| {
