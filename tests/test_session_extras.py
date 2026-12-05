@@ -17,25 +17,35 @@ SPEC.loader.exec_module(extras)
 
 class SessionExtrasTests(unittest.TestCase):
     def test_palette_picker_uses_session_appropriate_dialog(self):
-        for standalone, chooser in (("1", "zenity"), ("0", "kdialog")):
+        selected = Path("/tmp/photo with spaces.png")
+        for standalone in ("1", "0"):
             with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": standalone}, clear=True), \
-                 patch.object(extras, "command", return_value="/tmp/photo with spaces.png\n") as run, \
+                 patch.object(extras, "command", return_value=str(selected) + "\n") as run, \
+                 patch.object(extras, "pick_image", return_value=selected) as pick, \
                  patch.object(extras, "image_palette", return_value={"accent": "#112233"}) as palette:
                 self.assertEqual(extras.main(["palette-pick"]), {"accent": "#112233"})
-                self.assertEqual(run.call_args.args[0][0], chooser)
-                self.assertEqual(run.call_args.kwargs["timeout"], 100)
-                palette.assert_called_once_with(Path("/tmp/photo with spaces.png"))
+                if standalone == "1":
+                    pick.assert_called_once_with("palette")
+                    run.assert_not_called()
+                else:
+                    pick.assert_not_called()
+                    self.assertEqual(run.call_args.args[0][0], "kdialog")
+                    self.assertEqual(run.call_args.kwargs["timeout"], 100)
+                palette.assert_called_once_with(selected)
 
     def test_palette_cancel_and_invalid_path_never_retry_or_read(self):
         with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "1"}, clear=True), \
              patch.object(extras, "image_palette") as palette:
+            for error in (ValueError("invalid selection"), subprocess.CalledProcessError(1, ["zenity"])):
+                with patch.object(extras, "pick_image", side_effect=error) as pick, \
+                     patch.object(extras, "command") as run, self.assertRaises(type(error)):
+                    extras.main(["palette-pick"])
+                pick.assert_called_once_with("palette")
+                run.assert_not_called()
+            palette.assert_not_called()
+        with patch.dict(os.environ, {}, clear=True), patch.object(extras, "image_palette") as palette:
             for reply in ("", "relative.png", "https://example.com/photo.png"):
-                with patch.object(extras, "command", return_value=reply) as run:
-                    with self.assertRaises(ValueError):
-                        extras.main(["palette-pick"])
-                    run.assert_called_once()
-            with patch.object(extras, "command", side_effect=subprocess.CalledProcessError(1, ["zenity"])) as run:
-                with self.assertRaises(subprocess.CalledProcessError):
+                with patch.object(extras, "command", return_value=reply) as run, self.assertRaises(ValueError):
                     extras.main(["palette-pick"])
                 run.assert_called_once()
             palette.assert_not_called()

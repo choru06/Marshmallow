@@ -76,6 +76,8 @@ function buildIndex(applications) {
             name: name,
             // Word starts: "visual studio code" is found by "code", "kde-connect" by "connect".
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
+            keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
+            latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
             search: search,
             nameInitials: initials(name),
             searchInitials: initials(search),
@@ -118,8 +120,51 @@ function tierOf(record, query, words, initialsQuery, keys, keyWords) {
     return -1;
 }
 
-// [{entry, tier}] for every match, best tier first.
-function ranked(index, text, category) {
+// One adjacent swap, insertion, deletion or substitution. Four-letter queries
+// allow only swaps: short near-matches are otherwise too ambiguous.
+function oneTypo(query, word) {
+    const delta = word.length - query.length;
+    if (Math.abs(delta) > 1) return false;
+    let at = 0;
+    while (at < Math.min(query.length, word.length) && query[at] === word[at]) at++;
+    if (delta === 0) {
+        if (at === query.length) return false;
+        if (query[at] === word[at + 1] && query[at + 1] === word[at]
+                && query.slice(at + 2) === word.slice(at + 2)) return true;
+        return query.length >= 5 && query.slice(at + 1) === word.slice(at + 1);
+    }
+    if (query.length < 5) return false;
+    return delta === 1 ? query.slice(at) === word.slice(at + 1)
+        : query.slice(at + 1) === word.slice(at);
+}
+
+// Only when regular search found nothing: recover a Korean name typed in the
+// Latin layout, then a single typo in a Latin name. Never guess from keywords
+// or IDs; keep the displayed names, category filter and stable order.
+function recoverApps(index, query, category) {
+    const compact = query.replace(/\s+/g, " ");
+    if (compact.length > 64 || !/^[a-z]+(?: [a-z]+)*$/.test(compact)
+            || compact.replace(/ /g, "").length < 3) return [];
+    const layout = [[], [], []], typos = [[], []];
+    const typoQuery = /^[a-z]{4,32}$/.test(compact);
+    for (const record of index) {
+        if (category && !record.categories.includes(category)) continue;
+        const keys = record.keyboardName;
+        const tier = !keys ? -1 : keys === compact ? 0 : keys.startsWith(compact) ? 1
+            : (" " + keys).includes(" " + compact) ? 2 : -1;
+        if (tier >= 0) layout[tier].push({entry: record.entry, tier: 10 + tier});
+        if (typoQuery && record.latinWords.some(word => oneTypo(compact, word))) {
+            const exactName = record.name === record.latinWords[0] && record.latinWords.length === 1;
+            typos[exactName ? 0 : 1].push({entry: record.entry, tier: exactName ? 13 : 14});
+        }
+    }
+    const layoutMatches = [].concat.apply([], layout);
+    return (layoutMatches.length ? layoutMatches : [].concat.apply([], typos)).slice(0, 5);
+}
+
+// [{entry, tier}] for every match, best tier first. The optional recovery is
+// for application names only, not settings suggestions or shell commands.
+function ranked(index, text, category, recover = true) {
     const query = normalized(text);
     const words = query.split(/\s+/).filter(Boolean);
     const initialsQuery = isInitialsQuery(query) ? query.replace(/\s+/g, "") : "";
@@ -131,7 +176,8 @@ function ranked(index, text, category) {
         const tier = tierOf(record, query, words, initialsQuery, keys, keyWords);
         if (tier >= 0) groups[tier].push({entry: record.entry, tier: tier});
     }
-    return [].concat.apply([], groups);
+    const found = [].concat.apply([], groups);
+    return found.length || !recover ? found : recoverApps(index, query, category);
 }
 
 function matches(index, text, category) {
@@ -253,7 +299,7 @@ function settingAllowed(entry, features) {
 function settingMatches(query, features) {
     if (query === null || typeof query !== "string") return [];
     const wanted = normalized(query).slice(0, 120);
-    const found = wanted ? ranked(settingIndex, wanted, "").map(result => result.entry) : settingPages;
+    const found = wanted ? ranked(settingIndex, wanted, "", false).map(result => result.entry) : settingPages;
     return found.filter(entry => settingAllowed(entry, features)).slice(0, 10);
 }
 
@@ -291,7 +337,7 @@ function settingSuggestions(text, features, taken) {
     const query = normalized(text).slice(0, 120);
     if (!query || settingQuery(text) !== null) return [];
     const listed = Array.from(taken || []);
-    return ranked(settingIndex, query, "")
+    return ranked(settingIndex, query, "", false)
         .filter(result => settingAllowed(result.entry, features) && suggestsSetting(result.entry, query, result.tier))
         .map(result => result.entry)
         .filter(entry => {

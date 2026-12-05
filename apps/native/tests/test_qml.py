@@ -185,6 +185,51 @@ class QmlTests(unittest.TestCase):
             other.close()
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_search_coalesces_edits_and_recovers_empty_results(self):
+        self.load("notes")
+        first = self.host.saveNote("", 0, "Alpha", "Project")["value"]["id"]
+        self.host.saveNote("", 0, "Beta", "Other")
+        search = self.item("noteSearch")
+        results = self.item("notesList")
+        search.forceActiveFocus()
+        calls = []
+
+        def record():
+            calls.append(True)
+
+        self.host.notesChanged.connect(record)
+        try:
+            for key in (Qt.Key.Key_A, Qt.Key.Key_L, Qt.Key.Key_P):
+                QTest.keyClick(self.window, key)
+            self.assertEqual(len(calls), 0)
+            self.assertFalse(results.property("enabled"))
+            for _ in range(100):
+                if calls:
+                    break
+                QTest.qWait(10)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(results.property("count"), 1)
+            self.assertTrue(results.property("enabled"))
+            self.assertTrue(self.item("note_" + first).property("enabled"))
+            self.assertFalse(self.item("notesListStatus").property("visible"))
+
+            self.shortcut(Qt.Key.Key_A)
+            QTest.keyClick(self.window, Qt.Key.Key_Z)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(results.property("count"), 0)
+            self.assertEqual(self.item("notesListStatus").property("text"), "검색 결과가 없습니다.")
+            self.click("clearNoteSearch")
+            self.assertEqual(search.property("text"), "")
+            self.assertTrue(search.property("activeFocus"))
+            self.assertEqual(results.property("count"), 2)
+            self.assertEqual(len(calls), 3)
+            QTest.qWait(250)
+            self.assertEqual(len(calls), 3, "Enter and clear must cancel queued searches")
+        finally:
+            self.host.notesChanged.disconnect(record)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_shortcuts_and_unsaved_switching(self):
         self.load("notes")
         title = lambda: self.item("noteTitle")
