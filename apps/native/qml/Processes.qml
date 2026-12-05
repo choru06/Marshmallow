@@ -96,11 +96,22 @@ MallowWindow {
         anchors.margins: 12
         spacing: 8
 
-        MallowLabel {
-            theme: root.theme
-            heading: true
-            text: qsTr("작업 관리자")
+        RowLayout {
             Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                text: qsTr("작업 관리자")
+                Layout.fillWidth: true
+            }
+            MallowButton {
+                objectName: "toggleProcessTree"
+                theme: root.theme
+                text: root.host.treeMode ? qsTr("목록 보기") : qsTr("트리 보기")
+                Accessible.name: text
+                enabled: !root.host.stopPending
+                onClicked: root.host.setTreeMode(!root.host.treeMode)
+            }
         }
         MallowButton {
             objectName: "openResources"
@@ -184,7 +195,7 @@ MallowWindow {
             spacing: 4
             model: root.host.rows
             activeFocusOnTab: true
-            Accessible.name: qsTr("프로세스 목록")
+            Accessible.name: root.host.treeMode ? qsTr("부모·자식 프로세스 트리") : qsTr("프로세스 목록")
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: item
@@ -192,10 +203,16 @@ MallowWindow {
                 required property int index
                 objectName: "processRow" + modelData.pid
                 width: ListView.view.width
+                readonly property bool contextOnly: root.host.treeMode && modelData.contextOnly === true
+                readonly property int depth: root.host.treeMode ? (modelData.treeDepth || 0) : 0
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
+                leftPadding: 12 + Math.min(depth, 4) * 8
+                rightPadding: 12
                 highlighted: root.selectedPid === modelData.pid && root.selectedToken === modelData.selectionToken
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
                     + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
+                    + (root.host.treeMode ? ", " + qsTr("깊이 %1, 자식 %2").arg(depth).arg(modelData.treeChildren || 0) : "")
+                    + (contextOnly ? ", " + qsTr("검색 맥락만 표시, 종료 불가") : "")
                 background: MallowCard {
                     theme: root.theme
                     color: item.highlighted ? root.theme.tint : root.theme.card
@@ -206,7 +223,7 @@ MallowWindow {
                     MallowLabel {
                         theme: root.theme
                         Layout.fillWidth: true
-                        text: item.modelData.name || qsTr("이름 없음")
+                        text: (item.depth > 0 ? "↳ " : "") + (item.modelData.name || qsTr("이름 없음"))
                         elide: Text.ElideRight
                         wrapMode: Text.NoWrap
                     }
@@ -220,12 +237,27 @@ MallowWindow {
                     MallowLabel {
                         theme: root.theme
                         Layout.fillWidth: true
+                        visible: item.contextOnly
+                        text: qsTr("검색 맥락 · 종료 불가")
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
                         visible: typeof item.modelData.parentPid === "number"
-                        text: visible ? qsTr("부모 PID %1 · 스레드 %2").arg(item.modelData.parentPid).arg(item.modelData.threads) : ""
+                        text: visible ? qsTr("부모 PID %1 · 스레드 %2").arg(item.modelData.parentPid).arg(item.modelData.threads)
+                            + (root.host.treeMode && item.modelData.treeChildren > 0 ? qsTr(" · 자식 %1").arg(item.modelData.treeChildren) : "") : ""
                     }
                 }
                 onClicked: {
                     processes.currentIndex = index
+                    if (item.contextOnly) {
+                        root.selectedPid = -1
+                        root.selectedToken = ""
+                        root.selectedName = ""
+                        root.selectedStopAllowed = false
+                        processes.forceActiveFocus()
+                        return
+                    }
                     root.selectedPid = modelData.pid
                     root.selectedToken = modelData.selectionToken
                     root.selectedName = modelData.name

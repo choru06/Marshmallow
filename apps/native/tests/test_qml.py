@@ -169,6 +169,42 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(dialog.property("visible"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_tree_view_and_context_stop_guard(self):
+        from unittest.mock import patch
+        rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
+                 "cpuPercent": 1.0, "state": "S", "threads": 1},
+                {"pid": 43, "parentPid": 42, "name": "Blender", "rssBytes": 8192,
+                 "cpuPercent": 10.0, "state": "S", "threads": 4}]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"], device=1, inode=row["pid"])
+                      for row in rows}
+        def reader():
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        token = self.host.rows[0]["selectionToken"]
+        self.click("toggleProcessTree")
+        self.assertTrue(self.host.treeMode)
+        self.assertEqual([(r["pid"], r["treeDepth"]) for r in self.host.rows], [(42, 0), (43, 1)])
+        with patch("apps.native.process_host.StopRequest.prepare") as prepare:
+            self.assertFalse(self.host.prepareStop(43, token))
+            self.host.searchProcesses("Blender")
+            QTest.qWait(50)
+            self.assertEqual(self.item("processList").property("count"), 2)
+            parent = self.host.rows[0]
+            self.assertTrue(parent["contextOnly"])
+            self.assertFalse(parent["stopAllowed"])
+            self.assertFalse(self.host.prepareStop(42, parent["selectionToken"]))
+            prepare.assert_not_called()
+        self.click("toggleProcessTree")
+        self.assertFalse(self.host.treeMode)
+        self.assertEqual([r["pid"] for r in self.host.rows], [43])
+        self.assertEqual(self.warnings, [])
+
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,

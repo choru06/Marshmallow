@@ -9,6 +9,7 @@ from .host import AppHost
 from .processes import sample_processes, select_processes, MAX_ROWS
 from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
 from .process_resources import read_cpu, read_resources, append_history
+from .process_tree import tree_rows
 
 
 def _sample_with_resources():
@@ -51,6 +52,7 @@ class ProcessHost(AppHost):
         self._stop_timer.timeout.connect(self.cancelStop)
         self._query = ""
         self._order = "memory"
+        self._tree_mode = False
         self._status = "아직 조회하지 않았습니다."
         self._failed = False
         self._poll = QTimer(self)
@@ -65,12 +67,28 @@ class ProcessHost(AppHost):
     def resourceHistory(self):
         return self._resource_history
 
+    @Property(bool, notify=snapshotChanged)
+    def treeMode(self):
+        return self._tree_mode
+
+    @Slot(bool)
+    def setTreeMode(self, enabled):
+        if enabled != self._tree_mode and not self._closed and self._stop is None:
+            self._tree_mode = enabled
+            self._generation += 1
+            self.snapshotChanged.emit()
+
+    def _view_rows(self):
+        if self._tree_mode:
+            return tree_rows(self._rows, self._identities, self._query, self._order)
+        return select_processes(self._rows, self._query, self._order)
+
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
-        rows = select_processes(self._rows, self._query, self._order)
+        rows = self._view_rows()
         uid = os.getuid() if os.getuid() == os.geteuid() else -1
         return [dict(row, selectionToken=str(self._generation),
-                     stopAllowed=supported() and row["pid"] in self._identities
+                     stopAllowed=not row.get("contextOnly", False) and supported() and row["pid"] in self._identities
                      and eligible(self._identities[row["pid"]], uid, {os.getpid()}))
                 for row in rows]
 
@@ -91,7 +109,7 @@ class ProcessHost(AppHost):
         if self._closed or self.busy or self._stop is not None:
             return False
         if token != str(self._generation) or not any(
-                row["pid"] == pid for row in select_processes(self._rows, self._query, self._order)):
+                row["pid"] == pid and not row.get("contextOnly", False) for row in self._view_rows()):
             return False
         identity = self._identities.get(pid)
         if identity is None:

@@ -1,0 +1,74 @@
+"""Tree view contracts: bounded, deterministic, and never a group kill."""
+import unittest
+from apps.native.process_tree import tree_rows
+
+
+def row(pid, parent=0, name=None, rss=1, cpu=0):
+    return dict(pid=pid, parentPid=parent, name=name or f'p{pid}',
+                rssBytes=rss, cpuPercent=cpu, state='S')
+
+
+def identities(rows):
+    return {r['pid']: {'startTicks': r['pid'], 'uid': 1000} for r in rows}
+
+
+class TreeTests(unittest.TestCase):
+    def test_parent_before_children_sibling_order(self):
+        rows = [row(1, rss=1), row(2, 1, rss=8, cpu=1), row(3, 1, rss=2, cpu=9),
+                row(4, 2, rss=99), row(5, rss=0)]
+        got = tree_rows(rows, identities(rows), '', 'memory')
+        self.assertEqual([(r['pid'], r['treeDepth']) for r in got], [(1,0),(2,1),(4,2),(3,1),(5,0)])
+        self.assertEqual([r['pid'] for r in tree_rows(rows, identities(rows), '', 'cpu')], [1,3,2,4,5])
+        self.assertEqual(got[0]['treeChildren'], 2)
+        self.assertNotIn('treeDepth', rows[0])
+
+    def test_search_includes_context_not_unrelated_siblings(self):
+        rows = [row(1), row(2, 1), row(3, 2, 'Blender'), row(4, 1, 'Firefox')]
+        got = tree_rows(rows, identities(rows), 'BLENDER', 'memory')
+        self.assertEqual([(r['pid'], r['contextOnly']) for r in got], [(1,True),(2,True),(3,False)])
+        self.assertEqual(tree_rows(rows, identities(rows), 'absent', 'memory'), [])
+
+    def test_missing_parent_and_unverified_identity(self):
+        rows = [row(1), row(2, 1), row(3, 99), row(4, 4)]
+        ids = identities(rows)
+        del ids[1]
+        self.assertTrue(all(r['treeDepth'] == 0 for r in tree_rows(rows, ids, '', 'memory')))
+
+    def test_newer_parent_or_other_uid_is_not_linked(self):
+        rows = [row(1), row(2, 1), row(3, 1)]
+        ids = identities(rows)
+        ids[1]['startTicks'] = 3
+        ids[3]['uid'] = 1001
+        self.assertTrue(all(r['treeDepth'] == 0 for r in tree_rows(rows, ids, '', 'memory')))
+
+    def test_cycle_is_broken_deterministically(self):
+        rows = [row(1, 3), row(2, 1), row(3, 2), row(4, 3)]
+        ids = {r['pid']: {'startTicks': 1, 'uid': 1000} for r in rows}
+        got = tree_rows(rows, ids, '', 'memory')
+        self.assertEqual([(r['pid'], r['treeDepth']) for r in got], [(1,0),(2,1),(3,2),(4,3)])
+        self.assertEqual(got, tree_rows(list(reversed(rows)), ids, '', 'memory'))
+
+    def test_deep_chain_is_iterative_and_matches_take_priority(self):
+        rows = [row(i, i-1, 'target' if i == 2000 else 'parent') for i in range(1, 2001)]
+        ids = identities(rows)
+        got = tree_rows(rows, ids, '', 'memory')
+        self.assertEqual(len(got), 512)
+        self.assertEqual(got[-1]['treeDepth'], 511)
+        result = tree_rows(rows, ids, 'target', 'memory', limit=4)
+        self.assertEqual([r['pid'] for r in result], [1997,1998,1999,2000])
+        self.assertFalse(result[-1]['contextOnly'])
+
+    def test_matching_rows_prioritized_when_budget_exhausted(self):
+        rows = [row(1), row(2, 1, 'target', rss=3), row(3, 1, 'target', rss=8)]
+        got = tree_rows(rows, identities(rows), 'target', 'memory', limit=2)
+        self.assertEqual([r['pid'] for r in got], [3,2])
+        self.assertFalse(any(r['contextOnly'] for r in got))
+
+    def test_duplicate_pid_is_not_used_for_parent_links(self):
+        rows = [row(1), row(1, name='duplicate'), row(2, 1)]
+        got = tree_rows(rows, identities(rows), '', 'memory')
+        self.assertEqual([r['pid'] for r in got], [2])
+
+
+if __name__ == '__main__':
+    unittest.main()
