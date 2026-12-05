@@ -248,3 +248,19 @@ test("confirmation faces share finite complementary effects and dock order follo
     assert.match(dock, /onCanPresentIconOrderChanged: if \(!canPresentIconOrder\) settleIconOrder\(\)/);
     assert.match(dock, /if \(!canReorderIcons\) icon\.freezeOrder\(\);\s+else icon\.resumeOrder\(\)/);
 });
+
+test("tool geometry follows design tokens and hidden material invalidations defer paint", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    for (const name of ["ToolField.qml", "ToolChoice.qml"]) {
+        const source = qml(name);
+        assert.match(source, /implicitHeight: Design\.touchTarget \+ Design\.spacing\[0\]/);
+        assert.match(source, /theme\.radius \?\? Design\.radius/);
+        assert.doesNotMatch(source, /radius: 14/);
+    }
+    assert.match(qml("ToolResult.qml"), /theme\.surfaceRoundness \?\? theme\.radius \?\? Design\.radius/);
+    const material = qml("MaterialDecoration.qml");
+    assert.match(material, /if \(visible && available && paintTurn && !paintTurn\.running\) paintTurn\.start\(\)/);
+    assert.match(material, /onEffectLayersChanged: invalidatePaint\(\)/);
+    assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
+    assert.match(qml("ToolPage.qml"), /if \(!page\.visible \|\| !followFocus/);
+});

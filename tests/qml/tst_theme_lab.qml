@@ -116,6 +116,28 @@ Item {
             compare(panel.progress, 0);
             verify(!panel.enabled);
         }
+        function test_hidden_material_defers_paint_and_refreshes_latest_state() {
+            const surface = specimen(surfaceComponent, {
+                theme: config, materialOverride: "pudding", effectLayersOverride: ["prism"],
+                effectStrengthOverride: 100});
+            verify(waitForRendering(surface));
+            const finish = surface.finishRaster;
+            tryCompare(finish, "paintDirty", false, 1000);
+            const original = grabImage(surface);
+            const cached = finish.rasterSize;
+            surface.visible = false;
+            surface.width = 300;
+            surface.effectLayersOverride = ["bubbles"];
+            surface.materialOverride = "jelly";
+            wait(100);
+            compare(finish.rasterSize, cached);
+            verify(finish.paintDirty);
+            surface.width = 260;
+            surface.visible = true;
+            tryCompare(finish, "paintDirty", false, 1000);
+            tryVerify(() => !grabImage(surface).equals(original), 1000);
+            compare(finish.rasterSize.width, 260);
+        }
         function test_effects_are_distinct_composable_and_clear_cached_paint() {
             const surface = specimen(surfaceComponent, {
                 theme: config, materialOverride: "milk", decorationOverride: "none",

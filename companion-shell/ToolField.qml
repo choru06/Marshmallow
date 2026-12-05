@@ -2,15 +2,16 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "design.js" as Design
 
 TextField {
     id: field
     required property var theme
     property string label: ""
     Layout.fillWidth: true
-    implicitHeight: 52
+    implicitHeight: Design.touchTarget + Design.spacing[0]
     implicitWidth: 140
-    padding: 14
+    padding: Design.spacing[2]
     maximumLength: 64
     selectByMouse: true
     color: theme.ink
@@ -22,7 +23,7 @@ TextField {
     font.pixelSize: theme.typeScale.body
     Accessible.name: label
     background: Rectangle {
-        radius: 14
+        radius: Math.max(0, Math.min(field.theme.radius ?? Design.radius, width / 2, height / 2))
         color: field.theme.card
         border.color: field.activeFocus ? field.theme.berry : field.theme.stroke
         border.width: field.activeFocus ? 2 : 1

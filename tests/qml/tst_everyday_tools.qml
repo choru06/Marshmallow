@@ -85,6 +85,23 @@ Item {
                 keyClick(mode.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
             compare(mode.currentIndex, index);
         }
+        function test_shared_tool_geometry_tracks_theme_radius_and_touch_minimum() {
+            create(toolsComponent);
+            const field = child("unitAmount");
+            const choice = child("unitFrom");
+            const result = child("unitResult");
+            const oldRadius = sampleTheme.radius;
+            sampleTheme.radius = 0;
+            compare(field.background.radius, 0);
+            compare(choice.background.radius, 0);
+            compare(result.radius, 0);
+            sampleTheme.radius = 48;
+            tryVerify(() => field.background.radius > 0 && choice.background.radius > 0 && result.radius > 0);
+            verify(field.background.radius <= field.height / 2);
+            verify(choice.background.radius <= choice.height / 2);
+            verify(field.height >= 48 && choice.height >= 48);
+            sampleTheme.radius = oldRadius;
+        }
         function test_unit_input_swap_invalid_and_copy() {
             create(toolsComponent);
             typeInto("unitAmount", "25.4");
