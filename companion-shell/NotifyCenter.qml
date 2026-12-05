@@ -51,12 +51,12 @@ Scope {
     // A new notification, or one whose app replaced its text: it becomes the
     // newest entry and pops up again unless do-not-disturb holds it back.
     function present(note) {
-        const times = Object.assign({}, arrived);
-        times[note.id] = Date.now();
-        arrived = times;
         const order = Object.assign({}, arrivalOrder);
         order[note.id] = ++nextArrival;
         arrivalOrder = order;
+        const times = Object.assign({}, arrived);
+        times[note.id] = Date.now();
+        arrived = times;
         if (!quiet || note.urgency === NotificationUrgency.Critical) {
             // A card already on screen keeps its place and reading time; its text follows the note.
             if (popups.indexOf(note) < 0) {
