@@ -252,6 +252,56 @@ Item {
             verify(!weather.stale);
             compare(weather.data.temperature, 10);
         }
+        function test_location_change_clears_reading_before_deferred_refresh() {
+            selectSaved();
+            network.respond(0, forecast(0, 30));
+            compare(weather.data.temperature, 30);
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            compare(weather.data, null, "the new city must never display the old temperature");
+            compare(network.requests.length, 1, "coordinate updates are still coalesced");
+            verify(weather.refresh(), "manual refresh can start before configure runs");
+            network.respond(1, {error: true}, 503);
+            wait(30);
+            compare(weather.data, null, "new-city failure cannot resurrect old data");
+            compare(network.requests.length, 2, "deferred configure respects the retry deadline");
+            verify(weather.error !== "");
+            verify(!findChild(settings, "weatherStatus").text.startsWith("이전 날씨"));
+        }
+        function test_location_round_trip_invalidates_an_in_flight_response() {
+            selectSaved();
+            config.weatherLocationName = "부산";
+            verify(network.requests[0].aborted);
+            config.weatherLocationName = "서울";
+            network.respond(0, forecast(0, 30));
+            compare(weather.data, null, "returning to the same key cannot revive the old request");
+            wait(30);
+            compare(network.requests.length, 2);
+            network.respond(1, forecast(61, 5));
+            compare(weather.data.temperature, 5);
+        }
+        function test_immediate_location_refresh_loads_only_matching_cache() {
+            memoryCache.saved = {};
+            memoryCache.saves = [];
+            const provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            network.respond(0, forecast(0, 30));
+            const cached = Object.assign({}, provider.data, {temperature: 5});
+            const targetKey = "35.18000,129.07000:부산";
+            memoryCache.saved = ({[targetKey]: cached});
+            provider.latitude = 35.18;
+            provider.longitude = 129.07;
+            provider.locationName = "부산";
+            compare(provider.data, null);
+            compare(provider.locationKey, targetKey);
+            verify(provider.refresh());
+            compare(provider.data.temperature, 5);
+            wait(30);
+            compare(network.requests.length, 2);
+            network.respond(1, {error: true}, 503);
+            compare(provider.data.temperature, 5, "only this city's last reading is retained");
+            verify(provider.stale);
+        }
         function test_location_change_and_disabled_weather_abort_and_ignore_old_replies() {
             selectSaved();
             config.setOptions({weatherLatitude: 35.18, weatherLongitude: 129.07, weatherLocationName: "부산"});

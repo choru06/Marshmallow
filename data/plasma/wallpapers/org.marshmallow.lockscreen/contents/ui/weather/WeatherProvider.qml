@@ -79,25 +79,41 @@ QtObject {
         searchDeadline.stop();
         if (active && typeof active.abort === "function") active.abort();
     }
+    function resetLocation() {
+        // Invalidate the request and reading together before another location
+        // can be shown. Do not start a request for intermediate coordinates.
+        abortForecast();
+        resetBackoff();
+        lastSuccessAt = 0;
+        data = null;
+        error = "";
+        loadedLocation = "";
+    }
+    function prepareLocation() {
+        if (!enabled || !locationValid) return false;
+        if (loadedLocation !== locationKey) {
+            resetLocation();
+            loadedLocation = locationKey;
+            clockNow = Date.now();
+            data = cachedReading();
+        }
+        return true;
+    }
     function configure() {
         if (!ready) return;
         const changed = loadedLocation !== locationKey;
-        if (!enabled || !locationValid || changed) {
-            abortForecast();
-            resetBackoff();
-            lastSuccessAt = 0;
-            data = null;
-            error = "";
-            loadedLocation = locationKey;
-            if (enabled && locationValid) data = cachedReading();
+        if (!prepareLocation()) {
+            resetLocation();
+            return;
         }
-        if (enabled && locationValid && (changed || !data)) refresh();
+        // A manual/visibility refresh may have started (or failed) before
+        // the deferred configuration ran. Respect its retry deadline.
+        if (changed || (!data && !nextRetryAt)) refresh();
     }
     function refresh() {
-        if (!enabled || !locationValid || loading) return false;
+        if (!prepareLocation() || loading) return false;
         const key = locationKey;
         const token = ++forecastToken;
-        loadedLocation = key;
         loading = true;
         error = "";
         wakeRetryTimer.stop();
@@ -234,16 +250,15 @@ QtObject {
         try { cache.save(key, reading); } catch (_) {}
     }
     function scheduleConfigure() { if (ready) Qt.callLater(weather.configure); }
-    onLocationKeyChanged: scheduleConfigure()
+    onLocationKeyChanged: {
+        if (ready && loadedLocation !== locationKey) resetLocation();
+        scheduleConfigure();
+    }
     onEnabledChanged: {
         if (!enabled) {
-            abortForecast();
+            resetLocation();
             abortSearch();
-            resetBackoff();
-            lastSuccessAt = 0;
-            data = null;
             results = [];
-            error = "";
             searchError = "";
             // Turned off: the device keeps no reading of that place.
             if (ready) storeReading("", null);
