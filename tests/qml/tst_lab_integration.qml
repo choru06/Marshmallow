@@ -35,6 +35,15 @@ Item {
             launcher.dark = false;
             failed.clear();
         }
+        function cleanup() {
+            // A failed assertion must not leave a queued fixture process for
+            // the next case. Drop queued requests, then finish only the active one.
+            launcher.queuedProfiles = [];
+            const helper = process();
+            if (helper && helper.running) finish({ok:false,message:"fixture cleanup"});
+            launcher.activeProfile = null;
+            launcher.profileBusy = false;
+        }
         function process() { return findChild(launcher, "appLabProcess"); }
         function finish(result) {
             const helper = process();
@@ -89,7 +98,7 @@ Item {
             launcher.launch(paint, false, "Mint");
             finish({ok: false, message: "실행 설정을 원복해 주세요."});
             compare(failed.count, 1);
-            compare(failed.signalArguments[0], ["example.Paint", "Paint", "실행 설정을 원복해 주세요."]);
+            compare(Array.from(failed.signalArguments[0]), ["example.Paint", "Paint", "실행 설정을 원복해 주세요."]);
             compare(paint.executions, 0);
         }
         function test_queued_failures_report_their_own_desktop_identity() {
@@ -97,10 +106,10 @@ Item {
             launcher.launch(paint, false, "Mint");
             launcher.launch(other, false, "Mint");
             finish({ok:false,message:"첫 실패"});
-            compare(failed.signalArguments[0], ["example.Paint","Paint","첫 실패"]);
+            compare(Array.from(failed.signalArguments[0]), ["example.Paint","Paint","첫 실패"]);
             compare(JSON.parse(process().command[3]).appId, "example.Other");
             finish({ok:false,message:"두 번째 실패"});
-            compare(failed.signalArguments[1], ["example.Other","Other","두 번째 실패"]);
+            compare(Array.from(failed.signalArguments[1]), ["example.Other","Other","두 번째 실패"]);
             compare(launcher.activeProfile, null);
             compare(launcher.profileBusy, false);
             compare(launcher.queuedProfiles.length, 0);
