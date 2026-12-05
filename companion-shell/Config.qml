@@ -814,7 +814,7 @@ Scope {
         const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
         const previous = currentOptions();
         const options = SettingsSchema.clone(previous);
-        values = SettingsSchema.normalizePatch(values);
+        values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
         let recognized = false;
         for (const key of Object.keys(values)) {
             if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {

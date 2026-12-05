@@ -123,6 +123,68 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.item("result").property("text"), "0.25")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_continues_result_with_touch_and_keyboard(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("key×")
+        self.assertEqual(field.property("text"), "5×")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("key4")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "20")
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", len(field.property("text")))
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "20-")
+        QTest.keyClick(self.window, Qt.Key.Key_3)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "17")
+        self.assertEqual([row["answer"] for row in self.host.calculationHistory],
+                         ["17", "20", "5"])
+        # Continuing from a result must leave the field following the host:
+        # an entry reused from the history replaces what the field shows.
+        self.click("openCalculationHistory")
+        self.click("historyExpression2")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2+3")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("useCalculatorResult")
+        self.assertEqual(field.property("text"), "5")
+        # Re-evaluating 2+3 moved it to the top; 20-3 is next.
+        self.click("openCalculationHistory")
+        self.click("historyExpression1")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "20-3")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_continuation_keeps_explicit_expression_edits(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.host.evaluateCalculator()
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "2-+3")
+
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        field.setProperty("cursorPosition", 3)
+        QTest.keyClick(self.window, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(self.window, Qt.Key.Key_4)
+        self.assertEqual(field.property("text"), "2+4")
+        self.host.evaluateCalculator()
+        QTest.keyClick(self.window, Qt.Key.Key_Percent)
+        self.assertEqual(field.property("text"), "2+4%")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_history_reuse_and_clear(self):
         self.load("calculator")
         field = self.item("expression")
@@ -286,6 +348,44 @@ class QmlTests(unittest.TestCase):
         finally:
             other.close()
         self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_document_exchange_preserves_draft_and_revision(self):
+        from PySide6.QtCore import QUrl
+        self.load("notes")
+        first = self.host.saveNote("", 0, "saved", "original")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("openNotesBackup")
+        self.assertTrue(self.item("importNoteDocument").property("visible"))
+        self.click("cancelButton")
+        self.click("note_" + first["id"])
+        export = self.item("exportNoteDocument")
+        self.assertTrue(export.property("enabled"))
+        body = self.item("noteBody")
+        body.setProperty("text", "draft")
+        self.assertFalse(export.property("enabled"))
+        path = Path(self.notes_temp.name) / "external.md"
+        path.write_text("# Heading", encoding="utf-8")
+        imported = self.host.importNoteDocument(QUrl.fromLocalFile(str(path)))
+        self.assertTrue(imported["ok"])
+        self.assertEqual(imported["value"]["title"], "external")
+        self.assertEqual(body.property("text"), "draft")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.window.property("noteId"), first["id"])
+        self.click("discardNote")
+        self.assertTrue(export.property("enabled"))
+        target = Path(self.notes_temp.name) / "saved.txt"
+        url = QUrl.fromLocalFile(str(target))
+        self.assertTrue(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "saved\n\noriginal")
+        self.assertFalse(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.host.saveNote(first["id"], 1, "new", "updated")
+        stale = Path(self.notes_temp.name) / "stale.txt"
+        self.assertFalse(self.host.exportNoteDocument(QUrl.fromLocalFile(str(stale)), first["id"], 1)["ok"])
+        self.assertFalse(stale.exists())
+        self.assertFalse(self.host.importNoteDocument(QUrl("https://example.invalid/note.md"))["ok"])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_sort_pin_and_draft_protection(self):

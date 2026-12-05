@@ -90,6 +90,18 @@ function resolveRoundness(data) {
                 "animationScale", "useSystemFont", "desktopWidget", "widgetOrder"].some(function (key) { return own(data, key); })));
     return oldLook ? 16 : 24;
 }
+// Manual quiet mode transfers ownership in the same atomic snapshot.
+// Timer writes explicitly include timerSession and are not manual choices.
+function quietOwnershipPatch(previous, values) {
+    if (!isObject(previous) || !isObject(values) || !own(values, "doNotDisturb")
+            || typeof values.doNotDisturb !== "boolean" || own(values, "timerSession")) return values;
+    var session = previous.timerSession;
+    if (!session || session.focus !== true || session.quietOwned !== true) return values;
+    var patch = clone(values);
+    patch.timerSession = clone(session);
+    patch.timerSession.quietOwned = false;
+    return patch;
+}
 function normalizePatch(values) {
     if (!isObject(values)) return {};
     var result = clone(values);
