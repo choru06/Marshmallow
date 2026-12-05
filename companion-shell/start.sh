@@ -10,6 +10,24 @@ usage() {
 [ "$#" -le 1 ] || usage
 mode=${1:---check}
 case "$mode" in --check|--dry-run|--doctor|--bake-shaders|--shader-status|--run|--restart) ;; *) usage ;; esac
+# Autostart and launcher runs have no terminal to read. Without a notification
+# a start that fails looks as if nothing happened at all.
+notify() {
+    command -v "$1" >/dev/null 2>&1 && "$@" >/dev/null 2>&1
+}
+fail() {
+    echo "$1" >&2
+    case "$mode" in --run|--restart)
+        if [ ! -t 2 ]; then
+            title='마시멜로 터치 셸을 열지 못했어요'
+            body="$1
+원인 확인: 터미널에서 sh \"$base/start.sh\" --doctor"
+            notify notify-send --app-name='마시멜로 터치' --icon=dialog-warning "$title" "$body" ||
+                notify kdialog --title "$title" --passivepopup "$body" 15 || :
+        fi ;;
+    esac
+    exit 1
+}
 # The compiled binary must match the current source and its own recorded
 # digest. Old packs or interrupted bakes silently fall back, not load.
 shader_ready() {
@@ -35,14 +53,14 @@ if [ "$mode" = "--bake-shaders" ]; then
     exec sh "$base/shaders/bake.sh"
 fi
 if [ "$mode" = "--doctor" ]; then
-    command -v python3 >/dev/null || { echo '환경 점검에는 Python 3가 필요합니다.' >&2; exit 1; }
-    [ -r "$base/doctor.py" ] || { echo '배포 파일을 읽을 수 없습니다: doctor.py' >&2; exit 1; }
+    command -v python3 >/dev/null || fail '환경 점검에는 Python 3가 필요합니다.'
+    [ -r "$base/doctor.py" ] || fail '배포 파일을 읽을 수 없습니다: doctor.py'
     exec python3 -B "$base/doctor.py"
 fi
 for tool in qs python3 busctl; do
-    command -v "$tool" >/dev/null || { echo "필수 명령을 찾을 수 없습니다: $tool" >&2; exit 1; }
+    command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo 'Python 3.9 이상이 필요합니다.' >&2; exit 1; }
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
 for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
@@ -78,7 +96,7 @@ for file in shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml C
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \
             icons/columns.svg icons/dismiss.svg icons/grid.svg icons/keyboard.svg icons/list.svg icons/palette.svg \
             icons/restore.svg icons/speaker.svg icons/sun.svg icons/swap.svg; do
-    [ -f "$base/$file" ] && [ -r "$base/$file" ] || { echo "배포 파일을 읽을 수 없습니다: $file" >&2; exit 1; }
+    [ -f "$base/$file" ] && [ -r "$base/$file" ] || fail "배포 파일을 읽을 수 없습니다: $file"
 done
 
 if [ "$mode" != "--run" ] && [ "$mode" != "--restart" ]; then
@@ -103,21 +121,18 @@ fi
 
 if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
     daemon=${MARSHMALLOW_DAEMON:-marshmallow-daemon}
-    command -v "$daemon" >/dev/null || {
-        echo 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.' >&2
-        exit 1
-    }
+    command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.'
 fi
 
 case ${WAYLAND_DISPLAY:-} in
     /*) socket=$WAYLAND_DISPLAY ;;
-    "") echo 'KDE Plasma Wayland 세션에서 실행하세요.' >&2; exit 1 ;;
+    "") fail 'Wayland 세션 안에서 실행하세요. Plasma Wayland 또는 마시멜로 독립 세션이 필요합니다.' ;;
     *) case ${XDG_RUNTIME_DIR:-} in
            /*) socket=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ;;
-           *) echo '절대 경로인 XDG_RUNTIME_DIR이 필요합니다.' >&2; exit 1 ;;
+           *) fail '절대 경로인 XDG_RUNTIME_DIR이 필요합니다.' ;;
        esac ;;
 esac
-[ -S "$socket" ] || { echo '현재 세션의 Wayland 소켓을 열 수 없습니다.' >&2; exit 1; }
+[ -S "$socket" ] || fail '현재 세션의 Wayland 소켓을 열 수 없습니다.'
 # Apps started from the shell inherit this environment. Pinning plain "wayland"
 # makes Qt 5 apps without qt5-wayland and AppImages with a bundled Qt abort, so
 # keep the user's value, or Qt 6's own Wayland choice, and only add a fallback.
@@ -127,7 +142,7 @@ case ${QT_QPA_PLATFORM:-} in
     *) export QT_QPA_PLATFORM="wayland;$QT_QPA_PLATFORM" ;;
 esac
 if [ "$mode" = "--restart" ]; then
-    [ -r "$base/../touch_session.py" ] || { echo '배포 파일을 읽을 수 없습니다: touch_session.py' >&2; exit 1; }
+    [ -r "$base/../touch_session.py" ] || fail '배포 파일을 읽을 수 없습니다: touch_session.py'
     python3 -B -c '
 from pathlib import Path
 import sys
@@ -138,7 +153,7 @@ try:
     stop_shells(shell)
 except (OSError, ValueError) as error:
     sys.exit(f"셸을 다시 시작하지 못했습니다. {error}")
-' "$base/shell.qml"
+' "$base/shell.qml" || fail '실행 중인 터치 셸을 종료하지 못해 다시 시작하지 않았습니다.'
 fi
 # Optional, locally baked shader pack. Never compile during shell launch.
 # The QML loader checks this flag and the rendering API before loading.

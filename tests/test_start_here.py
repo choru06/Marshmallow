@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Installer orchestration and read-only checks in temporary user profiles."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -196,6 +198,107 @@ class StartHereTests(unittest.TestCase):
                 self.assertEqual((result.ok, result.applied, result.pending), (ok, applied, False))
                 self.assertIn(words, result.message)
 
+    def test_markers_match_the_installers_own_words(self):
+        theme = (ROOT / "manage.py").read_text(encoding="utf-8")
+        touch = (ROOT / "touch_session.py").read_text(encoding="utf-8")
+        for text, markers in ((theme, (welcome.INTERRUPTED["theme"], welcome.DAMAGED["theme"])),
+                              (touch, (welcome.INTERRUPTED["touch"], welcome.DAMAGED["touch"], welcome.TOUCH_STOPPED))):
+            for marker in markers:
+                self.assertIn(marker, text)
+        for text in (theme, touch):
+            self.assertIn(welcome.NOTHING_TO_RECOVER, text)
+            self.assertIn(welcome.CLI_TRAILER, text)
+
+    def test_interrupted_preview_is_recoverable_and_a_damaged_journal_is_not(self):
+        for action in ("theme-install", "theme-remove", "touch-install", "touch-update", "touch-remove"):
+            kind = action.partition("-")[0]
+            self.assertEqual(welcome.recovery_action(action), kind + "-recover")
+            plan = welcome.build_plan(action, root=self.source, env=self.env)
+            for output, recoverable, words in (
+                    ("중단했습니다. " + welcome.INTERRUPTED[kind] + " /stage", True, "중단된 작업 복구하기"),
+                    ("중단했습니다. " + welcome.DAMAGED[kind] + " /stage", False, "직접 복구"),
+                    ("중단했습니다. 같은 이름의 기존 항목이 있습니다.", False, "멈췄어요")):
+                with self.subTest(action=action, words=words):
+                    runner = Mock(return_value=subprocess.CompletedProcess([], 1, output))
+                    result = welcome.run_plan(plan, apply=True, confirmed_removal=True, runner=runner, env=self.env)
+                    self.assertEqual((result.ok, result.applied, result.recoverable), (False, False, recoverable))
+                    self.assertIn(words, result.message)
+                    self.assertEqual(runner.call_count, 1)
+        # Only a dry run names a leftover the recover action can undo.
+        runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, "미리보기"),
+                                   subprocess.CompletedProcess([], 1, welcome.INTERRUPTED["theme"])])
+        plan = welcome.build_plan("theme-install", root=self.source, env=self.env)
+        self.assertFalse(welcome.run_plan(plan, apply=True, runner=runner, env=self.env).recoverable)
+
+    def test_recover_actions_only_recover(self):
+        theme = welcome.build_plan("theme-recover", root=self.source, env=self.env)
+        self.assertEqual(theme.command[2:], (str(self.source / "manage.py"), "recover",
+                                             "--data-home", self.env["XDG_DATA_HOME"]))
+        touch = welcome.build_plan("touch-recover", root=self.source, env=self.env)
+        self.assertEqual(touch.command[2:], (str(self.source / "touch_session.py"), "recover",
+                                             "--data-home", self.env["XDG_DATA_HOME"],
+                                             "--config-home", self.env["XDG_CONFIG_HOME"]))
+        self.assertEqual((theme.apply_flags, touch.apply_flags), (("--apply",), ("--apply",)))
+        with self.assertRaises(ValueError):
+            welcome.build_plan("touch-recover", root=self.source, env=self.env, gtk3=True)
+        for outputs, apply, ok, pending, words in (
+                (["복구 기록 /stage\n"], False, True, True, "되돌릴 수 있어요"),
+                ([welcome.NOTHING_TO_RECOVER + "\n"], False, True, False, "복구할 중단 작업이 없어요"),
+                (["복구 기록 /stage\n", "중단 작업의 복구를 완료했습니다.\n"], True, True, False, "복구했어요"),
+                (["복구 기록 /stage\n", "중단했습니다. 복구 경로에 다른 항목이 있습니다.\n"], True, False, False, "복구하지 못했어요"),
+                (["중단했습니다. " + welcome.DAMAGED["theme"] + "\n"], True, False, False, "직접 복구")):
+            with self.subTest(words=words):
+                runner = Mock(side_effect=[subprocess.CompletedProcess([], 0 if ok or index < len(outputs) - 1 else 1, text)
+                                           for index, text in enumerate(outputs)])
+                result = welcome.run_plan(theme, apply=apply, runner=runner, env=self.env)
+                self.assertEqual((result.ok, result.pending, result.recoverable), (ok, pending, False))
+                self.assertEqual(result.applied, apply and ok)
+                self.assertIn(words, result.message)
+
+    def test_touch_removal_stops_a_running_shell_itself(self):
+        plan = welcome.build_plan("touch-remove", root=self.source, env=self.env)
+        self.assertEqual(plan.apply_flags, ("--apply", "--stop-shell"))
+        self.assertEqual(welcome.build_plan("theme-remove", root=self.source, env=self.env).apply_flags, ("--apply",))
+        self.assertIn("실행 중이면 먼저 종료", plan.summary)
+        for output, words in ((welcome.TOUCH_STOPPED + "\n제거를 완료했습니다.\n", "종료하고 제거했어요"),
+                              ("제거를 완료했습니다.\n", "작업을 마쳤어요")):
+            runner = Mock(side_effect=[subprocess.CompletedProcess([], 0, "제거 미리보기\n"),
+                                       subprocess.CompletedProcess([], 0, output)])
+            result = welcome.run_plan(plan, apply=True, confirmed_removal=True, runner=runner, env=self.env)
+            self.assertTrue(result.ok and result.applied)
+            self.assertIn(words, result.message)
+            self.assertNotIn("--stop-shell", runner.call_args_list[0].args[0])
+            self.assertEqual(runner.call_args_list[1].args[0][-2:], ["--apply", "--stop-shell"])
+
+    def test_running_touch_shell_is_reported_without_writing(self):
+        self.assertFalse(self.report().touch_running)
+        self.assertTrue(self.report(touch_running=True).touch_running)
+        data = Path(self.env["XDG_DATA_HOME"])
+        shell = data / "marshmallow-touch" / welcome.TOUCH_VERSION / "companion-shell/shell.qml"
+        proc = self.root / "proc"
+        (proc / "100").mkdir(parents=True)
+        (proc / "100/exe").symlink_to("/usr/bin/qs")
+        (proc / "100/cmdline").write_bytes(b"\0".join(map(os.fsencode, ("qs", "--no-duplicate", "--path", str(shell)))) + b"\0")
+        with patch.object(session, "PROC", proc):
+            self.assertTrue(self.report().touch_running)
+            self.assertFalse(self.report(platform="darwin").touch_running)
+            (proc / "100/cmdline").write_bytes(b"qs\0--path\0/elsewhere/shell.qml\0")
+            self.assertFalse(self.report().touch_running)
+        self.assertFalse(data.exists())
+        self.assertIn("touch_running", json.loads(json.dumps(welcome.asdict(self.report()))))
+
+    def test_terminal_only_apply_advice_is_left_out_of_the_window(self):
+        for trailer in ("미리보기입니다. 변경하려면 --apply를 추가하세요.", "미리보기입니다. 실행하려면 --apply를 추가하세요.",
+                        "미리보기입니다. 복구만 적용하려면 recover --apply를 실행하세요."):
+            self.assertTrue(trailer.startswith(welcome.CLI_TRAILER))
+            runner = Mock(return_value=subprocess.CompletedProcess([], 0, "추가 icons/MarshmallowPaper\n" + trailer + "\n"))
+            plan = welcome.build_plan("theme-install", root=self.source, env=self.env)
+            result = welcome.run_plan(plan, runner=runner, env=self.env)
+            self.assertEqual(result.output, "추가 icons/MarshmallowPaper\n")
+        # Guidance that carries a command the user needs is kept.
+        hint = "중단했습니다. 복구하세요:\n  python3 touch_session.py recover --apply --discard-damaged-journal\n"
+        runner = Mock(return_value=subprocess.CompletedProcess([], 1, hint))
+        self.assertEqual(welcome.run_plan(plan, runner=runner, env=self.env).output, hint)
 
 
 class StandalonePreflightTests(unittest.TestCase):
@@ -228,7 +331,9 @@ class StandalonePreflightTests(unittest.TestCase):
                 path.chmod(0o755)
             env = {"PATH": str(bin_dir) + os.pathsep + os.defpath,
                    "XDG_RUNTIME_DIR": directory, "WAYLAND_DISPLAY": "wayland-0",
-                   "MARSHMALLOW_COMPOSITOR": "niri", "NIRI_SOCKET": str(root / "niri")}
+                   "MARSHMALLOW_COMPOSITOR": "niri", "NIRI_SOCKET": str(root / "niri"),
+                   # Without this, a daemon built in this checkout replaces the fixture.
+                   "MARSHMALLOW_DAEMON": str(bin_dir / "marshmallow-daemon")}
             script = ROOT / "companion-shell/standalone/start.sh"
             def check():
                 return subprocess.run(["/bin/sh", str(script), "--check"], env=env,
@@ -318,6 +423,120 @@ class TouchUpdateFlowTests(unittest.TestCase):
         result = welcome.apply_touch_update(root=self.source, env=self.env)
         self.assertEqual((result.ok, result.applied, result.phase), (False, False, "preview"))
         self.assertEqual(mine.read_text(encoding="utf-8"), "my edit\n")
+
+    def install(self):
+        plan = welcome.build_plan("touch-install", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, env=self.env)
+        self.assertTrue(result.ok, result.output)
+
+    def interrupt(self, module, function, *arguments):
+        """Run the real installer and leave it between two moves, with no exception cleanup."""
+        code = ("import os, sys\nsys.path.insert(0, sys.argv[1])\nimport " + module + " as tool\n"
+                "real = tool." + function + "\n"
+                "def cut(*args, **kwargs):\n    real(*args, **kwargs)\n    os._exit(73)\n"
+                "tool." + function + " = cut\nsys.argv = sys.argv[1:]\ntool.run()\n")
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(self.source), *arguments],
+                                env=self.env, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 73, result.stderr)
+
+    def test_interrupted_touch_install_is_recovered_from_the_window_actions(self):
+        roots = ("--data-home", str(self.data), "--config-home", self.env["XDG_CONFIG_HOME"])
+        self.interrupt("touch_session", "stage_item", "install", "--apply", *roots)
+        journal = self.data / "marshmallow-touch" / session.JOURNAL
+        self.assertTrue(journal.is_file())
+        install = welcome.build_plan("touch-install", root=self.source, env=self.env)
+        stuck = welcome.run_plan(install, env=self.env)
+        self.assertEqual((stuck.ok, stuck.recoverable, stuck.phase), (False, True, "preview"))
+        self.assertTrue(journal.is_file())
+        recover = welcome.build_plan("touch-recover", root=self.source, env=self.env)
+        preview = welcome.run_plan(recover, env=self.env)
+        self.assertTrue(preview.ok and preview.pending and journal.is_file(), preview.output)
+        self.assertNotIn("--apply", preview.output)
+        result = welcome.run_plan(recover, apply=True, env=self.env)
+        self.assertTrue(result.ok and result.applied, result.output)
+        self.assertFalse(journal.exists())
+        self.assertFalse((self.data / welcome.TOUCH_RECEIPT).exists())
+        again = welcome.run_plan(recover, apply=True, env=self.env)
+        self.assertTrue(again.ok and not again.pending)
+        self.assertIn("복구할 중단 작업이 없어요", again.message)
+        self.install()
+
+    def test_damaged_touch_journal_needs_manual_recovery(self):
+        roots = ("--data-home", str(self.data), "--config-home", self.env["XDG_CONFIG_HOME"])
+        self.interrupt("touch_session", "stage_item", "install", "--apply", *roots)
+        journal = self.data / "marshmallow-touch" / session.JOURNAL
+        journal.write_bytes(b"")
+        for action in ("touch-install", "touch-recover"):
+            result = welcome.run_plan(welcome.build_plan(action, root=self.source, env=self.env),
+                                      apply=True, env=self.env)
+            self.assertEqual((result.ok, result.applied, result.recoverable), (False, False, False), action)
+            self.assertIn("직접 복구", result.message)
+            self.assertIn("--discard-damaged-journal", result.output)
+        self.assertEqual(journal.read_bytes(), b"")
+
+    def test_remove_stops_a_running_shell_and_leaves_it_closed(self):
+        self.install()
+        bundle = self.data / "marshmallow-touch" / welcome.TOUCH_VERSION
+        argv = ["touch_session.py", "remove", "--apply", "--stop-shell",
+                "--data-home", str(self.data), "--config-home", self.env["XDG_CONFIG_HOME"]]
+        output = io.StringIO()
+
+        def stop(shell, **options):
+            self.assertEqual(shell, bundle / "companion-shell/shell.qml")
+            self.assertTrue(bundle.is_dir())  # Stopped before the files move.
+            return True
+
+        with patch.object(sys, "argv", argv), patch.dict(os.environ, self.env), \
+                patch.object(session, "stop_shells", side_effect=stop) as stopped, \
+                patch.object(session, "relaunch_shell") as relaunch, contextlib.redirect_stdout(output):
+            session.run()
+        stopped.assert_called_once()
+        relaunch.assert_not_called()
+        self.assertIn(welcome.TOUCH_STOPPED, output.getvalue().splitlines())
+        self.assertFalse(bundle.exists())
+        for arguments in (("remove", "--stop-shell"), ("install", "--apply", "--stop-shell"),
+                          ("update", "--apply", "--stop-shell")):
+            result = subprocess.run([sys.executable, "-B", str(ROOT / "touch_session.py"), *arguments, *argv[4:]],
+                                    env=self.env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2, arguments)
+            self.assertIn("--stop-shell", result.stderr)
+
+    def test_window_removal_works_with_no_shell_running(self):
+        self.install()
+        plan = welcome.build_plan("touch-remove", root=self.source, env=self.env)
+        result = welcome.run_plan(plan, apply=True, confirmed_removal=True, env=self.env)
+        self.assertTrue(result.ok and result.applied, result.output)
+        self.assertNotIn(welcome.TOUCH_STOPPED, result.output)
+        self.assertFalse((self.data / welcome.TOUCH_RECEIPT).exists())
+
+
+class ThemeRecoveryFlowTests(unittest.TestCase):
+    """The real manage.py and its packaged data, on a disposable profile."""
+
+    def test_interrupted_theme_install_is_recovered_from_the_window_actions(self):
+        temp = tempfile.TemporaryDirectory(prefix="marshmallow start recover ")
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name) / "data"
+        env = {"PATH": os.defpath, "LC_ALL": "C.UTF-8", "HOME": str(Path(temp.name) / "home"),
+               "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(Path(temp.name) / "config")}
+        code = ("import os, sys\nsys.path.insert(0, sys.argv[1])\nimport manage\nreal = manage.move_new\n"
+                "def cut(src, dst):\n    real(src, dst)\n"
+                "    if dst.name == manage.UNITS[0].name:\n        os._exit(73)\n"
+                "manage.move_new = cut\nsys.argv = ['manage.py', 'install', '--apply']\nmanage.run()\n")
+        cut = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT)], env=env, capture_output=True, text=True)
+        self.assertEqual(cut.returncode, 73, cut.stderr)
+        stage, = data.glob(".marshmallow-stage-*")
+        install = welcome.build_plan("theme-install", env=env)
+        stuck = welcome.run_plan(install, apply=True, env=env)
+        self.assertEqual((stuck.ok, stuck.applied, stuck.recoverable, stuck.phase), (False, False, True, "preview"))
+        self.assertTrue(stage.exists())
+        result = welcome.run_plan(welcome.build_plan("theme-recover", env=env), apply=True, env=env)
+        self.assertTrue(result.ok and result.applied and not result.recoverable, result.output)
+        self.assertFalse(list(data.glob(".marshmallow-*")))
+        self.assertFalse(welcome.inspect_environment(env=env, gui_available=False).theme_recorded)
+        result = welcome.run_plan(install, apply=True, env=env)
+        self.assertTrue(result.ok and result.applied, result.output)
+        self.assertTrue((data / welcome.THEME_RECEIPT).is_file())
 
 
 if __name__ == "__main__":

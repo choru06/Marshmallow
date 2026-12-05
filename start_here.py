@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -26,11 +27,21 @@ ROOT = Path(__file__).resolve().parent
 THEME_RECEIPT = ".marshmallow-0.1.0.receipt.json"
 TOUCH_VERSION = "0.1.0"
 TOUCH_RECEIPT = f"marshmallow-touch/.{TOUCH_VERSION}.touch-receipt.json"
-ACTIONS = ("theme-install", "touch-install", "theme-remove", "touch-remove", "touch-update")
+ACTIONS = ("theme-install", "touch-install", "theme-remove", "touch-remove", "touch-update",
+           "theme-recover", "touch-recover")
 # Lines touch_session.py prints; the tests run the real tool to keep them in step.
 TOUCH_UNCHANGED = "변경할 설치 항목이 없습니다."
 TOUCH_UPDATED = "업데이트를 완료했습니다."
 TOUCH_RESTARTED = "터치 셸을 다시 시작했습니다."
+TOUCH_STOPPED = "실행 중인 터치 셸을 종료했습니다."
+# What manage.py ("theme") and touch_session.py ("touch") say about a run that was cut
+# short. INTERRUPTED is a dry run that found one their recover action can undo. DAMAGED
+# is a journal they refuse to act on: its output names the steps to take by hand.
+INTERRUPTED = {"theme": "중단된 작업이 있습니다.", "touch": "중단된 변경이 있습니다."}
+DAMAGED = {"theme": "작업 기록이 비어 있거나 손상됐습니다.", "touch": "복구 기록이 비어 있거나 손상됐습니다."}
+NOTHING_TO_RECOVER = "복구할 중단 작업이 없습니다."
+# Both installers end a dry run by naming a flag; the window has a button for that.
+CLI_TRAILER = "미리보기입니다."
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,7 @@ class Report:
     touch_recorded: bool
     data_home: str
     config_home: str
+    touch_running: bool = False  # The installed touch shell has a running instance.
 
 
 @dataclass(frozen=True)
@@ -71,7 +83,10 @@ class Result:
     message: str
     output: str
     returncode: int
-    pending: bool = False  # A touch update preview found something to apply.
+    pending: bool = False  # An update or recovery preview found something to apply.
+    # A run was cut short and the matching recover action can undo it. A damaged
+    # journal is never recoverable here: the output explains the manual steps.
+    recoverable: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,10 +115,21 @@ def _version(command: str, runner: Callable = subprocess.run) -> str:
         return ""
 
 
+def touch_shell_running(data: Path, config: Path) -> bool:
+    """Whether the installed touch shell is open, as the remover itself would see it."""
+    try:
+        sys.dont_write_bytecode = True  # touch_session sets this too, but only once it is loaded.
+        import touch_session
+        return bool(touch_session.running_shells(touch_session.Layout(data.resolve(), config.resolve())))
+    except (ImportError, OSError, ValueError):  # An incomplete folder still gets its report.
+        return False
+
+
 def inspect_environment(*, root: Path = ROOT, env: Mapping[str, str] | None = None,
                         platform: str | None = None, which: Callable | None = None,
                         runner: Callable = subprocess.run,
-                        gui_available: bool | None = None) -> Report:
+                        gui_available: bool | None = None,
+                        touch_running: bool | None = None) -> Report:
     """Read capabilities and receipt presence without creating any user files."""
     env = os.environ if env is None else env
     which = which or (lambda command: shutil.which(command, path=env.get("PATH", "")))
@@ -158,9 +184,12 @@ def inspect_environment(*, root: Path = ROOT, env: Mapping[str, str] | None = No
     checks.append(Check("gui", "시작 화면", "ready" if gui_available else "optional",
                         "그래픽 시작 화면을 열 수 있어요." if gui_available else
                         "그래픽 시작 화면에는 Python용 PySide6가 필요해요. 환경 확인은 계속 사용할 수 있어요."))
+    if touch_running is None:
+        touch_running = linux and paths_ok and touch_shell_running(data, config)
     return Report(tuple(checks), linux and plasma6 and source_ok and paths_ok, touch_ready,
                   gui_available, paths_ok and (data / THEME_RECEIPT).is_file(),
-                  paths_ok and (data / TOUCH_RECEIPT).is_file(), str(data), str(config))
+                  paths_ok and (data / TOUCH_RECEIPT).is_file(), str(data), str(config),
+                  bool(touch_running))
 
 
 def build_plan(action: str, *, root: Path = ROOT, env: Mapping[str, str] | None = None,
@@ -171,7 +200,7 @@ def build_plan(action: str, *, root: Path = ROOT, env: Mapping[str, str] | None 
     is_touch = action.startswith("touch-")
     operation = action.rpartition("-")[2]
     if operation != "install" and (autostart or desktop_font or gtk3):
-        raise ValueError("제거하거나 업데이트할 항목은 설치 기록에서 확인해요. 추가 옵션은 사용할 수 없어요.")
+        raise ValueError("제거·업데이트·복구할 항목은 설치 기록에서 확인해요. 추가 옵션은 사용할 수 없어요.")
     command = [sys.executable, "-B", str(root / ("touch_session.py" if is_touch else "manage.py")),
                operation, "--data-home", str(data)]
     if is_touch:
@@ -186,23 +215,55 @@ def build_plan(action: str, *, root: Path = ROOT, env: Mapping[str, str] | None 
     if operation == "update":
         command.append("--details")
         apply_flags = ("--apply", "--restart")
+    elif action == "touch-remove":
+        # The remover closes a running shell itself, so nobody has to find and end it by hand.
+        apply_flags = ("--apply", "--stop-shell")
     titles = {"theme-install": "테마 파일 추가", "touch-install": "터치 셸 추가",
-              "theme-remove": "테마 파일 제거", "touch-remove": "터치 셸 제거", "touch-update": "터치 셸 업데이트"}
+              "theme-remove": "테마 파일 제거", "touch-remove": "터치 셸 제거", "touch-update": "터치 셸 업데이트",
+              "theme-recover": "중단된 테마 작업 복구", "touch-recover": "중단된 터치 셸 작업 복구"}
     summaries = {
         "theme-install": "색상·아이콘·배경·창 장식을 사용자 폴더에 추가해요. 이어서 모양을 선택해 주세요.",
         "touch-install": "터치 셸을 사용자 폴더에 추가해요. 자동 시작은 직접 선택한 경우에만 켜져요.",
         "theme-remove": "설치 기록에 있는 테마 파일을 제거해요. 먼저 다른 테마와 배경을 선택해 주세요.",
-        "touch-remove": "터치 셸과 함께 설치했던 선택 항목을 제거해요. 개인 설정은 보관해요.",
+        "touch-remove": "터치 셸과 함께 설치했던 선택 항목을 제거해요. 실행 중이면 먼저 종료하고, 개인 설정은 보관해요.",
         "touch-update": "설치된 터치 셸을 이 폴더의 파일로 갱신해요. 실행 중이었다면 다시 시작해요.",
+        "theme-recover": "끝나지 못한 테마 작업을 멈추기 전 상태로 되돌려요. 새로 추가하거나 제거하지 않아요.",
+        "touch-recover": "끝나지 못한 터치 셸 작업을 멈추기 전 상태로 되돌려요. 새로 추가하거나 제거하지 않아요.",
     }
     return Plan(action, titles[action], summaries[action], tuple(command), str(root), apply_flags)
+
+
+def recovery_action(action: str) -> str:
+    """The action that undoes an interrupted run of ``action``'s installer."""
+    return action.partition("-")[0] + "-recover"
+
+
+def _gui_output(text: str) -> str:
+    """Drop the dry run's closing "add --apply" line: it is advice for a terminal."""
+    return "".join(line for line in text.splitlines(keepends=True)
+                   if not (line.startswith(CLI_TRAILER) and "--apply" in line))
+
+
+def _failure(plan: Plan, phase: str, text: str) -> tuple[str, bool]:
+    """A plain message for a failed step, and whether the recover action can help."""
+    kind = plan.action.partition("-")[0]
+    if DAMAGED[kind] in text:
+        return ("중단된 작업의 기록이 손상돼 자동으로 복구할 수 없어요. "
+                "아래 ‘자세한 작업 내용’의 안내에 따라 직접 복구해 주세요."), False
+    if plan.action.endswith("-recover"):
+        return "중단된 작업을 복구하지 못했어요. 아래 ‘자세한 작업 내용’의 안내를 확인해 주세요.", False
+    if phase == "preview" and INTERRUPTED[kind] in text:
+        return ("이전 작업이 끝나기 전에 멈춘 흔적이 있어요. "
+                "‘중단된 작업 복구하기’를 누르면 멈추기 전 상태로 되돌려요."), True
+    return ("파일을 확인하다 멈췄어요. 아래 내용을 확인하고 다시 시도해 주세요." if phase == "preview"
+            else "작업이 끝나지 않았어요. 설치 기록과 복구 안내를 확인해 주세요."), False
 
 
 def run_plan(plan: Plan, *, apply: bool = False, confirmed_removal: bool = False,
              runner: Callable = subprocess.run, env: Mapping[str, str] | None = None) -> Result:
     """Every apply gets a fresh dry-run; a failed preflight never reaches apply."""
     if apply and plan.action.endswith("-remove") and not confirmed_removal:
-        return Result(False, False, "confirmation", "다른 테마를 선택하고 터치 셸을 닫았는지 확인해 주세요.", "", 2)
+        return Result(False, False, "confirmation", "먼저 다른 테마와 배경을 골랐는지 확인해 주세요.", "", 2)
     output: list[str] = []
     for phase in (("preview", "apply") if apply else ("preview",)):
         command = list(plan.command) + (list(plan.apply_flags) if phase == "apply" else [])
@@ -213,20 +274,23 @@ def run_plan(plan: Plan, *, apply: bool = False, confirmed_removal: bool = False
         except OSError as error:
             return Result(False, False, phase, "작업을 열지 못했어요. 아래 내용을 확인해 주세요.",
                           "\n".join(output + [str(error)]), 1)
-        output.append(result.stdout or "")
+        output.append(_gui_output(result.stdout or ""))
         if result.returncode != 0:
             if plan.action == "touch-update" and TOUCH_UPDATED in output[-1].splitlines():
                 # The files were replaced; only starting the shell again failed.
                 return Result(False, True, phase,
                               "파일은 업데이트했지만 터치 셸을 다시 시작하지 못했어요. 아래 실행 명령을 확인해 주세요.",
                               "\n".join(output), result.returncode)
-            return Result(False, False, phase,
-                          "파일을 확인하다 멈췄어요. 아래 내용을 확인하고 다시 시도해 주세요." if phase == "preview"
-                          else "작업이 끝나지 않았어요. 설치 기록과 복구 안내를 확인해 주세요.",
-                          "\n".join(output), result.returncode)
+            message, recoverable = _failure(plan, phase, output[-1])
+            return Result(False, False, phase, message, "\n".join(output), result.returncode,
+                          recoverable=recoverable)
     if plan.action == "touch-update":
         return _touch_update_result(apply, output)
-    message = "파일 준비가 끝났어요. 다음으로 원하는 모양을 선택해 주세요." if plan.action == "theme-install" else "작업을 마쳤어요."
+    if plan.action.endswith("-recover"):
+        return _recover_result(apply, output)
+    message = ("파일 준비가 끝났어요. 다음으로 원하는 모양을 선택해 주세요." if plan.action == "theme-install"
+               else "실행 중이던 터치 셸을 종료하고 제거했어요." if TOUCH_STOPPED in output[-1].splitlines()
+               else "작업을 마쳤어요.")
     return Result(True, apply, "apply" if apply else "preview",
                   message if apply else "추가하거나 제거할 파일을 확인했어요. 아직 바뀐 것은 없어요.",
                   "\n".join(output), 0)
@@ -244,6 +308,19 @@ def _touch_update_result(apply: bool, output: list[str]) -> Result:
     else:
         message = "터치 셸을 업데이트했어요. 다음에 열 때부터 적용돼요."
     return Result(True, apply, "apply" if apply else "preview", message, "\n".join(output), 0, pending)
+
+
+def _recover_result(apply: bool, output: list[str]) -> Result:
+    # The preview decides: an apply that follows a recoverable preview has nothing left to report.
+    found = NOTHING_TO_RECOVER not in output[0].splitlines()
+    if not found:
+        message = "복구할 중단 작업이 없어요. 하려던 작업을 다시 진행해 주세요."
+    elif apply:
+        message = "중단된 작업을 복구했어요. 하려던 작업을 다시 진행해 주세요."
+    else:
+        message = "중단된 작업을 멈추기 전 상태로 되돌릴 수 있어요. 아직 바뀐 것은 없어요."
+    return Result(True, apply, "apply" if apply else "preview", message, "\n".join(output), 0,
+                  found and not apply)
 
 
 def preview_touch_update(*, root: Path = ROOT, env: Mapping[str, str] | None = None,
@@ -305,6 +382,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.check and args.perform:
         parser.error("--check와 --perform은 함께 사용할 수 없어요.")
     if args.perform:
+        if not args.apply:
+            # The window can cancel a dry run that waits on another installer's lock.
+            # Leaving through SystemExit lets subprocess.run end the read-only child
+            # too. An apply keeps the default: its installer is never cut short here.
+            try:
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+            except ValueError:  # Not the main thread: keep the default handling.
+                pass
         try:
             plan = build_plan(args.perform, autostart=args.autostart,
                               desktop_font=args.desktop_font, gtk3=args.gtk3)

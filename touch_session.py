@@ -853,6 +853,8 @@ def run():
     parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
     parser.add_argument("--restart", action="store_true", help="update --apply 중 실행 중인 터치 셸을 다시 시작")
+    parser.add_argument("--stop-shell", action="store_true",
+                        help="remove --apply 중 실행 중인 터치 셸을 먼저 종료")
     parser.add_argument("--details", action="store_true", help="status/update의 추가·수정·제거·권한 변경 경로 표시")
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
@@ -877,6 +879,8 @@ def run():
         parser.error("--details는 status와 update의 변경 내역을 보여줍니다.")
     if args.restart and not (args.action == "update" and args.apply):
         parser.error("--restart는 update --apply와 함께 사용합니다.")
+    if args.stop_shell and not (args.action == "remove" and args.apply):
+        parser.error("--stop-shell은 remove --apply와 함께 사용합니다.")
     if args.discard_damaged_journal and not (args.action == "recover" and args.apply):
         parser.error("--discard-damaged-journal은 recover --apply와 함께 사용합니다.")
     layout = Layout(args.data_home.resolve(), args.config_home.resolve())
@@ -978,9 +982,12 @@ def run():
         if not added and not removed and not forget and not (args.action == "remove" and current):
             print("변경할 설치 항목이 없습니다.")
         elif args.apply:
-            if args.restart:
+            if args.restart or args.stop_shell:
                 stopped = stop_shells(layout.start.with_name("shell.qml"), include_directory=True)
-                restart_shell = restart_shell or stopped
+                # A removed shell stays closed; only an update starts it again.
+                restart_shell = restart_shell or (stopped and args.restart)
+                if stopped and args.stop_shell:
+                    print("실행 중인 터치 셸을 종료했습니다.")
             else:
                 check_shell_stopped(layout, set(added) | set(removed))
             transact(layout, added, removed, current, previous, forget)

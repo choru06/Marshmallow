@@ -81,6 +81,7 @@ OPTIONAL_TOOLS = (
     ("bluetooth", "블루투스", ("bluetoothctl",), "BlueZ의 bluetoothctl이 필요합니다."),
     ("dnd", "Plasma 방해 금지", ("kreadconfig6", "kwriteconfig6"), "KDE Frameworks 6 설정 도구가 필요합니다."),
     ("settings", "KDE 설정 열기", ("systemsettings",), "Plasma 시스템 설정과 해당 설정 모듈을 확인하세요."),
+    # Replaced by session_tools() in a standalone session without KWin.
     ("capture", "화면 캡처", ("spectacle",), "KDE Spectacle을 설치한 뒤 셸을 다시 여세요."),
     ("remote", "원격 데스크톱", ("sdl-freerdp3",), "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 셸을 다시 여세요."),
     ("open", "캡처 결과 열기", ("xdg-open",), "xdg-utils를 확인하세요. 파일 경로 복사는 계속 사용할 수 있습니다."),
@@ -99,7 +100,22 @@ SERVICES = (
     ("plasma", "Plasma 알림 연결", "org.kde.plasmashell", False),
     ("shortcuts", "KWin 단축 동작", "org.kde.kglobalaccel", False),
 )
+STANDALONE_CAPTURE = ("capture", "화면 캡처", ("grim", "slurp"), "grim과 slurp를 설치한 뒤 셸을 다시 여세요.")
 LABELS = {"pass": "확인", "warn": "선택", "fail": "필수", "skip": "미확인"}
+
+
+def session_kind(environ):
+    """Return "plasma", or "kwin" or "wayland" for the two standalone sessions start.sh distinguishes."""
+    if environ.get("MARSHMALLOW_STANDALONE") != "1":
+        return "plasma"
+    return "kwin" if environ.get("MARSHMALLOW_COMPOSITOR") == "kwin" else "wayland"
+
+
+def session_tools(kind):
+    """The optional tools this session uses: bridge.py captures with grim and slurp outside KWin."""
+    if kind != "wayland":
+        return OPTIONAL_TOOLS
+    return tuple(STANDALONE_CAPTURE if tool[0] == "capture" else tool for tool in OPTIONAL_TOOLS)
 
 
 def readable_file(path):
@@ -168,8 +184,10 @@ def collect(shell_dir=SHELL_DIR, environ=None):
     add("python", "필수 실행 환경", "Python 3.9 이상", "pass" if python_ready else "fail",
         "필요한 Python 버전을 사용합니다." if python_ready else "현재 Python은 셸 helper에 필요한 버전보다 오래됐습니다.",
         "python3 명령이 Python 3.9 이상을 실행하는지 확인하세요.")
+    kind = session_kind(environ)
+    tools = session_tools(kind)
     commands = {name: shutil.which(name, path=environ.get("PATH", os.environ.get("PATH", os.defpath))) for name in
-                {"qs", "busctl", *(tool for _, _, names, _ in OPTIONAL_TOOLS for tool in names)}}
+                {"qs", "busctl", *(tool for _, _, names, _ in tools for tool in names)}}
     for name, hint in (("qs", "Quickshell을 설치하고 qs 명령이 PATH에 있는지 확인하세요."),
                        ("busctl", "systemd의 busctl 명령을 확인하세요.")):
         add("command-" + name, "필수 실행 환경", name,
@@ -178,8 +196,12 @@ def collect(shell_dir=SHELL_DIR, environ=None):
     has_wayland = wayland_socket(environ)
     add("wayland", "현재 세션", "Wayland 소켓", "pass" if has_wayland else "fail",
         "현재 세션의 Wayland 소켓이 있습니다." if has_wayland else "현재 세션의 Wayland 소켓을 확인하지 못했습니다.",
-        "Plasma Wayland에 로그인한 사용자의 터미널에서 실행하세요. sudo로 실행하지 마세요.")
-    for key, label, service, required in SERVICES:
+        ("Plasma Wayland에 로그인한 사용자의 터미널에서 실행하세요." if kind == "plasma"
+         else "마시멜로 독립 세션 안의 터미널에서 실행하세요.") + " sudo로 실행하지 마세요.")
+    # A standalone session does not run plasmashell, and only its KWin variant has
+    # KWin on the bus. There the shell works without these, so none is required.
+    for key, label, service, required in SERVICES if kind != "wayland" else ():
+        required = required and kind == "plasma"
         if not commands["busctl"]:
             add("service-" + key, "현재 세션", label, "skip", "busctl이 없어 확인하지 못했습니다.",
                 "busctl을 준비한 뒤 다시 점검하세요.")
@@ -189,7 +211,8 @@ def collect(shell_dir=SHELL_DIR, environ=None):
             "pass" if owner is True else "fail" if required else "warn",
             "현재 사용자 버스에 연결돼 있습니다." if owner is True else
             "현재 사용자 버스에 연결돼 있지 않습니다." if owner is False else "현재 사용자 버스에서 확인하지 못했습니다.",
-            "Plasma Wayland 세션의 터미널에서 다시 확인하세요. 점검 도구는 서비스를 시작하지 않습니다.")
+            ("Plasma Wayland 세션" if kind == "plasma" else "KWin 독립 세션")
+            + "의 터미널에서 다시 확인하세요. 점검 도구는 서비스를 시작하지 않습니다.")
 
     names = required_files(shell_dir)
     if names is None:
@@ -211,7 +234,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         "읽을 수 없는 번들 글꼴: " + ", ".join(missing_fonts) if missing_fonts else "번들 글꼴 3개를 읽을 수 있습니다.",
         "배포본의 typography 폴더를 확인하세요.")
 
-    for key, title, names, hint in OPTIONAL_TOOLS:
+    for key, title, names, hint in tools:
         missing = [name for name in names if not commands[name]]
         add("feature-" + key, "선택 기능", title, "warn" if missing else "pass",
             "필요한 명령: " + ", ".join(missing) if missing else "명령 있음 · " + ", ".join(names), hint)

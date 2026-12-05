@@ -109,6 +109,40 @@ class DoctorTests(unittest.TestCase):
         self.owner.side_effect = None
         self.assertFalse(self.report()["ok"])
 
+    def test_capture_tools_follow_the_session(self):
+        present = {"qs", "busctl", "spectacle"}
+        self.which.side_effect = lambda name, **_: "/usr/bin/" + name if name in present else None
+        self.assertEqual(self.item(self.report(), "feature-capture")["status"], "pass")
+        # A standalone session captures with grim and slurp, as bridge.py reports it.
+        self.env.update(MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR="niri")
+        check = self.item(self.report(), "feature-capture")
+        self.assertEqual((check["status"], check["message"]), ("warn", "필요한 명령: grim, slurp"))
+        self.assertIn("grim과 slurp", check["hint"])
+        present.update(("grim", "slurp"))
+        present.discard("spectacle")
+        self.assertEqual(self.item(self.report(), "feature-capture")["status"], "pass")
+        present.discard("slurp")
+        self.assertEqual(self.item(self.report(), "feature-capture")["message"], "필요한 명령: slurp")
+        # Its KWin variant keeps Spectacle.
+        self.env["MARSHMALLOW_COMPOSITOR"] = "kwin"
+        self.assertEqual(self.item(self.report(), "feature-capture")["message"], "필요한 명령: spectacle")
+        self.assertEqual(len(doctor.session_tools("wayland")), len(doctor.OPTIONAL_TOOLS))
+
+    def test_standalone_session_does_not_require_plasma_services(self):
+        self.owner.return_value = False
+        self.assertFalse(self.report()["ok"])
+        self.env.update(MARSHMALLOW_STANDALONE="1", MARSHMALLOW_COMPOSITOR="hyprland")
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertFalse([item["id"] for item in report["checks"] if item["id"].startswith("service-")])
+        outside = doctor.collect(self.shell, dict(self.env, WAYLAND_DISPLAY=""))
+        self.assertIn("독립 세션", self.item(outside, "wayland")["hint"])
+        self.assertNotIn("Plasma", self.item(outside, "wayland")["hint"])
+        self.env["MARSHMALLOW_COMPOSITOR"] = "kwin"
+        report = self.report()
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.item(report, "service-kwin")["status"], "warn")
+
     def test_python_version_must_support_shell_helpers(self):
         for version, expected in (((3, 8, 20), "fail"), ((3, 9, 0), "pass"), ((3, 12, 1), "pass")):
             with patch.object(doctor.sys, "version_info", version):
@@ -235,6 +269,70 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("선택 기능", result.stdout)
         self.assertFalse((self.root / "not-created").exists())
         self.assertFalse(list(self.shell.rglob("__pycache__")))
+
+    def start(self, mode, *, tools, stderr=subprocess.PIPE, **env):
+        """Run the fixture's start.sh with only the listed fake tools on PATH."""
+        bindir = Path(tempfile.mkdtemp(prefix="bin-", dir=self.root))
+        log = bindir / "notified"
+        (bindir / "python3").symlink_to(sys.executable)
+        (bindir / "dirname").symlink_to("/usr/bin/dirname")
+        for name, code in tools.items():
+            tool = bindir / name
+            tool.write_text("#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" \"$@\" >> '" + str(log) + "'\nexit " + str(code) + "\n",
+                            encoding="utf-8")
+            tool.chmod(0o755)
+        result = subprocess.run(["/bin/sh", str(self.shell / "start.sh"), mode], stdout=subprocess.PIPE,
+                                stderr=stderr, text=True, timeout=8,
+                                env=dict(PATH=str(bindir), WAYLAND_DISPLAY="", **env))
+        return result, log.read_text(encoding="utf-8") if log.exists() else ""
+
+    def test_failed_background_start_notifies_and_names_the_doctor(self):
+        tools = {"qs": 0, "busctl": 0, "notify-send": 0, "kdialog": 0}
+        result, notified = self.start("--run", tools=tools)
+        self.assertEqual(result.returncode, 1)
+        # True in a standalone session as well: the old text named only Plasma.
+        self.assertIn("Wayland 세션 안에서 실행하세요.", result.stderr)
+        self.assertNotIn("KDE Plasma Wayland 세션에서", result.stderr)
+        lines = notified.splitlines()
+        self.assertEqual(lines[0], "notify-send")
+        self.assertNotIn("kdialog", lines)
+        self.assertIn("Wayland 세션 안에서 실행하세요. Plasma Wayland 또는 마시멜로 독립 세션이 필요합니다.", lines)
+        self.assertIn('원인 확인: 터미널에서 sh "' + str(self.shell.resolve()) + '/start.sh" --doctor', lines)
+        # Every failure on the way to the shell is reported the same way.
+        for mode in ("--run", "--restart"):
+            result, notified = self.start(mode, tools={"busctl": 0, "notify-send": 0})
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("필수 명령을 찾을 수 없습니다: qs", notified.splitlines(), mode)
+        result, notified = self.start("--run", tools=dict(tools, kdialog=0), MARSHMALLOW_STANDALONE="1",
+                                      MARSHMALLOW_DAEMON="marshmallow-daemon-missing")
+        self.assertIn("Rust 데몬", notified)
+
+    def test_start_notification_falls_back_and_stays_out_of_terminals_and_checks(self):
+        for tools in ({"kdialog": 0}, {"notify-send": 1, "kdialog": 0}):
+            result, notified = self.start("--run", tools=tools)
+            self.assertEqual(result.returncode, 1)
+            lines = notified.splitlines()
+            self.assertIn("kdialog", lines)
+            self.assertIn("--passivepopup", lines)
+            self.assertIn("start.sh\" --doctor", notified)
+        # Neither tool, or both failing: the message on stderr is still the outcome.
+        for tools in ({}, {"notify-send": 1, "kdialog": 1}):
+            result, _ = self.start("--run", tools=tools)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("필수 명령을 찾을 수 없습니다: qs", result.stderr)
+        # A check or a doctor run is read where it was started.
+        for mode in ("--check", "--doctor"):
+            result, notified = self.start(mode, tools={"notify-send": 0, "kdialog": 0})
+            self.assertEqual((result.returncode, notified), (1, ""), mode)
+        # A terminal already shows the reason.
+        controller, terminal = os.openpty()
+        self.addCleanup(os.close, controller)
+        try:
+            result, notified = self.start("--run", tools={"notify-send": 0, "kdialog": 0}, stderr=terminal)
+        finally:
+            os.close(terminal)
+        self.assertEqual((result.returncode, notified), (1, ""))
+        self.assertIn("qs", os.read(controller, 4096).decode("utf-8", "replace"))
 
 
 class ProbeTests(unittest.TestCase):

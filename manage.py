@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install/remove Marshmallow resources in a user's XDG data directory."""
+"""Install/remove Marshmallow resources in a user's XDG data directory, or recover an interrupted run."""
 import argparse
 import ctypes
 import errno
@@ -465,6 +465,13 @@ def change(root, action, record, units):
     retire(stage)
 
 
+def pending_cleanup(root, stage):
+    """Validate a leftover stage without moving anything. True when only cleanup remains."""
+    finished = os.path.lexists(stage / FINISHED)
+    read_journal(root, stage, FINISHED if finished else JOURNAL)
+    return finished
+
+
 def unpublished_work(work):
     """A work folder without FINISHED was never moved to its stage name: it holds copies only."""
     if (not re.fullmatch(re.escape(WORK_PREFIX) + r"[a-z0-9_]{8}", work.name) or work.is_symlink()
@@ -478,7 +485,8 @@ def unpublished_work(work):
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("install", "remove"))
+    parser.add_argument("action", choices=("install", "remove", "recover"),
+                        help="recover는 중단된 작업만 되돌리고 새 설치·제거를 시작하지 않음")
     parser.add_argument("--apply", action="store_true", help="표시한 변경을 실제로 수행")
     parser.add_argument("--data-home", type=Path,
                         default=xdg_home("XDG_DATA_HOME", ".local/share"))
@@ -490,6 +498,7 @@ def run():
     if args.apply and args.action == "install":
         root.mkdir(parents=True, exist_ok=True)
     fd = None
+    recovered = False
     try:
         if root.exists():
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -508,12 +517,30 @@ def run():
             if len(pending) > 1:
                 raise ValueError(f"여러 복구 폴더를 확인하세요: {pending}")
             if pending:
-                if not args.apply:
-                    raise ValueError(f"중단된 작업이 있습니다. --apply로 복구 후 계속하세요: {pending[0]}")
                 try:
-                    rollback(root, pending[0])
+                    if args.apply:
+                        rollback(root, pending[0])
+                    else:
+                        # Reading the journal moves nothing, and tells a run that can be
+                        # rolled back from one whose record needs the user's attention.
+                        cleanup = pending_cleanup(root, pending[0])
                 except (OSError, ValueError) as err:
                     raise ValueError(f"{err} 복구 자료 위치: {pending[0]}") from err
+                if args.apply:
+                    recovered = True
+                elif args.action != "recover":
+                    raise ValueError("중단된 작업이 있습니다. recover --apply로 복구만 하거나 "
+                                     f"--apply로 복구 후 계속하세요: {pending[0]}")
+                else:
+                    print("복구 기록", pending[0])
+                    print("완료된 작업의 임시 파일을 정리합니다." if cleanup
+                          else "중단된 작업 이전의 설치 상태로 되돌립니다.")
+                    print("새 설치·제거를 시작하지 않습니다.")
+                    print("미리보기입니다. 복구만 적용하려면 recover --apply를 실행하세요.")
+                    return
+        if args.action == "recover":
+            print("중단 작업의 복구를 완료했습니다." if recovered else "복구할 중단 작업이 없습니다.")
+            return
         plan = inspect(root, args.action)
         if plan is None:
             print("이미 설치되어 있습니다." if args.action == "install" else "이 버전의 설치 기록이 없습니다.")

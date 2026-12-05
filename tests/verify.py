@@ -522,6 +522,37 @@ def move(src, dst):
         self.assertFalse((self.share / "aurorae/themes/MarshmallowTouch").exists())
         self.assertFalse(list(self.share.glob("*.receipt.json")))
 
+    def test_recover_undoes_an_interrupted_run_and_starts_nothing_new(self):
+        self.assertIn("복구할 중단 작업이 없습니다.", self.manage("recover").stdout)
+        self.assertIn("복구할 중단 작업이 없습니다.", self.manage("recover", "--apply").stdout)
+        self.assertFalse(self.share.exists())
+        self.interrupt("install")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        self.assertIn("중단된 작업이 있습니다.", self.manage("install", code=1).stderr)
+        self.assertIn("이전의 설치 상태로 되돌립니다.", self.manage("recover").stdout)
+        self.assertTrue(stage.exists())
+        self.assertIn("복구를 완료했습니다.", self.manage("recover", "--apply").stdout)
+        # Rolled back, not installed: recovery never continues the action it undid.
+        self.assertFalse(list(self.share.glob("*.receipt.json")))
+        self.assertFalse(any(os.path.lexists(self.share / rel) for rel in manage_units()))
+        self.assertFalse(list(self.share.glob(".marshmallow-[sw]*")))
+        self.manage("install", "--apply")
+        self.interrupt("remove")
+        self.manage("recover", "--apply")
+        self.assertTrue(all((self.share / rel).exists() for rel in manage_units()))
+        self.assertIn("이미 설치되어 있습니다.", self.manage("install").stdout)
+
+    def test_dry_runs_tell_a_damaged_journal_from_a_recoverable_one(self):
+        self.interrupt("install")
+        stage, = self.share.glob(".marshmallow-stage-*")
+        (stage / "transaction.json").write_bytes(b"")
+        before = sorted(str(p) for p in self.share.rglob("*"))
+        for arguments in (("install",), ("recover",), ("recover", "--apply")):
+            error = self.manage(*arguments, code=1).stderr
+            self.assertIn("비어 있거나 손상", error)
+            self.assertNotIn("중단된 작업이 있습니다.", error)
+        self.assertEqual(sorted(str(p) for p in self.share.rglob("*")), before)
+
     def test_committed_cleanup_can_resume(self):
         self.share.mkdir()
         unrelated = self.share / ".marshmallow-work-personal"
