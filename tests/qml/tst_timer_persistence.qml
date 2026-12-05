@@ -35,6 +35,42 @@ TestCase {
         tryVerify(() => store.writeCount === 2 || !config.optionsSaving);
         if (config.pendingOptions) store.finishSave();
     }
+    function test_custom_seconds_persist_pause_restore_and_complete() {
+        for (const bad of [0, -1, 10801, 1.5, "30", null])
+            verify(!countdown.startSeconds(bad));
+        verify(!countdown.active);
+        verify(countdown.startSeconds(30));
+        store.finishSave();
+        compare(config.timerSession.total, 30);
+        compare(config.timerSession.focus, false);
+        compare(config.doNotDisturb, false);
+        countdown.pause();
+        verify(countdown.paused);
+        store.finishSave();
+        const saved = config.timerSession;
+        verify(saved.paused && saved.pausedMilliseconds > 0);
+        compare(saved.total, 30);
+        countdown.paused = false;
+        countdown.pausedMilliseconds = 0;
+        countdown.remaining = 0;
+        countdown.total = 0;
+        countdown.restored = false;
+        countdown.restore();
+        verify(countdown.paused);
+        compare(countdown.total, 30);
+        compare(countdown.pausedMilliseconds, saved.pausedMilliseconds);
+        countdown.resume();
+        store.finishSave();
+        countdown.tick(countdown.endsAt);
+        verify(countdown.finished);
+        compare(countdown.kindLabel, "타이머 끝");
+        store.finishSave();
+        compare(config.timerSession, null);
+        verify(!countdown.startSeconds(1), "acknowledge the completed timer first");
+        countdown.cancel();
+        verify(countdown.startSeconds(1));
+        compare(countdown.total, 1);
+    }
     function test_immediate_cancel_restores_a_quiet_write_still_in_flight() {
         countdown.startFocus();
         compare(config.doNotDisturb, false, "first write has not committed");

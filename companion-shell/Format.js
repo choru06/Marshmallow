@@ -44,3 +44,23 @@ function storageBytes(value) {
     }
     return (index === 0 ? String(scaled) : scaled.toFixed(1)) + " " + units[index];
 }
+
+// A timer duration is an integer count of seconds, shared by input and state.
+function validTimerSeconds(seconds) {
+    return Number.isInteger(seconds) && seconds >= 1 && seconds <= 180 * 60;
+}
+
+function timerPart(value, digits) {
+    if (typeof value !== "string") return null;
+    const normalized = value.trim().replace(/[０-９]/g, char => String(char.charCodeAt(0) - 0xff10));
+    if (!normalized) return 0;
+    if (!/^[0-9]+$/.test(normalized) || normalized.length > digits) return null;
+    return Number(normalized);
+}
+
+function timerDuration(minutes, seconds) {
+    const m = timerPart(minutes, 3), s = timerPart(seconds, 2);
+    if (m === null || s === null || m > 180 || s > 59) return null;
+    const total = m * 60 + s;
+    return validTimerSeconds(total) ? total : null;
+}

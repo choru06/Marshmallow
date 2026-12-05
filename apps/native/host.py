@@ -2,10 +2,11 @@
 from pathlib import Path
 import json
 import math
-from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileSystemWatcher, Qt
+from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
-from .core import ROOT, theme_snapshot
+from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
+                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
 from .intents import CalculatorSession, Rejected
 
 
@@ -13,10 +14,14 @@ class AppHost(QObject):
     themeChanged = Signal()
 
     def __init__(self, flavour="Strawberry", dark=False, radius=None, reduced_motion=False,
-                 font_family="Sans Serif", motion_settings=None):
+                 font_family=None, motion_settings=None, appearance_settings=None):
         super().__init__()
         self._font_family = font_family
+        self._font_cache = {}
         self._motion_settings = dict(motion_settings or {})
+        self._appearance_settings = dict(appearance_settings or {})
+        self._shell_overrides = None
+        self._shader_ready = shader_pack_ready()
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
@@ -30,15 +35,177 @@ class AppHost(QObject):
                     self._motion_resolver = candidate
         except OSError:
             pass
+        self._palette_engine = QJSEngine(self)
+        self._palette_resolver = None
+        try:
+            source = (ROOT / "companion-shell" / "ThemeCatalog.js").read_text(encoding="utf-8")
+            result = self._palette_engine.evaluate(source.removeprefix(".pragma library"), "ThemeCatalog.js")
+            if not result.isError():
+                resolver = self._palette_engine.evaluate("""(function(base, options, dark) {
+                    const palette = resolvePalette(base, options, dark);
+                    const panel = effectiveMaterial(options, "panel");
+                    const control = effectiveMaterial(options, "control");
+                    const card = effectiveMaterial(options, "widget");
+                    const mode = options.colorMode || (options.customColorsEnabled ? "custom" :
+                        options.accentMode === "custom" ? "accent" : "palette");
+                    return {window: mode === "custom" || panel !== "milk" || options.highContrast
+                            ? surfaceTone(palette, panel) : base.wallpaper,
+                        view: palette.paper, card: card === "milk" ? palette.card : surfaceTone(palette, card),
+                        controlSurface: control === "milk" ? palette.card : surfaceTone(palette, control),
+                        tint: palette.tint, accent: palette.berry, ink: palette.ink, muted: palette.secondary,
+                        pressed: palette.pressed, pressedStrong: palette.pressedStrong,
+                        panelMaterial: panel, cardMaterial: card, controlMaterial: control};
+                })""")
+                if resolver.isCallable():
+                    self._palette_resolver = resolver
+        except OSError:
+            pass
         self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
+
+    @staticmethod
+    def _js_json(engine, value):
+        return engine.evaluate("JSON.parse(" + json.dumps(json.dumps(value, allow_nan=False)) + ")")
+
+    def _apply_palette(self, theme):
+        options = self._appearance_settings
+        theme.update(controlSurface=theme["card"], panelMaterial="milk", cardMaterial="milk",
+                     controlMaterial="milk", highContrast=False, reduceTransparency=True,
+                     pressed=theme["tint"], pressedStrong=theme["accent"],
+                     onPressed=theme["ink"], onPressedStrong=theme["onAccent"])
+        scale = options.get("textScale", 1)
+        if type(scale) in (float, int) and -1e6 <= scale <= 1e6:
+            for role in ("body", "section", "caption"):
+                theme[role] = round(theme[role] * min(1.3, max(0.9, scale)))
+        minimum = 7 if options.get("highContrast") is True else 4.5
+        # Apply the accessibility contract even if the optional shared JS
+        # resolver is unavailable or returns an invalid custom palette.
+        palette = dict(theme)
+        if self._palette_resolver is not None and options:
+            try:
+                base = dict(wallpaper=theme["window"], paper=theme["view"], card=theme["card"],
+                            tint=theme["tint"], berry=theme["accent"], ink=theme["ink"], secondary=theme["muted"])
+                value = self._palette_resolver.call([self._js_json(self._palette_engine, base),
+                    self._js_json(self._palette_engine, options), self._palette_engine.evaluate("true" if theme["dark"] else "false")])
+                if not value.isError():
+                    palette.update(value.toVariant())
+                palette = accessible_palette(palette, theme["dark"], minimum)
+            except (TypeError, ValueError, KeyError, OverflowError):
+                palette = accessible_palette(theme, theme["dark"], minimum)
+        else:
+            palette = accessible_palette(theme, theme["dark"], minimum)
+        theme.update(palette, highContrast=minimum == 7)
+
+    def _font_for_choice(self, choice):
+        system = QGuiApplication.font().family()
+        if choice == "system":
+            return system
+        if choice == "rounded" and self._font_family:
+            return self._font_family
+        if choice not in self._font_cache:
+            paths = ("rounded/NanumSquareRoundR.ttf", "rounded/NanumSquareRoundB.ttf") if choice == "rounded" else ("SUIT-Variable.ttf",)
+            family = ""
+            valid = True
+            for name in paths:
+                font_id = QFontDatabase.addApplicationFont(str(ROOT / "typography" / name))
+                families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []
+                if not families:
+                    valid = False
+                elif not family:
+                    family = families[0]
+            self._font_cache[choice] = family if valid else ""
+        return self._font_cache[choice] or (self._font_for_choice("suit") if choice == "rounded" else system)
+
+    def _apply_material_policy(self, theme):
+        options = self._appearance_settings
+        quality = options.get("graphicsQuality", "balanced")
+        if quality not in ("simple", "balanced", "detail"):
+            quality = "balanced"
+        accessibility = theme["highContrast"] or options.get("reduceTransparency") is True
+        effective = effective_graphics_quality(quality, options.get("graphicsOnBattery"), on_battery())
+        theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
+                     reduceTransparency=options.get("reduceTransparency") is True,
+                     materialEffectsAllowed=not accessibility and effective != "simple",
+                     gpuMaterialAllowed=not accessibility and effective != "simple" and self._shader_ready,
+                     decoration=options.get("decoration", "none"), effectLayers=options.get("effectLayers", []))
+        for key, default in (("glossStrength", 60), ("textureStrength", 45),
+                             ("decorationStrength", 40), ("effectStrength", 55)):
+            value = options.get(key, default)
+            theme[key] = max(0, min(100, value)) if type(value) in (int, float) and -1e6 <= value <= 1e6 else default
+        # Divide the total compositing allowance between the cached finish,
+        # glass optics and local blur. Text-bearing surfaces use the worst
+        # case of any light/dark overlay, not the nominal fill alone.
+        for surface, key in (("window", "panelFxOpacity"), ("card", "cardFxOpacity"),
+                             ("controlSurface", "controlFxOpacity")):
+            theme[key] = material_opacity(theme[surface], (theme["ink"], theme["muted"]))
+
+    def follow_shell(self, path=None, overrides=None):
+        """Observe atomic writes without modifying the shell's settings."""
+        if self._shell_overrides is not None:
+            raise RuntimeError("Already following shell preferences")
+        self._shell_path = Path(path) if path is not None else shell_settings_path()
+        self._shell_overrides = dict(overrides or {})
+        self._shell_watch = QFileSystemWatcher(self)
+        self._shell_watch.fileChanged.connect(self._schedule_shell_reload)
+        self._shell_watch.directoryChanged.connect(self._schedule_shell_reload)
+        self._shell_debounce = QTimer(self)
+        self._shell_debounce.setSingleShot(True)
+        self._shell_debounce.setInterval(160)
+        self._shell_debounce.timeout.connect(self.reload_shell)
+        self._shell_clock = QTimer(self)
+        self._shell_clock.setInterval(60_000)
+        self._shell_clock.timeout.connect(self.reload_shell)
+        self._shell_clock.start()
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._schedule_shell_reload)
+        self.reload_shell()
+
+    def _schedule_shell_reload(self, *_):
+        self._shell_debounce.start()
+
+    @Slot()
+    def reload_shell(self):
+        if self._shell_overrides is None:
+            return
+        for path in (self._shell_path.parent, self._shell_path):
+            name = str(path)
+            if path.exists() and name not in self._shell_watch.files() + self._shell_watch.directories():
+                self._shell_watch.addPath(name)
+        prefs = shell_preferences(self._shell_path, strict=True,
+            system_dark=QGuiApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+        if prefs is None:
+            return  # Keep last good snapshot on missing, partial or newer schema.
+        prefs.update(self._shell_overrides)
+        old_motion, old_appearance = self._motion_settings, self._appearance_settings
+        self._motion_settings = dict(prefs.get("motion_settings", {}))
+        self._appearance_settings = dict(prefs.get("appearance_settings", {}))
+        try:
+            new = self._snapshot(prefs.get("flavour", "Strawberry"), prefs.get("dark", False),
+                                 prefs.get("radius"), prefs.get("reduced_motion", False))
+        except (ValueError, KeyError, OSError):
+            self._motion_settings, self._appearance_settings = old_motion, old_appearance
+            return
+        if new != self._theme:
+            self._theme = new
+            self.themeChanged.emit()
 
     def _snapshot(self, flavour, dark, radius, reduced_motion):
         theme = theme_snapshot(flavour, dark, radius, reduced_motion)
+        font_choice = self._appearance_settings.get("fontChoice", "rounded")
+        if font_choice not in ("rounded", "suit", "system"):
+            font_choice = "rounded"
+        theme.update(fontChoice=font_choice, fontFamily=self._font_for_choice(font_choice),
+                     pressResponse=self._appearance_settings.get("pressResponse", "classic"))
+        self._apply_palette(theme)
+        self._apply_material_policy(theme)
         # A missing/incompatible shared resolver fails to still motion.
         theme.update(motionSpatial=False, motionAvailable=False, pressedScale=1.0,
                      pressDepth=0.0, pressMs=0, releaseMs=0,
                      pressCurve=[0.2, 0, 0.4, 1, 1, 1],
-                     releaseCurve=[1/3, 1, 2/3, 1, 1, 1])
+                     releaseCurve=[1/3, 1, 2/3, 1, 1, 1],
+                     pageMotionSettings={"animationsEnabled": False},
+                     pageSpatial=False, pageFade=False, pageEnterMs=0, pageFadeMs=0,
+                     pageEntryScale=1, pageX=0, pageY=0, pageEntryOpacity=1,
+                     pageScaleCurve=[1/3, 1, 2/3, 1, 1, 1], pageXCurve=[1/3, 1, 2/3, 1, 1, 1],
+                     pageYCurve=[1/3, 1, 2/3, 1, 1, 1], pageFadeCurve=[1/3, 1, 2/3, 1, 1, 1])
         if self._motion_resolver is None:
             return theme
         settings = dict(self._motion_settings, reducedMotion=reduced_motion)
@@ -59,13 +226,27 @@ class AppHost(QObject):
                          pressMs=duration("press", 500), releaseMs=duration("release", 1600),
                          pressCurve=resolved["curves"]["press"]["points"],
                          releaseCurve=resolved["curves"]["release"]["points"])
+            page = self._motion_resolver.call([argument, self._motion_engine.evaluate('"sheet"')])
+            if not page.isError():
+                page = page.toVariant()
+                def page_time(role, cap):
+                    return min(cap, max(0, math.floor(page["durations"][role] / page["speed"] + 0.5)))
+                tracks = page.get("transitionTracks") or {}
+                enter = page["curves"]["enter"]["points"]
+                theme.update(pageMotionSettings=settings, pageSpatial=page["spatial"], pageFade=page["fade"],
+                             pageEnterMs=page_time("enter", 1600) if page["spatial"] else 0,
+                             pageFadeMs=page_time("fade", 120 if page["reduced"] else 400) if page["fade"] else 0,
+                             pageEntryScale=page["entryScale"], pageX=page["entryX"], pageY=page["entryY"],
+                             pageEntryOpacity=page["entryOpacity"], pageScaleCurve=tracks.get("scale") or enter,
+                             pageXCurve=tracks.get("x") or enter, pageYCurve=tracks.get("y") or enter,
+                             pageFadeCurve=tracks.get("opacity") or page["curves"]["fade"]["points"])
         except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError):
             pass
         return theme
 
     @Property("QVariantMap", notify=themeChanged)
     def theme(self):
-        return dict(self._theme, fontFamily=self._font_family)
+        return dict(self._theme)
 
     @Slot(str, bool, int, bool, result=bool)
     def selectTheme(self, flavour, dark, radius, reduced_motion):
@@ -73,6 +254,11 @@ class AppHost(QObject):
             new = self._snapshot(flavour, dark, radius, reduced_motion)
         except (ValueError, KeyError, OSError):
             return False
+        if self._shell_overrides is not None:
+            for key, snapshot_key, value in (("flavour", "flavour", flavour), ("dark", "dark", dark),
+                    ("radius", "radius", radius), ("reduced_motion", "reducedMotion", reduced_motion)):
+                if self._theme[snapshot_key] != value:
+                    self._shell_overrides[key] = value
         if new != self._theme:
             self._theme = new
             self.themeChanged.emit()

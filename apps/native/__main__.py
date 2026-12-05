@@ -2,7 +2,7 @@
 import argparse
 import sys
 
-from .core import FLAVOURS, ROOT, shell_preferences
+from .core import FLAVOURS, shell_preferences
 
 
 def main(argv=None):
@@ -17,7 +17,8 @@ def main(argv=None):
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     options = parser.parse_args(argv)
 
-    from PySide6.QtGui import QFontDatabase, QGuiApplication
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtCore import Qt
     from PySide6.QtQuickControls2 import QQuickStyle
     from .host import make_host, create_engine
 
@@ -26,24 +27,19 @@ def main(argv=None):
     app.setOrganizationName("Marshmallow")
     app.setApplicationName("Marshmallow " + options.app)
     app.setDesktopFileName("org.marshmallow." + options.app)
-    family = ""
-    for name in ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf"):
-        index = QFontDatabase.addApplicationFont(str(ROOT / "typography" / "rounded" / name))
-        if index >= 0 and not family:
-            families = QFontDatabase.applicationFontFamilies(index)
-            family = families[0] if families else ""
-    family = family or app.font().family()
-
-    preferences = shell_preferences()
+    preferences = shell_preferences(system_dark=app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+    overrides = {}
     if options.flavour is not None:
-        preferences["flavour"] = options.flavour
+        overrides["flavour"] = options.flavour
     if options.dark or options.light:
-        preferences["dark"] = options.dark
+        overrides["dark"] = options.dark
     if options.radius is not None:
-        preferences["radius"] = options.radius
+        overrides["radius"] = options.radius
     if options.reduced_motion:
-        preferences["reduced_motion"] = True
-    host = make_host(options.app, font_family=family, ai_demo=options.ai_demo, **preferences)
+        overrides["reduced_motion"] = True
+    preferences.update(overrides)
+    host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    host.follow_shell(overrides=overrides)
     engine, url = create_engine(options.app, host)
     engine.load(url)
     if not engine.rootObjects():

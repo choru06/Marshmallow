@@ -732,11 +732,11 @@ function frameReportJSON(samples, refreshRate, context) {
     if (!valid.length) return "";
     var hz = bounded(refreshRate, 60, 30, 360);
     var c = context || {};
-    var channel = ["dock","sheet","launcher","notifications"].indexOf(c.channel) >= 0 ? c.channel : "sheet";
-    var source = ["drag","curve","recorded"].indexOf(c.source) >= 0 ? c.source : "curve";
+    var channel = ["dock","sheet","launcher","notifications","island"].indexOf(c.channel) >= 0 ? c.channel : "sheet";
+    var source = ["drag","curve","recorded","live"].indexOf(c.source) >= 0 ? c.source : "curve";
     var report = {format: "marshmallow-frame-callback-report", version: 1,
         source: "qt-frame-animation", unit: "ms", targetHz: hz,
-        context: {channel: channel, source: source, scenario: c.scenario === "exit" ? "exit" : "settle",
+        context: {channel: channel, source: source, scenario: c.scenario === "exit" ? "exit" : c.scenario === "morph" ? "morph" : "settle",
             playbackRate: bounded(c.playbackRate, 1, 0.1, 2)},
         intervals: valid, statistics: frameStats(valid, hz)};
     // Optional fields extend v1 without breaking older report readers.
@@ -1552,6 +1552,23 @@ function localContactRecipe(settings) {
         sheetCornerAction:value(settings,"sheetCornerAction")
     };
 }
+// Shared paint-only button deformation. The shell supplies hover and
+// pointer pull; native controls can use pressure alone without changing hits.
+function pressResponsePose(mode, stretch, pressure, hover) {
+    stretch = bounded(stretch, 0, 0, 0.16);
+    pressure = bounded(pressure, 0, -2, 3);
+    var p = bounded(pressure, 0, 0, 1), h = bounded(hover, 0, 0, 1);
+    var amount = Math.min(1.5, stretch / 0.035);
+    var x = mode === "squish" ? 1 + amount * (0.035*p + 0.006*h)
+        : mode === "lift" ? 1 + amount * (0.012*h - 0.014*p)
+        : mode === "tilt" ? 1 : 1 + pressure * stretch * 0.30;
+    var y = mode === "squish" ? 1 + amount * (-0.065*p + 0.006*h)
+        : mode === "lift" || mode === "tilt" ? x : 1 - pressure * stretch;
+    return {scaleX: bounded(x, 1, 0.84, 1.16), scaleY: bounded(y, 1, 0.84, 1.16),
+        rotation: mode === "tilt" ? amount * (0.7*h - 1.5*p) : 0,
+        lift: mode === "lift" ? -amount * (2*h + 0.9*p) : 0};
+}
+
 function resolve(settings, channel) {
     settings = settings || {};
     channel = normalizeChannel(channel);

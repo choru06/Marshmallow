@@ -152,3 +152,25 @@ test('changing urgency respects quiet mode and preserves ordinary history', () =
     note.transient = true;
     assert.deepEqual(Array.from(policy.popupPlan([note], note, 4, 2, true).expire), [note]);
 });
+
+test('history search matches all normalized terms across displayed app, title and body', () => {
+    const note = {summary: '<b>회의</b>', body: '보고서 ＰＤＦ &amp; 일정'};
+    const index = policy.searchIndex('메일 Mail', note);
+    for (const query of ['pdf 회의', '메일 보고서', 'MAIL 일정', '회의  pdf', '  '])
+        assert.equal(policy.matchesSearch(index, policy.searchTerms(query)), true, query);
+    for (const query of ['<b>', '회의 없는말', 'amp;'])
+        assert.equal(policy.matchesSearch(index, policy.searchTerms(query)), false, query);
+    assert.equal(policy.matchesSearch(policy.searchIndex('Mail', {summary: '한글'}), policy.searchTerms('한글 mail')), true);
+    assert.equal(policy.matchesSearch(policy.searchIndex('Mail', {}), policy.searchTerms('MAIL')), true);
+    assert.equal(note.summary, '<b>회의</b>', 'search must not change the notification');
+});
+
+test('search index reflects the latest notification body and query terms are bounded', () => {
+    const note = {summary: '받은 메일', body: '이전 내용'};
+    const terms = policy.searchTerms('이전');
+    assert.equal(policy.matchesSearch(policy.searchIndex('메일', note), terms), true);
+    note.body = '새 내용';
+    assert.equal(policy.matchesSearch(policy.searchIndex('메일', note), terms), false);
+    assert.equal(policy.matchesSearch(policy.searchIndex('메일', note), policy.searchTerms('새 내용')), true);
+    assert.equal(policy.searchTerms('a'.repeat(200))[0].length, 120);
+});

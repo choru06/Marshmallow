@@ -193,6 +193,44 @@ Item {
             compare(countdown.active, false);
             compare(countdown.finished, false);
         }
+        function test_custom_timer_seconds_and_invalid_input() {
+            activate("timerStartToggle");
+            const mins = button("timerCustomMinutes");
+            const secs = button("timerCustomSeconds");
+            const start = button("timerCustomStart");
+            mins.text = "1800";
+            secs.text = "0";
+            compare(mins.text, "1800", "do not truncate an invalid paste into a valid duration");
+            verify(!start.enabled);
+            mins.text = "180";
+            secs.text = "01";
+            verify(!start.enabled);
+            mins.text = "0";
+            secs.text = "00";
+            verify(!start.enabled);
+            secs.text = "30";
+            verify(start.enabled);
+            for (const item of [mins, secs, start]) {
+                const point = item.mapToItem(controls, 0, 0);
+                verify(point.x >= 0 && point.x + item.width <= controls.width + 1);
+            }
+            secs.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(countdown.running);
+            compare(countdown.total, 30);
+            verify(!countdown.focus && !countdown.rest);
+            compare(findChild(controls, "timerHeading").text, "00:30");
+            countdown.cancel();
+            activate("timerStartToggle");
+            compare(mins.text, "");
+            compare(secs.text, "");
+            mins.text = "2";
+            secs.text = "05";
+            activate("timerCustomStart");
+            compare(countdown.total, 125);
+            verify(!countdown.startSeconds(1), "a stale input cannot replace an active countdown");
+            countdown.cancel();
+        }
         function test_completion_confirmation_and_configured_break() {
             countdown.startFocus(5);
             countdown.tick(countdown.endsAt);

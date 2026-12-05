@@ -125,3 +125,22 @@ function safeImageSource(value) {
         return "";
     }
 }
+
+// Search only the human-readable history already held by the shell. Normalize
+// the index once per history update, not once per keypress. Never alter a note.
+function searchNormalized(value) {
+    return String(value || "").normalize("NFKC").toLowerCase();
+}
+
+function searchIndex(app, note) {
+    return searchNormalized([app, cleanText(note.summary), cleanText(note.body)].join(" "));
+}
+
+function searchTerms(query) {
+    const normalized = searchNormalized(String(query || "").slice(0, 120)).slice(0, 120).trim();
+    return normalized ? normalized.split(/\s+/) : [];
+}
+
+function matchesSearch(index, terms) {
+    return terms.every(term => index.includes(term));
+}

@@ -106,11 +106,23 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || fail "배포 파일을 읽을 수 없습니다: $file"
 done
 
+# The explicit session mode takes precedence over inherited desktop names.
+if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
+    [ "$mode" != "--restart" ] || fail '독립 세션에서는 공용 재시작을 사용할 수 없습니다. 현재 세션을 종료한 뒤 다시 실행하세요.'
+    daemon=${MARSHMALLOW_DAEMON:-marshmallow-daemon}
+    command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.'
+fi
+
 if [ "$mode" != "--run" ] && [ "$mode" != "--restart" ]; then
     qs --version
     for font in rounded/NanumSquareRoundR.ttf rounded/NanumSquareRoundB.ttf SUIT-Variable.ttf; do
         [ -f "$base/../typography/$font" ] && [ -r "$base/../typography/$font" ] || echo "글꼴을 읽을 수 없어 대체 글꼴을 사용합니다: $font" >&2
     done
+    if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
+        printf '독립 세션 Rust 데몬: %s\n' "$daemon"
+        echo '파일 및 명령 점검 완료. 실제 컴포지터 연결은 standalone/start.sh --probe로 확인하세요.'
+        exit 0
+    fi
     python3 "$base/bridge.py" capabilities | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
@@ -124,11 +136,6 @@ print("알림 센터 연결 모듈:", "있음" if v["notifications"] else "없�
 print("두 창 나란히:", "사용 가능" if v["pairing"] else "현재 세션에서 사용할 수 없음")'
     echo '점검 완료. 셸을 열려면 --run을 사용하세요.'
     exit 0
-fi
-
-if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
-    daemon=${MARSHMALLOW_DAEMON:-marshmallow-daemon}
-    command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.'
 fi
 
 case ${WAYLAND_DISPLAY:-} in
@@ -184,16 +191,20 @@ fi
 # treats any new file there as a local modification and refuses to update.
 export PYTHONDONTWRITEBYTECODE=1
 bridge_pid=
-case ":${XDG_CURRENT_DESKTOP:-}:" in
-    *[Kk][Dd][Ee]*|*[Pp]lasma*)
-        for daemon in "$base/bin/marshmallow-daemon" "$base/../build/standalone-rust/release/marshmallow-daemon"; do
-            if [ -x "$daemon" ]; then
-                "$daemon" --shell-bus "$base/shell.qml" &
-                bridge_pid=$!
-                break
-            fi
-        done ;;
-esac
+# The Plasma compatibility name is shared on the user bus. Standalone
+# KWin (or stale KDE environment in another compositor) must not claim it.
+if [ "${MARSHMALLOW_STANDALONE:-}" != 1 ]; then
+    case ":${XDG_CURRENT_DESKTOP:-}:" in
+        *[Kk][Dd][Ee]*|*[Pp]lasma*)
+            for daemon in "$base/bin/marshmallow-daemon" "$base/../build/standalone-rust/release/marshmallow-daemon"; do
+                if [ -x "$daemon" ]; then
+                    "$daemon" --shell-bus "$base/shell.qml" &
+                    bridge_pid=$!
+                    break
+                fi
+            done ;;
+    esac
+fi
 cleanup_bridge() {
     if [ -n "$bridge_pid" ]; then
         kill "$bridge_pid" 2>/dev/null || :

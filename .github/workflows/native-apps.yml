@@ -5,16 +5,28 @@ name: Native apps / MallowKit
       - 'apps/native/**'
       - 'source/design.json'
       - 'companion-shell/motion.js'
+      - 'companion-shell/MotionStyle.qml'
+      - 'companion-shell/MotionTransition.qml'
+      - 'companion-shell/KineticDriver.qml'
+      - 'companion-shell/MaterialDecoration.qml'
+      - 'companion-shell/shaders/**'
+      - 'companion-shell/ThemeCatalog.js'
       - 'source/*palettes.json'
-      - 'typography/rounded/**'
+      - 'typography/**'
       - '.github/workflows/native-apps.yml'
   pull_request:
     paths:
       - 'apps/native/**'
       - 'source/design.json'
       - 'companion-shell/motion.js'
+      - 'companion-shell/MotionStyle.qml'
+      - 'companion-shell/MotionTransition.qml'
+      - 'companion-shell/KineticDriver.qml'
+      - 'companion-shell/MaterialDecoration.qml'
+      - 'companion-shell/shaders/**'
+      - 'companion-shell/ThemeCatalog.js'
       - 'source/*palettes.json'
-      - 'typography/rounded/**'
+      - 'typography/**'
       - '.github/workflows/native-apps.yml'
 permissions:
   contents: read
@@ -31,6 +43,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq

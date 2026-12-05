@@ -962,6 +962,8 @@ Scope {
         function startBreak(): void { scene.shellTimer.startBreak(); }
         function startFocus(minutes: int): void { if (minutes > 0 && minutes <= 180) scene.shellTimer.startFocus(minutes); }
         function toggleIsland(): void { island.toggleExpanded(); }
+        function beginIslandMotionProbe(refresh: int): string { return islandProbe.begin(refresh); }
+        function endIslandMotionProbe(): string { return islandProbe.end(); }
     }
 
     // ---- Standalone wallpaper and window switcher (Wave 4A) ----------------
@@ -1074,7 +1076,7 @@ Scope {
     }
 
     function openCustomization(section, focusTarget) {
-        appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
+        appearanceSection = ["appearance", "widgets", "island", "behavior", "profiles"].includes(section) ? section : "appearance";
         if (!openPage("appearance")) return false;
         focusSetting(focusTarget);
         return true;
@@ -1787,6 +1789,72 @@ Scope {
             width: wanted ? Math.max(0, island.inputWidth - 2 * island.inputRadius) : 0
             height: wanted ? Design.touchTarget - island.inputHeight : 0
             TapHandler { id: reachPress; onTapped: island.expand() }
+        }
+        // Explicit local IPC diagnostics. The frame clock is idle unless
+        // a probe is armed AND the visible island is actually morphing.
+        Item {
+            id: islandProbe
+            width: 0; height: 0
+            property bool armed: false
+            property bool invalidated: false
+            property bool skipFrame: true
+            property int targetHz: 60
+            property int widthChanges: 0
+            property int heightChanges: 0
+            property int morphRuns: 0
+            property var intervals: []
+            property var captureDisplay: null
+            readonly property var display: Motion.frameDisplayContext(Screen.width, Screen.height,
+                Screen.devicePixelRatio, GraphicsInfo.api === GraphicsInfo.Software ? "software"
+                : GraphicsInfo.api === GraphicsInfo.OpenGL ? "opengl"
+                : GraphicsInfo.api === GraphicsInfo.Vulkan ? "vulkan" : "unknown")
+            readonly property string geometryKey: JSON.stringify([display, scene.targetScreen.width, scene.targetScreen.height,
+                islandWindow.implicitWidth, islandWindow.implicitHeight, islandWindow.margins.top])
+            onGeometryKeyChanged: if (armed) { invalidated = true; armed = false; deadline.stop(); }
+            function begin(refresh) {
+                if (armed) return "already-armed";
+                // Rejected attempts must not let end() return a stale successful report.
+                intervals = []; captureDisplay = null; invalidated = false;
+                if (!islandWindow.visible || island.morphing || !display) return "start-with-visible-resting-island";
+                if (!Number.isFinite(refresh) || refresh < 30 || refresh > 360) return "invalid-refresh";
+                targetHz = refresh;
+                intervals = []; widthChanges = 0; heightChanges = 0; morphRuns = 0;
+                captureDisplay = display; invalidated = false; armed = true;
+                deadline.restart();
+                return "armed";
+            }
+            function end() {
+                armed = false; deadline.stop();
+                if (invalidated) return JSON.stringify({error: "geometry-or-visibility-changed"});
+                const report = Motion.frameReportJSON(intervals, targetHz, {channel: "island",
+                    source: "live", scenario: "morph", display: captureDisplay, captureTargetHz: targetHz});
+                if (!report) return JSON.stringify({error: "no-frame-samples"});
+                const result = JSON.parse(report);
+                result.ownerGeometry = {widthChanges: widthChanges, heightChanges: heightChanges, morphRuns: morphRuns};
+                return JSON.stringify(result);
+            }
+            Timer { id: deadline; interval: 30000; onTriggered: islandProbe.armed = false }
+            Connections {
+                target: islandWindow
+                function onWidthChanged() { if (islandProbe.armed) ++islandProbe.widthChanges; }
+                function onHeightChanged() { if (islandProbe.armed) ++islandProbe.heightChanges; }
+                function onVisibleChanged() {
+                    if (islandProbe.armed && !islandWindow.visible) {
+                        islandProbe.invalidated = true; islandProbe.armed = false; deadline.stop();
+                    }
+                }
+            }
+            FrameAnimation {
+                running: islandProbe.armed && islandWindow.visible && island.morphing
+                onRunningChanged: if (running) { islandProbe.skipFrame = true; ++islandProbe.morphRuns; }
+                onTriggered: {
+                    if (islandProbe.skipFrame) { islandProbe.skipFrame = false; return; }
+                    const ms = frameTime * 1000;
+                    if (Number.isFinite(ms) && ms > 0 && ms <= 10000 && islandProbe.intervals.length < 240)
+                        islandProbe.intervals.push(ms);
+                    if (islandProbe.intervals.length >= 240) { islandProbe.armed = false; deadline.stop(); }
+                }
+            }
         }
         exclusionMode: ExclusionMode.Ignore
         WlrLayershell.namespace: "dock"

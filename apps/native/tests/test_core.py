@@ -2,7 +2,7 @@ import unittest
 import tempfile
 import json
 from pathlib import Path
-from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences
+from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
 class CalculatorTests(unittest.TestCase):
@@ -67,7 +67,9 @@ class ThemeTests(unittest.TestCase):
                         nightStartHour=19, nightEndHour=7, surfaceRoundness=28,
                         reducedMotion=True, motionDessert="jelly", speed=1.5,
                         motionOverrides={"stretch": 1.5, "unknown": {"secret": "private"}},
-                        memo="private", weatherLatitude=1)
+                        memo="private", weatherLatitude=1, colorMode="custom", customAccent="#00FF00",
+                        material="glass", surfaceMaterials={"widget": "jelly", "unknown": "private"},
+                        highContrast=True, reduceTransparency=True, textScale=1.2)
             raw = json.dumps(data)
             path.write_text(raw)
             prefs = shell_preferences(path, hour=22)
@@ -77,12 +79,108 @@ class ThemeTests(unittest.TestCase):
             self.assertEqual(prefs["radius"], 28)
             self.assertEqual(prefs["motion_settings"]["motionOverrides"], {"stretch": 1.5})
             self.assertNotIn("private", json.dumps(prefs))
+            self.assertEqual(prefs["appearance_settings"]["surfaceMaterials"], {"widget": "jelly"})
+            self.assertEqual(prefs["appearance_settings"]["customAccent"], "#00FF00")
+            self.assertTrue(prefs["appearance_settings"]["highContrast"])
             self.assertEqual(path.read_text(), raw)
             self.assertFalse(shell_preferences(path, hour=12)["dark"])
             path.write_text('{"schemaVersion": 999}')
             self.assertEqual(shell_preferences(path), {})
+            self.assertIsNone(shell_preferences(path, strict=True))
             path.write_text('{"speed": NaN}')
             self.assertEqual(shell_preferences(path), {})
+
+    def test_shell_font_press_and_power_contract(self):
+        self.assertEqual(effective_graphics_quality("detail", True, True), "simple")
+        self.assertEqual(effective_graphics_quality("detail", False, True), "detail")
+        self.assertEqual(effective_graphics_quality("detail", True, False), "detail")
+        self.assertEqual(effective_graphics_quality("invalid", False, True), "balanced")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text(json.dumps(dict(useSystemFont=False, pressResponse="tilt",
+                pressColorMode="auto", graphicsOnBattery=True)), encoding="utf-8")
+            prefs = shell_preferences(path, system_dark=True)
+            self.assertTrue(prefs["dark"])
+            appearance = prefs["appearance_settings"]
+            self.assertEqual(appearance["fontChoice"], "suit")
+            self.assertEqual(appearance["pressResponse"], "tilt")
+            self.assertEqual(appearance["pressColorMode"], "auto")
+            self.assertTrue(appearance["graphicsOnBattery"])
+            path.write_text(json.dumps(dict(fontChoice="rounded", useSystemFont=True)), encoding="utf-8")
+            self.assertEqual(shell_preferences(path)["appearance_settings"]["fontChoice"], "rounded")
+
+    def test_shader_digest_and_material_contrast_policy(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "surface-glass.frag"
+            binary = root / "surface-glass.frag.qsb"
+            stamp = root / "surface-glass.frag.qsb.stamp"
+            source.write_bytes(b"source")
+            binary.write_bytes(b"binary")
+            self.assertFalse(shader_pack_ready(root))
+            stamp.write_text(hashlib.sha256(b"source").hexdigest() + "  -\n"
+                             + hashlib.sha256(b"binary").hexdigest() + "  -\n")
+            self.assertTrue(shader_pack_ready(root))
+            binary.write_bytes(b"changed")
+            self.assertFalse(shader_pack_ready(root))
+            battery = root / "BAT0"
+            battery.mkdir()
+            (battery / "type").write_text("Battery")
+            (battery / "status").write_text("Discharging")
+            self.assertTrue(on_battery(root))
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                t = theme_snapshot(flavour, dark)
+                for role in ("window", "card"):
+                    value = material_opacity(t[role], (t["ink"], t["muted"]))
+                    self.assertGreaterEqual(value, 0)
+                    self.assertLessEqual(value, 0.30)
+                    for pole in (0, 255):
+                        painted = "#" + "".join(f"{round(int(t[role][i:i+2],16)*(1-value)+pole*value):02x}"
+                                                for i in (1,3,5))
+                        if value:
+                            self.assertGreaterEqual(contrast(t["ink"], painted), 4.5)
+                            self.assertGreaterEqual(contrast(t["muted"], painted), 4.5)
+
+    def test_accessible_palette_repairs_mixed_tones_without_losing_high_contrast(self):
+        backgrounds = ("window", "view", "card", "controlSurface", "tint")
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                base = theme_snapshot(flavour, dark)
+                base.update(controlSurface=base["card"], pressed=base["tint"], pressedStrong=base["accent"])
+                for minimum in (4.5, 7):
+                    for seed in ("#000000", "#FFFFFF", "#777777", "#FF0000", "#00FF00", "#0000FF"):
+                        mixed = dict(base, window=seed, card="#777777", accent=seed,
+                                     pressed="#777777", pressedStrong="#888888")
+                        original = dict(mixed)
+                        repaired = accessible_palette(mixed, dark, minimum)
+                        self.assertEqual(mixed, original)
+                        for foreground in ("ink", "muted", "accent"):
+                            for bg in backgrounds:
+                                self.assertGreaterEqual(contrast(repaired[foreground], repaired[bg]), minimum)
+                        for fg, bg in (("onAccent", "accent"), ("onPressed", "pressed"),
+                                       ("onPressedStrong", "pressedStrong")):
+                            self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
+                        self.assertEqual(accessible_palette(repaired, dark, minimum), repaired)
+
+    def test_accessible_palette_randomized_regression(self):
+        import random
+        rng = random.Random(51)
+        backgrounds = ("window", "view", "card", "controlSurface", "tint")
+        roles = backgrounds + ("accent", "ink", "muted", "pressed", "pressedStrong")
+        for dark in (False, True):
+            for minimum in (4.5, 7):
+                for _ in range(64):
+                    original = {key: f"#{rng.randrange(16777216):06X}" for key in roles}
+                    repaired = accessible_palette(original, dark, minimum)
+                    self.assertEqual(accessible_palette(repaired, dark, minimum), repaired)
+                    for foreground in ("ink", "muted", "accent"):
+                        for background in backgrounds:
+                            self.assertGreaterEqual(contrast(repaired[foreground], repaired[background]), minimum)
+                    for fg, bg in (("onAccent", "accent"), ("onPressed", "pressed"),
+                                   ("onPressedStrong", "pressedStrong")):
+                        self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
 
     def test_all_palettes(self):
         for flavour in FLAVOURS:
