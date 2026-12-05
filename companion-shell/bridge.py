@@ -31,7 +31,8 @@ WORKSPACE_SHORTCUTS = ("Switch to Previous Desktop", "Switch to Next Desktop")
 SHORTCUTS = ("Overview", "Grid View", "Edit Tiles") + WORKSPACE_SHORTCUTS
 SHELL_DIR = Path(__file__).resolve().parent
 SESSION = {"lock": "", "logout": "promptLogout", "reboot": "promptReboot", "shutdown": "promptShutDown"}
-SETTINGS_MODULES = ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth")
+SETTINGS_MODULES = ("kcm_kscreen", "kcm_pulseaudio", "kcm_networkmanagement", "kcm_bluetooth",
+                    "kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad")
 
 
 class BridgeError(ValueError):
@@ -1151,6 +1152,16 @@ def capture_available():
     return bool(shutil.which("spectacle"))
 
 
+def settings_modules():
+    """Only advertise installed, allowlisted Plasma settings pages."""
+    if not shutil.which("systemsettings"):
+        return []
+    roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots = [root for root in roots if os.path.isabs(root)]
+    return [mod for mod in SETTINGS_MODULES
+            if any(os.path.isfile(os.path.join(root, "applications", mod + ".desktop")) for root in roots)]
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
@@ -1177,8 +1188,7 @@ def capabilities():
     except ValueError:
         shortcuts = []
     roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
-    modules = [mod for mod in SETTINGS_MODULES
-               if shutil.which("systemsettings") and any(os.path.isfile(os.path.join(root, "applications", mod + ".desktop")) for root in roots)]
+    modules = settings_modules()
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
     window_state_module = all((SHELL_DIR / file).is_file() for file in (
@@ -1348,6 +1358,9 @@ def main(args):
                     "org.kde.LogoutPrompt", SESSION[args[1]]])
         return None
     if len(args) == 2 and args[0] == "settings" and args[1] in SETTINGS_MODULES:
+        # A previously advertised module may have been removed since login.
+        if args[1] not in settings_modules():
+            raise BridgeError("settings-unavailable", "이 시스템 설정을 사용할 수 없습니다.")
         try:
             subprocess.Popen(["systemsettings", args[1]], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

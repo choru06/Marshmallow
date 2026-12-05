@@ -289,6 +289,14 @@ var settingPages = [
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"}
 ];
+// System pages are navigation targets, never executable search actions.
+var inputSettingModules = ["kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad"];
+settingPages = settingPages.concat([
+    {id:"system-shortcuts", name:"시스템 단축키", keywords:["단축키","전역 단축키","키 조합","shortcut","shortcuts","hotkey","keybinding"], page:"controls", hint:"제어 센터 · 기기 설정 · 시스템 단축키", module:"kcm_keys", focusTarget:"kcm_keys"},
+    {id:"keyboard-settings", name:"키보드 설정", keywords:["키보드","키 반복","자판","키보드 배열","입력 언어","keyboard","keyboard layout","key repeat"], page:"controls", hint:"제어 센터 · 기기 설정 · 키보드", module:"kcm_keyboard", focusTarget:"kcm_keyboard"},
+    {id:"mouse-settings", name:"마우스 설정", keywords:["마우스","포인터 속도","마우스 감도","왼손잡이","mouse","pointer speed","mouse sensitivity"], page:"controls", hint:"제어 센터 · 기기 설정 · 마우스", module:"kcm_mouse", focusTarget:"kcm_mouse"},
+    {id:"touchpad-settings", name:"터치패드 설정", keywords:["터치패드","트랙패드","탭 클릭","자연스러운 스크롤","touchpad","trackpad","tap to click","natural scrolling"], page:"controls", hint:"제어 센터 · 기기 설정 · 터치패드", module:"kcm_touchpad", focusTarget:"kcm_touchpad"}
+]);
 var settingIndex = buildIndex(settingPages);
 
 // Whole aliases give accessibility controls a direct navigation result.
@@ -308,6 +316,8 @@ function settingQuery(text) {
     return match ? match[1].trim().slice(0, 120) : null;
 }
 function settingAllowed(entry, features) {
+    if (entry.module && (!features || !Array.isArray(features.modules)
+            || !inputSettingModules.includes(entry.module) || !features.modules.includes(entry.module))) return false;
     return !entry.feature || !!features && features[entry.feature] === true;
 }
 function settingMatches(query, features) {
@@ -366,6 +376,8 @@ function settingSuggestions(text, features, taken) {
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle"];
 function settingFocusTarget(entry) {
+    if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
+        return entry.focusTarget;
     return entry && settingFocusTargets.indexOf(entry.focusTarget) >= 0 ? entry.focusTarget : "";
 }
 

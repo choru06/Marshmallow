@@ -195,7 +195,7 @@ test('searches without a prefix suggest at most two settings', () => {
 });
 
 test('settings only name allowlisted focus targets', () => {
-    const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget)
+    const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
@@ -289,6 +289,38 @@ test('file places are an explicit fixed namespace, never arbitrary paths or app 
     assert.equal(logic.filePlaceMatches('/etc/passwd').length, 0);
     assert.equal(logic.filePlaceMatches('https://example.com').length, 0);
     assert.equal(logic.filePlaceMatches(null).length, 0);
+});
+
+test('input settings search uses installed modules and exact, distinct navigation targets', () => {
+    const entries = [
+        ['단축키', 'hotkey', 'system-shortcuts', 'kcm_keys'],
+        ['키보드', 'keyboard layout', 'keyboard-settings', 'kcm_keyboard'],
+        ['마우스', 'pointer speed', 'mouse-settings', 'kcm_mouse'],
+        ['터치패드', 'trackpad', 'touchpad-settings', 'kcm_touchpad']
+    ];
+    const all = {modules: entries.map(row => row[3])};
+    const destinations = new Set();
+    for (const [ko, en, id, module] of entries) {
+        for (const word of [ko, en]) {
+            assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === id), false);
+            assert.equal(logic.settingMatches(word, {modules: module}).some(entry => entry.id === id), false);
+            assert.equal(logic.settingSuggestions(word, {modules: []}).some(entry => entry.id === id), false);
+            const found = logic.settingMatches(word, all).find(entry => entry.id === id);
+            assert.ok(found, word);
+            assert.ok(logic.settingSuggestions(word, {modules:[module]}).some(entry => entry.id === id), word);
+            assert.equal(found.page, 'controls');
+            assert.equal(logic.settingFocusTarget(found), module);
+            assert.equal(found.run, undefined);
+            assert.equal(found.command, undefined);
+        }
+        const key = logic.destinationKey('controls', '', module);
+        assert.equal(logic.settingSuggestions(ko, all, [key]).some(entry => entry.id === id), false);
+        destinations.add(key);
+    }
+    assert.equal(destinations.size, 4);
+    assert.equal(logic.settingFocusTarget({module:'kcm_keys',focusTarget:'kcm_mouse'}), '');
+    assert.equal(logic.settingFocusTarget({module:'arbitrary',focusTarget:'arbitrary'}), '');
+    assert.equal(logic.settingFocusTarget({focusTarget:'kcm_keys'}), '');
 });
 
 test('accessibility search navigates to existing controls, never changes preferences', () => {
