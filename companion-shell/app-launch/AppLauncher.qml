@@ -11,7 +11,8 @@ Scope {
     property var queuedProfiles: []
     property int launchToken: 0
     property bool profileBusy: false
-    signal launchFailed(string message)
+    property var activeProfile: null
+    signal launchFailed(string appId, string appName, string message)
     Loader {
         id: profileTransport
         source: Qt.resolvedUrl("../AppLabTransport.qml")
@@ -23,18 +24,32 @@ Scope {
             if (profileTransport.item.available) Qt.callLater(launcher.flushProfiles);
         }
         function onCompleted(token, result) {
+            if (token !== launcher.launchToken || !launcher.activeProfile) return;
+            const request = launcher.activeProfile;
+            launcher.activeProfile = null;
             launcher.profileBusy = false;
             if (!result || result.ok !== true)
-                launcher.launchFailed(result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
+                launcher.launchFailed(request.appId, request.appName,
+                    result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
             launcher.flushProfiles();
         }
     }
     function flushProfiles() {
         if (profileBusy || !profileTransport.item || queuedProfiles.length === 0) return;
         const request = queuedProfiles[0];
-        if (profileTransport.item.run(++launchToken, request)) {
+        if (!profileTransport.item.available) return;
+        // Keep the desktop identity out of the App Lab protocol payload.
+        // Set the owner before starting the asynchronous transport.
+        activeProfile = request;
+        profileBusy = true;
+        if (profileTransport.item.run(++launchToken, request.payload)) {
             queuedProfiles = queuedProfiles.slice(1);
-            profileBusy = true;
+        } else {
+            activeProfile = null;
+            profileBusy = false;
+            queuedProfiles = queuedProfiles.slice(1);
+            launchFailed(request.appId, request.appName, "앱 실행 요청을 시작하지 못했습니다. 다시 시도해 주세요.");
+            Qt.callLater(flushProfiles);
         }
     }
     // Only read the selected app's small local files, once the user chooses to
@@ -116,10 +131,11 @@ Scope {
             ? Artwork.AppIcons.profiles[entry.id] : "";
         if (savedId) {
             if (queuedProfiles.length >= 8) {
-                launchFailed("앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
+                launchFailed(String(entry.id), String(entry.name || entry.id), "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
                 return;
             }
-            queuedProfiles = queuedProfiles.concat([{op: "launch", appId: savedId, dark: dark}]);
+            queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
+                payload: {op: "launch", appId: savedId, dark: dark}}]);
             flushProfiles();
             return;
         }

@@ -18,6 +18,9 @@ const PPD: &str = "org.freedesktop.UPower.PowerProfiles";
 const PPD_PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
 const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
 const LOGIN: &str = "org.freedesktop.login1";
+const LOGIN_PATH: &str = "/org/freedesktop/login1";
+const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
+const LOGIN_SESSION: &str = "org.freedesktop.login1.Session";
 const SESSION_SERVICES: [(&str, &str); 4] = [
     ("notifications", "org.freedesktop.Notifications"),
     ("statusNotifierWatcher", "org.kde.StatusNotifierWatcher"),
@@ -265,31 +268,78 @@ async fn power_profiles(conn:&Connection,owner:&str)->zbus::Result<Value>{
 
 // logind returns "challenge" when authorization may be requested interactively.
 fn capability(value: Option<&str>) -> bool {
-    matches!(value, Some("yes" | "challenge"))
+    // The action path deliberately disallows interactive authorization.
+    value == Some("yes")
 }
 
-fn normalized_capabilities(suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
+fn normalized_capabilities(verified: bool, suspend: Option<&str>, reboot: Option<&str>, power_off: Option<&str>) -> Value {
     json!({"powerCapabilities":{
-        "available":suspend.is_some() || reboot.is_some() || power_off.is_some(),
-        "suspend":capability(suspend),"reboot":capability(reboot),"powerOff":capability(power_off)
+        "sessionVerified":verified,
+        "available":verified && (suspend.is_some() || reboot.is_some() || power_off.is_some()),
+        "suspend":verified && capability(suspend),
+        "reboot":verified && capability(reboot),
+        "powerOff":verified && capability(power_off)
     }})
+}
+
+async fn logind_bool(conn: &Connection, owner: &str, path: &str, interface: &str, property: &str) -> zbus::Result<bool> {
+    // Read the property directly, never from a potentially stale proxy cache.
+    let proxy = Proxy::new(conn, owner, path, "org.freedesktop.DBus.Properties").await?;
+    let value: OwnedValue = proxy.call("Get", &(interface, property)).await?;
+    bool::try_from(value).map_err(Into::into)
+}
+
+async fn active_local_session(conn: &Connection, owner: &str) -> zbus::Result<Option<OwnedObjectPath>> {
+    let manager = Proxy::new(conn, owner, LOGIN_PATH, LOGIN_MANAGER).await?;
+    let path: OwnedObjectPath = manager.call("GetSessionByPID", &(std::process::id(),)).await?;
+    let Some(id) = path.as_str().strip_prefix("/org/freedesktop/login1/session/") else {return Ok(None);};
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || matches!(id, "self" | "auto") {
+        return Ok(None);
+    }
+    let (active, remote, sleeping, shutdown) = tokio::join!(
+        logind_bool(conn, owner, path.as_str(), LOGIN_SESSION, "Active"),
+        logind_bool(conn, owner, path.as_str(), LOGIN_SESSION, "Remote"),
+        logind_bool(conn, owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForSleep"),
+        logind_bool(conn, owner, LOGIN_PATH, LOGIN_MANAGER, "PreparingForShutdown")
+    );
+    Ok(if active? && !remote? && !sleeping? && !shutdown? { Some(path) } else { None })
 }
 
 async fn power_capabilities(conn: &Connection) -> Value {
     let result = tokio::time::timeout(DEADLINE, async {
         let owner = unique_owner(conn, LOGIN).await?.ok_or_else(|| zbus::Error::Failure("logind unavailable".into()))?;
-        let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1", "org.freedesktop.login1.Manager").await?;
+        let Some(session) = active_local_session(conn, &owner).await? else {return Ok::<_, zbus::Error>(None);};
+        let proxy = Proxy::new(conn, owner.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
         let (suspend, reboot, power_off): (zbus::Result<String>, zbus::Result<String>, zbus::Result<String>) = tokio::join!(
             proxy.call("CanSuspend", &()), proxy.call("CanReboot", &()), proxy.call("CanPowerOff", &()));
-        if unique_owner(conn, LOGIN).await?.as_deref() != Some(owner.as_str()) {
-            return Err(zbus::Error::Failure("logind owner changed".into()));
+        // Permissions are observations, never authority to perform a write.
+        if active_local_session(conn, &owner).await?.as_ref() != Some(&session)
+            || unique_owner(conn, LOGIN).await?.as_deref() != Some(owner.as_str()) {
+            return Ok(None);
         }
-        Ok::<_, zbus::Error>((suspend, reboot, power_off))
+        Ok(Some((suspend, reboot, power_off)))
     }).await;
     match result {
-        Ok(Ok((s, r, p))) => normalized_capabilities(s.as_deref().ok(), r.as_deref().ok(), p.as_deref().ok()),
-        _ => normalized_capabilities(None, None, None),
+        Ok(Ok(Some((s, r, p)))) => normalized_capabilities(true, s.as_deref().ok(), r.as_deref().ok(), p.as_deref().ok()),
+        _ => normalized_capabilities(false, None, None, None),
     }
+}
+
+fn relevant_logind(message: &Message) -> bool {
+    let header = message.header();
+    let interface = header.interface().map(|i| i.as_str()).unwrap_or("");
+    let member = header.member().map(|m| m.as_str()).unwrap_or("");
+    if interface == LOGIN_MANAGER && header.path().map(|p| p.as_str()) == Some(LOGIN_PATH) {
+        return matches!(member, "SessionNew" | "SessionRemoved" | "PrepareForSleep" | "PrepareForShutdown");
+    }
+    if interface != "org.freedesktop.DBus.Properties" || member != "PropertiesChanged" { return false; }
+    let Ok((interface, changed, invalidated)) = message.body().deserialize::<(String, Properties, Vec<String>)>() else {return false;};
+    let fields: &[&str] = match interface.as_str() {
+        LOGIN_SESSION => &["Active", "Remote"],
+        LOGIN_MANAGER => &["PreparingForSleep", "PreparingForShutdown"],
+        _ => &[],
+    };
+    fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
 }
 
 async fn session_services() -> Value {
@@ -594,6 +644,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut bt = subscribe(&conn,BLUEZ).await.ok()?;
     let mut up = subscribe(&conn,POWER).await.ok()?;
     let mut ppd = subscribe(&conn,PPD).await.ok()?;
+    let mut login = subscribe(&conn,LOGIN).await.ok()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
     let mut last = BTreeMap::new();
@@ -652,9 +703,26 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             m = bt.next() => { let m = m?.ok()?; if !relevant(BLUEZ,&m) {continue;} (BLUEZ,false) },
             m = up.next() => { let m = m?.ok()?; if !relevant(POWER,&m) {continue;} (POWER,false) },
             m = ppd.next() => { let m = m?.ok()?; if !relevant(PPD,&m) {continue;} (PPD,false) },
+            m = login.next() => {
+                let m = m?.ok()?;
+                if relevant_logind(&m) {
+                    diagnostic_read = None;
+                    let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
+                    if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
+                    diagnostic_timer.reset_immediately();
+                }
+                continue;
+            }
             m = owners.next() => {
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
+                if name == LOGIN {
+                    diagnostic_read = None;
+                    let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
+                    if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
+                    diagnostic_timer.reset_immediately();
+                    continue;
+                }
                 let Some(service) = SERVICES.iter().find(|s| **s == name) else {continue};
                 (*service,true)
             }
@@ -822,6 +890,115 @@ mod tests {
         assert_eq!(radio_action(&client,&expired).await.1,"expired");
         assert_eq!(state.writes.load(Ordering::SeqCst),4);
         drop(server);
+    }
+
+    #[derive(Clone)]
+    struct FakeLogind {
+        active: Arc<AtomicBool>,
+        remote: Arc<AtomicBool>,
+        sleeping: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+        change_during_read: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    const TEST_SESSION: &str = "/org/freedesktop/login1/session/_32";
+
+    #[zbus::interface(name="org.freedesktop.login1.Manager")]
+    impl FakeLogind {
+        #[zbus(name = "GetSessionByPID")]
+        fn get_session_by_pid(&self, pid: u32) -> OwnedObjectPath {
+            path(if pid == std::process::id() { TEST_SESSION } else { "/" })
+        }
+        #[zbus(property)]
+        fn preparing_for_sleep(&self) -> bool { self.sleeping.load(Ordering::SeqCst) }
+        #[zbus(property)]
+        fn preparing_for_shutdown(&self) -> bool { self.shutdown.load(Ordering::SeqCst) }
+        fn can_suspend(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            "challenge".into()
+        }
+        fn can_reboot(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.change_during_read.load(Ordering::SeqCst) {
+                self.active.store(false, Ordering::SeqCst);
+            }
+            "yes".into()
+        }
+        fn can_power_off(&self) -> String {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            "yes".into()
+        }
+    }
+
+    struct FakeLoginSession(FakeLogind);
+    #[zbus::interface(name="org.freedesktop.login1.Session")]
+    impl FakeLoginSession {
+        #[zbus(property)]
+        fn active(&self) -> bool { self.0.active.load(Ordering::SeqCst) }
+        #[zbus(property)]
+        fn remote(&self) -> bool { self.0.remote.load(Ordering::SeqCst) }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_power_capabilities_require_live_local_session() {
+        let bus = PrivateBus::start();
+        let state = FakeLogind {
+            active: Arc::new(AtomicBool::new(true)),
+            remote: Arc::new(AtomicBool::new(false)),
+            sleeping: Arc::new(AtomicBool::new(false)),
+            shutdown: Arc::new(AtomicBool::new(false)),
+            change_during_read: Arc::new(AtomicBool::new(false)),
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(LOGIN).unwrap()
+            .serve_at(LOGIN_PATH, state.clone()).unwrap()
+            .serve_at(TEST_SESSION, FakeLoginSession(state.clone())).unwrap()
+            .build().await.unwrap();
+        let client = bus.client().await;
+        let allowed = normalized_capabilities(true, Some("challenge"), Some("yes"), Some("yes"));
+        let denied = normalized_capabilities(false, None, None, None);
+        assert_eq!(power_capabilities(&client).await, allowed);
+        assert_eq!(state.calls.load(Ordering::SeqCst), 3);
+        for (flag, value) in [(&state.active, false), (&state.remote, true),
+                              (&state.sleeping, true), (&state.shutdown, true)] {
+            flag.store(value, Ordering::SeqCst);
+            assert_eq!(power_capabilities(&client).await, denied);
+            assert_eq!(state.calls.load(Ordering::SeqCst), 3, "must not query Can* when session is ineligible");
+            flag.store(!value, Ordering::SeqCst);
+        }
+        state.change_during_read.store(true, Ordering::SeqCst);
+        assert_eq!(power_capabilities(&client).await, denied, "session loss during Can* invalidates the result");
+        state.change_during_read.store(false, Ordering::SeqCst);
+        state.active.store(true, Ordering::SeqCst);
+        assert_eq!(power_capabilities(&client).await, allowed);
+        server.release_name(LOGIN).await.unwrap();
+        assert_eq!(power_capabilities(&client).await, denied);
+    }
+
+    #[test]
+    fn logind_signals_refresh_only_relevant_diagnostics() {
+        for member in ["PrepareForSleep", "PrepareForShutdown", "SessionNew", "SessionRemoved"] {
+            let message = Message::signal(LOGIN_PATH, LOGIN_MANAGER, member).unwrap().build(&()).unwrap();
+            assert!(relevant_logind(&message));
+        }
+        let message = Message::signal(LOGIN_PATH, LOGIN_MANAGER, "UserNew").unwrap().build(&()).unwrap();
+        assert!(!relevant_logind(&message));
+        for (interface, property, expected) in [(LOGIN_SESSION, "Active", true), (LOGIN_SESSION, "Remote", true),
+            (LOGIN_SESSION, "IdleHint", false), (LOGIN_MANAGER, "PreparingForSleep", true),
+            (LOGIN_MANAGER, "PreparingForShutdown", true), ("org.example.Other", "Active", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.to_string(), OwnedValue::from(true))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal(TEST_SESSION, "org.freedesktop.DBus.Properties", "PropertiesChanged")
+                    .unwrap().build(&(interface, changed, invalid)).unwrap();
+                assert_eq!(relevant_logind(&message), expected);
+            }
+        }
     }
 
     struct FakeIdle {
@@ -1107,11 +1284,11 @@ mod tests {
             (Some(2),"limited"),(Some(3),"limited"),(Some(4),"full"),(Some(5),"unknown"),(Some(u32::MAX),"unknown")] {
             assert_eq!(connectivity(input), expected);
         }
-        for value in [Some("yes"), Some("challenge")] { assert!(capability(value)); }
-        for value in [None, Some("no"), Some("na"), Some(""), Some("YES"), Some("unknown")] { assert!(!capability(value)); }
-        assert_eq!(normalized_capabilities(None, None, None), json!({"powerCapabilities":{"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
-        assert_eq!(normalized_capabilities(Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"available":true,"suspend":true,"reboot":false,"powerOff":false}}));
-        assert_eq!(normalized_capabilities(Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
+        assert!(capability(Some("yes")));
+        for value in [None, Some("challenge"), Some("no"), Some("na"), Some(""), Some("YES"), Some("unknown")] { assert!(!capability(value)); }
+        assert_eq!(normalized_capabilities(false, Some("yes"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":false,"available":false,"suspend":false,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(true, Some("challenge"), None, Some("no")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":false,"powerOff":false}}));
+        assert_eq!(normalized_capabilities(true, Some("na"), Some("yes"), Some("yes")), json!({"powerCapabilities":{"sessionVerified":true,"available":true,"suspend":false,"reboot":true,"powerOff":true}}));
     }
 
     #[test]
