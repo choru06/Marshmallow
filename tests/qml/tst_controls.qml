@@ -610,6 +610,8 @@ Item {
             verify(drawer.visible);
             const current = button("wifiProfile_우리 집");
             compare(current.status, "연결됨");
+            // Rows now lay out a label column; click once the drawer has settled.
+            waitForRendering(controls);
             mouseClick(current);
             compare(scene.actions.length, 1);
             const work = button("wifiProfile_작업실");
