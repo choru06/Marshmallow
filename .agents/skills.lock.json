@@ -1,0 +1,350 @@
+{
+  "schema_version": 1,
+  "reviewed_on": "2026-12-05",
+  "review_timezone": "Asia/Seoul",
+  "canonical_root": ".agents/skills",
+  "alias_roots": [
+    ".claude/skills",
+    ".agent/skills"
+  ],
+  "sources": {
+    "qt": {
+      "repository": "TheQtCompanyRnD/agent-skills",
+      "revision": "6b14b705c2cda548cf7d40d0473320ffea5bb642",
+      "stars": 585,
+      "pushed_at": "2026-12-01T12:26:55Z",
+      "default_branch_commit_at": "2026-12-01T11:39:31Z",
+      "license": "BSD-3-Clause"
+    },
+    "superpowers": {
+      "repository": "obra/superpowers",
+      "revision": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "stars": 332939,
+      "pushed_at": "2026-11-28T05:13:56Z",
+      "default_branch_commit_at": "2026-11-03T22:17:07Z",
+      "license": "MIT"
+    },
+    "apollo": {
+      "repository": "apollographql/skills",
+      "revision": "02e1fc572a830921a7109d34b566289d05117389",
+      "stars": 139,
+      "pushed_at": "2026-12-03T23:21:57Z",
+      "default_branch_commit_at": "2026-12-03T23:21:43Z",
+      "license": "MIT"
+    }
+  },
+  "skills": {
+    "qt-qml": {
+      "source": "qt",
+      "upstream_path": "skills/qt-qml",
+      "upstream_url": "https://github.com/TheQtCompanyRnD/agent-skills/tree/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml",
+      "last_change_commit": "00179b74775d591c2a213bf3db79a8023ade24f8",
+      "last_changed_at": "2026-11-02T10:20:00Z",
+      "adaptations": [
+        "Normalize Markdown trailing whitespace and blank lines at EOF: SKILL.md."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "skills/qt-qml/LICENSE.txt",
+          "upstream_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+          "sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/qt-qml/SKILL.md",
+          "upstream_sha256": "ea01c49149b126609889832b98702c41a51bd90971318f783999d8a9c01e66fe",
+          "sha256": "e8900b95160c44ea22ac6297f343fa37ed60c6268bde0843561ad1af9fca4276"
+        },
+        "platforms/windsurf.md": {
+          "upstream_path": "skills/qt-qml/platforms/windsurf.md",
+          "upstream_sha256": "dc346d0ba6c6fb786b4b8e500e6f0cfc8cc127d83b4afda0310936cbdc9c10e0",
+          "sha256": "dc346d0ba6c6fb786b4b8e500e6f0cfc8cc127d83b4afda0310936cbdc9c10e0"
+        }
+      }
+    },
+    "qt-qml-test": {
+      "source": "qt",
+      "upstream_path": "skills/qt-qml-test",
+      "upstream_url": "https://github.com/TheQtCompanyRnD/agent-skills/tree/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml-test",
+      "last_change_commit": "9b31670b6e48349b4ec2387d5dc6c5a67c05f251",
+      "last_changed_at": "2026-10-01T11:28:57Z",
+      "adaptations": [
+        "Use tests/qml as the default test destination and the existing shell_components.py runner."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "skills/qt-qml-test/LICENSE.txt",
+          "upstream_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+          "sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/qt-qml-test/SKILL.md",
+          "upstream_sha256": "71077b350c0fab6658864ab7cf121b12278a716587c8d508dbf31bdf1a39d0ec",
+          "sha256": "c3d63b837c3a54f30628eeda12e926604365ec35f35e19ef041f4181f668bdf5"
+        },
+        "platforms/copilot.prompt.md": {
+          "upstream_path": "skills/qt-qml-test/platforms/copilot.prompt.md",
+          "upstream_sha256": "7cf077100979e28b2bc2eefd4a3caf3dfee851c75965b867c74a847258019d2d",
+          "sha256": "7cf077100979e28b2bc2eefd4a3caf3dfee851c75965b867c74a847258019d2d"
+        },
+        "references/qt-quick-test-controls.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-controls.md",
+          "upstream_sha256": "f4c3d1aea50b26a9399a62d73f8e3af7be55838a1d194faf1478dd8e79bcc7b9",
+          "sha256": "f4c3d1aea50b26a9399a62d73f8e3af7be55838a1d194faf1478dd8e79bcc7b9"
+        },
+        "references/qt-quick-test-pitfalls.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-pitfalls.md",
+          "upstream_sha256": "23dd9ce103120a6d645a98a84e4dc9e5d5c9e77e16cf5917f6832a6fa9bccd02",
+          "sha256": "23dd9ce103120a6d645a98a84e4dc9e5d5c9e77e16cf5917f6832a6fa9bccd02"
+        },
+        "references/qt-quick-test-pre-send-scan.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-pre-send-scan.md",
+          "upstream_sha256": "5d9d1c09d276c68e2463ec2586000fcf0d54251941c81075e915ae4b9d7df3eb",
+          "sha256": "5d9d1c09d276c68e2463ec2586000fcf0d54251941c81075e915ae4b9d7df3eb"
+        },
+        "references/qt-quick-test-project-context.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-project-context.md",
+          "upstream_sha256": "7ed42bca15c1e558af475dc481de5325b7d51f038b6623458ea9a38159a7c079",
+          "sha256": "7ed42bca15c1e558af475dc481de5325b7d51f038b6623458ea9a38159a7c079"
+        },
+        "references/qt-quick-test-properties.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-properties.md",
+          "upstream_sha256": "6558c222c0d89a4f37941230f5991a5785bbb11c70e2d982dbb4f6bb5901315b",
+          "sha256": "6558c222c0d89a4f37941230f5991a5785bbb11c70e2d982dbb4f6bb5901315b"
+        },
+        "references/qt-quick-test-rules.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-rules.md",
+          "upstream_sha256": "12c581a436032bfd937d87b0b4371eaafbcf12d61a8234993b2f16c7a6ce795e",
+          "sha256": "12c581a436032bfd937d87b0b4371eaafbcf12d61a8234993b2f16c7a6ce795e"
+        },
+        "references/qt-quick-test-source-import.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-source-import.md",
+          "upstream_sha256": "2da3cf776c8d4c656c9e9bc84cccdb1653ffcacb1ada635fa48158bb212fcba3",
+          "sha256": "2da3cf776c8d4c656c9e9bc84cccdb1653ffcacb1ada635fa48158bb212fcba3"
+        },
+        "references/qt-quick-test-template.md": {
+          "upstream_path": "skills/qt-qml-test/references/qt-quick-test-template.md",
+          "upstream_sha256": "f4c1376076dd582127c71c4129d75799174b9d330a4f2dc0e02bde441af2b646",
+          "sha256": "f4c1376076dd582127c71c4129d75799174b9d330a4f2dc0e02bde441af2b646"
+        }
+      }
+    },
+    "qt-ui-design": {
+      "source": "qt",
+      "upstream_path": "skills/qt-ui-design",
+      "upstream_url": "https://github.com/TheQtCompanyRnD/agent-skills/tree/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-ui-design",
+      "last_change_commit": "9b31670b6e48349b4ec2387d5dc6c5a67c05f251",
+      "last_changed_at": "2026-10-01T11:28:57Z",
+      "adaptations": [],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "skills/qt-ui-design/LICENSE.txt",
+          "upstream_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+          "sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/qt-ui-design/SKILL.md",
+          "upstream_sha256": "874112098bd3498219217019fc8cf148f3e5491e076767982ae9735a55e43dd1",
+          "sha256": "874112098bd3498219217019fc8cf148f3e5491e076767982ae9735a55e43dd1"
+        }
+      }
+    },
+    "qt-qml-profiler": {
+      "source": "qt",
+      "upstream_path": "skills/qt-qml-profiler",
+      "upstream_url": "https://github.com/TheQtCompanyRnD/agent-skills/tree/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml-profiler",
+      "last_change_commit": "9b31670b6e48349b4ec2387d5dc6c5a67c05f251",
+      "last_changed_at": "2026-10-01T11:28:57Z",
+      "adaptations": [
+        "Check AGENTS.md and GEMINI.md as well as CLAUDE.md for Qt paths."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "skills/qt-qml-profiler/LICENSE.txt",
+          "upstream_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+          "sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/qt-qml-profiler/SKILL.md",
+          "upstream_sha256": "6cfdceefbe0ac465c32f0b53d603129ee143fb2b41072d61eda49ba3181cdab8",
+          "sha256": "c86aeda07202d9e99fc842eb68f9fd933f9eb491dfb9080b918427163806f9a3"
+        },
+        "references/qml-performance-anti-patterns.md": {
+          "upstream_path": "skills/qt-qml-profiler/references/qml-performance-anti-patterns.md",
+          "upstream_sha256": "19addcabc26d0ac719213ab6b954d414836191869acd0cd37b65b80f984c89cf",
+          "sha256": "19addcabc26d0ac719213ab6b954d414836191869acd0cd37b65b80f984c89cf"
+        },
+        "references/scripts/parse-qmlprofiler-trace.py": {
+          "upstream_path": "skills/qt-qml-profiler/references/scripts/parse-qmlprofiler-trace.py",
+          "upstream_sha256": "9a0002b82b7c51c5628c0ddd74ca50c691da76019aae18ebba6845df7b362be9",
+          "sha256": "9a0002b82b7c51c5628c0ddd74ca50c691da76019aae18ebba6845df7b362be9"
+        }
+      }
+    },
+    "systematic-debugging": {
+      "source": "superpowers",
+      "upstream_path": "skills/systematic-debugging",
+      "upstream_url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/systematic-debugging",
+      "last_change_commit": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "last_changed_at": "2026-11-03T22:17:07Z",
+      "adaptations": [
+        "Resolve companion skills by their portable names instead of the superpowers plugin namespace.",
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/systematic-debugging/SKILL.md",
+          "upstream_sha256": "51c6435d98c83c42c96ba7c35725a0b2c376cd487fb1a4e6bd0ddbe7e33ef202",
+          "sha256": "4ca000d04d7c5ded8e20f9389a1ec637e3808223b8b48f9958299c3ac014444f"
+        },
+        "condition-based-waiting-example.ts": {
+          "upstream_path": "skills/systematic-debugging/condition-based-waiting-example.ts",
+          "upstream_sha256": "40ae5ebe497fdf310200e43fe986552546d0a22837c0d39e855db1cfd33eb88e",
+          "sha256": "40ae5ebe497fdf310200e43fe986552546d0a22837c0d39e855db1cfd33eb88e"
+        },
+        "condition-based-waiting.md": {
+          "upstream_path": "skills/systematic-debugging/condition-based-waiting.md",
+          "upstream_sha256": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26",
+          "sha256": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26"
+        },
+        "defense-in-depth.md": {
+          "upstream_path": "skills/systematic-debugging/defense-in-depth.md",
+          "upstream_sha256": "1e175fb86fc357e58c6aebf5441e481e1b7868b4380c0456b63a17eefbd18ba7",
+          "sha256": "1e175fb86fc357e58c6aebf5441e481e1b7868b4380c0456b63a17eefbd18ba7"
+        },
+        "find-polluter.sh": {
+          "upstream_path": "skills/systematic-debugging/find-polluter.sh",
+          "upstream_sha256": "dd7b8f13c4cc2a24b33ff87b18da9248f3e1c80a085c3316224f69ff0fa5c43c",
+          "sha256": "dd7b8f13c4cc2a24b33ff87b18da9248f3e1c80a085c3316224f69ff0fa5c43c"
+        },
+        "root-cause-tracing.md": {
+          "upstream_path": "skills/systematic-debugging/root-cause-tracing.md",
+          "upstream_sha256": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8",
+          "sha256": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8"
+        }
+      }
+    },
+    "verification-before-completion": {
+      "source": "superpowers",
+      "upstream_path": "skills/verification-before-completion",
+      "upstream_url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/verification-before-completion",
+      "last_change_commit": "3be5aad3dd2400ef23b15680969f4bcd3b6d7b8b",
+      "last_changed_at": "2026-07-24T00:27:16Z",
+      "adaptations": [
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/verification-before-completion/SKILL.md",
+          "upstream_sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
+          "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3"
+        }
+      }
+    },
+    "test-driven-development": {
+      "source": "superpowers",
+      "upstream_path": "skills/test-driven-development",
+      "upstream_url": "https://github.com/obra/superpowers/tree/22f0b463e7a5e579904dd6211a520321035526f7/skills/test-driven-development",
+      "last_change_commit": "5bf4e78011075bcfc0dc295f0724994cd123ee71",
+      "last_changed_at": "2026-09-19T00:31:35Z",
+      "adaptations": [
+        "Preserve pre-existing user work; use direct verification for documentation/configuration within existing authorization.",
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/test-driven-development/SKILL.md",
+          "upstream_sha256": "64b03fce4aee5a97a93160cea8111f3ba13a17b7c001db4bd5836d67fd10705d",
+          "sha256": "996646d6c1ff828ae23ac8ee72fd80d3a224d7c4f62abd9922fb1dddd58e4fc9"
+        },
+        "writing-good-tests.md": {
+          "upstream_path": "skills/test-driven-development/writing-good-tests.md",
+          "upstream_sha256": "51471c853306ff92ca8bb41dcaea05f31c0e46b03651f8f3c99754b7172f4ae1",
+          "sha256": "51471c853306ff92ca8bb41dcaea05f31c0e46b03651f8f3c99754b7172f4ae1"
+        }
+      }
+    },
+    "rust-best-practices": {
+      "source": "apollo",
+      "upstream_path": "skills/rust-best-practices",
+      "upstream_url": "https://github.com/apollographql/skills/tree/02e1fc572a830921a7109d34b566289d05117389/skills/rust-best-practices",
+      "last_change_commit": "13ff45733a4baad1ce6e935450c93eb2655ebae4",
+      "last_changed_at": "2026-09-28T15:53:03Z",
+      "adaptations": [
+        "Bundle the upstream root MIT license as LICENSE.txt.",
+        "Normalize Markdown trailing whitespace and blank lines at EOF: references/chapter_01.md, references/chapter_02.md, references/chapter_03.md, references/chapter_04.md, references/chapter_05.md, references/chapter_06.md, references/chapter_07.md, references/chapter_08.md, references/chapter_09.md."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "37fe5c19dc6b3904a11dc50b4ac4a2463625ace4d2aa3b8c417c58bd58cfb361",
+          "sha256": "37fe5c19dc6b3904a11dc50b4ac4a2463625ace4d2aa3b8c417c58bd58cfb361"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/rust-best-practices/SKILL.md",
+          "upstream_sha256": "b1651a95a2c36a8350c033449f52d07eebfdbf08e3bd1d5b22c4b7f55f7aa17c",
+          "sha256": "b1651a95a2c36a8350c033449f52d07eebfdbf08e3bd1d5b22c4b7f55f7aa17c"
+        },
+        "references/chapter_01.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_01.md",
+          "upstream_sha256": "def0d5dc6ad2c8e143aed03c888c3f55b7f2b8f245c563e970f8fa951f7d7b52",
+          "sha256": "ffefea1dd08289d63036f3e587edca311e067cdea9776ec3557a80bfbbd0063b"
+        },
+        "references/chapter_02.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_02.md",
+          "upstream_sha256": "3b5d4ad26ce444770a05d91f737cc48417cb5bac94b2ab1587fc8de536bdcbb9",
+          "sha256": "d139267423bc30d8a1b20815c5ae4468ec9290f99283e1d10f7ce40c1b6d5093"
+        },
+        "references/chapter_03.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_03.md",
+          "upstream_sha256": "fd673405cc1b5094d44d59eac4634e35525d7103d34b43178ee37277f392e15f",
+          "sha256": "5a575bb71809e110e511500e474175c60b8c088d951416624d6e0f474b71cd0f"
+        },
+        "references/chapter_04.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_04.md",
+          "upstream_sha256": "5189a1118c41c25426357a14ad4e651e931443f1aefc241ea79689cb694175bf",
+          "sha256": "d1400798e15e25fd55f102d55e10c2b7935a0a851404f140e578102a578d9b88"
+        },
+        "references/chapter_05.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_05.md",
+          "upstream_sha256": "fb753a7515e11c1bc84d853d8b6d3442dd810d607f2b153595248d57232b8d38",
+          "sha256": "117b432d821efd40fd251167f83b0deef5b1cde462d239617ac53b3e29464dfd"
+        },
+        "references/chapter_06.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_06.md",
+          "upstream_sha256": "cff0a6826a23a9c4337700757cc67f4741aa4be81cd56925601b110752d38534",
+          "sha256": "00c9249914e6951723c5f02a088c31ec3734da9f6fd4862631581a6683241dc6"
+        },
+        "references/chapter_07.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_07.md",
+          "upstream_sha256": "be71105ee9123fe2dff6673d85fc854eafd281fbfa6e8778216d3f3a8d0ffaad",
+          "sha256": "e75deaa4fd0e85fa8631fc1f530cdefca7df2af8193764a3759a8ced427386b2"
+        },
+        "references/chapter_08.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_08.md",
+          "upstream_sha256": "54c1548a28586ebb373fe508ce0d885d78bc83e579aabd89836d2a53f7129a8b",
+          "sha256": "847f98424297eee067aaf7634e17b55336f227783c41d28629a15bb039448e28"
+        },
+        "references/chapter_09.md": {
+          "upstream_path": "skills/rust-best-practices/references/chapter_09.md",
+          "upstream_sha256": "bdd59af111d402e4385c77e26fa6d53fc113e40ef678a9cf7aaff221e5c21917",
+          "sha256": "032d7f5e3593574ac09313506ded54aa662af768f08b84de7fc3f47ee996a758"
+        }
+      }
+    }
+  }
+}

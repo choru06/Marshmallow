@@ -1,5 +1,9 @@
 # 서체와 이미지 출처 · Credits and licenses
 
+## 개발 에이전트 스킬 · Development agent skills
+
+`.agents/skills/`에는 Qt 공식 `TheQtCompanyRnD/agent-skills`의 QML 작성·테스트·UI 설계·프로파일링 스킬 4개(BSD-3-Clause, Copyright 2026 The Qt Company Ltd.), `obra/superpowers`의 디버깅·TDD·완료 검증 스킬 3개(MIT, Copyright 2025 Jesse Vincent), `apollographql/skills`의 Rust 지침 1개(MIT, Copyright 2024 Apollo Graph, Inc.)를 포함합니다. 각 스킬에 원본 라이선스 고지를 동봉했습니다. 프로젝트 경로·도구 호환성을 위한 변경, 고정 커밋, 스킬별 변경일과 원본·설치본 SHA-256은 [스킬 안내](.agents/README.ko.md)와 [잠금 파일](.agents/skills.lock.json)에 기록합니다. `.claude/skills/`와 `.agent/skills/`의 링크는 이 파일들을 공유합니다. [Qt 원본](https://github.com/TheQtCompanyRnD/agent-skills) · [Superpowers 원본](https://github.com/obra/superpowers) · [Apollo 원본](https://github.com/apollographql/skills)
+
 ## SUIT Variable
 
 `typography/SUIT-Variable.ttf`는 SUIT v2.0.5에서 가져온 원본 글꼴입니다. Copyright (c) 2022, SUNN. “SUIT”는 예약된 글꼴 이름입니다. 글꼴을 재배포할 때는 동봉한 저작권 고지와 SIL Open Font License 1.1 원문을 함께 제공하세요. [SUIT 원본 파일 / Upstream font](https://github.com/sun-typeface/SUIT/blob/55118d981336d8fce005eb62888c12c0568ef7b0/fonts/variable/ttf/SUIT-Variable.ttf) · [동봉한 라이선스 / Bundled license](typography/OFL-SUIT.txt)
