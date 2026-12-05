@@ -142,7 +142,10 @@ class ScreenActionTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="mm-screen-actions-")
         self.addCleanup(temporary.cleanup)
-        work = Path(temporary.name)
+        # One level down: StandaloneWindowMonitor imports "../SystemMetricFeed.js",
+        # as it does from companion-shell/standalone/.
+        work = Path(temporary.name) / "shell"
+        work.mkdir()
         quickshell = work / "Quickshell"
         io = quickshell / "Io"
         io.mkdir(parents=True)
@@ -180,6 +183,8 @@ QtObject {
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
+        for folder in (work, work.parent):
+            shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
         source = (ROOT / "companion-shell/ScreenShell.qml").read_text(encoding="utf-8")
         (work / "ActionScreen.qml").write_text(screen_fixture(source), encoding="utf-8")
         (work / "Harness.qml").write_text("""import QtQml
