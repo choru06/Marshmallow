@@ -24,10 +24,12 @@ Canvas {
     // The paint reads the fill only through `dark` and whether there is a fill
     // at all, so press and hover colour fades never repaint the texture.
     readonly property bool filled: surfaceColor.a > 0
-    // Qt repaints a Canvas on every geometry change. A finish that paints
-    // quickly (a button, the island) follows every frame of a resize, so its
-    // texture is never stretched. A costly one (a whole sheet) takes the size
-    // of what it decorates only in throttled steps and is stretched in between.
+    // Qt repaints a Canvas on every geometry change. Ordinary cheap finishes
+    // follow their surface; expensive resizes are throttled. A structural
+    // morph explicitly holds its cached geometry until the final pose.
+    property bool holdRaster: false
+    property bool heldStale: false
+    readonly property bool canHold: holdRaster && rasterSize.width > 0 && rasterSize.height > 0
     property real targetWidth: parent ? parent.width : 0
     property real targetHeight: parent ? parent.height : 0
     property size rasterSize: Qt.size(0, 0)
@@ -57,6 +59,8 @@ Canvas {
         // Hidden finishes must not resize backing rasters or paint while the
         // user edits another sheet; catch up once when they become visible.
         if (!visible) return;
+        if (canHold) { heldStale = true; return; }
+        heldStale = false;
         if (resizePaint.running) { resizePending = true; return; }
         syncRaster();
         if (paintMs > throttleAboveMs) resizePaint.start();
@@ -64,7 +68,22 @@ Canvas {
     Timer {
         id: resizePaint
         interval: finish.detailed ? 60 : 90
-        onTriggered: if (finish.resizePending) { finish.resizePending = false; finish.syncRaster(); restart(); }
+        onTriggered: {
+            if (!finish.resizePending) return;
+            finish.resizePending = false;
+            if (finish.canHold) { finish.heldStale = true; return; }
+            if (finish.visible) { finish.syncRaster(); restart(); }
+        }
+    }
+    onHoldRasterChanged: {
+        if (holdRaster) {
+            if (resizePending) heldStale = true;
+            resizePaint.stop();
+            resizePending = false;
+        } else if (heldStale) {
+            heldStale = false;
+            if (visible) syncRaster();
+        }
     }
     onTargetWidthChanged: resized()
     onTargetHeightChanged: resized()
@@ -82,10 +101,13 @@ Canvas {
     onInkChanged: requestPaint()
     onDarkChanged: requestPaint()
     onVisibleChanged: {
-        if (visible) syncRaster();
-        else {
+        if (visible) {
+            heldStale = false;
+            syncRaster();
+        } else {
             resizePaint.stop();
             resizePending = false;
+            heldStale = false;
         }
     }
     Component.onCompleted: if (visible) syncRaster()
