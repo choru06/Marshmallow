@@ -180,6 +180,35 @@ Item {
             compare(second.shuffle, true);
             verify(media.pinned);
         }
+        function test_transport_buttons_keep_the_pressed_track_and_player() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            waitForRendering(card);
+            const forward = findChild(card, "mediaCardSeekForward");
+            const toggle = findChild(card, "mediaCardToggle");
+            mousePress(forward);
+            first.uniqueId += 1;
+            mouseRelease(forward);
+            compare(first.position, 30, "the new track must not be sought");
+            mousePress(toggle);
+            verify(media.selectPlayer(second.dbusName));
+            wait(0);
+            verify(media.selectPlayer(first.dbusName));
+            wait(0);
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "switching away and back invalidates the press");
+            compare(second.toggles, 0);
+            mousePress(toggle);
+            first.playbackState = MprisPlaybackState.Paused;
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "external pause is not reversed by an old press");
+            waitForRendering(card);
+            mouseClick(forward);
+            compare(first.position, 40, "a new gesture uses the current track");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.toggles, 1, "keyboard activation still works");
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};
