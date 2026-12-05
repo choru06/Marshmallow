@@ -272,3 +272,19 @@ test('a destination already listed is not suggested again', () => {
         assert.equal(new Set(ids(guesses)).size,5);
     });
 }
+
+
+test('file places are an explicit fixed namespace, never arbitrary paths or app commands', () => {
+    assert.equal(logic.fileQuery('파일'), null);
+    assert.equal(logic.fileQuery('파일 위치'), '');
+    assert.equal(logic.fileQuery('ＦＩＬＥＳ： ＤＯＷＮＬＯＡＤＳ'), 'downloads');
+    assert.equal(logic.fileQuery('파일: 문서'), '문서');
+    assert.equal(logic.fileQuery('설정: 파일'), null);
+    assert.equal(logic.filePlaceMatches('').length, 7);
+    assert.equal(logic.filePlaceMatches('downloads')[0].id, 'downloads');
+    assert.equal(logic.filePlaceMatches('문서')[0].id, 'documents');
+    assert.equal(logic.filePlaceMatches('ㄷㅇㄹㄷ')[0].id, 'downloads');
+    assert.equal(logic.filePlaceMatches('/etc/passwd').length, 0);
+    assert.equal(logic.filePlaceMatches('https://example.com').length, 0);
+    assert.equal(logic.filePlaceMatches(null).length, 0);
+});

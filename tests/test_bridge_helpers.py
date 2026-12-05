@@ -35,6 +35,32 @@ class BridgeHelperTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             return result, time.monotonic() - started
 
+    def test_file_place_only_resolves_fixed_existing_user_directories(self):
+        from urllib.parse import unquote, urlsplit
+        reply, calls = self.bridge({}, "file-place", "home")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls, [])
+        self.assertTrue(reply["value"]["url"].startswith("file:///"))
+        for invalid in ("/etc", "trash", "https://example.com", "DOWNLOAD"):
+            reply, calls = self.bridge({}, "file-place", invalid)
+            self.assertEqual(reply["error"], "place-invalid")
+            self.assertEqual(calls, [])
+        body = 'case "$1" in DOWNLOAD) mkdir -p "$HOME/다운로드 #1"; printf "%s\\n" "$HOME/다운로드 #1";; *) exit 1;; esac'
+        # The fixture PATH intentionally excludes system tools.
+        body = body.replace("mkdir", "/usr/bin/mkdir")
+        reply, calls = self.bridge({"xdg-user-dir":body}, "file-place", "downloads")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(calls, ["xdg-user-dir DOWNLOAD"])
+        url = urlsplit(reply["value"]["url"])
+        self.assertEqual(url.scheme, "file")
+        self.assertEqual(url.fragment, "")
+        self.assertTrue(unquote(url.path).endswith("/다운로드 #1"))
+        for body in ('printf "%s\\n" "$HOME"', 'echo relative', 'echo /nonexistent-marshmallow-fixture'):
+            reply, _ = self.bridge({"xdg-user-dir":body}, "file-place", "downloads")
+            self.assertEqual(reply["error"], "place-unavailable")
+        reply, _ = self.bridge({}, "file-place", "downloads")
+        self.assertEqual(reply["error"], "place-unavailable")
+
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.
         tools = {

@@ -354,3 +354,30 @@ var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bl
 function settingFocusTarget(entry) {
     return entry && settingFocusTargets.indexOf(entry.focusTarget) >= 0 ? entry.focusTarget : "";
 }
+
+ 
+// Explicit file-place namespace: only known user directories, never path
+// search or arbitrary input passed to an executable.
+var filePlaces = [
+    {id:"home",name:"홈 폴더",keywords:["홈","home","personal folder"]},
+    {id:"downloads",name:"다운로드 폴더",keywords:["다운로드","download","downloads"]},
+    {id:"documents",name:"문서 폴더",keywords:["문서","documents","document"]},
+    {id:"pictures",name:"사진 폴더",keywords:["사진","이미지","pictures","photos"]},
+    {id:"desktop",name:"바탕 화면 폴더",keywords:["바탕 화면","desktop"]},
+    {id:"music",name:"음악 폴더",keywords:["음악","music"]},
+    {id:"videos",name:"동영상 폴더",keywords:["동영상","비디오","videos","video"]}
+];
+var filePlaceIndex = buildIndex(filePlaces);
+function fileQuery(text) {
+    const value = normalized(text);
+    if (value === "파일 위치" || value === "file locations") return "";
+    const match = /^(?:파일|files|places)\s*:\s*(.*)$/.exec(value);
+    return match ? match[1].trim().slice(0,120) : null;
+}
+function filePlaceMatches(query) {
+    if (typeof query !== "string") return [];
+    const wanted = normalized(query).slice(0,120);
+    // Only names/keywords can be searched. No paths, URLs or command syntax.
+    if (/[\/\\:]/.test(wanted)) return [];
+    return wanted ? ranked(filePlaceIndex,wanted,"",false).map(result=>result.entry) : filePlaces.slice();
+}

@@ -66,6 +66,7 @@ Scope {
     property string displayedPage: ""
     onPageChanged: {
         pendingSettingTarget = "";
+        cancelFilePlace();
         if (page !== "wallpaper" && !wallpaperPicking) wallpaperPickerMessage = "";
         if (page !== "") displayedPage = page;
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
@@ -210,6 +211,44 @@ Scope {
         if (!sessionExtras || !openPage("controls")) return false;
         sessionExtrasRequest = ++sessionExtrasSerial;
         return true;
+    }
+    property bool filePlacePending: false
+    property string filePlaceMessage: ""
+    readonly property bool filePlaceBusy: filePlaceRequest.running
+    function cancelFilePlace() {
+        filePlacePending = false;
+        filePlaceMessage = "";
+    }
+    function openFilePlace(id) {
+        if (page !== "apps" || filePlaceBusy ||
+            !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
+        filePlacePending = true;
+        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
+        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"file-place",id])) {
+            filePlacePending = false;
+            filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
+            return false;
+        }
+        return true;
+    }
+    BridgeProcess {
+        id: filePlaceRequest
+        objectName: "filePlaceRequest"
+        timeoutMs: 6000
+        onFinished: result => {
+            if (!scene.filePlacePending || scene.page !== "apps") return;
+            scene.filePlacePending = false;
+            const url = result.ok && result.value && result.value.url;
+            if (typeof url !== "string" || !url.startsWith("file:///")) {
+                scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
+                return;
+            }
+            if (!Qt.openUrlExternally(url)) {
+                scene.filePlaceMessage = qsTr("폴더를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
+                return;
+            }
+            scene.closeSheet();
+        }
     }
     function createDesktopShortcut(id) {
         if (typeof id === "string" && id) runAction("desktop-shortcut", id);

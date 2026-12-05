@@ -81,6 +81,11 @@ Item {
         property var targetScreen: ({name: "DP-1"})
         property var outputRect: Qt.rect(0, 0, 900, 760)
         property string notice: ""
+        property var openedPlaces: []
+        property bool filePlaceBusy: false
+        property string filePlaceMessage: ""
+        function openFilePlace(id) { openedPlaces = openedPlaces.concat([id]); return true; }
+        function cancelFilePlace() { filePlaceMessage = ""; }
         function showNotice(message) { notice = message; }
         property var trackLaunch: null
         property var launchPinned: null
@@ -142,12 +147,49 @@ Item {
             model.launchPinned = null;
             model.focusSetting = null;
             model.notice = "";
+            model.openedPlaces = [];
+            model.filePlaceBusy = false;
+            model.filePlaceMessage = "";
             plasma.requests = [];
             standalone.requests = [];
             standalone.accepts = true;
             activated.clear();
             fixture.width = 900;
             fixture.height = 760;
+        }
+        function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
+            launcher.settingsMode = false;
+            fixture.width = 320;
+            fixture.height = 420;
+            search.text = "파일:";
+            tryCompare(launcher, "fileSearching", true);
+            tryCompare(grid, "count", 0);
+            compare(launcher.actions.length, 7);
+            const first = findChild(launcher, "quickAction-0");
+            verify(first.height >= 48);
+            verify(first.width <= fixture.width);
+            search.text = "파일: 다운로드";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, "다운로드 폴더");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces, ["downloads"]);
+            model.filePlaceBusy = true;
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length, 1);
+            model.filePlaceBusy = false;
+            model.filePlaceMessage = "폴더를 찾지 못했습니다.";
+            verify(findChild(launcher, "filePlaceStatus").visible);
+            search.text = "파일: /etc/passwd";
+            tryCompare(launcher, "noResults", true);
+            verify(!findChild(launcher, "noResultsSettings").visible);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length, 1);
+            keyClick(Qt.Key_Escape);
+            compare(launcher.fileSearching, false);
+            search.text = "firefox";
+            tryCompare(grid, "count", 1);
+            compare(launcher.enterTarget, "app");
         }
         function test_normalized_search_and_category_recovery() {
             search.text = "ＦＩＲＥＦＯＸ";
