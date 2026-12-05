@@ -76,6 +76,17 @@ def one_report(raw):
     return result
 
 
+def island_geometry_pass(result):
+    """Only a measured live morph with unchanged Qt owner size qualifies."""
+    context = result["context"]
+    owner = result.get("ownerGeometry")
+    return (context["channel"] == "island" and context["source"] == "live"
+            and context["scenario"] == "morph" and context["display"] is not None
+            and context["captureTargetHz"] == result["targetHz"]
+            and result["statistics"]["count"] > 0 and isinstance(owner, dict)
+            and owner["morphRuns"] > 0 and owner["widthChanges"] == 0 and owner["heightChanges"] == 0)
+
+
 def read_report(filename):
     with Path(filename).open("rb") as file:
         data=file.read(MAX_BYTES+1)
@@ -88,6 +99,8 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports",nargs="+",help="locally saved studio JSON reports (max 64)")
     parser.add_argument("--json",action="store_true",help="emit sanitized comparison JSON")
+    parser.add_argument("--require-island-geometry",action="store_true",
+                        help="fail unless every report is a live morph with unchanged Qt owner dimensions")
     args=parser.parse_args(argv)
     if len(args.reports)>MAX_REPORTS:
         parser.error("too many reports")
@@ -97,8 +110,12 @@ def main(argv=None):
             results.append(read_report(filename))
         except (ValueError,OSError,RecursionError) as exc:
             parser.error(f"report {i}: invalid or unreadable")  # No private paths or contents.
+    gate = all(island_geometry_pass(result) for result in results) if args.require_island_geometry else None
     if args.json:
-        print(json.dumps({"format":"marshmallow-callback-comparison","reports":results},indent=2,allow_nan=False))
+        output = {"format":"marshmallow-callback-comparison","reports":results}
+        if gate is not None:
+            output["islandGeometryPass"] = gate
+        print(json.dumps(output,indent=2,allow_nan=False))
     else:
         print("Qt callback intervals only — not GPU present, dropped frames or input latency.")
         print(" #  Hz  n   p50    p95    p99   late%   run   display / renderer / source / quality")
@@ -110,7 +127,9 @@ def main(argv=None):
             print(f'{i:2} {result["targetHz"]:3g} {s["count"]:3} {s["p50"]:6.2f} {s["p95"]:6.2f} '
                   f'{s["p99"]:6.2f} {100*s["overBudgetRatio"]:6.1f} {s["longestLateRun"]:5}  '
                   f'{label} / {c["channel"]}:{c["source"]} / {c["quality"]}')
-    return 0
+        if gate is not None:
+            print("Qt island owner geometry: " + ("PASS" if gate else "FAIL"))
+    return 1 if gate is False else 0
 
 
 if __name__=="__main__":

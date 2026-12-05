@@ -47,6 +47,26 @@ class MotionReport(unittest.TestCase):
             with self.assertRaises(ValueError):
                 report.one_report(raw)
 
+    def test_geometry_gate_rejects_resize_empty_or_nonlive_evidence(self):
+        raw = sample()
+        raw["context"].update(channel="island", source="live", scenario="morph", captureTargetHz=120)
+        raw["ownerGeometry"] = {"widthChanges": 0, "heightChanges": 0, "morphRuns": 2}
+        self.assertTrue(report.island_geometry_pass(report.one_report(raw)))
+        for key, value in (("widthChanges", 1), ("heightChanges", 1), ("morphRuns", 0)):
+            changed = dict(raw, ownerGeometry=dict(raw["ownerGeometry"], **{key: value}))
+            self.assertFalse(report.island_geometry_pass(report.one_report(changed)))
+        self.assertFalse(report.island_geometry_pass(report.one_report(sample())))
+        changed = dict(raw, context=dict(raw["context"], captureTargetHz=60))
+        self.assertFalse(report.island_geometry_pass(report.one_report(changed)))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "island.json"
+            for changed, code in ((raw, 0), (dict(raw, ownerGeometry=dict(raw["ownerGeometry"], heightChanges=2)), 1)):
+                path.write_text(json.dumps(changed), encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(report.main([str(path), "--require-island-geometry", "--json"]), code)
+                self.assertEqual(json.loads(output.getvalue())["islandGeometryPass"], code == 0)
+
     def test_rejects_invalid_report(self):
         for key,value in [("version",2),("version",True),("targetHz",float("nan")),
                           ("intervals",[]),("intervals",[1]*241),("intervals",[True]),

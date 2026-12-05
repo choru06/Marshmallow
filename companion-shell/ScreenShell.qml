@@ -1748,11 +1748,13 @@ Scope {
                 Screen.devicePixelRatio, GraphicsInfo.api === GraphicsInfo.Software ? "software"
                 : GraphicsInfo.api === GraphicsInfo.OpenGL ? "opengl"
                 : GraphicsInfo.api === GraphicsInfo.Vulkan ? "vulkan" : "unknown")
-            readonly property string geometryKey: JSON.stringify([display, islandWindow.implicitWidth,
-                islandWindow.implicitHeight, islandWindow.margins.top])
+            readonly property string geometryKey: JSON.stringify([display, scene.targetScreen.width, scene.targetScreen.height,
+                islandWindow.implicitWidth, islandWindow.implicitHeight, islandWindow.margins.top])
             onGeometryKeyChanged: if (armed) { invalidated = true; armed = false; deadline.stop(); }
             function begin(refresh) {
                 if (armed) return "already-armed";
+                // Rejected attempts must not let end() return a stale successful report.
+                intervals = []; captureDisplay = null; invalidated = false;
                 if (!islandWindow.visible || island.morphing || !display) return "start-with-visible-resting-island";
                 if (!Number.isFinite(refresh) || refresh < 30 || refresh > 360) return "invalid-refresh";
                 targetHz = refresh;
