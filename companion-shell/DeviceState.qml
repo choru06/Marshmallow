@@ -65,12 +65,27 @@ Scope {
     function object(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
     }
+    // Rich Wi-Fi fields from bridge.py. Both are optional: older helpers and
+    // native radio events only report enabled/name, so wifiState derives one.
+    readonly property var wifiStates: ["connected", "connecting", "disconnected", "blocked"]
+    readonly property var wifiConnectivity: ["full", "limited", "none", "unknown"]
+    function wifiStateOf(item) {
+        if (!object(item)) return "";
+        if (item.blocked === true || item.state === "blocked") return "blocked";
+        if (wifiStates.includes(item.state)) return item.state;
+        return item.enabled === true && item.name !== "" ? "connected" : "disconnected";
+    }
+    readonly property string wifiState: wifiStateOf(displayValue ? displayValue.wifi : null)
+    readonly property string wifiConnectivityState: displayValue && object(displayValue.wifi)
+        && wifiConnectivity.includes(displayValue.wifi.connectivity) ? displayValue.wifi.connectivity : ""
     readonly property var onDemandFields: ["mic", "sinks", "defaultSink", "wifiList", "btDevices"]
     readonly property var snapshotFields: ({
         powerProfile: item => ["power-saver","balanced","performance"].includes(item),
         powerProfiles: item => Array.isArray(item) && item.every(profile => ["power-saver","balanced","performance"].includes(profile)),
         wifi: item => item === null || (object(item) && typeof item.enabled === "boolean"
-            && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")),
+            && typeof item.name === "string" && (item.blocked === undefined || typeof item.blocked === "boolean")
+            && (item.state === undefined || wifiStates.includes(item.state))
+            && (item.connectivity === undefined || wifiConnectivity.includes(item.connectivity))),
         wifiList: item => Array.isArray(item) && item.every(profile => object(profile)
             && typeof profile.name === "string" && profile.name.length > 0 && typeof profile.active === "boolean"),
         dnd: item => item === null || (object(item) && typeof item.enabled === "boolean"),

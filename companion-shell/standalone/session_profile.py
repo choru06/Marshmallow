@@ -33,6 +33,10 @@ def configs(backend, profile, shell, gesture, hypr_format):
         # The running KWin process starts the session application. Keep KWin
         # config separate; access to restricted Wayland globals remains policy.
         return {}
+    shell_qml = str(Path(gesture).parents[1] / "shell.qml")
+    capture = ["qs", "ipc", "--path", shell_qml, "call", "marshmallow", "capture"]
+    region = " ".join([*capture, "region"])
+    full = " ".join([*capture, "full"])
     if backend == "wayfire":
         lines = ["[core]", "plugins = ipc ipc-rules autostart command move resize place grid wm-actions decoration animate session-lock",
                  "close_top_view = <alt> KEY_F4", "", "[autostart]",
@@ -40,6 +44,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
         for key, action in ACTIONS:
             lines += ["binding_mm_" + action + " = <super> <shift> KEY_" + key,
                       "command_mm_" + action + " = " + gesture + " " + action]
+        lines += ["binding_mm_region = <super> <shift> KEY_S", "command_mm_region = " + region,
+                  "binding_mm_full = KEY_SYSRQ", "command_mm_full = " + full]
         # Enable an explicit, documented touchscreen experiment by editing
         # this disposable file; no system gesture binding is installed.
         lines += ["# binding_mm_apps = swipe 3 up", "# binding_mm_controls = swipe 3 down", ""]
@@ -48,24 +54,31 @@ def configs(backend, profile, shell, gesture, hypr_format):
         root = ET.Element("labwc_config")
         keyboard = ET.SubElement(root, "keyboard")
         ET.SubElement(keyboard, "default")
-        for key, action in ACTIONS:
-            bind = ET.SubElement(keyboard, "keybind", {"key": "W-S-" + key.lower()})
+        bindings = [("W-S-" + key.lower(), gesture + " " + action) for key, action in ACTIONS]
+        for key, command in [*bindings, ("W-S-s", region), ("Print", full)]:
+            bind = ET.SubElement(keyboard, "keybind", {"key": key})
             cmd = ET.SubElement(bind, "action", {"name": "Execute"})
-            ET.SubElement(cmd, "command").text = gesture + " " + action
+            ET.SubElement(cmd, "command").text = command
         return {"labwc/rc.xml": ET.tostring(root, encoding="unicode") + "\n"}
     if backend == "hyprland":
         if hypr_format == "lua":
             lines = ['hl.on("hyprland.start", function() hl.exec_cmd(' + json.dumps(shell) + ') end)']
             for key, action in ACTIONS:
                 lines.append('hl.bind("SUPER + SHIFT + ' + key + '", hl.dsp.exec_cmd(' + json.dumps(gesture + " " + action) + '))')
+            for key, command in [("SUPER + SHIFT + S", region), ("Print", full)]:
+                lines.append('hl.bind("' + key + '", hl.dsp.exec_cmd(' + json.dumps(command) + '))')
             lines += ['-- Optional touchpad experiment (not touchscreen):', '-- hl.gesture({ fingers = 4, direction = "up", action = function() hl.exec_cmd(' + json.dumps(gesture + " apps") + ') end })']
             return {"hyprland.lua": "\n".join(lines) + "\n"}
         lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
         lines += ["bind = SUPER SHIFT, " + key + ", exec, " + gesture + " " + action for key, action in ACTIONS]
+        lines += ["bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
         lines += ["# Optional touchpad gesture, Hyprland 0.51-0.54:", "# gesture = 4, up, dispatcher, exec, " + gesture + " apps"]
         return {"hyprland.conf": "\n".join(lines) + "\n"}
     lines = ["spawn-at-startup " + json.dumps(shell), "binds {"]
     lines += ['    Mod+Shift+' + key + ' { spawn ' + json.dumps(gesture) + " " + json.dumps(action) + "; }" for key, action in ACTIONS]
+    for key, mode in [("Super+Shift+S", "region"), ("Print", "full")]:
+        args = " ".join(json.dumps(arg) for arg in [*capture, mode])
+        lines.append("    " + key + " { spawn " + args + "; }")
     lines += ["    Mod+Shift+Escape { quit; }", "}", ""]
     return {"niri.kdl": "\n".join(lines)}
 

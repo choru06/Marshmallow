@@ -12,7 +12,7 @@ ColumnLayout {
         ListRow {
             objectName: "islandEnabledToggle"
             theme: settings.theme
-            text: "다이나믹 아일랜드"
+            text: "진행 중인 일"
             note: "타이머·음악·기기 상태를 위쪽 가운데에 모읍니다"
             toggle: true
             current: settings.options.islandEnabled

@@ -15,7 +15,12 @@ ColumnLayout {
     property string lastApplied: ""
     // A saved preset is deleted only on a second tap within a few seconds.
     property string pendingDelete: ""
+    property bool scopeOpen: false
     property bool backupOpen: false
+    property bool confirmReset: false
+    onBackupOpenChanged: if (!backupOpen) confirmReset = false
+    onVisibleChanged: if (!visible) confirmReset = false
+    Timer { id: resetTimeout; interval: 5000; onTriggered: settings.confirmReset = false }
     // The newest requested list, so a just-saved preset counts at once.
     readonly property var profiles: theme.editingOptions ? theme.editingOptions.customProfiles : theme.customProfiles
     readonly property bool canUndo: previousSettings !== "" && theme.exportCustomization(previousLookOnly) !== previousSettings
@@ -30,10 +35,6 @@ ColumnLayout {
         lastApplied = name || "";
         return true;
     }
-    // "프리셋으로 저장" on the theme card lands here, ready to type a name.
-    function focusName() {
-        if (profileName.enabled) profileName.forceActiveFocus(Qt.OtherFocusReason);
-    }
     function requestDelete(name) {
         if (pendingDelete === name) {
             pendingDelete = "";
@@ -46,6 +47,43 @@ ColumnLayout {
     }
     Timer { id: deleteTimeout; interval: 4000; onTriggered: settings.pendingDelete = "" }
 
+    // Keep the content mounted while its visible height and pose settle.
+    component RevealPanel: Item {
+        id: panel
+        required property var theme
+        required property bool expanded
+        default property alias content: body.data
+        property alias spacing: body.spacing
+        Layout.fillWidth: true
+        implicitHeight: body.implicitHeight * progress
+        readonly property real progress: panelMotion.spatial
+            ? Math.max(0, Math.min(1, pose.reveal)) : (expanded ? 1 : 0)
+        visible: expanded || progress > 0
+        enabled: expanded
+        clip: true
+
+        MotionStyle { id: panelMotion; theme: panel.theme; channel: "controls" }
+        MotionTransition {
+            id: pose
+            style: panelMotion
+            shown: panel.expanded
+            animateOnCompleted: false
+            entryScale: 0.96
+            exitScale: entryScale
+            entryX: 0
+            exitX: 0
+            entryY: Math.min(8, panelMotion.travel)
+            exitY: entryY
+        }
+        ColumnLayout {
+            id: body
+            width: panel.width
+            height: implicitHeight
+            transformOrigin: Item.Top
+            scale: panelMotion.spatial ? pose.poseScale : 1
+            transform: Translate { y: panelMotion.spatial ? pose.poseY : 0 }
+        }
+    }
     component Caption: Text {
         Layout.fillWidth: true
         textFormat: Text.PlainText
@@ -113,7 +151,24 @@ ColumnLayout {
     Caption { text: "추천"; Accessible.role: Accessible.Heading }
     Caption {
         objectName: "presetScope"
-        text: "프리셋은 모양·위젯·아일랜드(일부는 움직임 빠르기)를 바꿉니다. 움직임 줄이기, 애니메이션, 터치 제스처, 독 자동 숨기기, 날씨 단위는 그대로 둡니다."
+        text: "모양과 바탕 화면 카드를 바꿉니다. 메모·할 일과 사용 설정은 그대로입니다."
+    }
+    TouchButton {
+        objectName: "presetScopeToggle"
+        theme: settings.theme
+        text: settings.scopeOpen ? "자세히 닫기" : "자세히"
+        plain: true
+        Accessible.checkable: true
+        Accessible.checked: settings.scopeOpen
+        onClicked: settings.scopeOpen = !settings.scopeOpen
+    }
+    RevealPanel {
+        theme: settings.theme
+        expanded: settings.scopeOpen
+        Caption {
+            objectName: "presetScopeDetails"
+            text: "테마, 글꼴, 카드 배치, 진행 중인 일과 움직임 스타일도 함께 적용됩니다. 애니메이션 켜기·끄기, 움직임 줄이기, 스와이프 제스처, 앱 바 자동 숨기기와 날씨 단위는 그대로입니다."
+        }
     }
     GridLayout {
         Layout.fillWidth: true
@@ -140,7 +195,7 @@ ColumnLayout {
                 rightPadding: 12
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.name
-                Accessible.description: modelData.note + ". 모양·위젯·아일랜드를 함께 바꿉니다. 움직임 줄이기와 제스처 같은 사용 설정은 그대로입니다."
+                Accessible.description: modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.applyPreset(modelData.key), modelData.name)
                 background: Rectangle {
                     radius: Math.max(4, Math.min(settings.theme.radius, 18))
@@ -184,7 +239,7 @@ ColumnLayout {
         }
     }
 
-    Caption { text: "내 프리셋"; Accessible.role: Accessible.Heading; Layout.topMargin: 6 }
+    Caption { text: "저장한 꾸밈"; Accessible.role: Accessible.Heading; Layout.topMargin: 6 }
     Repeater {
         model: settings.profiles
         RowLayout {
@@ -197,14 +252,14 @@ ColumnLayout {
                 theme: settings.theme
                 Layout.fillWidth: true
                 text: savedRow.modelData.name
-                label: savedRow.modelData.name + " 프리셋 적용"
+                label: savedRow.modelData.name + " 적용"
                 onClicked: settings.applyWithUndo(() => settings.theme.applyProfile(savedRow.modelData.name), savedRow.modelData.name)
             }
             TouchButton {
                 objectName: "deleteProfile_" + savedRow.modelData.name
                 theme: settings.theme
                 text: savedRow.confirming ? "삭제 확인" : "삭제"
-                label: savedRow.confirming ? savedRow.modelData.name + " 프리셋을 정말 삭제" : savedRow.modelData.name + " 프리셋 삭제"
+                label: savedRow.confirming ? savedRow.modelData.name + " 정말 삭제" : savedRow.modelData.name + " 삭제"
                 plain: !savedRow.confirming
                 strong: savedRow.confirming
                 onClicked: settings.requestDelete(savedRow.modelData.name)
@@ -220,14 +275,14 @@ ColumnLayout {
             placeholderText: settings.profiles.length >= 8 ? "8개까지 저장할 수 있습니다" : "지금 설정을 저장할 이름"
             enabled: settings.profiles.length < 8
             maximumLength: 32
-            Accessible.name: "새 프리셋 이름"
+            Accessible.name: "저장할 꾸밈 이름"
             onAccepted: if (settings.theme.saveProfile(text)) clear()
         }
         TouchButton {
             objectName: "saveProfile"
             theme: settings.theme
             text: "저장"
-            label: "현재 설정을 새 프리셋으로 저장"
+            label: "현재 꾸밈 저장"
             baseHeight: 52
             accent: enabled
             enabled: profileName.text.trim() !== "" && settings.profiles.length < 8
@@ -245,13 +300,12 @@ ColumnLayout {
         Accessible.checked: settings.backupOpen
         onClicked: settings.backupOpen = !settings.backupOpen
     }
-    ColumnLayout {
+    RevealPanel {
         objectName: "backupSection"
-        visible: settings.backupOpen
-        Layout.fillWidth: true
+        theme: settings.theme
+        expanded: settings.backupOpen
         spacing: 10
         Caption { text: "메모·할 일 내용과 앱 사용 기록은 포함되지 않습니다." }
-        Caption { text: "‘기본값으로’는 모양·글꼴·움직임 스타일·위젯(타이머 시간 포함)·아일랜드를 되돌립니다. 움직임 줄이기, 애니메이션, 터치 제스처, 독 자동 숨기기, 날씨 단위와 메모·할 일·고정한 앱·저장한 프리셋은 그대로입니다." }
         Flow {
             Layout.fillWidth: true
             spacing: 8
@@ -303,24 +357,39 @@ ColumnLayout {
                 }
             }
         }
-        Flow {
+        TouchButton {
+            objectName: "importCustomization"
+            theme: settings.theme
+            text: "가져와 적용"
+            label: "붙여 넣은 설정 적용"
+            enabled: transfer.text.trim() !== ""
+            accent: true
+            onClicked: settings.applyWithUndo(() => settings.theme.importCustomization(transfer.text), "가져온 설정", true)
+        }
+        Rectangle {
             Layout.fillWidth: true
-            spacing: 8
-            TouchButton {
-                objectName: "importCustomization"
-                theme: settings.theme
-                text: "가져와 적용"
-                label: "붙여 넣은 설정 적용"
-                enabled: transfer.text.trim() !== ""
-                accent: true
-                onClicked: settings.applyWithUndo(() => settings.theme.importCustomization(transfer.text), "가져온 설정", true)
-            }
-            TouchButton {
-                objectName: "resetCustomization"
-                theme: settings.theme
-                text: "기본값으로"
-                label: "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌리기. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위는 그대로 둡니다."
-                onClicked: settings.applyWithUndo(() => settings.theme.resetCustomization(), "기본값")
+            Layout.topMargin: 8
+            implicitHeight: 1
+            color: settings.theme.stroke
+        }
+        Caption {
+            text: "테마, 글꼴, 움직임 스타일, 바탕 화면 카드와 진행 중인 일을 기본값으로 되돌립니다."
+        }
+        TouchButton {
+            objectName: "resetCustomization"
+            theme: settings.theme
+            text: settings.confirmReset ? "기본값으로 되돌리기 확인" : "기본값으로"
+            label: text
+            strong: true
+            onClicked: {
+                if (!settings.confirmReset) {
+                    settings.confirmReset = true;
+                    resetTimeout.restart();
+                    return;
+                }
+                settings.confirmReset = false;
+                resetTimeout.stop();
+                settings.applyWithUndo(() => settings.theme.resetCustomization(), "기본값");
             }
         }
     }

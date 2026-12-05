@@ -196,6 +196,7 @@ Item {
             verify(controller.recoveryNeeded);
             const appearance = createTemporaryObject(appearanceFactory, root);
             verify(appearance !== null);
+            appearance.selectedSection = "behavior";
             compare(findChild(appearance, "shellNotificationsToggle").current, false);
             const retry = findChild(appearance, "retryNotificationRestore");
             verify(retry.visible && retry.enabled);

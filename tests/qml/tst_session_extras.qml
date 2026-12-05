@@ -8,18 +8,28 @@ Item {
     id: root
     width: 600
     height: 400
+    EverydayTheme { id: sampleTheme }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component { id: cardComponent; Shell.SessionExtrasCard { theme: sampleTheme; width: 500 } }
     QtObject { id: first }
     QtObject { id: second }
     TestCase {
         name: "SessionExtras"
         when: windowShown
         property var extras
+        property var card: null
         function init() {
             failOnWarning(/.*/);
             extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
             Quickshell.clipboardText = "";
+        }
+        function cleanup() {
+            if (card) {
+                card.destroy();
+                tryCompare(extras, "powerVisible", false);
+                card = null;
+            }
         }
         function process(name) {
             const result = findChild(extras, name);
@@ -31,7 +41,7 @@ Item {
             worker.running = false;
             worker.exited(0, 0);
         }
-        function test_clipboard_opt_in_delete_and_ignore_late_data() {
+        function test_clipboard_opt_in_delete_and_ignore_late_copies() {
             const watcher = process("clipboardWatcher");
             send(watcher, {text: "private"});
             compare(extras.history.length, 0);
@@ -47,14 +57,18 @@ Item {
             compare(Quickshell.clipboardText, "둘째");
             extras.forgetText("둘째");
             compare(extras.history.length, 1);
+            extras.togglePin("첫째");
+            compare(extras.pinnedHistory.length, 1);
+            send(watcher, {text: "recent"});
             extras.setRecording(false);
             send(watcher, {text: "late"});
             compare(extras.history.length, 0);
+            compare(extras.pinnedHistory.length, 0);
             compare(watcher.sentSignals[0], 15);
             stop(watcher);
             compare(extras.recordingReady, false);
         }
-        function test_clipboard_expiry_clears_history_and_blocks_late_data() {
+        function test_clipboard_expiry_clears_history_and_blocks_late_copies() {
             const watcher = process("clipboardWatcher");
             extras.recordingMinutes = 15;
             extras.setRecording(true);
@@ -64,14 +78,79 @@ Item {
             compare(extras.history.length, 0);
             send(watcher, {ready: true});
             send(watcher, {text: "record"});
-            compare(extras.history.length, 1);
+            extras.togglePin("record");
+            send(watcher, {text: "recent"});
+            compare(extras.history.length, 2);
             send(watcher, {expired: true});
             compare(extras.recording, false);
             compare(extras.recordingDeadline, 0);
             compare(extras.history.length, 0);
+            compare(extras.pinnedHistory.length, 0);
             send(watcher, {text: "late"});
             compare(extras.history.length, 0);
             stop(watcher);
+        }
+        function test_clipboard_pin_keyboard_clear_and_watcher_exit() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "pin this"});
+            const copy = findChild(card, "clipboardCopyEntry");
+            verify(copy !== null);
+            copy.forceActiveFocus();
+            keyClick(Qt.Key_Tab);
+            const pin = findChild(card, "clipboardPinEntry");
+            verify(pin !== null && pin.activeFocus);
+            keyClick(Qt.Key_Space);
+            compare(extras.pinnedHistory[0], "pin this");
+            tryVerify(() => findChild(card, "clipboardPinEntry").visualFocus);
+            keyClick(Qt.Key_Space);
+            compare(extras.pinnedHistory.length, 0);
+            compare(extras.history[0], "pin this");
+
+            extras.togglePin("pin this");
+            send(watcher, {text: "recent"});
+            send(watcher, {text: "pin this"});
+            compare(extras.history.length, 2);
+            compare(extras.history[0], "pin this");
+            compare(extras.history[1], "recent");
+            const clear = findChild(card, "clipboardClearHistory");
+            verify(clear !== null && clear.enabled);
+            clear.clicked();
+            compare(extras.history.length, 0);
+            compare(extras.pinnedHistory.length, 0);
+            verify(extras.recordingReady);
+
+            send(watcher, {text: "pin before exit"});
+            extras.togglePin("pin before exit");
+            send(watcher, {text: "recent before exit"});
+            stop(watcher);
+            verify(!extras.recording);
+            compare(extras.history.length, 0);
+            compare(extras.pinnedHistory.length, 0);
+        }
+        // Power mode and "화면 켜 두기" live once, in the control center.
+        function test_card_keeps_clipboard_and_input_without_power_duplicates() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            compare(extras.powerViewers.length, 0, "the card no longer polls power profiles");
+            verify(findChild(card, "keepAwakeToggle") === null);
+            for (const name of ["clipboardRecordingToggle", "imeCandidateToggle", "liveThumbnailsToggle"]) {
+                const control = findChild(card, name);
+                verify(control !== null && control.visible, name);
+                verify(control.height >= 48, name + " touch target");
+            }
+            const texts = [];
+            const walk = item => {
+                if (typeof item.text === "string") texts.push(item.text);
+                for (const child of item.children) walk(child);
+            };
+            walk(card);
+            for (const text of texts)
+                for (const duplicate of ["절전", "균형", "성능", "화면 꺼짐 방지"])
+                    verify(text.indexOf(duplicate) < 0, "no power or keep-awake control: " + text);
         }
         function test_awake_stops_and_ignores_late_ready() {
             const lease = process("awakeLease");

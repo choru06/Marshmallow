@@ -1,10 +1,26 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
-function addText(history, value) {
+var historyLimit = 40;
+var pinLimit = 10;
+
+function addText(history, value, pinned = []) {
     if (typeof value !== "string" || !value.trim() || value.length > 32768 || value.includes("\u0000"))
         return history;
-    return [value].concat(history.filter(item => item !== value)).slice(0, 40);
+    if (pinned.includes(value)) return history;
+    return [value].concat(history.filter(item => item !== value)).slice(0, historyLimit - pinned.length);
+}
+
+function togglePin(history, value) {
+    if (history.pinned.includes(value)) {
+        const pinned = history.pinned.filter(item => item !== value);
+        return {pinned: pinned, recent: addText(history.recent, value, pinned)};
+    }
+    if (history.pinned.length >= pinLimit || !history.recent.includes(value)) return history;
+    return {
+        pinned: history.pinned.concat([value]),
+        recent: history.recent.filter(item => item !== value)
+    };
 }
 
 function validPower(value) {

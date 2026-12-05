@@ -84,8 +84,9 @@ class DeviceBridgeTests(unittest.TestCase):
 
     def test_wifi_unescapes_colons_and_backslashes(self):
         with patch.object(bridge.shutil, "which", return_value="nmcli"):
-            with patch.object(bridge, "quiet", side_effect=["enabled:enabled\n", r"wifi:connected:작업실\:NAS\\공유" + "\n"]):
-                self.assertEqual(bridge.wifi(), {"enabled": True, "name": "작업실:NAS\\공유"})
+            with patch.object(bridge, "quiet", side_effect=["enabled:enabled\n", r"wifi:connected:작업실\:NAS\\공유" + "\n", "full\n"]):
+                self.assertEqual(bridge.wifi(), {"enabled": True, "name": "작업실:NAS\\공유",
+                                                 "state": "connected", "connectivity": "full"})
 
     def test_malformed_volume_does_not_break_other_status_fields(self):
         with patch.object(bridge.shutil, "which", return_value="wpctl"):

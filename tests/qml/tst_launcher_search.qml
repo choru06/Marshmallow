@@ -66,11 +66,45 @@ Item {
             function startFocus(minutes) {}
         }
         property string customization: ""
-        function openCustomization(section) { if (refuse) return false; customization = section; page = "appearance"; return true; }
+        property string customizationTarget: ""
+        function openCustomization(section, target) { if (refuse) return false; customization = section; customizationTarget = target || ""; page = "appearance"; return true; }
         property bool refuse: false
         property var togglePinned: null
+        property var device: null
+        property var deviceState: QtObject {
+            property int reads: 0
+            function refresh(full) { reads += 1; }
+        }
+        property var runningIds: []
+        property var taskMonitor: null
+        property bool standaloneMonitor: false
+        property var targetScreen: ({name: "DP-1"})
+        property var outputRect: Qt.rect(0, 0, 900, 760)
+        property string notice: ""
+        function showNotice(message) { notice = message; }
+        property var trackLaunch: null
+        property var launchPinned: null
+        property var focusSetting: null
         function openPage(page) { if (refuse) return false; model.page = page; return true; }
     }
+    QtObject {
+        id: plasma
+        property var requests: []
+        function windowCards(id, rect) { return [{key: "7"}, {key: "8"}]; }
+        function requestWindow(id, key, close) { requests = requests.concat([[id, key, close]]); return true; }
+        function activateApp(id, rect) { requests = requests.concat([["toggle", id]]); return true; }
+    }
+    QtObject {
+        id: standalone
+        property var requests: []
+        property bool accepts: true
+        property var windows: [
+            {id: "0x1", appId: "firefox", output: "HDMI-1", active: false},
+            {id: "0x2", appId: "firefox", output: "DP-1", active: false}]
+        function windowAction(verb, id, owner) { requests = requests.concat([[verb, id]]); return accepts; }
+    }
+    Component { id: shortLived; Shell.Launcher { stateModel: model; width: 600; height: 600 } }
+    SignalSpy { id: activated; target: launcher; signalName: "settingActivated" }
     Shell.Launcher {
         id: launcher
         anchors.fill: parent
@@ -100,6 +134,18 @@ Item {
             Quickshell.clipboardText = "";
             model.shellTimer.started = 0;
             colors.recentApps = [];
+            model.device = null;
+            model.runningIds = [];
+            model.taskMonitor = null;
+            model.standaloneMonitor = false;
+            model.trackLaunch = null;
+            model.launchPinned = null;
+            model.focusSetting = null;
+            model.notice = "";
+            plasma.requests = [];
+            standalone.requests = [];
+            standalone.accepts = true;
+            activated.clear();
             fixture.width = 900;
             fixture.height = 760;
         }
@@ -282,7 +328,7 @@ Item {
             launcher.menuEntry = entry("firefox");
             const pin = findChild(launcher, "pinAppAction");
             compare(pin.enabled, false);
-            compare(pin.text, "독이 가득 찼습니다 (8/8)");
+            compare(pin.text, "앱 바가 가득 찼습니다 (8/8)");
             launcher.menuEntry = null;
             colors.editingOptions = null;
             colors.pinnedApps = [];
@@ -429,6 +475,190 @@ Item {
                 compare(findChild(action, "enterGlyph").visible, false);
                 keyClick(Qt.Key_Up);
             });
+        }
+        function app(id) { return launcher.searchIndex.find(record => record.entry.id === id).entry; }
+        function test_plain_search_lists_settings_below_apps_and_only_navigates() {
+            withApps([{id: "font.viewer", name: "글꼴 보기", genericName: "", keywords: [], categories: ["Utility"]}], () => {
+                search.text = "글꼴";
+                tryCompare(grid, "count", 1);
+                compare(launcher.actions.length, 0);
+                compare(launcher.settingRows.length, 1);
+                compare(launcher.enterTarget, "app", "apps keep Enter");
+                waitForPolish(launcher);
+                const row = findChild(launcher, "settingResult-0");
+                const frame = findChild(launcher, "appGridFrame");
+                tryVerify(() => row.mapToItem(launcher, 0, 0).y >= frame.y + frame.height);
+                verify(frame.height >= 136, "the app tile keeps its height");
+                verify(row.mapToItem(launcher, 0, 0).y < frame.y + frame.height + 40, "directly below the apps");
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                tryVerify(() => grid.currentItem && grid.currentItem.children[0].activeFocus);
+                keyClick(Qt.Key_Down);
+                verify(row.activeFocus);
+                keyClick(Qt.Key_Up);
+                tryVerify(() => grid.currentItem.children[0].activeFocus);
+                mouseClick(row);
+                compare(model.customization, "appearance");
+                compare(model.customizationTarget, "fontSelector");
+                compare(activated.count, 1);
+                compare(activated.signalArguments[0][2], "fontSelector");
+                compare(Quickshell.testLastLaunch, "");
+            });
+        }
+        function test_enter_opens_the_first_setting_when_nothing_else_matches() {
+            let focused = "";
+            model.focusSetting = target => { focused = target; };
+            search.text = "와이파이";
+            compare(launcher.enterTarget, "setting");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "controls");
+            compare(focused, "wifiToggle");
+            focused = "";
+            model.page = "apps";
+            model.refuse = true;
+            keyClick(Qt.Key_Return);
+            compare(focused, "", "a refused page is not asked to focus");
+            model.refuse = false;
+        }
+        function test_brightness_follows_the_device() {
+            const reads = model.deviceState.reads;
+            search.text = "밝기";
+            verify(model.deviceState.reads > reads, "searching asks about devices");
+            compare(launcher.settingRows.length, 0);
+            model.device = {brightness: null};
+            compare(launcher.settingRows.length, 0);
+            model.device = {brightness: 40};
+            compare(launcher.settingRows[0].label, "화면 밝기");
+            search.text = "설정: 밝기";
+            compare(launcher.actions[0].label, "화면 밝기");
+        }
+        function test_browsing_settings_scrolls_within_the_sheet() {
+            fixture.height = 500;
+            search.text = "설정:";
+            compare(launcher.actions.length, 10);
+            waitForPolish(launcher);
+            const scroll = findChild(launcher, "actionScroll");
+            tryVerify(() => scroll.contentHeight > scroll.height);
+            verify(scroll.y + scroll.height <= launcher.height + 1);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            for (let index = 0; index < 10; index++) keyClick(Qt.Key_Down);
+            const last = findChild(launcher, "quickAction-9");
+            verify(last.activeFocus);
+            verify(scroll.contentY > 0, "the focused row is scrolled into view");
+        }
+        function test_running_apps_are_shown_instead_of_started_again() {
+            let tracked = 0;
+            model.trackLaunch = () => { tracked += 1; };
+            model.taskMonitor = plasma;
+            model.runningIds = ["firefox"];
+            launcher.launch(app("firefox"));
+            compare(JSON.stringify(plasma.requests), JSON.stringify([["firefox", "7", false]]));
+            compare(Quickshell.testLastLaunch, "");
+            compare(tracked, 0);
+            compare(model.page, "");
+            compare(colors.recentApps[0], "firefox");
+        }
+        function test_standalone_focuses_the_window_on_this_output_or_says_why_not() {
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            model.runningIds = ["firefox"];
+            launcher.launch(app("firefox"));
+            compare(JSON.stringify(standalone.requests), JSON.stringify([["activate", "0x2"]]));
+            compare(model.page, "");
+            model.page = "apps";
+            standalone.accepts = false;
+            launcher.launch(app("firefox"));
+            compare(model.page, "apps", "the library stays open");
+            verify(model.notice !== "");
+            compare(Quickshell.testLastLaunch, "");
+        }
+        function test_new_window_is_offered_only_for_running_apps() {
+            model.taskMonitor = plasma;
+            launcher.menuEntry = app("firefox");
+            const item = findChild(launcher, "newWindowAction");
+            compare(item.offered, false);
+            compare(item.height, 0);
+            model.runningIds = ["firefox"];
+            compare(item.offered, true);
+            verify(item.height > 0);
+            item.triggered();
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(plasma.requests.length, 0);
+            launcher.menuEntry = null;
+        }
+        function test_new_launches_are_tracked_with_a_retry_that_outlives_the_page() {
+            const calls = [];
+            const retried = [];
+            model.trackLaunch = (id, name, retry) => { calls.push([id, name, retry]); };
+            model.launchPinned = row => { retried.push(row.entry.id + ":" + row.running); };
+            const page = shortLived.createObject(fixture);
+            page.launch(app("firefox"));
+            compare(Quickshell.testLastLaunch, "firefox");
+            compare(calls.length, 1);
+            compare(calls[0][0], "firefox");
+            page.destroy();
+            wait(0);
+            calls[0][2]();
+            compare(retried.join(), "firefox:");
+        }
+        function test_no_results_offers_recovery() {
+            search.text = "zzqqxx";
+            const actions = findChild(launcher, "noResultsActions");
+            tryCompare(actions, "visible", true);
+            waitForPolish(launcher);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            const clearButton = findChild(launcher, "noResultsClear");
+            verify(clearButton.activeFocus);
+            mouseClick(clearButton);
+            compare(search.text, "");
+            verify(search.activeFocus);
+            compare(actions.visible, false);
+            search.text = "zzqqxx";
+            waitForPolish(launcher);
+            mouseClick(findChild(launcher, "noResultsSettings"));
+            compare(search.text, "", "no syntax is written into the field");
+            verify(search.activeFocus);
+            compare(launcher.settingsMode, true);
+            compare(launcher.settingsSearching, true);
+            verify(findChild(launcher, "settingsModeHeader").visible);
+            compare(launcher.actions.length, 10);
+            compare(actions.visible, false);
+            search.text = "글꼴";
+            compare(launcher.actions[0].label, "글꼴");
+            search.text = "zzqqxx";
+            compare(findChild(launcher, "noResultsText").text, "맞는 설정이 없습니다.");
+            compare(findChild(launcher, "noResultsSettings").visible, false);
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            compare(launcher.settingsMode, true, "the first Esc only clears");
+            keyClick(Qt.Key_Escape);
+            compare(launcher.settingsMode, false);
+            compare(model.page, "apps");
+            launcher.findInSettings();
+            waitForPolish(launcher);
+            mouseClick(findChild(launcher, "settingsModeChip"));
+            compare(launcher.settingsMode, false);
+            verify(search.activeFocus);
+        }
+        function test_each_destination_is_listed_once() {
+            model.captureReady = true;
+            for (const query of ["위젯", "바탕 화면 카드", "테마", "날씨", "모션", "아일랜드", "진행 중인 일",
+                    "프리셋", "저장한 꾸밈", "아이콘", "캡처", "설정", "모양"]) {
+                search.text = query;
+                verify(launcher.actions.length > 0, query + " is still found");
+                const places = launcher.actions.concat(launcher.settingRows).map(row => row.destination).filter(Boolean);
+                compare(places.length, new Set(places).size, query + ": " + places.join(", "));
+            }
+        }
+        function test_placeholder_and_caption_guide_an_empty_field() {
+            search.text = "";
+            compare(search.placeholderText, "앱 이름을 입력하세요");
+            const caption = findChild(launcher, "searchCaption");
+            compare(caption.visible, true);
+            search.text = "a";
+            compare(caption.visible, false);
         }
         function test_escape_clears_then_closes() {
             search.text = "firefox";

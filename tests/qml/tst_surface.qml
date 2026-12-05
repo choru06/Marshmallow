@@ -512,6 +512,55 @@ Item {
             keyClick(Qt.Key_Escape);
             compare(state.page, "windows");
         }
+        function test_escape_steps_back_from_a_sub_page_before_closing() {
+            state.openPage("tips");
+            wait(50);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "controls", "the first Esc returns to the control center");
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "", "the next one closes the sheet");
+            state.openPage("motion");
+            wait(50);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "appearance");
+        }
+        function test_busy_close_says_why_it_waits() {
+            state.openPage("windows");
+            state.busy = true;
+            wait(50);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "windows");
+            const message = findChild(surface, "sheetStatusMessage");
+            compare(message.text, "작업이 끝나면 닫을 수 있습니다");
+            verify(message.visible);
+            mouseClick(findChild(surface, "sheetBackdrop"), 5, 5);
+            compare(state.page, "windows", "a backdrop tap waits too");
+            state.busy = false;
+            compare(message.text, "", "the explanation leaves with the operation");
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "");
+        }
+        function test_going_back_returns_focus_to_the_control_that_opened_the_sub_page() {
+            const loader = findChild(surface, "sheetPage");
+            const make = () => Qt.createQmlObject('import QtQuick; Item { objectName: "openTipsRow"; activeFocusOnTab: true; width: 10; height: 10 }', loader.item);
+            // The stub control center has no rows: give each built page the same one.
+            const rebuild = () => { if (loader.itemPage === "controls" && !findChild(loader.item, "openTipsRow")) make(); };
+            loader.loaded.connect(rebuild);
+            make().forceActiveFocus(Qt.TabFocusReason);
+            compare(surface.focusOrigins.controls.name, "openTipsRow");
+            state.openPage("tips");
+            wait(50);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "controls");
+            tryVerify(() => { const row = findChild(loader.item, "openTipsRow"); return !!row && row.activeFocus; },
+                      1000, "focus is back on the row that opened the guide");
+            loader.loaded.disconnect(rebuild);
+        }
         function test_disabling_gestures_cancels_drag_but_keeps_close_button() {
             const touch = begin(grip(), 0, -120);
             theme.touchGesturesEnabled = false;
@@ -564,6 +613,41 @@ Item {
             state.openPage("controls");
             verify(surface.pageOffset < 0, "returning slides in from the left: " + surface.pageOffset);
             wait(400);
+        }
+        function test_new_page_grows_into_place_as_it_slides() {
+            theme.durationLimit = 1200;
+            state.openPage("controls");
+            tryCompare(surface, "settled", true, 2000);
+            wait(400);
+            for (const page of ["tips", "controls"]) {
+                state.openPage(page);
+                fuzzyCompare(surface.pageScale, 0.96, 0.0001);
+                tryVerify(() => surface.pageScale > 0.96 && surface.pageScale < 1, 2000);
+                tryCompare(surface, "pageOffset", 0, 3000);
+                compare(surface.pageScale, 1);
+            }
+            theme.reducedMotion = true;
+            state.openPage("notifications");
+            compare(surface.pageOffset, 0);
+            compare(surface.pageScale, 1, "reduced motion keeps the page at rest");
+        }
+        function test_held_shadow_stretches_until_the_resize_ends() {
+            const fixture = createTemporaryObject(shadowFixture, root);
+            const shadow = findChild(fixture, "fixtureShadow");
+            tryVerify(() => findChild(shadow, "shadowRaster") !== null);
+            const raster = findChild(shadow, "shadowRaster");
+            compare(raster.rasterSize.width, shadow.width);
+            const painted = raster.rasterSize.width;
+            shadow.holdRaster = true;
+            for (let width = 202; width <= 216; width += 2) fixture.width = width;
+            compare(raster.rasterSize.width, painted, "small steps reuse the cached raster");
+            fuzzyCompare(raster.width * shadow.width / painted, shadow.width, 0.001);
+            fixture.width = 320;
+            compare(raster.rasterSize.width, shadow.width, "a large drift repaints even while held");
+            fixture.width = 330;
+            verify(raster.rasterSize.width < shadow.width);
+            shadow.holdRaster = false;
+            compare(raster.rasterSize.width, shadow.width, "the final size is painted once the hold ends");
         }
         function test_window_pairing_step_has_its_own_title() {
             state.openPage("windows");

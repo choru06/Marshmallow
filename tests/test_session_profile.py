@@ -52,6 +52,30 @@ class SessionProfileTests(unittest.TestCase):
             profile.generate("hyprland", legacy, ROOT, "conf")
             self.assertIn("exec-once", (legacy / "hyprland.conf").read_text())
 
+    def test_capture_shortcuts_in_supported_profiles(self):
+        gesture = ROOT / "companion-shell/standalone/gesture.sh"
+        capture = ["qs", "ipc", "--path", str(ROOT / "companion-shell/shell.qml"),
+                   "call", "marshmallow", "capture"]
+        region = " ".join([*capture, "region"])
+        full = " ".join([*capture, "full"])
+        def config(backend, fmt="lua"):
+            files = profile.configs(backend, "/tmp/profile", "/tmp/shell.sh", str(gesture), fmt)
+            return next(iter(files.values()))
+
+        wayfire = config("wayfire")
+        for action, key, command in [("region", "<super> <shift> KEY_S", region), ("full", "KEY_SYSRQ", full)]:
+            self.assertIn(f"binding_mm_{action} = {key}\ncommand_mm_{action} = {command}\n", wayfire)
+        labwc = ET.fromstring(config("labwc"))
+        for key, command in [("W-S-s", region), ("Print", full)]:
+            self.assertEqual(labwc.findtext(f".//keybind[@key='{key}']/action/command"), command)
+        for key, command in [("SUPER + SHIFT + S", region), ("Print", full)]:
+            self.assertIn(f'hl.bind("{key}", hl.dsp.exec_cmd("{command}"))', config("hyprland"))
+        self.assertIn(f"bind = SUPER SHIFT, S, exec, {region}", config("hyprland", "conf"))
+        self.assertIn(f"bind = , Print, exec, {full}", config("hyprland", "conf"))
+        for key, mode in [("Super+Shift+S", "region"), ("Print", "full")]:
+            argv = " ".join(json.dumps(arg) for arg in [*capture, mode])
+            self.assertIn(f"{key} {{ spawn {argv}; }}", config("niri"))
+
     def test_refuses_paths_that_can_change_config_grammar(self):
         with tempfile.TemporaryDirectory(prefix="mm-profile-") as folder:
             parent = Path(folder)

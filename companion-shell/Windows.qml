@@ -37,7 +37,7 @@ Item {
     readonly property bool hasWorkspaces: stateModel.standaloneMode === true
         && layoutCapabilities.includes("workspace-list") && workspaceRows.length > 0
     property string workspaceFilter: ""
-    readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업공간")}].concat(
+    readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업 공간")}].concat(
         workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
     onWorkspaceRowsChanged: {
         if (workspaceFilter && !workspaceRows.some(row=>row.id===workspaceFilter)) workspaceFilter = "";
@@ -86,6 +86,7 @@ Item {
     readonly property real boundedPairFade: Math.max(0, Math.min(1, pairFade))
     function finishMotion() {
         snappingMotion = true;
+        filterBar.reveal = Qt.binding(() => page.filterShown ? 1 : 0);
         slide = Qt.binding(() => page.choosingPair ? 1 : 0);
         pairFade = Qt.binding(() => page.choosingPair ? 1 : 0);
         snappingMotion = false;
@@ -110,7 +111,7 @@ Item {
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
                   : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
-                    + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterBar.Layout.preferredHeight + 10
+                    + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
@@ -181,8 +182,11 @@ Item {
 
     // Type to filter. Nothing shows until a letter is typed; then a small pill
     // at the top holds the text. Esc clears it before it closes the sheet.
+    // Without a keyboard, the search button opens the same pill.
     property string filterText: ""
     readonly property bool filtering: filterText !== ""
+    property bool filterOpen: false
+    readonly property bool filterShown: filtering || filterOpen
     property real heldListHeight: 0
     // A caption or app name matches as typed, by its 초성 ("ㅋㅋㅇ"), or as the
     // keys typed with the Korean input method left on (or off: "zkzk" → 카카).
@@ -210,7 +214,20 @@ Item {
         syncWindows();
         // The first match is what Enter opens.
         if (filtering && list.count > 0) list.currentIndex = 0;
-        if (!filtering && filterField.activeFocus) Qt.callLater(() => focusCard(list.currentIndex, Qt.OtherFocusReason));
+        if (!filtering && !filterOpen && filterField.activeFocus) Qt.callLater(() => focusCard(list.currentIndex, Qt.OtherFocusReason));
+    }
+    function openFilter() {
+        autoFocusPending = false;
+        filterOpen = true;
+        filterField.forceActiveFocus(Qt.OtherFocusReason);
+        filterField.cursorPosition = filterField.text.length;
+        Qt.inputMethod.show();
+    }
+    // The clear button empties the text but keeps the pill and its keyboard.
+    function clearFilterText() {
+        filterOpen = true;
+        filterText = "";
+        filterField.forceActiveFocus(Qt.OtherFocusReason);
     }
     function typeFilter(text) {
         autoFocusPending = false;
@@ -221,8 +238,9 @@ Item {
         filterField.cursorPosition = filterField.text.length;
     }
     function clearFilter() {
-        if (!filtering) return false;
-        const fromField = filterField.activeFocus;
+        if (!filterShown) return false;
+        const fromField = filterField.activeFocus || filterToggle.activeFocus || filterClear.activeFocus;
+        filterOpen = false;
         filterText = "";
         if (fromField) focusCard(list.currentIndex, Qt.OtherFocusReason);
         return true;
@@ -231,8 +249,19 @@ Item {
         if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return;
         activateWindow(windowModel.get(list.currentIndex).windowId);
     }
+    // Back from 두 창 나란히 to the open windows, unless its operation is running.
+    function leavePairing() {
+        if (!choosingPair || operationBusy) return false;
+        choosingPair = false;
+        pairEntry.forceActiveFocus(Qt.BacktabFocusReason);
+        return true;
+    }
     Keys.onPressed: event => {
-        if (choosingPair) return;
+        if (choosingPair) {
+            // A busy operation leaves Esc to the sheet, which explains the wait.
+            if (event.key === Qt.Key_Escape && leavePairing()) event.accepted = true;
+            return;
+        }
         const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
@@ -332,7 +361,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Text {
-                    text: qsTr("작업공간")
+                    text: qsTr("작업 공간")
                     font.family: page.theme.fontFamily
                     font.pixelSize: 13
                     color: page.theme.secondary
@@ -345,7 +374,7 @@ Item {
                     textRole: "label"
                     valueRole: "id"
                     currentIndex: Math.max(0,page.workspaceFilterOptions.findIndex(row=>row.id===page.workspaceFilter))
-                    Accessible.name: qsTr("창 목록의 작업공간 필터")
+                    Accessible.name: qsTr("보여 줄 작업 공간 고르기")
                     onActivated: index => page.selectWorkspaceFilter(page.workspaceFilterOptions[index].id)
                 }
             }
@@ -367,8 +396,8 @@ Item {
                     height: 54
                     text: (modelData.focused ? "● " : modelData.active ? "◉ " : "") + (modelData.name || String(modelData.index))
                         + (modelData.output ? " · " + modelData.output : "")
-                    Accessible.name: qsTr("작업공간 %1").arg(modelData.name || modelData.index)
-                    Accessible.description: modelData.focused ? qsTr("현재 작업공간") : modelData.active ? qsTr("다른 출력의 활성 작업공간") : qsTr("작업공간 전환")
+                    Accessible.name: qsTr("작업 공간 %1").arg(modelData.name || modelData.index)
+                    Accessible.description: modelData.focused ? qsTr("현재 작업 공간") : modelData.active ? qsTr("다른 화면에서 보고 있는 작업 공간") : qsTr("작업 공간 전환")
                     enabled: page.stateModel.standaloneWindowBusy !== true
                         && Standalone.canFocusWorkspace(page.workspaceRows,modelData.id,page.layoutCapabilities)
                     plain: true
@@ -376,80 +405,125 @@ Item {
                 }
             }
         }
-        Item {
-            id: filterBar
-            objectName: "windowFilter"
-            property real reveal: page.filtering ? 1 : 0
-            Behavior on reveal {
-                enabled: motion.fade || motion.spatial
-                NumberAnimation {
-                    duration: motion.duration(page.filtering ? "enter" : "exit")
-                    easing.type: motion.easing("fade")
-                    easing.bezierCurve: motion.bezierCurve("fade")
+        RowLayout {
+            id: filterHeader
+            objectName: "windowFilterHeader"
+            Layout.fillWidth: true
+            spacing: 8
+            Item {
+                id: filterBar
+                objectName: "windowFilter"
+                property real reveal: page.filterShown ? 1 : 0
+                // The pill grows from 0.94 while sliding down, on the recipe's
+                // spring; without spatial motion it holds its place and fades.
+                readonly property bool popping: motion.spatial && motion.entryStyle !== "fade"
+                readonly property string role: !popping ? "fade" : page.filterShown ? "enter" : "exit"
+                readonly property real shownAmount: Math.max(0, Math.min(1, reveal))
+                Behavior on reveal {
+                    enabled: (motion.fade || filterBar.popping) && !page.snappingMotion
+                    NumberAnimation {
+                        duration: motion.duration(filterBar.role)
+                        easing.type: motion.easing(filterBar.role)
+                        easing.bezierCurve: motion.bezierCurve(filterBar.role)
+                    }
+                }
+                visible: reveal > 0
+                clip: true
+                Layout.fillWidth: true
+                // The pill opens downward from the sheet's title, pushing the grid.
+                Layout.preferredHeight: Math.round(48 * (popping ? shownAmount : page.filterShown || reveal > 0 ? 1 : 0))
+                Layout.alignment: Qt.AlignTop
+                Rectangle {
+                    id: pill
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: filterBar.popping ? -8 * (1 - filterBar.reveal) : 0
+                    scale: filterBar.popping ? 0.94 + 0.06 * filterBar.reveal : 1
+                    width: Math.min(parent.width, Math.max(200, filterRow.implicitWidth + filterRow.anchors.leftMargin + filterRow.anchors.rightMargin))
+                    height: 48
+                    radius: 24
+                    opacity: motion.fade ? filterBar.shownAmount : filterBar.reveal > 0 ? 1 : 0
+                    color: page.theme.card
+                    border.width: filterField.activeFocus ? 2 : 1
+                    border.color: filterField.activeFocus ? page.theme.berry : page.theme.tint
+                    RowLayout {
+                        id: filterRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: filterClear.visible ? 0 : 16
+                        spacing: 8
+                        ShellGlyph {
+                            theme: page.theme
+                            tone: page.theme.secondary
+                            source: Fluent.urlFor("search")
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                        }
+                        TextInput {
+                            id: filterField
+                            objectName: "windowFilterField"
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: Math.max(40, contentWidth + 2)
+                            clip: true
+                            color: page.theme.ink
+                            selectionColor: page.theme.tint
+                            selectedTextColor: page.theme.ink
+                            font.family: page.theme.fontFamily
+                            font.variableAxes: page.theme.fontAxes(Font.Normal)
+                            font.pixelSize: page.theme.typeScale.control
+                            activeFocusOnTab: page.filterShown || activeFocus
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: "창 찾기"
+                            Accessible.description: "Enter로 맨 앞 창으로 전환, Esc로 지우기"
+                            onTextChanged: if (page.filterText !== text) page.filterText = text
+                            Keys.onReturnPressed: page.activateCurrent()
+                            Keys.onEnterPressed: page.activateCurrent()
+                            Keys.onDownPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
+                            Keys.onUpPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
+                        }
+                        Text {
+                            objectName: "windowFilterCount"
+                            text: list.count + "개"
+                            textFormat: Text.PlainText
+                            color: page.theme.secondary
+                            font.family: page.theme.fontFamily
+                            font.variableAxes: page.theme.fontAxes(Font.Normal)
+                            font.pixelSize: page.theme.typeScale.caption
+                            Accessible.ignored: true
+                        }
+                        TouchButton {
+                            id: filterClear
+                            objectName: "windowFilterClear"
+                            visible: page.filtering
+                            theme: page.theme
+                            Layout.preferredWidth: 48
+                            Layout.preferredHeight: 48
+                            curve: 24
+                            plain: true
+                            iconSize: 16
+                            symbol: "window-close"
+                            label: qsTr("찾는 말 지우기")
+                            onClicked: page.clearFilterText()
+                        }
+                    }
                 }
             }
-            visible: reveal > 0
-            clip: true
-            Layout.fillWidth: true
-            // The pill opens downward from the sheet's title, pushing the grid.
-            Layout.preferredHeight: Math.round(44 * reveal)
-            Layout.bottomMargin: visible ? 0 : -10
-            Rectangle {
-                id: pill
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: motion.spatial ? -8 * (1 - filterBar.reveal) : 0
-                width: Math.min(parent.width, Math.max(160, filterRow.implicitWidth + 32))
-                height: 40
-                radius: 20
-                opacity: filterBar.reveal
-                color: page.theme.card
-                border.width: filterField.activeFocus ? 2 : 1
-                border.color: filterField.activeFocus ? page.theme.berry : page.theme.tint
-                RowLayout {
-                    id: filterRow
-                    anchors.centerIn: parent
-                    width: pill.width - 32
-                    spacing: 8
-                    ShellGlyph {
-                        theme: page.theme
-                        tone: page.theme.secondary
-                        source: Fluent.urlFor("search")
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                    }
-                    TextInput {
-                        id: filterField
-                        objectName: "windowFilterField"
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: Math.max(40, contentWidth + 2)
-                        clip: true
-                        color: page.theme.ink
-                        selectionColor: page.theme.tint
-                        selectedTextColor: page.theme.ink
-                        font.family: page.theme.fontFamily
-                        font.variableAxes: page.theme.fontAxes(Font.Normal)
-                        font.pixelSize: page.theme.typeScale.control
-                        activeFocusOnTab: page.filtering
-                        Accessible.role: Accessible.EditableText
-                        Accessible.name: "창 거르기"
-                        Accessible.description: "Enter로 맨 앞 창으로 전환, Esc로 지우기"
-                        onTextChanged: if (page.filterText !== text) page.filterText = text
-                        Keys.onReturnPressed: page.activateCurrent()
-                        Keys.onEnterPressed: page.activateCurrent()
-                        Keys.onDownPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
-                        Keys.onUpPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
-                    }
-                    Text {
-                        objectName: "windowFilterCount"
-                        text: list.count + "개"
-                        textFormat: Text.PlainText
-                        color: page.theme.secondary
-                        font.family: page.theme.fontFamily
-                        font.variableAxes: page.theme.fontAxes(Font.Normal)
-                        font.pixelSize: page.theme.typeScale.caption
-                        Accessible.ignored: true
-                    }
-                }
+            // Touch screens have no letters to type: this opens the same filter.
+            TouchButton {
+                id: filterToggle
+                objectName: "windowFilterToggle"
+                theme: page.theme
+                Layout.preferredWidth: 48
+                Layout.preferredHeight: 48
+                Layout.alignment: Qt.AlignTop | Qt.AlignRight
+                curve: 24
+                plain: !page.filterShown
+                accent: page.filterShown
+                iconSize: 20
+                symbol: "search"
+                label: page.filterShown ? qsTr("창 찾기 닫기") : qsTr("창 찾기")
+                Accessible.description: page.filterShown ? qsTr("찾는 말을 지우고 모든 창을 봅니다.")
+                    : qsTr("이름으로 창을 찾습니다. 키보드로 바로 입력해도 됩니다.")
+                onClicked: page.filterShown ? page.clearFilter() : page.openFilter()
             }
         }
         // Windows are cards in a grid: an icon to recognise the app and room for a long title.
@@ -689,7 +763,7 @@ Item {
                             }
                             Text {
                                 visible: card.workspaceName !== "" && !card.current
-                                text: qsTr("작업공간 %1").arg(card.workspaceName)
+                                text: qsTr("작업 공간 %1").arg(card.workspaceName)
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 font.family: page.theme.fontFamily
@@ -744,7 +818,7 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업공간에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
+                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업 공간에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
@@ -774,7 +848,7 @@ Item {
                     text: modelData[1]
                     symbol: modelData[2]
                     plain: true
-                    Accessible.description: enabled ? "" : "현재 KWin 세션에서 사용할 수 없습니다."
+                    Accessible.description: enabled ? "" : qsTr("지금 환경에서는 이 창 배치를 사용할 수 없습니다.")
                     onClicked: page.stateModel.runAction("shortcut",modelData[0])
                 }
             }
@@ -785,7 +859,7 @@ Item {
             objectName: "windowReadOnlyHint"
             visible: page.readOnlyList
             Layout.fillWidth: true
-            text: qsTr("읽기 전용 창 목록 · 현재 컴포지터는 창 전환과 닫기를 제공하지 않습니다.")
+            text: qsTr("이 화면에서는 창을 보기만 할 수 있습니다.")
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             font.family: page.theme.fontFamily
@@ -823,7 +897,7 @@ Item {
                 Layout.fillWidth: true
                 text: page.selectedWindow ? qsTr("선택한 창: %1").arg(page.selectedWindow.title || page.selectedWindow.appId)
                     + (page.canMoveWorkspace && Standalone.validWorkspace(page.selectedWindow.workspace)
-                        ? qsTr(" · 작업공간 %1").arg(page.selectedWindow.workspace) : "") : ""
+                        ? qsTr(" · 작업 공간 %1").arg(page.selectedWindow.workspace) : "") : ""
                 textFormat: Text.PlainText
                 font.family: page.theme.fontFamily
                 font.pixelSize: 13
@@ -860,9 +934,9 @@ Item {
                     textRole: "label"
                     valueRole: "id"
                     currentIndex: page.workspaceDestinations.findIndex(row=>row.id===page.chosenWorkspaceRef)
-                    displayText: page.chosenWorkspaceRef ? currentText : qsTr("기존 작업공간 선택")
+                    displayText: page.chosenWorkspaceRef ? currentText : qsTr("기존 작업 공간 선택")
                     enabled: page.stateModel.standaloneWindowBusy !== true
-                    Accessible.name: qsTr("이동할 기존 작업공간")
+                    Accessible.name: qsTr("이동할 기존 작업 공간")
                     onActivated: index => {
                         page.chosenWorkspaceRef = page.workspaceDestinations[index].id;
                     }
@@ -886,7 +960,7 @@ Item {
                     objectName: "windowWorkspaceField"
                     Layout.fillWidth: true
                     enabled: page.stateModel.standaloneWindowBusy !== true
-                    placeholderText: qsTr("작업공간 번호 (1–9999)")
+                    placeholderText: qsTr("작업 공간 번호")
                     maximumLength: 4
                     validator: IntValidator { bottom: 1; top: 9999 }
                     inputMethodHints: Qt.ImhDigitsOnly
@@ -894,7 +968,7 @@ Item {
                     placeholderTextColor: page.theme.secondary
                     font.family: page.theme.fontFamily
                     font.pixelSize: page.theme.typeScale.control
-                    Accessible.name: qsTr("이동할 작업공간 번호")
+                    Accessible.name: qsTr("이동할 작업 공간 번호")
                     onAccepted: page.moveSelectedWorkspace()
                     background: Rectangle {
                         radius: 12
@@ -924,7 +998,7 @@ Item {
             rowSpacing: 8
             columnSpacing: 8
             Repeater {
-                model: page.stateModel.standaloneMode === true ? [] : [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("데스크톱 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
+                model: page.stateModel.standaloneMode === true ? [] : [["Overview", qsTr("한눈에 보기"), "windows"], ["Grid View", qsTr("작업 공간 격자"), "grid"], ["Edit Tiles", qsTr("창 배치 편집"), "columns"]]
                 TouchButton {
                     required property var modelData
                     Layout.fillWidth: true
@@ -933,7 +1007,7 @@ Item {
                     enabled: page.stateModel.shortcuts.includes(modelData[0])
                     text: modelData[1]
                     symbol: modelData[2]
-                    Accessible.description: enabled ? "" : qsTr("현재 KWin 세션에서 사용할 수 없습니다.")
+                    Accessible.description: enabled ? "" : qsTr("지금 환경에서는 이 창 배치를 사용할 수 없습니다.")
                     plain: true
                     onClicked: page.stateModel.runAction("shortcut", modelData[0])
                 }
@@ -968,10 +1042,7 @@ Item {
             theme: page.theme
             text: qsTr("열린 창 목록으로")
             symbol: "go-previous"
-            onClicked: {
-                page.choosingPair = false;
-                pairEntry.forceActiveFocus(Qt.BacktabFocusReason);
-            }
+            onClicked: page.leavePairing()
         }
         Loader {
             id: pairPanel

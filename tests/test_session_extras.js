@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, validPower, validPalette, paletteOptions})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -13,6 +13,26 @@ test("clipboard history is bounded, deduplicated and ignores invalid inputs", ()
     assert.equal(history[0], "item 35");
     assert.equal(history.filter(s => s === "item 35").length, 1);
     for (const invalid of ["", " ", "a".repeat(32769), "a\0b", 5]) assert.equal(logic.addText(history, invalid), history);
+});
+test("pinned clipboard entries are protected within the total cap", () => {
+    let history = {pinned: [], recent: []};
+    for (let i = 0; i < logic.historyLimit; i++)
+        history.recent = logic.addText(history.recent, "item " + i);
+    for (let i = 0; i < logic.pinLimit; i++)
+        history = logic.togglePin(history, "item " + i);
+    assert.equal(history.pinned.length, logic.pinLimit);
+    assert.equal(logic.togglePin(history, "item " + logic.pinLimit), history);
+    assert.equal(logic.togglePin(history, "missing"), history);
+    for (let i = logic.historyLimit; i < 100; i++)
+        history.recent = logic.addText(history.recent, "item " + i, history.pinned);
+    assert.equal(history.pinned[0], "item 0");
+    assert.equal(history.recent[0], "item 99");
+    assert.equal(history.pinned.length + history.recent.length, logic.historyLimit);
+    assert.equal(logic.addText(history.recent, "item 0", history.pinned), history.recent);
+    history = logic.togglePin(history, "item 0");
+    assert.equal(history.pinned.length, logic.pinLimit - 1);
+    assert.equal(history.recent[0], "item 0");
+    assert.equal(history.pinned.length + history.recent.length, logic.historyLimit);
 });
 test("power and palette replies must be valid", () => {
     assert.equal(logic.validPower({profiles: ["balanced"], active: "balanced"}), true);

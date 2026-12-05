@@ -24,11 +24,13 @@ Scope {
     property int activeBrightness: -1
     property string statusText: ""
     property string errorMessage: ""
+    property string probeError: ""
     readonly property string helper: Quickshell.shellPath("remote.py")
     property bool probedOnce: false
 
     signal hideRequested()
     signal notified(string message)
+    signal profileSaved(string savedId)
 
     function applyProbe(data) {
         if (!data || typeof data !== "object") return;
@@ -37,6 +39,7 @@ Scope {
         brightnessAvailable = data.brightnessAvailable === true;
         monitors = Array.isArray(data.monitors) ? data.monitors : [];
         profiles = Array.isArray(data.profiles) ? data.profiles : [];
+        probeError = "";
         probedOnce = true;
     }
 
@@ -44,8 +47,8 @@ Scope {
         if (probeProcess.running) return false;
         loading = true;
         probeProcess.reply = "";
+        probeProcess.superseded = false;
         probeProcess.command = ["python3", "-B", helper, "probe"];
-        probeProcess.environment = ({});
         probeProcess.running = true;
         return true;
     }
@@ -176,17 +179,23 @@ Scope {
         id: probeProcess
         objectName: "remoteProbeProcess"
         property string reply: ""
+        property bool superseded: false
         stdout: StdioCollector {
             onStreamFinished: probeProcess.reply = text
         }
         stderr: StdioCollector {}
         onExited: (code, status) => {
             remote.loading = false;
-            if (code !== 0 || status !== 0) return;
-            try {
-                const parsed = JSON.parse(probeProcess.reply);
-                if (parsed && parsed.ok && parsed.value) remote.applyProbe(parsed.value);
-            } catch (_) {}
+            if (probeProcess.superseded) return;
+            let parsed = null;
+            try { parsed = JSON.parse(probeProcess.reply); } catch (_) {}
+            if (code === 0 && status === 0 && parsed && parsed.ok && parsed.value
+                    && typeof parsed.value.available === "boolean") {
+                remote.applyProbe(parsed.value);
+            } else {
+                remote.probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
+                remote.probedOnce = true;
+            }
         }
     }
 
@@ -200,19 +209,24 @@ Scope {
         }
         stderr: StdioCollector {}
         onExited: (code, status) => {
-            remote.saving = false;
             let parsed = null;
             try { parsed = JSON.parse(manageProcess.reply); } catch (_) {}
             if (code === 0 && status === 0 && parsed && parsed.ok && parsed.value) {
+                // A probe already in flight can contain an older profile list.
+                if (remote.loading) probeProcess.superseded = true;
                 remote.applyProbe(parsed.value);
-                remote.errorMessage = "";
-                if (manageProcess.action === "save") remote.statusText = "프로필을 저장했습니다.";
-                else if (manageProcess.action === "delete") remote.statusText = "프로필을 삭제했습니다.";
+                if (manageProcess.action === "save") {
+                    if (remote.statusText === "프로필을 저장하고 있습니다.")
+                        remote.statusText = "프로필을 저장했습니다.";
+                    remote.profileSaved(parsed.value.savedId || "");
+                } else if (manageProcess.action === "delete") remote.statusText = "프로필을 삭제했습니다.";
                 else if (manageProcess.action === "clear-secret") remote.statusText = "저장된 비밀번호를 삭제했습니다.";
             } else {
-                remote.statusText = "";
-                remote.errorMessage = (parsed && parsed.message) || "요청을 처리하지 못했습니다.";
+                if (!remote.active && !remote.errorMessage) remote.statusText = "";
+                if (!remote.errorMessage)
+                    remote.errorMessage = (parsed && parsed.message) || "요청을 처리하지 못했습니다.";
             }
+            remote.saving = false;
         }
     }
 

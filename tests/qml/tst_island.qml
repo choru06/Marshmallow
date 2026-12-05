@@ -86,6 +86,10 @@ Item {
     Shell.MediaState { id: media }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
     SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
+    // The owner's native window is sized from the island's own width and height.
+    SignalSpy { id: ownerHeights; target: island; signalName: "heightChanged" }
+    SignalSpy { id: ownerWidths; target: island; signalName: "widthChanged" }
+    SignalSpy { id: pillHeights; target: island.body; signalName: "heightChanged" }
     QtObject {
         id: hostedTimer
         property bool running: false
@@ -185,6 +189,72 @@ Item {
             fuzzyCompare(island.body.height, island.targetHeight, 0.001);
             compare(island.compactOpacity, 1);
             compare(island.expandedOpacity, 0);
+        }
+        function test_opening_stretches_the_pill_in_place_and_resizes_the_owner_once() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            countdown.running = true;
+            wait(50);
+            island.finishMotion();
+            compare(island.moving, true);
+            const folded = island.body.height;
+            const top = island.body.mapToItem(root, 0, 0).y;
+            for (const opening of [true, false]) {
+                ownerHeights.clear();
+                ownerWidths.clear();
+                pillHeights.clear();
+                if (opening) island.expand(); else island.collapse();
+                compare(island.sizeHeld, true, "the size is held from the first evaluation");
+                // Laying the opened controls out can move the target more than
+                // once before the first frame; nothing after that may.
+                verify(ownerHeights.count <= 2 && ownerWidths.count <= 2,
+                       "before the first frame: " + ownerHeights.count + " heights, " + ownerWidths.count + " widths");
+                wait(0);
+                ownerHeights.clear();
+                ownerWidths.clear();
+                // Input goes straight to where the pill will be.
+                compare(island.inputHeight, island.targetHeight);
+                compare(island.inputWidth, island.targetWidth);
+                tryVerify(() => island.body.height > folded + 4 && island.contentMix > 0.05 && island.contentMix < 0.95);
+                compare(island.body.mapToItem(root, 0, 0).y, top, "the pill grows down from its own top edge");
+                verify(island.height >= island.body.height && island.width >= island.body.width);
+                // The two layouts trade places by size and position.
+                verify(island.expandedScale >= 0.92 && island.expandedScale < 1);
+                verify(island.expandedShift < 0);
+                verify(island.compactScale < 1 && island.compactShift > 0);
+                tryCompare(island, "morphing", false, 3000);
+                tryCompare(island, "contentMix", opening ? 1 : 0, 3000);
+                verify(pillHeights.count > 2, "the pill itself moved through " + pillHeights.count + " heights");
+                compare(ownerHeights.count, 1, "the owner takes its settled height once, at the end");
+                compare(ownerWidths.count, 1, "and its settled width once");
+                compare(island.height, island.targetHeight);
+                compare(island.width, island.targetWidth);
+                compare(island.inputHeight, island.body.height);
+            }
+            compare(island.expandedScale, 0.92);
+            compare(island.compactScale, 1);
+            compare(island.compactShift, 0);
+        }
+        function test_reduced_motion_opens_without_scale_or_travel() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            theme.reducedMotion = true;
+            countdown.running = true;
+            wait(50);
+            ownerHeights.clear();
+            island.expand();
+            compare(island.moving, false);
+            compare(island.sizeHeld, false);
+            compare(island.expandedScale, 1);
+            compare(island.compactScale, 1);
+            compare(island.expandedShift, 0);
+            compare(island.compactShift, 0);
+            tryCompare(island, "morphing", false);
+            compare(island.body.height, island.targetHeight);
+            compare(island.height, island.targetHeight);
+            verify(ownerHeights.count <= 1);
         }
         function test_owner_window_follows_pill_without_binding_loop() {
             // The runner fails on QML warnings, including binding loops on opacity.
@@ -375,8 +445,12 @@ Item {
             verify(island.targetWidth >= plainWidth, "room is kept for the action");
             const inside = folded.mapToItem(island.body, 0, 0);
             verify(inside.x >= 0 && inside.x + folded.width <= island.body.width + 0.5, "the action sits inside the pill");
-            verify(folded.height >= 24);
-            mouseClick(folded);
+            island.compactHeight = 32;
+            island.finishMotion();
+            verify(folded.height >= 48 && folded.width >= 48);
+            compare(island.body.height, 32);
+            mouseClick(folded, folded.width / 2, 46);
+            island.compactHeight = 48;
             compare(noticeActions.count, 1, "one tap runs the action");
             compare(island.expanded, false, "the action does not just open the island");
             // Opened, the notice shows a full-size action under its text.

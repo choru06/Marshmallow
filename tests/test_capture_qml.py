@@ -753,6 +753,51 @@ QtObject {
         self.state.setProperty("available", False)
         self.assertFalse(self.button("captureStart").isEnabled())
 
+    def recheck_worker(self):
+        probe = self.panel.findChild(QObject, "captureRecheckProbe")
+        self.assertIsNotNone(probe)
+        worker = probe.findChild(QObject, "bridgeWorker")
+        self.assertIsNotNone(worker)
+        return worker
+
+    def test_missing_tools_offer_a_live_recheck_instead_of_a_restart(self):
+        self.state.setProperty("available", False)
+        QTest.qWait(30)
+        self.assertNotIn("다시 여세요", self.button("captureUnavailable").property("text"))
+        self.assertTrue(self.button("captureRecheck").isVisible())
+        self.assertFalse(self.button("captureStart").isEnabled())
+        worker = self.recheck_worker()
+        self.click("captureRecheck")
+        self.assertEqual(variant(worker.property("command"))[-1], "capture-check")
+        self.assertFalse(self.button("captureRecheck").isEnabled(), "one check at a time")
+        call(worker, "complete", '{"ok":true,"value":{"capture":false}}', 0, 0)
+        QTest.qWait(30)
+        self.assertFalse(self.state.property("available"))
+        self.assertIn("아직 찾지 못했습니다", self.button("captureRecheckStatus").property("text"))
+        self.assertTrue(self.button("captureRecheck").isEnabled())
+        self.click("captureRecheck")
+        self.assertEqual(worker.property("starts"), 2)
+        call(worker, "complete", '{"ok":true,"value":{"capture":true}}', 0, 0)
+        QTest.qWait(30)
+        self.assertTrue(self.state.property("available"))
+        self.assertFalse(self.button("captureRecheck").isVisible())
+        self.assertTrue(self.button("captureStart").isEnabled())
+
+    def test_recheck_also_asks_the_shell_to_reprobe_when_offered(self):
+        component = QQmlComponent(self.engine)
+        component.setData(b"import QtQml\nQtObject { property int probes: 0; function refreshCapabilities() { probes++; } }", QUrl())
+        owner = component.create()
+        self.components.append(component)
+        self.objects.append(owner)
+        self.panel.setProperty("stateModel", owner)
+        self.state.setProperty("available", False)
+        self.assertTrue(call(self.panel, "recheck"))
+        self.assertEqual(owner.property("probes"), 1)
+        call(self.recheck_worker(), "complete", '{"ok":false,"error":"internal"}', 1, 0)
+        QTest.qWait(30)
+        self.assertFalse(self.state.property("available"))
+        self.assertIn("확인하지 못했습니다", self.button("captureRecheckStatus").property("text"))
+
     def test_reopened_panel_is_hidden_again_before_delayed_capture(self):
         self.state.hideRequested.connect(lambda: self.panel.setVisible(False))
         call(self.state, "start", "window", 5, False)

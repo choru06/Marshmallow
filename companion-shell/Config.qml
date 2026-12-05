@@ -90,6 +90,7 @@ Scope {
     property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
+    property real textScale: 1.0
     property bool useSystemFont: false
     property bool animationsEnabled: true
     property bool reducedMotion: false
@@ -131,7 +132,12 @@ Scope {
     readonly property int radius: surfaceRoundness
     readonly property int touchTarget: Design.touchTarget
     readonly property real overshoot: Design.overshoot
-    readonly property var typeScale: Design.typeScale
+    readonly property var typeScale: {
+        const scaled = {};
+        for (const key of Object.keys(Design.typeScale))
+            scaled[key] = typeof Design.typeScale[key] === "number" ? Math.round(Design.typeScale[key] * textScale) : Design.typeScale[key];
+        return scaled;
+    }
     readonly property bool roundedFontReady: roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
     readonly property string fontFamily: useSystemFont ? Application.font.family : fontChoice === "rounded" && roundedFontReady ? roundedRegular.name : suit.status === FontLoader.Ready ? suit.name : Application.font.family
     function fontAxes(weight) {
@@ -259,6 +265,8 @@ Scope {
             // FileView caches the attempted text even when the disk write
             // fails. Reload before retrying, or an identical retry is silently
             // ignored by native FileView::setText().
+            config.saveStatus = "failed";
+            saveStatusTimer.stop();
             config.recoveringStore = true;
             config.failedText = config.pendingText;
             // A memo written as its sheet closed has no page left to keep it:
@@ -500,6 +508,11 @@ Scope {
     // Motion undo/redo history lives only in this shell process (20 steps).
     property var undoMotionStack: []
     property var redoMotionStack: []
+    property string saveStatus: ""
+    Timer { id: saveStatusTimer; interval: 2200; onTriggered: config.saveStatus = "" }
+    property string themeUndoLabel: "직전 설정"
+    property string coalescedThemeKey: ""
+    Timer { id: themeEditTimer; interval: 700; onTriggered: config.coalescedThemeKey = "" }
     property var themeUndoOptions: null
     property int themeUndoGeneration: 0
     // A nonzero marker consumes that generation after a successful undo or
@@ -642,6 +655,8 @@ Scope {
         if (!pendingOptions) return;
         // Commit precisely the snapshot that finished, never a newer pending edit.
         const saved = pendingOptions;
+        saveStatus = "applied";
+        saveStatusTimer.restart();
         const undoGeneration = pendingUndoGeneration;
         // A successful write also refreshes FileView's cache from the disk.
         recoveringStore = false;
@@ -720,6 +735,15 @@ Scope {
             showMessage(message || "");
             return true;
         }
+        if (typeof undoGeneration !== "number" && !SettingsSchema.sameValue(ThemeCatalog.appearance(previous), ThemeCatalog.appearance(requested))) {
+            const changed = ThemeCatalog.appearanceKeys.filter(key => !SettingsSchema.sameValue(previous[key], requested[key]));
+            const sliders = ["opacityPercent", "surfaceRadius", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength", "effectStrength"];
+            const sliderKey = changed.every(key => sliders.indexOf(key) >= 0) ? changed.filter(key => key !== "surfaceRadius").join(",") || changed.join(",") : "";
+            if (!sliderKey || sliderKey !== coalescedThemeKey || !themeEditTimer.running)
+                captureThemeUndo(previous);
+            coalescedThemeKey = sliderKey;
+            if (sliderKey) themeEditTimer.restart(); else themeEditTimer.stop();
+        }
         // A request that leaves the motion snapshot alone keeps the history
         // intent (undo/redo) of the write it is composed over.
         const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
@@ -749,10 +773,18 @@ Scope {
         const values = ThemeCatalog.recipe(id);
         return values ? changeTheme(values, "테마를 적용했습니다.") : false;
     }
+    function captureThemeUndo(options) {
+        themeUndoOptions = ThemeCatalog.appearance(options);
+        const id = ThemeCatalog.matchRecipe(options);
+        const match = themeRecipes.find(recipe => recipe.id === id);
+        themeUndoLabel = match ? match.name : "직전 설정";
+        themeUndoGeneration += 1;
+    }
     function changeTheme(values, message) {
         if (!settingsWritable) return setOptions(values, message);
-        themeUndoOptions = ThemeCatalog.appearance(currentOptions());
-        themeUndoGeneration += 1;
+        coalescedThemeKey = "";
+        themeEditTimer.stop();
+        captureThemeUndo(currentOptions());
         return setOptions(values, message, 0);
     }
     function shuffleTheme(keepColors) {
@@ -761,6 +793,8 @@ Scope {
     }
     function undoThemeChange() {
         if (!canUndoTheme) return false;
+        coalescedThemeKey = "";
+        themeEditTimer.stop();
         return setOptions(themeUndoOptions, "이전 테마 조합으로 돌아왔습니다.", themeUndoGeneration);
     }
     function clearThemeUndo() {

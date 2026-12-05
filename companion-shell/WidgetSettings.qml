@@ -42,14 +42,27 @@ ColumnLayout {
         ListRow {
             objectName: "desktopWidgetToggle"
             theme: settings.theme
-            text: "바탕 화면 위젯"
+            text: "바탕 화면 카드"
+            note: "끄면 바탕 화면에 카드를 놓지 않습니다"
             toggle: true
             current: settings.options.desktopWidget
             divider: false
             onClicked: settings.theme.toggleOption("desktopWidget")
         }
     }
-    Caption { text: "표시할 위젯과 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
+    TouchButton {
+        objectName: "enableClockCard"
+        theme: settings.theme
+        visible: settings.options.desktopWidget && settings.options.widgetEnabled.length === 0
+        text: "시계 카드 켜기"
+        accent: true
+        onClicked: {
+            settings.theme.toggleWidget("clock");
+            const clock = cardRows.itemAt(settings.options.widgetOrder.indexOf("clock"));
+            if (clock) clock.focusToggle();
+        }
+    }
+    Caption { text: "표시할 카드와 순서"; Accessible.role: Accessible.Heading; enabled: settings.options.desktopWidget; opacity: enabled ? 1 : 0.48 }
     // The list, place, size, clock style and mascot only affect the desktop board.
     ColumnLayout {
         objectName: "widgetBoardChoices"
@@ -57,6 +70,7 @@ ColumnLayout {
         spacing: 8
         enabled: settings.options.desktopWidget
         Repeater {
+            id: cardRows
             model: settings.options.widgetOrder
             // Reordering rebuilds the rows (once queued, once saved); keep the
             // keyboard on the arrow that was used so a widget can move several places.
@@ -67,6 +81,7 @@ ColumnLayout {
                 id: widgetRow
                 required property string modelData
                 required property int index
+                function focusToggle() { cardToggle.forceActiveFocus(Qt.OtherFocusReason); }
                 function focusArrow(request) {
                     if (!request || request.id !== modelData) return;
                     const preferred = request.offset < 0 ? upArrow : downArrow;
@@ -75,6 +90,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 6
                 ListRow {
+                    id: cardToggle
                     objectName: "widgetToggle_" + widgetRow.modelData
                     theme: settings.theme
                     Layout.fillWidth: true
@@ -114,12 +130,7 @@ ColumnLayout {
         objectName: "widgetOverflowNote"
         visible: settings.options.desktopWidget && settings.omitted.length > 0
         text: "화면에 자리가 모자라 " + settings.omitted.map(id => settings.theme.widgetName(id)).join(", ")
-            + " 위젯을 표시하지 못했습니다. 목록의 아래쪽 위젯부터 빠집니다. 순서를 바꾸거나 일부를 끄세요."
-        color: settings.theme.berry
-    }
-    Caption {
-        visible: settings.options.desktopWidget && settings.options.widgetEnabled.length === 0
-        text: "켜진 위젯이 없어 바탕 화면에 아무것도 표시되지 않습니다."
+            + " 카드을 표시하지 못했습니다. 목록 아래쪽의 카드부터 빠집니다. 순서를 바꾸거나 일부를 끄세요."
         color: settings.theme.berry
     }
     GridLayout {
@@ -145,7 +156,7 @@ ColumnLayout {
                 objectName: "widgetPositionVertical"
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "위젯 세로 위치"
+                label: "카드 세로 위치"
                 options: [["top", "위"], ["bottom", "아래"]]
                 current: settings.options.widgetPosition.split("-")[0]
                 onChosen: value => settings.theme.setOption("widgetPosition", value + "-" + settings.options.widgetPosition.split("-")[1])
@@ -154,7 +165,7 @@ ColumnLayout {
                 objectName: "widgetPositionHorizontal"
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "위젯 가로 위치"
+                label: "카드 가로 위치"
                 options: [["left", "왼쪽"], ["right", "오른쪽"]]
                 current: settings.options.widgetPosition.split("-")[1]
                 onChosen: value => settings.theme.setOption("widgetPosition", settings.options.widgetPosition.split("-")[0] + "-" + value)
@@ -163,7 +174,7 @@ ColumnLayout {
             Segmented {
                 theme: settings.theme
                 Layout.fillWidth: true
-                label: "위젯 크기"
+                label: "카드 크기"
                 options: [["compact", "작게"], ["comfortable", "여유롭게"]]
                 current: settings.options.widgetSize
                 onChosen: value => settings.theme.setOption("widgetSize", value)

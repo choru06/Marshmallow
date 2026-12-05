@@ -34,6 +34,11 @@ Item {
         samplePalette: config.lightPalettes.Strawberry
     }
 
+    Component {
+        id: appearanceComponent
+        Shell.AppearanceSettings { width: 720; theme: config }
+    }
+
     TestCase {
         readonly property var store: findChild(config, "settingsStore")
         name: "AdvancedAppearance"
@@ -47,6 +52,31 @@ Item {
             store.writeCount = 0;
             store.persistedText = "";
             wait(20);
+        }
+        function test_tab_entry_scales_and_slides_only_with_spatial_motion() {
+            failOnWarning(/.*/);
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false}));
+            const settings = createTemporaryObject(appearanceComponent, root);
+            verify(settings !== null);
+            const behavior = findChild(settings, "behaviorSection");
+            settings.selectedSection = "behavior";
+            verify(behavior.visible);
+            fuzzyCompare(behavior.scale, 0.96, 0.001);
+            verify(behavior.mapToItem(settings, 0, 0).y > behavior.y);
+            tryCompare(behavior, "scale", 1);
+            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
+
+            settings.selectedSection = "appearance";
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
+            settings.selectedSection = "behavior";
+            compare(behavior.scale, 1);
+            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
+
+            settings.selectedSection = "appearance";
+            config.applyOptions(config.normalized({animationsEnabled: false, reducedMotion: false}));
+            settings.selectedSection = "behavior";
+            compare(behavior.scale, 1);
+            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
         }
         function test_contrast_known_anchors_and_both_brightness_families() {
             compare(Colors.contrast("#000000", "#ffffff"), 21);

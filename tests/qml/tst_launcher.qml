@@ -426,5 +426,37 @@ Item {
             root.height = 360;
             tryCompare(menu, "visible", false, 1000, "rotation dismisses the old menu anchor");
         }
+        function test_menu_and_empty_state_pop_in_and_respect_reduced_motion() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            const menu = part("appContextMenu");
+            mouseClick(part("appOptions-0"));
+            verify(menu.scale < 1, "the menu grows in");
+            verify(menu.y < menu.restY, "while sliding into place");
+            tryCompare(menu, "scale", 1, 2000);
+            tryCompare(menu, "y", menu.restY, 2000);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false);
+            const search = part("appSearch");
+            search.text = "zzqqxx";
+            tryVerify(() => launcher.noResults);
+            verify(launcher.emptyScale < 1);
+            tryCompare(launcher, "emptyScale", 1, 2000);
+            compare(launcher.emptyLift, 0);
+            for (const off of ["reducedMotion", "motionEnabled"]) {
+                search.text = "";
+                testTheme[off] = off === "reducedMotion";
+                mouseClick(part("appOptions-0"));
+                compare(menu.scale, 1, off);
+                compare(menu.y, menu.restY, off);
+                keyClick(Qt.Key_Escape);
+                tryCompare(menu, "visible", false);
+                search.text = "zzqqxx";
+                compare(launcher.emptyScale, 1, off);
+                compare(launcher.emptyLift, 0, off);
+                testTheme.reducedMotion = false;
+            }
+        }
     }
 }

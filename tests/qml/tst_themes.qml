@@ -60,6 +60,7 @@ Item {
             store.persistedText = "";
             appearance.selectedSection = "appearance";
             studio.mode = "recipes";
+            studio.hexOpen = false;
             scroll.width = 780;
             scroll.height = 780;
             scroll.scrollToTop();
@@ -78,6 +79,42 @@ Item {
             control.forceActiveFocus(Qt.TabFocusReason);
             wait(20);
             return control;
+        }
+        function test_save_status_and_text_scale() {
+            const chip = findChild(appearance, "saveStatusChip");
+            const selector = findChild(appearance, "textScaleSelector");
+            verify(selector !== null);
+            verify(config.setOption("textScale", 1.3));
+            verify(chip.visible);
+            compare(config.savingSettings, true);
+            flush();
+            compare(config.saveStatus, "applied");
+            compare(config.typeScale.body, 21);
+            compare(config.typeScale.family, "NanumSquareRound");
+            compare(selector.current, 1.3);
+            verify(config.setOption("material", "paper"));
+            store.failSave();
+            compare(config.saveStatus, "failed");
+        }
+        function test_manual_undo_target_and_slider_coalescing() {
+            verify(config.applyThemeRecipe("soda-glass"));
+            flush();
+            verify(config.setOption("glossStrength", 21));
+            compare(config.themeUndoLabel, "소다 유리");
+            verify(findChild(studio, "undoTheme").text.indexOf("소다 유리") >= 0);
+            verify(config.setOption("glossStrength", 22));
+            flush();
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.activeThemeRecipe, "soda-glass");
+            const previousDecoration = config.decoration;
+            verify(config.setOption("material", "paper"));
+            verify(config.setOption("decoration", "hearts"));
+            flush();
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.material, "paper");
+            compare(config.decoration, previousDecoration);
         }
         function test_recipe_ui_keeps_pending_preview_and_private_choices() {
             config.applyOptions(config.normalized({memo: "개인 메모", widgetEnabled: ["memo", "tasks"], islandWidth: 420,
@@ -232,7 +269,14 @@ Item {
         }
         function test_custom_color_draft_validation_apply_and_external_resync() {
             studio.mode = "mix";
+            const raw = findChild(appearance, "customAccentField");
+            verify(!raw.visible);
+            const swatch = focusControl("themeAccentSwatch_장미");
+            const toggle = focusControl("themeHexToggle");
+            verify(swatch.mapToItem(studio, 0, 0).y < toggle.mapToItem(studio, 0, 0).y);
+            keyClick(Qt.Key_Space);
             const accent = focusControl("customAccentField");
+            verify(accent.visible && accent.activeFocus);
             accent.text = "#123";
             const apply = findChild(appearance, "applyCustomColors");
             compare(apply.enabled, false);
@@ -273,6 +317,8 @@ Item {
             studio.mode = "mix";
             wait(20);
             focusControl("effect_prism");
+            keyClick(Qt.Key_Space);
+            focusControl("themeHexToggle");
             keyClick(Qt.Key_Space);
             for (const name of ["customAccentField", "applyCustomColors", "material_marshmallow", "decoration_sprinkles",
                                 "effect_prism", "effectStrengthSlider", "surfaceMaterial_panel", "surfaceMaterial_control", "shadowStrengthSlider"]) {

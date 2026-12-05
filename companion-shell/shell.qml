@@ -201,6 +201,7 @@ ShellRoot {
             const scene = root.sceneFor("");
             if (scene) scene.toggleDock();
         }
+        function capture(mode: string): bool { return sharedCapture.start(mode, 0, false); }
         function openCapture(): void {
             const scene = root.sceneFor("capture");
             if (scene) scene.openPage("capture");

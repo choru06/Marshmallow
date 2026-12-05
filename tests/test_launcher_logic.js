@@ -160,15 +160,66 @@ test('settings namespace is explicit and never exposes executable actions', () =
     assert.equal(logic.settingQuery('Firefox'), null);
     assert.equal(logic.settingMatches('font', {})[0].id, 'font');
     assert.equal(logic.settingMatches('ㄱㄲ', {})[0].id, 'font');
-    assert.equal(logic.settingMatches('brightness', {})[0].page, 'controls');
+    assert.equal(logic.settingMatches('brightness', {brightness:true})[0].page, 'controls');
     assert.equal(logic.settingMatches('backup', {})[0].section, 'profiles');
     assert.equal(logic.settingMatches('capture', {}).length, 0);
     assert.equal(logic.settingMatches('capture', {captureReady:true})[0].id, 'capture');
     assert.equal(logic.settingMatches('globalThis.process.exit()', {}).length, 0);
-    assert.equal(logic.settingMatches('', {}).length, 3);
+    assert.equal(logic.settingMatches('', {}).length, 10);
     for (const entry of logic.settingPages) {
         assert.equal(typeof entry.page, 'string');
         assert.equal(entry.command, undefined);
         assert.equal(entry.run, undefined);
     }
+});
+
+test('brightness is offered only where there is a brightness control', () => {
+    const has = (list) => list.some(entry => entry.id === 'brightness');
+    for (const features of [{}, {brightness: false}, undefined]) {
+        assert.equal(has(logic.settingMatches('밝기', features)), false);
+        assert.equal(has(logic.settingMatches('', features)), false);
+        assert.equal(has(logic.settingSuggestions('밝기', features)), false);
+    }
+    assert.equal(logic.settingMatches('밝기', {brightness: true})[0].id, 'brightness');
+    assert.equal(logic.settingSuggestions('밝기', {brightness: true})[0].id, 'brightness');
+    assert.equal(logic.settingMatches('배율', {})[0].id, 'display', 'other display settings need no backlight');
+});
+
+test('searches without a prefix suggest at most two settings', () => {
+    for (const [typed, id] of [['와이파이', 'network'], ['글꼴', 'font'], ['테마', 'appearance'],
+            ['wifi', 'network'], ['Wi-Fi', 'network'], ['ㄱㄲ', 'font'], ['독', 'dock'], ['fon', 'font']])
+        assert.equal(logic.settingSuggestions(typed, {})[0].id, id, typed);
+    assert.equal(logic.settingSuggestions('화면', {brightness: true, captureReady: true}).length, 2);
+    for (const typed of ['', 'c', 'co', 'li', '비', '창원', '비디오', 'firefox', 'ate', 'ㄱ', '설정: 글꼴', '캡처'])
+        assert.equal(logic.settingSuggestions(typed, {}).length, 0, typed);
+});
+
+test('settings only name allowlisted focus targets', () => {
+    const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget)
+        .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
+    assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+        bluetooth: 'bluetoothToggle', font: 'fontSelector', profiles: 'backupSection'});
+    assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
+    assert.equal(logic.settingFocusTarget(null), '');
+});
+
+test('renamed settings are still found by their former words', () => {
+    for (const [typed, id, name] of [['위젯', 'widgets', '바탕 화면 카드'], ['아일랜드', 'island', '진행 중인 일'],
+            ['프리셋', 'profiles', '저장한 꾸밈과 설정 백업'], ['독', 'dock', '앱 바와 스와이프 제스처'],
+            ['ㅇㅈ', 'widgets', '바탕 화면 카드'], ['ㅇㅇㄹㄷ', 'island', '진행 중인 일'],
+            ['ㅍㄹㅅ', 'profiles', '저장한 꾸밈과 설정 백업']]) {
+        const found = logic.settingSuggestions(typed, {}).find(entry => entry.id === id);
+        assert.ok(found, typed);
+        assert.equal(found.name, name);
+        assert.ok(logic.settingMatches(typed, {}).some(entry => entry.id === id), typed);
+    }
+});
+
+test('a destination already listed is not suggested again', () => {
+    const taken = [logic.destinationKey('appearance', 'widgets')];
+    assert.equal(logic.settingSuggestions('위젯', {}, taken).some(entry => entry.id === 'widgets'), false);
+    assert.equal(logic.destinationKey('appearance'), logic.destinationKey('appearance', 'appearance'));
+    assert.equal(logic.settingSuggestions('글꼴', {}, [logic.destinationKey('appearance')])[0].id, 'font',
+        'a setting that focuses its own control is another destination');
+    assert.equal(taken.length, 1, 'the caller\'s list is not changed');
 });

@@ -41,6 +41,16 @@ Button {
     Accessible.checkable: toggle
     Accessible.checked: toggle && current
     Accessible.onToggleAction: if (row.toggle && row.enabled) row.click()
+    // Return and keypad Enter activate the row (or flip its switch) like Space.
+    // A held key repeats nothing; a page's own Keys.onReturnPressed still wins.
+    function handleActivationKey(event) {
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return false;
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return false;
+        event.accepted = true;
+        if (!event.isAutoRepeat && row.enabled) row.click();
+        return true;
+    }
+    Keys.onPressed: event => row.handleActivationKey(event)
 
     background: Item {
         Rectangle {

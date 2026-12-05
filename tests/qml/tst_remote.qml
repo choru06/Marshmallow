@@ -29,6 +29,8 @@ Item {
         property int activeBrightness: -1
         property string statusText: ""
         property string errorMessage: ""
+        property string probeError: ""
+        signal profileSaved(string savedId)
         property var monitors: [
             {output: "eDP-2", label: "내장 화면", primary: true, width: 1920, height: 1200,
              logicalWidth: 1600, logicalHeight: 1000, scale: 1.2, hdr: "incapable",
@@ -37,16 +39,19 @@ Item {
              logicalWidth: 1920, logicalHeight: 1080, scale: 1.0, hdr: "incapable",
              brightness: 100, sdlId: "4", recommendedDpi: 100}
         ]
-        property var profiles: [
+        readonly property var initialProfiles: [
             {id: "rdp-home", name: "집 윈도우", server: "192.168.0.10:3389", username: "tester",
              monitor: "eDP-2", fullscreen: true, dpiScale: 0, codec: "rfx",
              hdrCompensate: true, hdrBrightness: 65, grabKeyboard: true,
              clipboard: true, audio: true, hasSecret: true}
         ]
+        property var profiles: initialProfiles
         property var calls: []
         function refresh() { calls.push({fn: "refresh"}); }
         function saveProfile(profile, password, savePassword) {
             calls.push({fn: "save", profile: profile, password: password, savePassword: savePassword});
+            saving = true;
+            return true;
         }
         function deleteProfile(id) { calls.push({fn: "delete", id: id}); }
         function clearSecret(server) { calls.push({fn: "clearSecret", server: server}); }
@@ -74,6 +79,7 @@ Item {
 
     Component { id: panelComponent; Shell.RemotePanel { theme: sampleTheme; remoteState: mockRemote; width: 740; height: 640 } }
     Component { id: surfaceComponent; Shell.Surface { stateModel: sampleState; width: 840; height: 800 } }
+    Component { id: remoteComponent; Shell.RemoteState {} }
 
     TestCase {
         id: suite
@@ -84,6 +90,8 @@ Item {
         function init() {
             mockRemote.phase = "idle";
             mockRemote.activeBrightness = -1;
+            mockRemote.saving = false;
+            mockRemote.profiles = mockRemote.initialProfiles;
             mockRemote.errorMessage = "";
             mockRemote.statusText = "";
             mockRemote.calls = [];
@@ -101,6 +109,33 @@ Item {
             const item = findChild(widget, name);
             verify(item !== null, "Missing " + name);
             return item;
+        }
+
+        function finish(worker, reply, code) {
+            worker.stdout.text = JSON.stringify(reply);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(code || 0, 0);
+        }
+
+        function probeResult(profiles) {
+            return {available: true, keyringAvailable: true, brightnessAvailable: true,
+                    monitors: mockRemote.monitors, profiles: profiles};
+        }
+
+        function createRemote() {
+            const state = createTemporaryObject(remoteComponent, root);
+            verify(state !== null);
+            return state;
+        }
+
+        function verifyErrorVisible() {
+            tryVerify(() => {
+                const scroller = child("remoteScroller");
+                const error = child("remoteError");
+                const top = error.mapToItem(scroller, 0, 0).y;
+                return error.visible && top >= 0 && top + error.height <= scroller.height + 1;
+            });
         }
 
         function test_loads_profile_adjusts_hdr_brightness_and_connects() {
@@ -149,6 +184,117 @@ Item {
             create(panelComponent, {width: 360, height: 560});
             compare(widget.twoColumns, false);
             verify(child("remoteConnectButton").visible);
+        }
+
+        function test_save_failure_keeps_password_and_success_selects_new_target() {
+            create(panelComponent);
+            widget.serverText = "new-pc.local";
+            widget.passwordText = "typed password";
+            verify(!widget.hasSavedSecret);
+            child("remoteSaveButton").clicked();
+            compare(mockRemote.calls[0].profile.id, "");
+            compare(child("remotePasswordField").text, "typed password");
+            mockRemote.errorMessage = "저장 실패";
+            mockRemote.saving = false;
+            compare(child("remotePasswordField").text, "typed password");
+
+            child("remoteSaveButton").clicked();
+            const reopened = createTemporaryObject(panelComponent, root);
+            verify(reopened !== null);
+            const saved = Object.assign({}, mockRemote.profiles[0], {
+                server: "new-pc.local", id: "rdp-new-pc", hasSecret: true
+            });
+            mockRemote.profiles = [mockRemote.profiles[0], saved];
+            mockRemote.profileSaved(saved.id);
+            mockRemote.saving = false;
+            compare(widget.selectedProfileId, saved.id);
+            compare(child("remotePasswordField").text, "");
+            compare(widget.hasSavedSecret, true);
+            compare(reopened.selectedProfileId, saved.id);
+            compare(reopened.hasSavedSecret, true);
+            child("remoteConnectButton").clicked();
+            const payload = mockRemote.calls.find(call => call.fn === "connect");
+            verify(!!payload);
+            compare(payload.profile.id, saved.id);
+            compare(payload.password, "");
+        }
+
+        function test_delete_requires_second_tap_for_each_action() {
+            create(panelComponent);
+            const profile = child("remoteDeleteProfile");
+            const password = child("remoteClearSecret");
+            profile.clicked();
+            compare(mockRemote.calls.length, 0);
+            verify(child("remoteDeleteProfileWarning").visible);
+            verify(child("remoteDeleteProfileWarning").text.includes("저장된 비밀번호도 함께 지워요"));
+            password.clicked();
+            compare(mockRemote.calls.length, 0);
+            verify(!child("remoteDeleteProfileWarning").visible);
+            password.clicked();
+            compare(mockRemote.calls[0].fn, "clearSecret");
+            compare(mockRemote.calls[0].server, "192.168.0.10:3389");
+
+            profile.clicked();
+            widget.serverText = "other-pc.local";
+            verify(!password.visible);
+            widget.serverText = "192.168.0.10:3389";
+            profile.clicked();
+            compare(mockRemote.calls.length, 1);
+            profile.clicked();
+            compare(mockRemote.calls[1].fn, "delete");
+            compare(mockRemote.calls[1].id, "rdp-home");
+        }
+
+        function test_probe_failure_shows_retry_until_a_successful_probe() {
+            const state = createRemote();
+            create(panelComponent, {remoteState: state});
+            const probe = findChild(state, "remoteProbeProcess");
+            finish(probe, {ok: false}, 1);
+            compare(state.probedOnce, true);
+            verify(state.probeError.includes("다시 시도"));
+            verify(!child("remoteUnavailable").visible);
+            verify(!child("remoteConnectButton").enabled);
+            const retry = child("remoteRetryProbe");
+            verify(retry.visible);
+            retry.clicked();
+            verify(probe.running);
+            verify(!retry.enabled);
+            finish(probe, {ok: true, value: {}});
+            verify(retry.visible && retry.enabled);
+            retry.clicked();
+            finish(probe, {ok: true, value: probeResult(mockRemote.profiles)});
+            verify(!retry.visible);
+            verify(child("remoteConnectButton").enabled);
+        }
+
+        function test_validation_and_connection_errors_scroll_into_view() {
+            const state = createRemote();
+            const probe = findChild(state, "remoteProbeProcess");
+            const initial = probeResult(mockRemote.profiles);
+            finish(probe, {ok: true, value: initial});
+            create(panelComponent, {remoteState: state, width: 360, height: 320});
+            widget.serverText = "";
+            widget.submitConnect();
+            verifyErrorVisible();
+            child("remoteScroller").contentY = 0;
+            widget.submitConnect();
+            verifyErrorVisible();
+
+            state.errorMessage = "";
+            child("remoteScroller").contentY = 0;
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
+            verify(probe.running);
+            const manage = findChild(state, "remoteManageProcess");
+            manage.action = "save";
+            state.saving = true;
+            const saved = Object.assign({}, mockRemote.profiles[0], {id: "new-id"});
+            const result = probeResult([saved]);
+            result.savedId = saved.id;
+            finish(manage, {ok: true, value: result});
+            finish(probe, {ok: true, value: initial});
+            compare(state.profiles[0].id, saved.id);
+            compare(state.errorMessage, "연결 실패");
+            verifyErrorVisible();
         }
     }
 }

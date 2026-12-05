@@ -22,8 +22,8 @@ Item {
         ["go-previous", "닫기와 뒤로", "×나 뒤로 버튼, 또는 Esc. 제스처를 켰다면 손잡이를 밀어 닫습니다."],
         ["view-grid", "앱 분류", "앱 보관함 목록을 좌우로 밀면 분류가 바뀝니다."],
         ["pin", "앱 고정", "앱을 길게 누르거나 ⋯를 눌러 앱 바에 고정합니다."],
-        ["edit-find", "검색창", "\"타이머 10\", \"메모\", \"어둡게\", 계산식도 입력할 수 있습니다."],
-        ["timer", "아일랜드", "타이머와 재생 중인 곡이 위쪽 가운데에 뜹니다. 누르면 펼쳐집니다."],
+        ["edit-find", "검색창", "앱 이름을 입력하세요. \"타이머 10\", \"메모\", \"어둡게\", 계산식도 됩니다."],
+        ["timer", "진행 중인 일", "타이머와 재생 중인 곡이 위쪽 가운데에 뜹니다. 누르면 펼쳐집니다."],
         ["notifications", "알림", "팝업을 옆으로 밀면 보관하고, 목록에서 밀면 지웁니다."],
         ["columns", "두 창 나란히", "열린 창에서 두 창을 차례로 고릅니다."],
         ["configure", "달력", "제어 센터에서 시각 아래 날짜를 누릅니다."],
@@ -31,8 +31,20 @@ Item {
     ]
     implicitHeight: Math.min(560, column.implicitHeight)
 
+    // The guide counts as seen only once the user acts on it: one of its
+    // destinations, or "다 봤어요". Merely opening the page does not.
+    function markSeen() {
+        if (theme && theme.tipsSeen !== true && typeof theme.setOption === "function")
+            theme.setOption("tipsSeen", true);
+    }
     function openDestination(destination) {
-        if (canNavigate) stateModel.openPage(destination);
+        if (!canNavigate) return;
+        markSeen();
+        stateModel.openPage(destination);
+    }
+    function finishGuide() {
+        markSeen();
+        if (typeof stateModel.closeSheet === "function") stateModel.closeSheet();
     }
 
     function keepFocusVisible() {
@@ -92,12 +104,6 @@ Item {
                             symbol: step.modelData.symbol
                             accent: true
                             enabled: page.canNavigate
-                            function activateFromKey(event) {
-                                event.accepted = true;
-                                if (!event.isAutoRepeat && enabled) click();
-                            }
-                            Keys.onReturnPressed: event => activateFromKey(event)
-                            Keys.onEnterPressed: event => activateFromKey(event)
                             onClicked: page.openDestination(step.modelData.id)
                         }
                     }
@@ -179,6 +185,16 @@ Item {
                         }
                     }
                 }
+            }
+            TouchButton {
+                objectName: "guideDone"
+                theme: page.theme
+                Layout.fillWidth: true
+                Layout.bottomMargin: 4
+                text: "다 봤어요"
+                label: "다 봤어요, 쓰는 법 닫기"
+                Accessible.description: "처음 쓰는 법을 다 읽었다고 표시하고 닫습니다."
+                onClicked: page.finishGuide()
             }
         }
     }

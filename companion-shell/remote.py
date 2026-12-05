@@ -573,15 +573,28 @@ def read_stdin_json():
 
 def cmd_save_profile():
     body = read_stdin_json()
-    profile = sanitize_profile(body.get("profile", body))
+    raw_profile = body.get("profile", body)
+    profile = sanitize_profile(raw_profile)
     password = str(body.get("password", ""))
     save_password = bool(body.get("savePassword", False))
-    profiles = [item for item in load_profiles() if item["id"] != profile["id"]]
+    profiles = load_profiles()
+    if not PROFILE_ID_RE.match(str(raw_profile.get("id", "")).strip()):
+        existing = next((item for item in profiles if item["server"] == profile["server"]), None)
+        if existing:
+            profile["id"] = existing["id"]
+        else:
+            used_ids = {item["id"] for item in profiles}
+            base_id = profile["id"]
+            suffix = 2
+            while profile["id"] in used_ids:
+                profile["id"] = f"{base_id}-{suffix}"
+                suffix += 1
+    profiles = [item for item in profiles if item["id"] != profile["id"]]
     profiles.insert(0, profile)
     write_profiles(profiles)
     if save_password and password:
         secret_store(profile["server"], profile["username"], password)
-    return cmd_probe()
+    return {**cmd_probe(), "savedId": profile["id"]}
 
 
 def cmd_delete_profile(profile_id):

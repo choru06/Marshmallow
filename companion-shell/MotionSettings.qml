@@ -19,8 +19,7 @@ Item {
     property bool exchangeOpen: false
     readonly property var changedControls: Recipes.changedControls(options)
     function isModified(key) { return Recipes.value(options, key) !== Recipes.defaultValue(key); }
-    // Switches show and flip the pending value; reading the saved one would
-    // drop a second tap that lands while the first write is still in flight.
+    // Show each requested value while its write is in flight.
     readonly property var options: theme.editingOptions
     // A saved recipe is removed only on a second tap within a few seconds.
     property int pendingRemoval: -1
@@ -450,27 +449,6 @@ Item {
                 width: scroll.width
                 spacing: 24
                 RecipeHeading { visible: !studio.wideLayout }
-                Group {
-                    theme: studio.theme
-                    ListRow {
-                        objectName: "studioAnimationsToggle"
-                        theme: studio.theme
-                        toggle: true
-                        text: "애니메이션"
-                        current: studio.options.animationsEnabled
-                        onClicked: studio.theme.toggleOption("animationsEnabled")
-                    }
-                    ListRow {
-                        objectName: "studioReducedMotionToggle"
-                        theme: studio.theme
-                        toggle: true
-                        text: "움직임 줄이기"
-                        note: "이동과 반동 없이 페이드만"
-                        current: studio.options.reducedMotion
-                        divider: false
-                        onClicked: studio.theme.toggleOption("reducedMotion")
-                    }
-                }
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 10
@@ -868,8 +846,8 @@ Item {
                             ? (curveEditor.ownsTimes
                                 ? "내부 키 " + curveEditor.handleCount + "/6 · 키 추가는 가장 넓은 간격, 삭제는 표시된 선택 키. 시간 간격 0.04 이상."
                                 : curveEditor.trackAxis==="rotation" ? "견본 전용 회전입니다. 시작 회전각을 지정하고 키 값을 편집하세요."
-                                : curveEditor.trackAxis==="opacity" ? "실제 독·패널 진입 페이드입니다. 값은 0–1, 단조 증가로 제한합니다."
-                                : "공통 시간축에 연결된 위치 트랙입니다. 세로로 끌어 독립 곡선을 편집하세요. 독·패널 진입에 적용됩니다.")
+                                : curveEditor.trackAxis==="opacity" ? "실제 앱 바·패널 진입 페이드입니다. 값은 0–1, 단조 증가로 제한합니다."
+                                : "공통 시간축에 연결된 위치 트랙입니다. 세로로 끌어 독립 곡선을 편집하세요. 앱 바·패널 진입에 적용됩니다.")
                             : curveEditor.keyframeMode
                             ? "두 내부 키프레임을 끌어 위치와 시각을 지정하세요. 시작·끝 고정, 구간 사이 속도 연속."
                             : "두 점을 끌거나 아래 숫자 슬라이더를 조절하세요. 진입·복귀·정착에 적용하고 퇴장·페이드·제스처 물리 모델은 유지합니다."
@@ -916,7 +894,7 @@ Item {
                             objectName: "studioAmbientToggle"
                             theme: studio.theme
                             text: "작은 생동감"
-                            note: "마스코트와 아일랜드의 은은한 움직임입니다."
+                            note: "마스코트와 진행 중인 일의 은은한 움직임입니다."
                             toggle: true
                             enabled: studio.spatial
                             current: Recipes.value(studio.options, "ambientEnabled") === true

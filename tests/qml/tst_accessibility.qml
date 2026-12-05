@@ -80,6 +80,16 @@ Item {
             }
             Item { Layout.fillWidth: true }
         }
+        // The control center's single power mode control, last in the Tab order.
+        Shell.Segmented {
+            id: powerChoices
+            width: 400
+            theme: theme
+            label: "전원 모드"
+            options: [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]]
+            current: "balanced"
+            onChosen: value => current = value
+        }
     }
 
     TestCase {
@@ -91,6 +101,7 @@ Item {
             theme.travel = 0;
             setPalette(Palettes.light.Strawberry, false);
             choices.current = "light";
+            powerChoices.current = "balanced";
             toggleRow.current = false;
             toggleRow.enabled = true;
             level.level = 20;
@@ -172,6 +183,24 @@ Item {
             tryCompare(toggleRow, "activeFocus", true, 1000);
             keyClick(Qt.Key_Space);
             compare(toggleRow.current, true, "Tab leaves the group in one step");
+        }
+
+        function test_power_mode_is_one_checked_radio_group() {
+            const options = [];
+            const walk = item => {
+                if (item.Accessible && item.Accessible.role === Accessible.RadioButton) options.push(item);
+                for (const child of item.children) walk(child);
+            };
+            walk(powerChoices);
+            compare(options.map(option => option.Accessible.name), ["절전", "균형", "성능"]);
+            compare(options.map(option => option.Accessible.checked), [false, true, false]);
+            compare(powerChoices.Accessible.name, "전원 모드");
+            compare(options.filter(option => option.focusPolicy === Qt.StrongFocus).length, 1, "one tab stop");
+            options[1].forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            compare(powerChoices.current, "power-saver");
+            compare(options.map(option => option.Accessible.checked), [true, false, false]);
+            for (const option of options) verify(option.height >= 48, option.Accessible.name + " touch target");
         }
 
         function test_disabled_toggle_cannot_be_activated_by_assistive_action() {

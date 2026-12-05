@@ -118,13 +118,40 @@ QtObject {
                        "windows": [{"id": IDS[1], "title": "남은 창", "eligible": True,
                                     "fits": [True, True], "output": "Virtual-1", "desktop": "desktop-1"}]}, False)
         swap = self.panel.findChild(QObject, "pairSwap")
-        restore = self.panel.findChild(QObject, "pairApply")
+        restore = self.panel.findChild(QObject, "pairRestore")
         ratio = self.panel.findChild(QObject, "pairRatio")
         self.assertFalse(swap.property("enabled"))
         self.assertFalse(ratio.property("enabled"))
         self.assertTrue(restore.property("enabled"))
+        self.assertTrue(restore.property("visible"))
+        self.assertFalse(self.panel.findChild(QObject, "pairApply").property("visible"))
+        self.assertFalse(self.panel.findChild(QObject, "pairClear").property("visible"))
         self.assertEqual(value(self.session, "selected"), IDS)
         self.assertEqual(self.warnings, [])
+
+    def visible_actions(self):
+        return [name for name in ("pairApply", "pairRestore", "pairClear")
+                if self.panel.findChild(QObject, name).property("visible")]
+
+    def test_each_arrangement_state_shows_one_named_action(self):
+        self.assertEqual(self.visible_actions(), ["pairApply"])
+        self.assertEqual(self.panel.findChild(QObject, "pairApply").property("text"), "나란히 배치")
+        self.session.setProperty("canRestore", True)
+        self.assertEqual(self.visible_actions(), ["pairRestore"])
+        self.session.setProperty("canClear", True)
+        self.assertEqual(self.visible_actions(), ["pairClear"])
+        clear = self.panel.findChild(QObject, "pairClear")
+        self.assertEqual(clear.property("text"), "배치 기록 지우기")
+        self.assertTrue(QMetaObject.invokeMethod(clear, "click"))
+        self.assertEqual(value(self.helper, "command"), ["python3", "/fixture/pairctl.py", "restore"])
+        self.assertEqual(self.warnings, [])
+
+    def test_unusable_helper_path_is_explained_plainly(self):
+        self.panel.setProperty("helperPath", "pairctl.py")
+        self.assertTrue(QMetaObject.invokeMethod(self.panel, "refresh"))
+        self.assertEqual(self.session.property("message"),
+                         "창을 나란히 놓는 기능을 시작하지 못했습니다. 다시 시도하세요.")
+        self.assertFalse(self.helper.property("running"))
 
 
 if __name__ == "__main__":

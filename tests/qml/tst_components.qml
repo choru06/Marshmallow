@@ -271,6 +271,39 @@ Item {
             verify(button.height >= 48 && button.width >= 48, "touch target");
         }
 
+        function test_return_and_enter_activate_buttons_once() {
+            pressed.clear();
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(pressed.count, 1, "Return clicks the focused button");
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(pressed.count, 2, "so does the keypad's Enter");
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(pressed.count, 2, "a shortcut chord is left to the page");
+            const held = {key: Qt.Key_Return, modifiers: Qt.NoModifier, isAutoRepeat: true, accepted: false};
+            verify(button.handleActivationKey(held));
+            verify(held.accepted, "a repeat is consumed");
+            compare(pressed.count, 2, "but a held key does not click again");
+            button.enabled = false;
+            verify(button.handleActivationKey({key: Qt.Key_Return, modifiers: Qt.NoModifier, isAutoRepeat: false, accepted: false}));
+            compare(pressed.count, 2, "a disabled button stays quiet");
+            button.enabled = true;
+        }
+
+        function test_return_and_enter_flip_a_toggle_row() {
+            const before = toggleRow.current;
+            toggleRow.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(toggleRow.current, !before);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(toggleRow.current, before);
+            const held = {key: Qt.Key_Enter, modifiers: Qt.KeypadModifier, isAutoRepeat: true, accepted: false};
+            verify(toggleRow.handleActivationKey(held));
+            compare(toggleRow.current, before, "a held key flips nothing");
+            verify(!toggleRow.handleActivationKey({key: Qt.Key_Space, modifiers: Qt.NoModifier, isAutoRepeat: false, accepted: false}),
+                   "Space keeps the control's own handling");
+        }
+
         function test_mascot_moods() {
             for (const mood of ["calm", "happy", "sleep"]) {
                 mascot.mood = mood;

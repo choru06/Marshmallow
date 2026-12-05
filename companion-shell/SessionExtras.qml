@@ -9,7 +9,11 @@ import "SessionExtrasLogic.js" as Logic
 Scope {
     id: extras
     readonly property string helper: Quickshell.shellPath("session_extras.py")
-    property var history: []
+    property var clipboardHistory: ({pinned: [], recent: []})
+    readonly property var pinnedHistory: clipboardHistory.pinned
+    readonly property var history: pinnedHistory.concat(clipboardHistory.recent)
+    readonly property int historyLimit: Logic.historyLimit
+    readonly property int pinLimit: Logic.pinLimit
     // Session opt-in: capturing windows is never enabled merely by hovering.
     property bool liveThumbnails: false
     property bool automaticPaste: false
@@ -133,7 +137,7 @@ Scope {
         if (!wanted) {
             clipboardStart.stop();
             recordingDeadline = 0;
-            history = [];
+            clearHistory();
             if (clipboardWatcher.running) clipboardWatcher.signal(15);
         } else {
             now = Date.now();
@@ -143,9 +147,15 @@ Scope {
             clipboardStart.restart();
         }
     }
-    function clearHistory() { history = []; }
+    function clearHistory() { clipboardHistory = {pinned: [], recent: []}; }
+    function togglePin(value) {
+        if (recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
+    }
     function forgetText(value) {
-        history = history.filter(item => item !== value);
+        clipboardHistory = {
+            pinned: clipboardHistory.pinned.filter(item => item !== value),
+            recent: clipboardHistory.recent.filter(item => item !== value)
+        };
     }
     function copy(value) {
         if (!recording || !history.includes(value)) return;
@@ -168,7 +178,9 @@ Scope {
                     extras.setRecording(false);
                     extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
                 } else if (extras.recordingReady && value && typeof value.text === "string") {
-                    extras.history = Logic.addText(extras.history, value.text);
+                    const history = extras.clipboardHistory;
+                    const recent = Logic.addText(history.recent, value.text, history.pinned);
+                    if (recent !== history.recent) extras.clipboardHistory = {pinned: history.pinned, recent: recent};
                 }
             }
         }
@@ -178,7 +190,7 @@ Scope {
             extras.recording = false;
             extras.recordingDeadline = 0;
             extras.recordingReady = false;
-            extras.history = [];
+            extras.clearHistory();
         }
     }
     Timer {

@@ -45,10 +45,12 @@ class BridgeHelperTests(unittest.TestCase):
         elapsed = time.monotonic() - started
         self.assertTrue(reply["ok"], reply)
         self.assertCountEqual(calls, ["bluetoothctl show", "wpctl get-volume @DEFAULT_AUDIO_SINK@",
-                                     "nmcli -t -f WIFI-HW,WIFI radio", "nmcli -t -f TYPE,STATE,CONNECTION device"])
+                                     "nmcli -t -f WIFI-HW,WIFI radio", "nmcli -t -f TYPE,STATE,CONNECTION device",
+                                     "nmcli -t -f CONNECTIVITY general status"])
         self.assertEqual(reply["value"]["sound"], {"value": 40, "muted": True})
         self.assertEqual(reply["value"]["bluetooth"], {"enabled": True})
-        self.assertEqual(reply["value"]["wifi"], {"enabled": True, "name": "집 와이파이"})
+        # The connectivity read failed (exit 99), so that optional field is omitted.
+        self.assertEqual(reply["value"]["wifi"], {"enabled": True, "name": "집 와이파이", "state": "connected"})
         self.assertLess(elapsed, 5.5, "slow probes overlap instead of adding up")
 
     def test_missing_tools_report_null_not_failure(self):
@@ -88,7 +90,7 @@ class BridgeHelperTests(unittest.TestCase):
                 self.assertFalse(reply["ok"])
                 self.assertEqual(reply["error"], "wifi-blocked")
                 self.assertIn("무선 차단", reply["message"])
-                self.assertEqual(reply["value"], {"wifi": {"enabled": False, "name": "", "blocked": True}})
+                self.assertEqual(reply["value"], {"wifi": {"enabled": False, "name": "", "state": "blocked", "blocked": True}})
                 self.assertEqual(calls[0], "nmcli radio wifi on")
                 self.assertEqual(calls[1], "nmcli -t -f WIFI-HW,WIFI radio")
 
@@ -147,10 +149,12 @@ esac
         args = ("wifi-connect", "--ask:집 네트워크")
         reply, calls = self.bridge(tools, *args)
         self.assertEqual(reply, {"ok": True, "value": {
-            "wifi": {"enabled": True, "name": args[1]}, "wifiList": [{"name": args[1], "active": True}]
+            "wifi": {"enabled": True, "name": args[1], "state": "connected"},
+            "wifiList": [{"name": args[1], "active": True}]
         }})
         self.assertEqual(calls, ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
                                  "nmcli -t -f TYPE,STATE,CONNECTION device",
+                                 "nmcli -t -f CONNECTIVITY general status",
                                  "nmcli -t -f NAME,TYPE,ACTIVE connection show",
                                  "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
@@ -296,14 +300,57 @@ esac"""
         cases = (
             (nmcli("enabled:enabled", "'lo:connected (externally):lo'"), None),
             (nmcli("missing:enabled", "'wifi:disconnected:'"), None),
-            (nmcli("enabled:enabled", "'wifi:connected (externally):Home\\:5G'"), {"enabled": True, "name": "Home:5G"}),
-            (nmcli("enabled:disabled", "'wifi:unavailable:'"), {"enabled": False, "name": ""}),
-            (nmcli("disabled:enabled", "'wifi:unavailable:'"), {"enabled": False, "name": ""}),
+            (nmcli("enabled:enabled", "'wifi:connected (externally):Home\\:5G'"),
+             {"enabled": True, "name": "Home:5G", "state": "connected"}),
+            (nmcli("enabled:disabled", "'wifi:unavailable:'"), {"enabled": False, "name": "", "state": "disconnected"}),
+            (nmcli("disabled:enabled", "'wifi:unavailable:'"), {"enabled": False, "name": "", "state": "blocked"}),
         )
         for body, expected in cases:
             with self.subTest(body=body):
                 reply, _ = self.bridge({"nmcli": body}, "glance")
                 self.assertEqual(reply["value"]["wifi"], expected)
+
+    def test_wifi_reports_connection_state_and_connectivity(self):
+        def nmcli(radio, devices, connectivity="full"):
+            return (f'case "$*" in *radio*) echo {radio};; "-t -f CONNECTIVITY general status") echo {connectivity};; '
+                    f'*device) printf "%s\\n" {devices};; *) exit 99;; esac')
+        cases = (
+            (nmcli("enabled:enabled", "'wifi:connected:Home'"),
+             {"enabled": True, "name": "Home", "state": "connected", "connectivity": "full"}),
+            (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "portal"),
+             {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "limited"}),
+            (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "none"),
+             {"enabled": True, "name": "Cafe", "state": "connected", "connectivity": "none"}),
+            (nmcli("enabled:enabled", "'wifi:connected:Cafe'", "bogus"),
+             {"enabled": True, "name": "Cafe", "state": "connected"}),
+            (nmcli("enabled:enabled", "'wifi:connecting (need authentication):Cafe'"),
+             {"enabled": True, "name": "", "state": "connecting"}),
+            (nmcli("enabled:enabled", "'wifi:disconnected:' 'wifi:connecting (prepare):Lab'"),
+             {"enabled": True, "name": "", "state": "connecting"}),
+            (nmcli("enabled:enabled", "'wifi:connecting (prepare):Lab' 'wifi:connected:Home'"),
+             {"enabled": True, "name": "Home", "state": "connected", "connectivity": "full"}),
+            (nmcli("enabled:enabled", "'wifi:disconnected:'"), {"enabled": True, "name": "", "state": "disconnected"}),
+            (nmcli("disabled:disabled", "'wifi:unavailable:'"), {"enabled": False, "name": "", "state": "blocked"}),
+        )
+        for body, expected in cases:
+            with self.subTest(body=body):
+                reply, calls = self.bridge({"nmcli": body}, "glance")
+                self.assertEqual(reply["value"]["wifi"], expected)
+                # Connectivity is only read for a joined network.
+                self.assertEqual("nmcli -t -f CONNECTIVITY general status" in calls, expected["state"] == "connected")
+
+    def test_capture_check_reports_only_the_capture_tools(self):
+        for env, tools, expected in (
+                ({}, {"spectacle": "exit 0"}, True),
+                ({}, {"grim": "exit 0", "slurp": "exit 0"}, False),
+                ({"MARSHMALLOW_STANDALONE": "1"}, {"grim": "exit 0", "slurp": "exit 0"}, True),
+                ({"MARSHMALLOW_STANDALONE": "1"}, {"grim": "exit 0"}, False),
+                ({"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}, {"spectacle": "exit 0"}, True),
+                ({"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}, {"grim": "exit 0", "slurp": "exit 0"}, False)):
+            with self.subTest(env=env, tools=sorted(tools)):
+                reply, calls = self.bridge(tools, "capture-check", env=env)
+                self.assertEqual(reply, {"ok": True, "value": {"capture": expected}})
+                self.assertEqual(calls, [], "presence is checked without running the tools")
 
     def test_dead_capture_command_is_gone(self):
         reply, calls = self.bridge({"spectacle": "exit 0"}, "capture")

@@ -77,7 +77,8 @@ Item {
         function sectionData() {
             return [{tag: "appearance-760", section: "appearance", width: 760}, {tag: "appearance-1040", section: "appearance", width: 1040},
                     {tag: "widgets-760", section: "widgets", width: 760}, {tag: "island-760", section: "island", width: 760},
-                    {tag: "island-1040", section: "island", width: 1040}, {tag: "profiles-760", section: "profiles", width: 760}];
+                    {tag: "island-1040", section: "island", width: 1040}, {tag: "profiles-760", section: "profiles", width: 760},
+                    {tag: "behavior-760", section: "behavior", width: 760}, {tag: "behavior-1040", section: "behavior", width: 1040}];
         }
 
         function test_default_look_is_named_and_edits_become_a_custom_mix() {
@@ -239,12 +240,83 @@ Item {
             flush();
             compare(config.widgetOrder[1], "clock", "moving still reorders the rows");
         }
-        function test_save_as_preset_lands_in_the_name_field() {
-            mouseClick(control("saveThemeCombination"));
-            compare(workspace.appearance.selectedSection, "profiles");
-            tryVerify(() => control("profileName").activeFocus, 1000);
+        function test_save_look_inline() {
+            const trigger = control("saveThemeCombination");
+            const field = control("inlineProfileName");
+            compare(trigger.text, "이 모습 저장");
+            verify(!field.visible);
+            mouseClick(trigger);
+            compare(workspace.appearance.selectedSection, "appearance");
+            tryVerify(() => field.activeFocus, 1000);
+            verify(!control("saveInlineProfile").enabled);
+            field.text = "  아침 테마  ";
+            keyClick(Qt.Key_Return);
+            flush();
+            compare(config.customProfiles.length, 1);
+            compare(config.customProfiles[0].name, "아침 테마");
+            verify(!field.visible);
+            verify(trigger.activeFocus);
+        }
+        function test_section_labels_and_aliases() {
+            const tabs = control("customizationSections");
+            compare(tabs.options.map(option => option[1]).join(", "),
+                "테마, 바탕 화면 카드, 진행 중인 일, 화면 동작, 저장한 꾸밈");
+            verify(control("fontChoice").visible);
+            verify(!control("animationsToggle").visible);
+            mouseClick(tabs.itemAt(3));
+            compare(workspace.appearance.selectedSection, "behavior");
+            verify(control("animationsToggle").visible);
+            compare(control("openMotionSettings").text, "움직임 자세히");
+            compare(control("dockAutoHideToggle").text, "앱 바 자동 숨기기");
+            verify(!control("fontChoice").visible);
+            tabs.itemAt(3).forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            compare(workspace.appearance.selectedSection, "island");
+            verify(tabs.itemAt(2).activeFocus);
+            workspace.appearance.selectedSection = "presets";
+            compare(tabs.currentIndex, 4);
+            verify(control("presetScope").visible);
+            workspace.appearance.selectedSection = "motion";
+            compare(tabs.currentIndex, 3);
+            verify(control("graphicsQuality").visible);
+        }
+        function test_scope_and_reset_confirmation() {
+            workspace.appearance.selectedSection = "profiles";
+            config.setOption("flavour", "Mint"); flush();
+            compare(control("presetScope").text, "모양과 바탕 화면 카드를 바꿉니다. 메모·할 일과 사용 설정은 그대로입니다.");
+            verify(!control("presetScopeDetails").visible);
+            mouseClick(control("presetScopeToggle"));
+            verify(control("presetScopeDetails").visible);
+            const backup = control("backupToggle");
+            backup.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            const reset = control("resetCustomization");
+            reset.forceActiveFocus(Qt.TabFocusReason);
+            verify(reset.strong);
+            keyClick(Qt.Key_Space);
+            compare(config.editingOptions.flavour, "Mint");
+            compare(reset.text, "기본값으로 되돌리기 확인");
+            keyClick(Qt.Key_Space);
+            flush();
+            compare(config.flavour, "Strawberry");
+            verify(control("undoCustomization").visible);
+        }
+        function test_clock_card_quick_action() {
+            workspace.appearance.selectedSection = "widgets";
+            config.applyOptions(config.normalized({desktopWidget: false, widgetEnabled: []}));
+            const quick = control("enableClockCard");
+            verify(!quick.visible);
+            compare(control("desktopWidgetToggle").note, "끄면 바탕 화면에 카드를 놓지 않습니다");
+            config.setOption("desktopWidget", true); flush();
+            verify(quick.visible);
+            mouseClick(quick);
+            compare(config.editingOptions.widgetEnabled.join(","), "clock");
+            verify(!quick.visible);
+            flush();
+            compare(config.widgetEnabled.join(","), "clock");
         }
         function test_quick_second_tap_on_gesture_switch_is_not_lost() {
+            workspace.appearance.selectedSection = "behavior";
             const toggle = control("touchGesturesToggle");
             verify(config.touchGesturesEnabled);
             toggle.forceActiveFocus(Qt.TabFocusReason);

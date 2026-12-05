@@ -29,6 +29,21 @@ ColumnLayout {
         duration: ms => panel.motionTime(ms)
     })
     readonly property bool busy: session.pending !== "" || helper.running || session.refreshAfterAction
+    // The arrangement buttons replace one another; the keyboard follows to the
+    // one now shown once the operation and its refresh are over.
+    property bool followAction: false
+    onBusyChanged: if (!busy && followAction) Qt.callLater(restoreActionFocus)
+    function restoreActionFocus() {
+        if (busy || !followAction) return;
+        followAction = false;
+        const next = [pairApply, pairRestore, pairClear].find(button => button.visible && button.enabled) || pairRefresh;
+        next.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function runAction(button, verb) {
+        followAction = button.visualFocus;
+        session.request(verb);
+        if (!busy) followAction = false;
+    }
     readonly property var stockThemes: ({
         Strawberry: { card: "#fff0f0", ink: "#493239", secondary: "#7b5d66", tint: "#f5d1d8", berry: "#934358" },
         Cream:      { card: "#fff7e8", ink: "#49372e", secondary: "#776456", tint: "#f5daad", berry: "#86522c" },
@@ -75,7 +90,7 @@ ColumnLayout {
             if (first && first.output !== window.output)
                 return "먼저 고른 창과 화면이 다릅니다.";
             if (first && first.desktop !== window.desktop)
-                return "먼저 고른 창과 데스크톱이 다릅니다.";
+                return "먼저 고른 창과 작업 공간이 다릅니다.";
             const current = selected.indexOf(window.id);
             const slot = current >= 0 ? current : Math.min(selected.length, 1);
             if (window.fits && window.fits.length === 2 && !window.fits[slot]) {
@@ -105,7 +120,7 @@ ColumnLayout {
         function request(verb, requestedRatio) {
             if (!panel.capability || !panel.visible || panel.busy) return;
             if (!panel.helperPath.startsWith("/")) {
-                message = "창 배치 도구의 절대 경로를 확인하세요.";
+                message = "창을 나란히 놓는 기능을 시작하지 못했습니다. 다시 시도하세요.";
                 return;
             }
             const args = ["python3", panel.helperPath];
@@ -358,7 +373,7 @@ ColumnLayout {
                     if (session.message) return session.message;
                     if (session.canRestore) return session.canAdjust ? "두 창을 나란히 놓았습니다."
                                                                      : "이전 창 배치 기록이 있습니다.";
-                    if (!session.listed) return "같은 화면과 데스크톱에서 배치할 창 두 개를 고르세요.";
+                    if (!session.listed) return "같은 화면과 작업 공간에서 배치할 창 두 개를 고르세요.";
                     if (!session.windows.length) return "현재 선택할 창이 없습니다. 앱 창을 연 뒤 새로고침하세요.";
                     if (session.selected.length === 2) return "두 창을 골랐습니다. 나란히 배치를 누르세요.";
                     if (session.portrait) return session.selected.length ? "아래쪽에 놓을 창을 고르세요." : "위쪽에 놓을 창부터 고르세요.";
@@ -527,6 +542,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 8
                     PadButton {
+                        id: pairRefresh
                         objectName: "pairRefresh"
                         Layout.fillWidth: true
                         filled: false
@@ -546,15 +562,41 @@ ColumnLayout {
                     }
                 }
                 PadButton {
+                    id: pairApply
                     objectName: "pairApply"
+                    visible: !session.canRestore
                     Layout.fillWidth: true
                     implicitHeight: 56
                     curve: 28
                     strong: true
-                    enabled: !panel.busy && (session.canRestore || session.selected.length === 2)
-                    text: session.canClear ? "배치 기록 지우기" : session.canRestore ? "원래 배치로 복원" : "나란히 배치"
-                    symbol: session.canRestore ? "restore" : "columns"
-                    onClicked: session.request(session.canRestore ? "restore" : "pair")
+                    enabled: !panel.busy && session.selected.length === 2
+                    text: "나란히 배치"
+                    symbol: "columns"
+                    onClicked: panel.runAction(pairApply, "pair")
+                }
+                PadButton {
+                    id: pairRestore
+                    objectName: "pairRestore"
+                    visible: session.canRestore && !session.canClear
+                    Layout.fillWidth: true
+                    implicitHeight: 56
+                    curve: 28
+                    filled: false
+                    enabled: !panel.busy
+                    text: "원래 배치로 복원"
+                    symbol: "restore"
+                    onClicked: panel.runAction(pairRestore, "restore")
+                }
+                // Only forgets the record; no window moves, so it stays quiet.
+                PadButton {
+                    id: pairClear
+                    objectName: "pairClear"
+                    visible: session.canClear
+                    Layout.alignment: Qt.AlignHCenter
+                    plain: true
+                    enabled: !panel.busy
+                    text: "배치 기록 지우기"
+                    onClicked: panel.runAction(pairClear, "restore")
                 }
             }
         }

@@ -17,7 +17,8 @@ Item {
     signal settled(real amount)
 
     Layout.fillWidth: true
-    implicitHeight: 60
+    readonly property bool stacked: width < 360 || titleText.implicitWidth > 78 || valueText.implicitWidth > 46
+    implicitHeight: stacked ? 82 : 60
     opacity: enabled ? 1 : 0.48
     property bool syncingValue: false
     onValueChanged: reconcile()
@@ -41,13 +42,19 @@ Item {
         height: 1
         color: row.theme.tint
     }
-    RowLayout {
+    GridLayout {
+        columns: row.stacked ? 2 : 3
+        rowSpacing: 0
         anchors.fill: parent
         anchors.leftMargin: 16
         anchors.rightMargin: 16
-        spacing: 14
+        columnSpacing: 14
         Text {
-            Layout.preferredWidth: 78
+            id: titleText
+            Layout.row: 0
+            Layout.column: 0
+            Layout.fillWidth: row.stacked
+            Layout.preferredWidth: row.stacked ? -1 : 78
             text: row.title
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -59,7 +66,11 @@ Item {
         Slider {
             id: slider
             objectName: row.keyName + "Slider"
+            Layout.row: row.stacked ? 1 : 0
+            Layout.column: row.stacked ? 0 : 1
+            Layout.columnSpan: row.stacked ? 2 : 1
             Layout.fillWidth: true
+            Layout.minimumHeight: 48
             implicitHeight: 48
             from: row.minimum
             to: row.maximum
@@ -141,7 +152,10 @@ Item {
             }
         }
         Text {
-            Layout.preferredWidth: 46
+            id: valueText
+            Layout.row: 0
+            Layout.column: row.stacked ? 1 : 2
+            Layout.preferredWidth: row.stacked ? implicitWidth : 46
             horizontalAlignment: Text.AlignRight
             text: Number(slider.value.toFixed(2)) + row.unit
             textFormat: Text.PlainText

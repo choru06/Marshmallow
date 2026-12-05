@@ -9,6 +9,13 @@ function rejects(body, pattern) { assert.throws(body, pattern); assertions++; }
 
 const defaults = schema.normalize({});
 equal(defaults.schemaVersion, 5);
+equal(defaults.textScale, 1);
+equal(schema.normalize({schemaVersion: 2}).textScale, 1);
+equal(schema.normalize({textScale: 1.15}).textScale, 1.15);
+equal(schema.normalize({textScale: 3}).textScale, 1.3);
+equal(schema.normalize({textScale: -1}).textScale, 0.9);
+equal(schema.normalize({textScale: "1.3"}).textScale, 1);
+equal(schema.lookOnly({textScale: 1.3, flavour: "Mint"}), {flavour: "Mint"});
 equal(defaults.material, "milk");
 equal(defaults.decoration, "none");
 equal(defaults.customColorsEnabled, false);

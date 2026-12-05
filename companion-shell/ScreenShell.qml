@@ -57,8 +57,12 @@ Scope {
         }
     }
     property string appearanceSection: "appearance"
+    // A control a settings search result asked the open sheet to focus. One
+    // shot: Surface clears it once used, and a page change or close drops it.
+    property string pendingSettingTarget: ""
     property string displayedPage: ""
     onPageChanged: {
+        pendingSettingTarget = "";
         if (page !== "") displayedPage = page;
         // "프리셋을 적용했습니다." belongs to the sheet it was shown on, not to the next one.
         else {
@@ -291,12 +295,30 @@ Scope {
             // Once, on the very first start: point to where the gestures are explained.
             // It is remembered as shown when it leaves, so later starts stay quiet.
             if (scene.firstScreen && !scene.theme.tipsSeen && scene.theme.startHintShown !== true) {
+                // The action opens the guide directly, without finding the clock first.
+                scene.islandNoticeAction = {kind: "start-hint", label: "쓰는 법", name: "startHintGuide",
+                                            run: () => scene.openPage("tips")};
                 scene.islandNotice = "오른쪽 위 시계 → 처음 쓰는 법에서 시작해 보세요";
                 firstNotice.restart();
             }
         }
     }
-    Timer { id: firstNotice; interval: 9000; onTriggered: { scene.islandNotice = ""; scene.retireStartHint(); } }
+    Timer {
+        id: firstNotice
+        interval: 9000
+        onTriggered: {
+            // A fullscreen app hides the island: the hint waits instead of
+            // being remembered as shown when nobody could see it.
+            if (scene.fullscreenWindow) {
+                restart();
+                return;
+            }
+            scene.islandNotice = "";
+            scene.retireStartHint();
+        }
+    }
+    // Leaving fullscreen gives the waiting hint its whole time on screen.
+    onFullscreenWindowChanged: if (!fullscreenWindow && firstNotice.running) firstNotice.restart()
     function retireStartHint() {
         if (theme.startHintShown !== true && typeof theme.setOption === "function") theme.setOption("startHintShown", true);
     }
@@ -308,7 +330,9 @@ Scope {
         interval: scene.islandNoticeAction ? 6000 : 2600
         onTriggered: {
             if (scene.islandNoticeAction && island.expanded) restart();
-            else scene.islandNotice = "";
+            // "‘앱’ 여는 중…" stays until the app opens or its wait ends.
+            else if (!(scene.pendingLaunch && scene.islandNotice === scene.pendingLaunch.notice))
+                scene.islandNotice = "";
         }
     }
     function showNotice(text, noticeAction) {
@@ -383,7 +407,8 @@ Scope {
     // hands its (possibly partial) answer to DeviceState for every output.
     readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "set-sink", "sinks", "wifi-list", "wifi-connect", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
-    // Pinned apps first, then other apps that have a window open.
+    // Pinned apps first, then other apps that have a window open. The dock
+    // shows ten icons and counts the rest on its "+N" button.
     readonly property var pinnedEntries: {
         const rows = [];
         const add = (id, pinned) => {
@@ -394,7 +419,7 @@ Scope {
             if (pinned || live) rows.push({entry: entry, pinned: pinned, running: live || ""});
         };
         for (const id of theme.pinnedApps || []) add(id, true);
-        for (const id of runningIds) { if (rows.length < 10) add(id, false); }
+        for (const id of runningIds) add(id, false);
         return rows;
     }
     // One launcher for the whole output: the library page uses it too, so a
@@ -403,7 +428,11 @@ Scope {
     AppLaunch.AppLauncher {
         id: pinnedLauncher
         dark: scene.theme.isDark === true
-        onLaunchFailed: message => { scene.clearLaunchAnchor(); scene.showNotice(message); }
+        onLaunchFailed: message => {
+            scene.clearLaunchAnchor();
+            scene.cancelLaunchFeedback();
+            scene.showNotice(message);
+        }
     }
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
@@ -414,7 +443,7 @@ Scope {
         else if (pins.length < 8) pins.push(entry.id);
         else {
             // The same limit the app library explains; the dock says it on the island.
-            showNotice("독에는 앱을 여덟 개까지 고정할 수 있습니다.");
+            showNotice("앱 바에는 앱을 여덟 개까지 고정할 수 있습니다.");
             return;
         }
         theme.setOption("pinnedApps", pins);
@@ -440,7 +469,9 @@ Scope {
             if (shown) return;
         }
         scene.trackFirstLaunch(row,source);
-        pinnedLauncher.launch(row.entry, scene.theme.styleApps, scene.theme.flavour);
+        const entry = row.entry;
+        scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
+        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
     // The root supplies one shared monitor; an independently created scene
     // can still monitor its own optional battery.
@@ -496,7 +527,10 @@ Scope {
             || point.y+source.height>pinnedScroll.height+0.01) return;
         taskMonitor.publishAppAnchor(request.id,outputRect,source);
     }
-    onRunningCountsChanged: observeLaunchAnchor()
+    onRunningCountsChanged: {
+        observeLaunchAnchor();
+        settleLaunch();
+    }
     onLaunchAnchorAvailableChanged: if (!launchAnchorAvailable) clearLaunchAnchor()
     onTaskMonitorChanged: {
         clearLaunchAnchor();
@@ -509,6 +543,96 @@ Scope {
         interval: 5000
         repeat: false
         onTriggered: scene.clearLaunchAnchor()
+    }
+    // Opening an app says so on the island whether or not the dock stays up.
+    // The notice clears when the app is running; after launchFeedbackTimeout
+    // without it, the island says so and offers to try again. The library
+    // calls trackLaunch(appId, name, retry) for its own launches; `retry` is a
+    // function or a launchable entry (default: the app's known entry).
+    property int launchFeedbackTimeout: 10000
+    property var pendingLaunch: null
+    readonly property var dockPinOrder: (theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps)
+        ? theme.editingOptions.pinnedApps : theme.pinnedApps) || []
+    function appIsRunning(appId) {
+        const own = String(appId || "").toLowerCase();
+        if (!own) return false;
+        if (Number(runningCounts[own]) > 0) return true;
+        const entries = Artwork.AppIcons.entries || {};
+        const entry = entries[own];
+        return (scene.runningIds || []).some(open => {
+            const live = String(open).toLowerCase();
+            return live === own || (!!entry && entries[live] === entry);
+        });
+    }
+    function quotedAppName(name) { return "‘" + name + "’"; }
+    // 이 after a final consonant, 가 after a vowel; 이(가) when it is not Hangul.
+    function subjectParticle(name) {
+        const last = String(name).charCodeAt(String(name).length - 1);
+        if (!(last >= 0xAC00 && last <= 0xD7A3)) return "이(가)";
+        return (last - 0xAC00) % 28 === 0 ? "가" : "이";
+    }
+    function trackLaunch(appId, name, retry) {
+        const id = String(appId || "").toLowerCase();
+        if (!id || appIsRunning(id)) return false;
+        const label = String(name || appId);
+        pendingLaunch = {id: id, name: label, retry: retry || null,
+                         notice: quotedAppName(label) + " 여는 중…"};
+        showNotice(pendingLaunch.notice);
+        launchFeedback.interval = Math.max(1000, launchFeedbackTimeout);
+        launchFeedback.restart();
+        return true;
+    }
+    function cancelLaunchFeedback() {
+        const request = pendingLaunch;
+        pendingLaunch = null;
+        launchFeedback.stop();
+        if (request && islandNotice === request.notice) islandNotice = "";
+    }
+    function settleLaunch() {
+        if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
+    }
+    function retryLaunch(request) {
+        if (!request || appIsRunning(request.id)) return;
+        if (typeof request.retry === "function") {
+            request.retry();
+            return;
+        }
+        const entry = request.retry && request.retry.id ? request.retry : (Artwork.AppIcons.entries || {})[request.id];
+        if (!entry) return;
+        dismissDock();
+        trackLaunch(request.id, request.name, request.retry);
+        pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
+    }
+    Timer {
+        id: launchFeedback
+        objectName: "dockLaunchFeedback"
+        repeat: false
+        onTriggered: {
+            const request = scene.pendingLaunch;
+            scene.pendingLaunch = null;
+            if (!request) return;
+            if (scene.appIsRunning(request.id)) {
+                if (scene.islandNotice === request.notice) scene.islandNotice = "";
+                return;
+            }
+            scene.showNotice(scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다",
+                             {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
+        }
+    }
+    Connections {
+        target: scene
+        ignoreUnknownSignals: true
+        function onRunningIdsChanged() { scene.settleLaunch(); }
+    }
+    // Moves a pinned app one place toward the start (-1) or the end (+1).
+    function movePinned(entry, step) {
+        const pins = dockPinOrder.slice();
+        const at = pins.findIndex(id => String(id).toLowerCase() === String(entry && entry.id).toLowerCase());
+        const to = at + step;
+        if (at < 0 || to < 0 || to >= pins.length) return false;
+        pins.splice(to, 0, pins.splice(at, 1)[0]);
+        theme.setOption("pinnedApps", pins);
+        return true;
     }
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
@@ -583,8 +707,8 @@ Scope {
         function onHeightChanged() { scene.cancelShellGestures(); }
     }
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down
-                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus))
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down
+                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
         finishStartup();
@@ -698,9 +822,15 @@ Scope {
         function toggleIsland(): void { island.toggleExpanded(); }
     }
 
-    function openCustomization(section) {
+    function openCustomization(section, focusTarget) {
         appearanceSection = ["appearance", "widgets", "island", "profiles"].includes(section) ? section : "appearance";
-        openPage("appearance");
+        if (!openPage("appearance")) return false;
+        focusSetting(focusTarget);
+        return true;
+    }
+    // Asks the sheet that is already open to focus a control, never to use it.
+    function focusSetting(targetName) {
+        pendingSettingTarget = page === "" ? "" : String(targetName || "");
     }
     // Opens a sheet unless an operation on this output must finish first.
     // Returns whether the sheet opened.
@@ -717,7 +847,8 @@ Scope {
         // The first-start hint has done its job once anything is opened.
         if (firstNotice.running) { firstNotice.stop(); islandNotice = ""; }
         retireStartHint();
-        if (name === "tips" && !theme.tipsSeen) theme.setOption("tipsSeen", true);
+        // Opening the guide is not reading it: Tips.qml marks it seen once
+        // the user picks one of its actions or says "다 봤어요".
         actionMessage = "";
         if (name === "windows") refreshWindows();
         if (name !== "controls") {
@@ -1005,6 +1136,19 @@ Scope {
         capabilityAttempts += 1;
         capabilityProbe.running = true;
     }
+    // An explicit "check again" probes even after a complete answer. A probe
+    // already running may predate the change, so another one follows it.
+    property bool capabilityRefreshQueued: false
+    function refreshCapabilities() {
+        capabilityRetry.stop();
+        capabilityAttempts = 0;
+        if (capabilityProbe.running) {
+            capabilityRefreshQueued = true;
+            return;
+        }
+        capabilityAttempts = 1;
+        capabilityProbe.running = true;
+    }
     property var capabilityState: ({})
     function applyCapabilities(text) {
         const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
@@ -1021,6 +1165,11 @@ Scope {
         capabilitiesComplete = known.complete;
     }
     function capabilityProbeEnded() {
+        if (capabilityRefreshQueued && !capabilityProbe.running) {
+            capabilityRefreshQueued = false;
+            refreshCapabilities();
+            return;
+        }
         if (capabilitiesComplete || capabilityProbe.running) return;
         if (capabilityAttempts <= capabilityBackoff.length) {
             capabilityRetry.interval = capabilityBackoff[capabilityAttempts - 1];
@@ -1204,6 +1353,14 @@ Scope {
             id: leadBody
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
             Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
+            // The chip drops in from the screen's edge at a slightly smaller
+            // size while it appears, instead of only fading in.
+            // The startup reveal brings the bar from 0.65 to full opacity.
+            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
+                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
+            scale: 0.9 + 0.1 * revealPose
+            transformOrigin: Item.Top
+            transform: Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1312,19 +1469,27 @@ Scope {
         // Leave the app and status chips usable, including on portrait displays.
         readonly property real compactSafeWidth: Math.max(0, scene.targetScreen.width
             - 2 * (Math.max(lead.implicitWidth + lead.margins.left, top.implicitWidth + top.margins.right) + 8))
-        readonly property bool separateRow: island.expanded || compactSafeWidth < 104
+        // The island opens in place: the one pill stretches out and down from
+        // where it sits between the chips. It only takes a row of its own
+        // under them where the chips leave no room for a pill at all, or, once
+        // opened, too little room for its controls.
+        readonly property bool separateRow: compactSafeWidth < 104 || (island.expanded && compactSafeWidth < 240)
         // Beside the chips the island starts where they do, inside the reserved strip.
         margins.top: separateRow ? Math.max(lead.implicitHeight, top.implicitHeight) + 8
                                  : scene.flatClock ? 0 : scene.floatingChipTop
         readonly property int islandShadowPad: 22
-        implicitWidth: island.width + 2 * islandShadowPad
-        implicitHeight: island.height + islandShadowPad
+        // Island holds its size for a whole morph, so this window is resized
+        // (a new buffer and a layer-shell configure) once when a morph starts
+        // and once when it ends, not on every frame of it.
+        implicitWidth: Math.ceil(island.width) + 2 * islandShadowPad
+        implicitHeight: Math.ceil(island.height) + islandShadowPad
         color: "transparent"
+        // The input region follows the pill's destination, not its animation.
         mask: Region {
-            x: Math.round(island.x + island.body.x); y: island.y
-            width: island.active ? island.body.width : 0
-            height: island.active ? island.body.height : 0
-            radius: island.body.radius
+            x: Math.round(island.x + (island.width - island.inputWidth) / 2); y: island.y
+            width: island.inputWidth
+            height: island.inputHeight
+            radius: island.inputRadius
             Region { item: islandReach }
         }
         // On the flat bar the folded pill is drawn 32px tall. A tap just under
@@ -1333,11 +1498,11 @@ Scope {
             id: islandReach
             objectName: "islandReach"
             readonly property bool wanted: scene.flatClock && !islandWindow.separateRow && island.active
-                && !island.expanded && island.body.height < Design.touchTarget
-            x: Math.round(island.x + island.body.x + island.body.radius)
-            y: island.y + island.body.height
-            width: wanted ? Math.max(0, island.body.width - 2 * island.body.radius) : 0
-            height: wanted ? Design.touchTarget - island.body.height : 0
+                && !island.expanded && island.inputHeight < Design.touchTarget
+            x: Math.round(island.x + (island.width - island.inputWidth) / 2 + island.inputRadius)
+            y: island.y + island.inputHeight
+            width: wanted ? Math.max(0, island.inputWidth - 2 * island.inputRadius) : 0
+            height: wanted ? Design.touchTarget - island.inputHeight : 0
             TapHandler { onTapped: island.expand() }
         }
         exclusionMode: ExclusionMode.Ignore
@@ -1422,6 +1587,14 @@ Scope {
             id: statusBody
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
             Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
+            // The chip drops in from the screen's edge at a slightly smaller
+            // size while it appears, instead of only fading in.
+            // The startup reveal brings the bar from 0.65 to full opacity.
+            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
+                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
+            scale: 0.9 + 0.1 * revealPose
+            transformOrigin: Item.Top
+            transform: Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -1639,7 +1812,7 @@ Scope {
                 dockReboundMotion.stop();
                 dock.restingSwipeOffset = 0;
                 dock.swipeStartOffset = 0;
-                bubble.scale = Qt.binding(() => bubble.targetScale);
+                bubble.pop = Qt.binding(() => bubble.popTarget);
                 dock.snappingMotion = false;
             }
         }
@@ -1653,6 +1826,49 @@ Scope {
         property bool bubbleMenu: false
         property bool bubbleByKey: false
         property bool bubbleAuto: false
+        // Opened by a long press or a right click: it stays while it is used.
+        property bool bubbleHeld: false
+        // The menu choice that had the keyboard, kept across a rebuilt menu.
+        property string bubbleFocusKind: ""
+        // Ten icons fit; running apps beyond them are counted on "+N".
+        readonly property int iconCap: 10
+        property int overflowCount: 0
+        function menuHasFocus() {
+            const window = bubble.Window.window;
+            for (let node = window ? window.activeFocusItem : null; node; node = node.parent)
+                if (node === bubble) return true;
+            return false;
+        }
+        // A keyboard-opened menu closes once the keyboard leaves it and its icon.
+        function followMenuFocus() {
+            if (!bubbleMenu || bubbleAuto || !bubbleByKey || menuHasFocus()) return;
+            const window = bubble.Window.window;
+            const focused = window ? window.activeFocusItem : null;
+            if (focused && focused === bubbleItem) return;
+            hideBubble();
+        }
+        // Left and Right walk every dock button in order, wrapping at the ends.
+        function dockStops() {
+            const stops = [dockApps];
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const item = pinnedRepeater.itemAt(i);
+                if (item) stops.push(item);
+            }
+            for (const item of [dockOverflow, dockHome, dockWindows]) if (item.visible) stops.push(item);
+            return stops;
+        }
+        function moveDockFocus(step) {
+            const stops = dockStops();
+            const at = stops.findIndex(item => item.activeFocus);
+            if (at < 0) return false;
+            stops[(at + step + stops.length) % stops.length].forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        function reopenMenu(source, kind, byKey) {
+            if (!source || !source.row || !source.row.entry || !source.visible) return;
+            bubbleFocusKind = kind;
+            showBubble(source.row.entry.name, source, source.row, byKey ? "key" : true);
+        }
         readonly property bool previewAvailable: !!scene.taskMonitor
             && typeof scene.taskMonitor.windowCards === "function"
             && typeof scene.taskMonitor.requestWindow === "function"
@@ -1681,6 +1897,7 @@ Scope {
             bubbleItem = item;
             bubbleRow = row;
             bubbleByKey = menu === "key";
+            bubbleHeld = menu === true;
             bubbleAuto = false;
             bubbleMenu = (menu === true || menu === "key") && row !== null;
             if (bubbleMenu) bubbleRest.restart();
@@ -1697,7 +1914,9 @@ Scope {
             bubbleItem = null;
             bubbleMenu = false;
             bubbleByKey = false;
+            bubbleHeld = false;
             bubbleAuto = false;
+            bubbleFocusKind = "";
         }
         function leaveBubble(item) {
             if (bubbleItem !== item) return;
@@ -1752,9 +1971,14 @@ Scope {
         function syncPinned() {
             const keys = [];
             const values = {};
+            let overflow = 0;
             for (const row of scene.pinnedEntries) {
                 const key = String(row.entry.id).toLowerCase();
                 if (keys.includes(key)) continue;
+                if (row.pinned !== true && keys.length >= iconCap) {
+                    overflow += 1;
+                    continue;
+                }
                 // A changed entry (an app lab override) gets a new version, so
                 // its row re-reads it without being rebuilt.
                 if (entryByKey[key] !== row.entry) {
@@ -1767,6 +1991,7 @@ Scope {
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
+            overflowCount = overflow;
             for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
@@ -1786,7 +2011,24 @@ Scope {
             function onPinnedEntriesChanged() { dock.syncPinned(); }
         }
         Component.onCompleted: { syncPinned(); syncPreview(); }
-        Timer { id: bubbleRest; interval: 5000; onTriggered: if (!bubbleHover.hovered) dock.hideBubble() }
+        // A label rests after a moment. A menu opened by the keyboard, or one
+        // holding the keyboard, stays until Esc or the focus leaves it; a long
+        // press keeps it for a generous while, since a tap elsewhere goes to the app.
+        Timer {
+            id: bubbleRest
+            objectName: "dockBubbleRest"
+            interval: dock.bubbleHeld ? 30000 : 5000
+            onTriggered: {
+                if (bubbleHover.hovered || (dock.bubbleMenu && !dock.bubbleAuto && (dock.bubbleByKey || dock.menuHasFocus())))
+                    return;
+                dock.hideBubble();
+            }
+        }
+        Connections {
+            target: dockBody.Window.window
+            ignoreUnknownSignals: true
+            function onActiveFocusItemChanged() { Qt.callLater(dock.followMenuFocus); }
+        }
         Connections {
             target: scene
             function onDockShownChanged() { if (!scene.dockShown) dock.hideBubble(); }
@@ -1886,7 +2128,16 @@ Scope {
                     scene.dockTouch = point.device.type === PointerDevice.TouchScreen;
                 }
             }
-            Keys.onEscapePressed: scene.dismissDock()
+            Keys.onEscapePressed: {
+                if (dock.bubbleMenu && !dock.bubbleAuto) dock.restoreBubbleFocus();
+                else scene.dismissDock();
+            }
+            Keys.onPressed: event => {
+                if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+                        && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+                        && dock.moveDockFocus(event.key === Qt.Key_Right ? 1 : -1))
+                    event.accepted = true;
+            }
             // Commit on release; pulling back or losing the grab cancels safely.
             SwipeGesture {
                 id: dockSwipe
@@ -1966,8 +2217,6 @@ Scope {
                     symbol: "view-grid"
                     label: "앱 보관함"
                     strong: true
-                    Keys.onReturnPressed: scene.openPage("apps", "dock-apps")
-                    Keys.onEnterPressed: scene.openPage("apps", "dock-apps")
                     onClicked: scene.openPage("apps", "dock-apps")
                 }
                 Rectangle {
@@ -1999,6 +2248,7 @@ Scope {
                         width: implicitWidth
                         spacing: 4
                         Repeater {
+                            id: pinnedRepeater
                             model: pinnedRows
                             QQC.Button {
                                 id: pinned
@@ -2020,9 +2270,22 @@ Scope {
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
                                                                    : row.running ? ", 실행 중" : launchPending ? ", 실행 요청 중" : "")
-                                Keys.onReturnPressed: scene.launchPinned(row, pinned)
-                                Keys.onEnterPressed: scene.launchPinned(row, pinned)
+                                function activateFromKey(event) {
+                                    event.accepted = true;
+                                    if (event.isAutoRepeat) return;
+                                    dock.hideBubble();
+                                    scene.launchPinned(row, pinned);
+                                }
+                                Keys.onReturnPressed: event => activateFromKey(event)
+                                Keys.onEnterPressed: event => activateFromKey(event)
                                 Keys.onMenuPressed: dock.showBubble(row.entry.name, pinned, row, "key")
+                                // Shift+F10 is the menu key on keyboards without one.
+                                Keys.onPressed: event => {
+                                    if (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier)) {
+                                        dock.showBubble(row.entry.name, pinned, row, "key");
+                                        event.accepted = true;
+                                    }
+                                }
                                 onClicked: {
                                     if (dock.bubbleMenu && !dock.bubbleAuto) dock.hideBubble();
                                     else { dock.hideBubble(); scene.launchPinned(row, pinned); }
@@ -2157,6 +2420,23 @@ Scope {
                         }
                     }
                 }
+                // More running apps than icons: the rest are one tap away in 열린 창.
+                TouchButton {
+                    id: dockOverflow
+                    objectName: "dockOverflow"
+                    theme: scene.theme
+                    visible: dock.overflowCount > 0
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockOverflow, null, false) : dock.leaveBubble(dockOverflow)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockOverflow, null, false) : dock.leaveBubble(dockOverflow)
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    plain: true
+                    text: "+" + dock.overflowCount
+                    label: "열린 앱 " + dock.overflowCount + "개 더 보기"
+                    Accessible.description: "앱 바에 다 들어가지 않은 앱을 열린 창에서 봅니다."
+                    onClicked: scene.openPage("windows", "dock-windows")
+                }
                 Rectangle {
                     Layout.preferredWidth: 1
                     Layout.preferredHeight: 28
@@ -2177,8 +2457,6 @@ Scope {
                     symbol: "user-home"
                     visible: !!scene.homeAction
                     plain: true
-                    Keys.onReturnPressed: scene.showHome()
-                    Keys.onEnterPressed: scene.showHome()
                     onClicked: scene.showHome()
                 }
                 TouchButton {
@@ -2193,8 +2471,6 @@ Scope {
                     symbol: "preferences-system-windows"
                     label: "열린 창"
                     plain: true
-                    Keys.onReturnPressed: scene.openPage("windows", "dock-windows")
-                    Keys.onEnterPressed: scene.openPage("windows", "dock-windows")
                     onClicked: scene.openPage("windows", "dock-windows")
                 }
             }
@@ -2205,19 +2481,26 @@ Scope {
             surfaceRole: "dock"
             decorative: false
             readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
+            // Where the app sits among the saved pins, for moving it a place.
+            readonly property int pinIndex: !pinnedApp || !dock.bubbleRow.entry ? -1
+                : scene.dockPinOrder.findIndex(id => String(id).toLowerCase() === String(dock.bubbleRow.entry.id).toLowerCase())
             readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
             readonly property color text: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
             visible: dock.bubbleShown
             x: Math.max(4, Math.min(parent.width - width - 4, anchorX - width / 2))
             y: dockBody.y - height - 10
-            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.implicitWidth, previewStrip.implicitWidth) + 24)
+            width: Math.min(parent.width - 8, Math.max(bubbleTitle.implicitWidth, bubbleActions.visible ? bubbleActions.width : 0, previewStrip.implicitWidth) + 24)
             height: bubbleColumn.implicitHeight + (dock.bubbleMenu ? 20 : 14)
             radius: dock.bubbleMenu ? 18 : height / 2
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
-            readonly property real targetScale: dock.bubbleShown || !dockMotion.spatial ? 1 : dockMotion.entryScale
-            scale: targetScale
+            // The label or menu pops up out of its icon: it grows from its
+            // lower edge and rises into place, on the dock's own motion recipe.
+            readonly property real popTarget: dock.bubbleShown || !dockMotion.spatial ? 1 : 0
+            property real pop: popTarget
+            scale: 0.9 + 0.1 * pop
             transformOrigin: Item.Bottom
-            Behavior on scale {
+            transform: Translate { y: (1 - bubble.pop) * Math.min(12, dockMotion.travel) }
+            Behavior on pop {
                 enabled: dockMotion.spatial && !dock.snappingMotion
                 NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
             }
@@ -2346,15 +2629,31 @@ Scope {
                         }
                     }
                 }
-                Row {
+                // A short menu is one row; a longer one wraps instead of leaving the screen.
+                Flow {
                     id: bubbleActions
                     visible: dock.bubbleMenu
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 6
+                    property real naturalWidth: 0
+                    function measure() {
+                        let total = 0;
+                        for (let i = 0; i < bubbleChoices.count; ++i) {
+                            const item = bubbleChoices.itemAt(i);
+                            if (item) total += item.implicitWidth;
+                        }
+                        naturalWidth = total + Math.max(0, bubbleChoices.count - 1) * spacing;
+                    }
+                    width: Math.min(naturalWidth, Math.max(48, bubble.parent.width - 32))
                     Repeater {
+                        id: bubbleChoices
                         model: !dock.bubbleMenu ? [] : [["new", "새 창"]].concat(
                             !!dock.bubbleRow && dock.bubbleRow.running && scene.canCloseApps ? [["close", dock.previewRows.length ? "모두 닫기" : "창 닫기"]] : [],
-                            [["pin", bubble.pinnedApp ? "독에서 빼기" : "독에 고정"]])
+                            [["pin", bubble.pinnedApp ? "앱 바에서 빼기" : "앱 바에 고정"]],
+                            bubble.pinIndex > 0 ? [["forward", "앞으로 옮기기"]] : [],
+                            bubble.pinIndex >= 0 && bubble.pinIndex < scene.dockPinOrder.length - 1 ? [["backward", "뒤로 옮기기"]] : [])
+                        onItemAdded: bubbleActions.measure()
+                        onItemRemoved: bubbleActions.measure()
                         QQC.Button {
                             id: choice
                             required property var modelData
@@ -2366,21 +2665,45 @@ Scope {
                             focusPolicy: Qt.StrongFocus
                             Accessible.name: modelData[1]
                             Keys.onEscapePressed: dock.restoreBubbleFocus()
+                            function activateFromKey(event) {
+                                event.accepted = true;
+                                if (!event.isAutoRepeat) click();
+                            }
+                            Keys.onReturnPressed: event => activateFromKey(event)
+                            Keys.onEnterPressed: event => activateFromKey(event)
                             Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
                             Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                            Component.onCompleted: if (index === 0 && dock.bubbleByKey) forceActiveFocus(Qt.TabFocusReason)
+                            onImplicitWidthChanged: bubbleActions.measure()
+                            onActiveFocusChanged: if (activeFocus) dock.bubbleFocusKind = modelData[0]
+                            // The keyboard lands on the first choice, or on the one it
+                            // had before the menu was rebuilt (a move keeps "옮기기").
+                            Component.onCompleted: {
+                                if (!dock.bubbleByKey) return;
+                                const kinds = (bubbleChoices.model || []).map(choice => choice[0]);
+                                const wanted = dock.bubbleFocusKind;
+                                const target = kinds.includes(wanted) ? wanted
+                                    : wanted === "forward" && kinds.includes("backward") ? "backward"
+                                    : wanted === "backward" && kinds.includes("forward") ? "forward" : kinds[0];
+                                if (modelData[0] === target) forceActiveFocus(Qt.TabFocusReason);
+                            }
                             onClicked: {
                                 // Hiding the menu destroys this button, and its context
                                 // with it: take what the action needs first.
                                 const row = dock.bubbleRow;
                                 const kind = modelData[0];
                                 const source = dock.bubbleItem;
+                                const byKey = dock.bubbleByKey;
+                                const panel = dock;
                                 const shell = scene;
-                                dock.hideBubble();
+                                panel.hideBubble();
                                 if (!row) return;
                                 if (kind === "new") shell.launchNewWindow(row.entry);
                                 else if (kind === "close") shell.closeAppWindows(row,source);
-                                else shell.togglePinned(row.entry);
+                                else if (kind === "forward" || kind === "backward") {
+                                    // The menu comes back on the moved icon for another step.
+                                    if (shell.movePinned(row.entry, kind === "forward" ? -1 : 1))
+                                        Qt.callLater(panel.reopenMenu, source, kind, byKey);
+                                } else shell.togglePinned(row.entry);
                             }
                             background: Rectangle {
                                 radius: height / 2

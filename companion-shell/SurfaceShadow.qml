@@ -51,6 +51,11 @@ Item {
             Accessible.ignored: true
         }
     }
+    // A caller that animates its own size sets this for the length of that
+    // animation. The cached raster is then stretched with the surface and
+    // repainted only when it has drifted by more than an eighth, and once at
+    // the final size, instead of being rasterized again for every frame.
+    property bool holdRaster: false
     readonly property real paintedDepth: Math.round(Math.max(0, Math.min(1.5, depth)) * 20) / 20
     // No Canvas or texture upload on the experimental scene-graph path.
     property bool sceneGraphEnabled: !!theme && theme.sceneGraphShadows === true
@@ -110,8 +115,17 @@ Item {
             property real throttleAboveMs: shadow.graphics === "detail" ? 8 : 4
             property double paintStarted: 0
             onPainted: paintMs = Date.now() - paintStarted
+            property bool heldStale: false
+            function withinHold() {
+                if (!shadow.holdRaster || rasterSize.width <= 0 || rasterSize.height <= 0
+                        || rasterPadding !== shadow.padding || rasterRadius !== shadow.cornerRadius) return false;
+                const x = shadow.width / rasterSize.width, y = shadow.height / rasterSize.height;
+                return x > 0.875 && x < 1.125 && y > 0.875 && y < 1.125;
+            }
             function resized() {
                 if (!visible) return;
+                if (withinHold()) { heldStale = true; return; }
+                heldStale = false;
                 if (resizePaint.running) { resizePending = true; return; }
                 syncRaster();
                 if (paintMs > throttleAboveMs) resizePaint.start();
@@ -126,6 +140,7 @@ Item {
                 else {
                     resizePaint.stop();
                     resizePending = false;
+                    heldStale = false;
                 }
             }
             Component.onCompleted: if (visible) syncRaster()
@@ -135,6 +150,7 @@ Item {
                 function onHeightChanged() { raster.resized(); }
                 function onCornerRadiusChanged() { raster.resized(); }
                 function onPaddingChanged() { raster.resized(); }
+                function onHoldRasterChanged() { if (!shadow.holdRaster && raster.heldStale) raster.resized(); }
                 function onPaintedDepthChanged() { raster.requestPaint(); }
                 function onStrengthChanged() { raster.requestPaint(); }
                 function onToneChanged() { raster.requestPaint(); }

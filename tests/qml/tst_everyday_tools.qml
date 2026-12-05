@@ -401,8 +401,8 @@ Item {
         function test_controls_route_to_tools_and_capture() {
             sampleState.page = "controls";
             create(surfaceComponent);
-            const entry = child("openTools");
-            click(entry);
+            click(child("moreShortcutsToggle"));
+            click(child("openTools"));
             tryCompare(sampleState, "page", "tools");
             tryVerify(() => findChild(widget, "unitAmount") !== null);
             sampleState.page = "controls";
@@ -425,6 +425,11 @@ Item {
                 click(child("toolTab_" + tab));
                 compare(sampleState.toolTab, tab);
             }
+            // Esc leaves one layer at a time: the tools return to the control
+            // center first, and the next Esc closes the sheet.
+            keyClick(Qt.Key_Escape);
+            compare(sampleState.page, "controls");
+            widget.forceActiveFocus();
             keyClick(Qt.Key_Escape);
             compare(sampleState.page, "");
         }

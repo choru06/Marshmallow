@@ -167,6 +167,12 @@ FocusScope {
         ? dismissGesture.visualVelocity * verticalResponse.gain
         : verticalRebound.running && verticalRebound.velocities.length ? verticalRebound.velocities[0] : 0, 5)
     property real pageOffset: 0
+    // A new page arrives from its side slightly small and grows to full size
+    // as it lands. The scale follows the slide itself, so the two can never
+    // disagree and every path that settles the slide also settles the scale.
+    property real pageSlideDistance: 0
+    readonly property real pageScale: !positionalMotion || pageSlideDistance === 0 ? 1
+        : 1 - 0.04 * Math.max(0, Math.min(1, pageOffset / pageSlideDistance))
     function returnVertical(velocity) {
         if (gestureClosing || verticalRebound.running) return;
         if (!positionalMotion) restingY = 0;
@@ -281,6 +287,8 @@ FocusScope {
     function goBack(fromSwipe) {
         if (!sub || operationBusy) return;
         const previousPage = stateModel.page;
+        const destination = backPage;
+        const origin = focusOrigins[destination] || null;
         const carry = fromSwipe === true && positionalMotion ? liveX : 0;
         const velocity = motion.boundaryVelocity(horizontalResponse, backSwipe.visualVelocity);
         backHandoff = fromSwipe === true && positionalMotion;
@@ -292,7 +300,12 @@ FocusScope {
             pageSlide.stop();
             pageOffset = 0;
         }
-        stateModel.openPage(backPage);
+        stateModel.openPage(destination);
+        // Land on the control that opened this sub-page, once its page exists.
+        if (origin && stateModel.page === destination) {
+            pendingFocusRestore = {page: destination, name: origin.name, keyboard: origin.keyboard};
+            Qt.callLater(view.restoreFocusOrigin);
+        }
         const handedOff = backHandoff && stateModel.page !== previousPage;
         backHandoff = false;
         if (handedOff) {
@@ -313,12 +326,114 @@ FocusScope {
     onHeightChanged: { cancelGestures(); stopSharedEntry(); }
     Connections {
         target: view.stateModel
-        function onPageChanged() { if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures(); }
+        function onPageChanged() {
+            if (view.stateModel.page !== "" && !view.backHandoff) view.cancelGestures();
+            if (view.pendingFocusRestore && view.stateModel.page !== view.pendingFocusRestore.page)
+                view.pendingFocusRestore = null;
+        }
+    }
+    // Which control had the keyboard on each page, by objectName, so going back
+    // from a sub-page returns to the row or button that opened it.
+    property var focusOrigins: ({})
+    property var pendingFocusRestore: null
+    function pageContains(item) {
+        for (let node = item; node; node = node.parent)
+            if (node === pageLoader.item) return true;
+        return false;
+    }
+    function recordFocusOrigin() {
+        const window = view.Window.window;
+        const focused = window ? window.activeFocusItem : null;
+        const owner = pageLoader.itemPage;
+        if (!focused || !owner || !pageLoader.item || !pageContains(focused)) return;
+        let named = focused;
+        while (named && named !== pageLoader.item && !named.objectName) named = named.parent;
+        if (!named || named === pageLoader.item || !named.objectName) return;
+        const origins = Object.assign({}, focusOrigins);
+        origins[owner] = {name: named.objectName, keyboard: focused.visualFocus === true || named.visualFocus === true};
+        focusOrigins = origins;
+    }
+    function findNamed(item, name) {
+        if (!item) return null;
+        if (item.objectName === name) return item;
+        const children = item.children || [];
+        for (let i = 0; i < children.length; ++i) {
+            const found = findNamed(children[i], name);
+            if (found) return found;
+        }
+        return null;
+    }
+    function restoreFocusOrigin() {
+        const request = pendingFocusRestore;
+        // Wait until the destination page has actually been loaded.
+        if (!request || shown !== request.page || pageLoader.itemPage !== request.page || !pageLoader.item) return;
+        pendingFocusRestore = null;
+        const target = findNamed(pageLoader.item, request.name);
+        if (target && target.visible && target.enabled)
+            target.forceActiveFocus(request.keyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
+    }
+    // A settings search result names a control on the page it opened. Some
+    // controls only appear once the device has been read, so try for a while.
+    readonly property string settingTarget: stateModel.pendingSettingTarget || ""
+    property int settingAttempts: 0
+    onSettingTargetChanged: {
+        settingAttempts = 0;
+        if (settingTarget === "") settingRetry.stop();
+        else {
+            settingRetry.restart();
+            Qt.callLater(view.consumeSettingTarget);
+        }
+    }
+    Timer { id: settingRetry; interval: 100; repeat: true; onTriggered: view.consumeSettingTarget() }
+    function consumeSettingTarget() {
+        const target = settingTarget;
+        if (target === "") return;
+        const page = pageLoader.item;
+        let done = false;
+        if (page && shown === stateModel.page && pageLoader.itemPage === shown) {
+            if (shown === "controls") done = typeof page.focusControl === "function" && page.focusControl(target);
+            else if (shown === "appearance") done = focusAppearanceSetting(target);
+        }
+        if (done || ++settingAttempts >= 30) {
+            settingRetry.stop();
+            stateModel.pendingSettingTarget = "";
+        }
+    }
+    // A group such as a segmented choice is focused through its own tab stop.
+    function tabStop(item) {
+        if (!item || !item.visible || !item.enabled) return null;
+        if (item.activeFocusOnTab) return item;
+        const children = item.children || [];
+        for (let i = 0; i < children.length; ++i) {
+            const found = tabStop(children[i]);
+            if (found) return found;
+        }
+        return null;
+    }
+    // Focus only; the scroll view brings the focused control into sight.
+    function focusAppearanceSetting(name) {
+        let item = findNamed(pageLoader.item, name)
+            || (name === "fontSelector" ? findNamed(pageLoader.item, "fontChoice") : null);
+        // A closed backup section is reached through the button that opens it.
+        if (name === "backupSection" && (!item || !item.visible)) item = findNamed(pageLoader.item, "backupToggle");
+        const control = tabStop(item);
+        if (!control) return false;
+        control.forceActiveFocus(Qt.TabFocusReason);
+        return control.activeFocus;
+    }
+    Connections {
+        target: view.Window.window
+        ignoreUnknownSignals: true
+        function onActiveFocusItemChanged() { view.recordFocusOrigin(); }
     }
 
     // True once the opening motion has finished, so later size changes can animate.
     property bool settled: false
     Component.onCompleted: {
+        if (settingTarget !== "") {
+            settingRetry.start();
+            Qt.callLater(view.consumeSettingTarget);
+        }
         settled = reveal >= 1;
         sharedReady = true;
         requestSharedEntry();
@@ -332,16 +447,37 @@ FocusScope {
             // has seen the new page, which reversed the slide's direction.
             if (!backHandoff) {
                 pageSlide.from = positionalMotion ? motion.travel * (shown === "controls" || shown === "appearance" ? -2 : 2) : 0;
+                pageSlideDistance = pageSlide.from;
                 pageSlide.restart();
             }
         }
     }
+    // A busy operation (두 창 나란히) keeps the sheet; say why instead of ignoring.
+    property string refusalMessage: ""
+    Timer { id: refusalRest; interval: 4000; onTriggered: view.refusalMessage = "" }
+    onOperationBusyChanged: if (!operationBusy) { refusalRest.stop(); refusalMessage = ""; }
+    function refuseWhileBusy() {
+        refusalMessage = "작업이 끝나면 닫을 수 있습니다";
+        refusalRest.restart();
+    }
     function closePage() {
-        if (!operationBusy) stateModel.page = "";
+        if (operationBusy) {
+            refuseWhileBusy();
+            return false;
+        }
+        stateModel.page = "";
+        return true;
+    }
+    // Esc and Back leave the innermost layer first: a sub-page returns to the
+    // page it came from, and only then does the sheet close.
+    function stepBack() {
+        if (operationBusy) refuseWhileBusy();
+        else if (sub) goBack();
+        else closePage();
     }
     focus: true
-    Keys.onEscapePressed: closePage()
-    Keys.onBackPressed: sub ? goBack() : closePage()
+    Keys.onEscapePressed: stepBack()
+    Keys.onBackPressed: stepBack()
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Left && (event.modifiers & Qt.AltModifier) && view.sub) {
             view.goBack();
@@ -626,6 +762,8 @@ FocusScope {
                 dark: view.theme.isDark
                 cornerRadius: view.panelRadius
                 paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
+                // Moving between pages resizes the sheet; its shadow rides along.
+                holdRaster: panelWidthMotion.running || panelHeightMotion.running
                 depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
                     88, motion.resolved.gestureElevation, motion.spatial)
                 motionBlurStrength: motion.resolved.surfaceMotionBlur
@@ -765,9 +903,24 @@ FocusScope {
             Loader {
                 id: pageLoader
                 objectName: "sheetPage"
+                // The page the current item was built for; `shown` moves first.
+                property string itemPage: ""
+                onLoaded: {
+                    itemPage = view.shown;
+                    Qt.callLater(view.restoreFocusOrigin);
+                    Qt.callLater(view.consumeSettingTarget);
+                }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                transform: Translate { x: view.positionalMotion ? view.pageOffset : 0 }
+                transform: [
+                    Scale {
+                        origin.x: pageLoader.width / 2
+                        origin.y: pageLoader.height / 2
+                        xScale: view.pageScale
+                        yScale: view.pageScale
+                    },
+                    Translate { x: view.positionalMotion ? view.pageOffset : 0 }
+                ]
                 NumberAnimation {
                     id: pageFade
                     target: pageLoader
@@ -788,10 +941,12 @@ FocusScope {
                     easing.bezierCurve: motion.bezierCurve("settle")
                     easing.overshoot: motion.overshoot
                 }
-                sourceComponent: view.full ? appsPage : view.shown === "controls" ? controlsPage
+                // Test `shown` itself: `full` and `wide` can still describe the last
+                // page here, which briefly built the wrong one.
+                sourceComponent: view.shown === "apps" ? appsPage : view.shown === "controls" ? controlsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
                                : view.shown === "weather" ? weatherPage : view.shown === "tools" ? toolsPage
-                               : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.wide ? appearancePage : view.shown === "notifications" ? notificationsPage
+                               : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.shown === "appearance" ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
                 Component { id: controlsPage; Controls { stateModel: view.stateModel } }
@@ -841,7 +996,7 @@ FocusScope {
                     }
                 }
                 Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
-                Component { id: capturePage; CapturePanel { theme: view.theme; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; stateModel: view.stateModel; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
                 Component { id: remotePage; RemotePanel { theme: view.theme; remoteState: view.stateModel.remoteTool } }
                 Component {
                     id: appearancePage
@@ -870,9 +1025,12 @@ FocusScope {
                 }
             }
             Text {
+                objectName: "sheetStatusMessage"
                 Layout.fillWidth: true
                 visible: text !== "" && !view.full
-                text: view.stateModel.actionMessage || view.theme.settingsMessage || view.stateModel.deviceMessage || ""
+                text: view.refusalMessage || view.stateModel.actionMessage || view.theme.settingsMessage || view.stateModel.deviceMessage || ""
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
                 textFormat: Text.PlainText
                 color: view.theme.berry
                 font.family: view.theme.fontFamily

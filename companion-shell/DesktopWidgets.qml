@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
 
@@ -13,9 +14,14 @@ PanelWindow {
     readonly property int pad: 16
     readonly property bool rightSide: theme.widgetPosition.endsWith("right")
     readonly property bool bottomSide: theme.widgetPosition.startsWith("bottom")
-    readonly property bool keyboardActive: board.activeFocus && board.Window.active
+    readonly property bool keyboardActive: viewport.activeFocus && viewport.Window.active
+    // Dismissal belongs to this desktop session and does not change any card settings.
+    property bool emptyDismissed: false
+    readonly property bool empty: !!shell.targetScreen && theme.desktopWidget && board.shownIds.length === 0 && !emptyDismissed
+    readonly property bool showEmpty: empty && emptyCard.item !== null
+        && emptyCard.width >= 220 && emptyCard.implicitHeight <= board.fitHeight
     screen: shell.targetScreen
-    visible: !!shell.targetScreen && theme.desktopWidget && board.widgetIds.length > 0
+    visible: !!shell.targetScreen && theme.desktopWidget && (board.shownIds.length > 0 || showEmpty)
     anchors.top: !bottomSide
     anchors.bottom: bottomSide
     anchors.left: !rightSide
@@ -26,8 +32,8 @@ PanelWindow {
     margins.right: 8
     // The cards always fit between the top bar and the dock: more columns when
     // there is room, compact cards when there is not, whole cards left out last.
-    implicitWidth: Math.max(1, board.implicitWidth + 2 * pad)
-    implicitHeight: Math.max(1, board.implicitHeight + 2 * pad)
+    implicitWidth: Math.max(1, viewport.width + 2 * pad)
+    implicitHeight: Math.max(1, viewport.height + 2 * pad)
     color: "transparent"
     mask: Region { item: viewport }
     exclusionMode: ExclusionMode.Ignore
@@ -36,17 +42,18 @@ PanelWindow {
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
     WlrLayershell.layer: WlrLayer.Bottom
 
-    Item {
+    FocusScope {
         id: viewport
         opacity: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgets : 1
         Behavior on opacity { enabled: !!desktop.shell.startupReveal && desktop.shell.startupReveal.enabled; NumberAnimation { duration: 180 } }
         x: desktop.pad
         y: desktop.pad
-        width: board.implicitWidth
-        height: board.implicitHeight
+        width: desktop.showEmpty ? emptyCard.width : board.implicitWidth
+        height: desktop.showEmpty ? emptyCard.implicitHeight : board.implicitHeight
         WidgetBoard {
             id: board
-            width: viewport.width
+            width: implicitWidth
+            visible: !desktop.showEmpty
             fitWidth: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.width : 0) - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
             fitHeight: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.height : 0) - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
             alignBottom: desktop.bottomSide
@@ -54,6 +61,69 @@ PanelWindow {
             presentationActive: desktop.shell.expandedWindow !== true && desktop.shell.fullscreenWindow !== true
             shell: desktop.shell
             media: desktop.media
+        }
+        Loader {
+            id: emptyCard
+            active: desktop.empty
+            visible: desktop.showEmpty
+            width: Math.min(320, board.fitWidth)
+            sourceComponent: Rectangle {
+                objectName: "desktopCardsEmptyState"
+                implicitHeight: message.implicitHeight + 24
+                color: desktop.theme.card
+                radius: Math.max(4, Math.min(20, desktop.theme.radius))
+                border.width: 1
+                border.color: desktop.theme.stroke
+
+                ColumnLayout {
+                    id: message
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 8
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: mascot.implicitHeight
+                        Mascot {
+                            id: mascot
+                            theme: desktop.theme
+                            anchors.centerIn: parent
+                            width: implicitWidth
+                            height: implicitHeight
+                            presentationActive: false
+                            Accessible.ignored: true
+                        }
+                        TouchButton {
+                            objectName: "dismissDesktopCardsEmptyState"
+                            theme: desktop.theme
+                            text: "×"
+                            label: "바탕 화면 카드 안내 닫기"
+                            plain: true
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            onClicked: desktop.emptyDismissed = true
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "바탕 화면에 놓을 카드를 골라 보세요"
+                        wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter
+                        color: desktop.theme.ink
+                        font.family: desktop.theme.fontFamily
+                        font.pixelSize: desktop.theme.typeScale.control
+                    }
+                    TouchButton {
+                        objectName: "chooseDesktopCards"
+                        theme: desktop.theme
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "카드 고르기"
+                        accent: true
+                        onClicked: desktop.shell.openCustomization("widgets")
+                    }
+                }
+            }
         }
     }
     // Settings name the cards this screen had to leave out.

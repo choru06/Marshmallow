@@ -41,7 +41,13 @@ Item {
         property int glossStrength: 0
         property int textureStrength: 0
         property int decorationStrength: 0
+        property bool tipsSeen: false
+        property int seenWrites: 0
         function fontAxes(weight) { return {}; }
+        function setOption(key, value) {
+            if (key === "tipsSeen") seenWrites += 1;
+            palette[key] = value;
+        }
         function duration(ms) { return 0; }
     }
     QtObject {
@@ -49,10 +55,12 @@ Item {
         readonly property var theme: palette
         property string requestedPage: ""
         property int requests: 0
+        property int closes: 0
         function openPage(destination) {
             requestedPage = destination;
             requests += 1;
         }
+        function closeSheet() { closes += 1; return true; }
     }
     Shell.Tips {
         id: guide
@@ -70,6 +78,9 @@ Item {
             guide.height = 600;
             model.requestedPage = "";
             model.requests = 0;
+            model.closes = 0;
+            palette.tipsSeen = false;
+            palette.seenWrites = 0;
             const scroll = findChild(guide, "beginnerGuideScroll");
             scroll.contentY = 0;
             guide.forceActiveFocus();
@@ -105,6 +116,29 @@ Item {
             }
         }
 
+        function test_only_acting_on_the_guide_marks_it_seen() {
+            wait(50);
+            compare(palette.tipsSeen, false, "showing the guide is not reading it");
+            const destination = findChild(guide, "guideOpen_controls");
+            mouseClick(destination);
+            compare(model.requestedPage, "controls");
+            compare(palette.tipsSeen, true, "choosing a destination finishes the guide");
+            mouseClick(destination);
+            compare(palette.seenWrites, 1, "it is written once");
+        }
+
+        function test_done_button_marks_seen_and_closes_by_touch_and_keyboard() {
+            const done = findChild(guide, "guideDone");
+            verify(done !== null);
+            verify(done.width >= 48 && done.height >= 48, "visible touch target");
+            compare(done.text, "다 봤어요");
+            done.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(palette.tipsSeen, true);
+            compare(model.closes, 1, "the guide closes");
+            compare(model.requests, 0, "without opening another page");
+        }
+
         function test_narrow_screen_follows_keyboard_focus_without_horizontal_overflow() {
             guide.width = 300;
             guide.height = 220;
@@ -126,5 +160,11 @@ Item {
             compare(model.requestedPage, "windows");
         }
 
+        function test_guide_uses_the_everyday_names() {
+            const names = guide.tips.map(tip => tip[1]);
+            verify(names.indexOf("진행 중인 일") >= 0);
+            verify(names.indexOf("앱 바") >= 0);
+            verify(names.indexOf("아일랜드") < 0);
+        }
     }
 }

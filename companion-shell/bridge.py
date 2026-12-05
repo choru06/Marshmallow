@@ -260,6 +260,10 @@ def read_brightness(device):
         return None
 
 
+# A captive portal still has no usable internet until the user signs in.
+WIFI_CONNECTIVITY = {"full": "full", "limited": "limited", "portal": "limited", "none": "none", "unknown": "unknown"}
+
+
 def wifi(*, for_write=False):
     if not shutil.which("nmcli"):
         return None
@@ -268,7 +272,7 @@ def wifi(*, for_write=False):
     hardware, _, radio = quiet(["nmcli", "-t", "-f", "WIFI-HW,WIFI", "radio"]).strip().partition(":")
     if radio not in ("enabled", "disabled") or hardware == "missing":
         return None
-    name, present = "", False
+    name, present, connected, connecting = "", False, False, False
     for line in quiet(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "device"]).splitlines():
         kind, _, rest = line.partition(":")
         state, _, connection = rest.partition(":")
@@ -276,11 +280,26 @@ def wifi(*, for_write=False):
             continue
         present = True
         # "connected (externally)" and other "connected (...)" states still name a network.
-        if state.startswith("connected") and not name:
-            name = NMCLI_ESCAPE.sub(r"\1", connection)
+        if state.startswith("connected"):
+            connected = True
+            if not name:
+                name = NMCLI_ESCAPE.sub(r"\1", connection)
+        elif state.startswith("connecting"):
+            # "connecting (prepare)", "(need authentication)", "(getting IP configuration)", ...
+            connecting = True
     if not present and not (for_write and hardware == "disabled"):
         return None
-    return {"enabled": radio == "enabled" and hardware != "disabled", "name": name}
+    enabled = radio == "enabled" and hardware != "disabled"
+    # "blocked" is the hardware (rfkill) switch; a software "off" is just disabled.
+    state = ("blocked" if hardware == "disabled" else "disconnected" if not enabled
+             else "connected" if connected else "connecting" if connecting else "disconnected")
+    result = {"enabled": enabled, "name": name, "state": state}
+    if state == "connected":
+        # NetworkManager's cached check for the whole host; it is not re-run here.
+        connectivity = WIFI_CONNECTIVITY.get(quiet(["nmcli", "-t", "-f", "CONNECTIVITY", "general", "status"]).strip())
+        if connectivity:
+            result["connectivity"] = connectivity
+    return result
 
 
 def set_wifi(setting):
@@ -298,6 +317,8 @@ def set_wifi(setting):
     if current["enabled"] != (setting == "on"):
         if setting == "on":
             current["blocked"] = True
+            current["state"] = "blocked"
+            current.pop("connectivity", None)
             raise BridgeError("wifi-blocked", "Wi-Fi를 켜지 못했습니다. 비행기 모드나 무선 차단 스위치를 확인하세요.",
                               value={"wifi": current})
         raise BridgeError("wifi-not-disabled", "Wi-Fi를 끄지 못했습니다. 잠시 후 다시 시도하세요.",
@@ -825,6 +846,13 @@ def lock_and_suspend():
         raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.") from error
 
 
+def capture_available():
+    """The tools CaptureState runs: grim and slurp in a non-KWin session, otherwise Spectacle."""
+    if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
+        return bool(shutil.which("grim") and shutil.which("slurp"))
+    return bool(shutil.which("spectacle"))
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
@@ -835,8 +863,7 @@ def capabilities():
         if managed and locker and locker[0] == "swaylock" and suspend_context():
             session.append("suspend")
         return {"shortcuts": [], "homeAction": "", "session": session,
-                "capture": bool(shutil.which("spectacle")) if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-                else bool(shutil.which("grim") and shutil.which("slurp")),
+                "capture": capture_available(),
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
@@ -866,7 +893,7 @@ def capabilities():
     if pairing is None:
         pending.append("pairing")
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
-            "capture": bool(shutil.which("spectacle")),
+            "capture": capture_available(),
             "modules": modules, "pairing": pairing is True, "notifications": notification_module,
             "windowState": window_state_module, "pending": pending}
 
@@ -911,6 +938,9 @@ def main(args):
         return desktop_shortcut(args[1])
     if args == ["capabilities"]:
         return capabilities()
+    if args == ["capture-check"]:
+        # The capture panel re-checks after an install without the full, slower probe.
+        return {"capture": capture_available()}
     if args == ["status"]:
         return status()
     if args and args[0] in ("status-live", "glance-live"):

@@ -3,12 +3,43 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 
 Item {
     id: panel
     required property var theme
     required property var captureState
     property string requestingOutput: captureState.outputName || ""
+    // Optional owner (ScreenShell); when it offers refreshCapabilities() the
+    // whole shell re-probes as well as this panel's own quick check.
+    property var stateModel: null
+    property string recheckMessage: ""
+    onVisibleChanged: if (!visible && !captureProbe.running) recheckMessage = ""
+    function recheck() {
+        if (captureProbe.running) return false;
+        recheckMessage = "설치 상태를 확인하는 중입니다.";
+        const owner = stateModel;
+        if (owner && typeof owner.refreshCapabilities === "function") owner.refreshCapabilities();
+        else if (typeof captureState.refreshCapabilities === "function") captureState.refreshCapabilities();
+        if (!captureProbe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "capture-check"])) {
+            recheckMessage = "확인을 시작하지 못했습니다. 다시 시도하세요.";
+            return false;
+        }
+        return true;
+    }
+    BridgeProcess {
+        id: captureProbe
+        objectName: "captureRecheckProbe"
+        timeoutMs: 10000
+        onFinished: result => {
+            const found = result.ok === true && result.value !== null && typeof result.value === "object"
+                && result.value.capture === true;
+            if (found) panel.captureState.available = true;
+            panel.recheckMessage = found ? "캡처 도구를 찾았습니다."
+                : result.ok === true ? "아직 찾지 못했습니다. 설치를 마친 뒤 다시 확인하세요."
+                : "확인하지 못했습니다. 다시 시도하세요.";
+        }
+    }
     implicitHeight: Math.min(580, content.implicitHeight)
 
     component Caption: Text {
@@ -60,8 +91,28 @@ Item {
             Caption {
                 objectName: "captureUnavailable"
                 visible: !panel.captureState.available
-                text: panel.captureState.standaloneMode ? "grim과 slurp를 설치한 뒤 셸을 다시 여세요." : "Spectacle이 없어 캡처할 수 없습니다. 설치한 뒤 셸을 다시 여세요."
+                text: panel.captureState.standaloneMode ? "화면 캡처에는 grim과 slurp가 필요합니다. 설치한 뒤 ‘다시 확인’을 누르세요."
+                    : "화면 캡처에는 Spectacle이 필요합니다. 설치한 뒤 ‘다시 확인’을 누르세요."
                 color: panel.theme.ink
+            }
+            TouchButton {
+                objectName: "captureRecheck"
+                theme: panel.theme
+                Layout.fillWidth: true
+                baseHeight: 50
+                visible: !panel.captureState.available
+                enabled: !captureProbe.running
+                plain: true
+                text: captureProbe.running ? "확인 중…" : "다시 확인"
+                label: "캡처 도구 설치 다시 확인"
+                onClicked: panel.recheck()
+            }
+            Caption {
+                objectName: "captureRecheckStatus"
+                visible: text !== ""
+                text: panel.recheckMessage
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
             }
             Caption { text: "범위" }
             GridLayout {

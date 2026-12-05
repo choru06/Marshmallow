@@ -12,6 +12,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: extrasComponent; Shell.SessionExtras {} }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -25,6 +26,7 @@ Item {
         property var sessionActions: []
         property bool standaloneMode: false
         property var idleInhibit: null
+        property var sessionExtras: null
         property bool screenIdleReady: false
         property var standaloneDisplays: []
         property var standaloneScreens: []
@@ -95,6 +97,11 @@ Item {
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
+            controls.moreExpanded = false;
+            controls.infoExpanded = false;
+            findChild(controls, "timerCard").optionsOpen = false;
+            scene.sessionExtras = null;
+            findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
             controls.diagnosticMessage = "";
             scene.notify = null;
@@ -119,7 +126,10 @@ Item {
             verify(item.width >= 48 && item.height >= 48, name + " touch target");
             return item;
         }
+        // Opens a closed disclosure around the control first, as settings
+        // search does, then presses it from the keyboard.
         function activate(name) {
+            controls.focusControl(name);
             const item = button(name);
             item.forceActiveFocus(Qt.TabFocusReason);
             wait(20);
@@ -226,6 +236,8 @@ Item {
         }
         function test_system_settings_shortcuts_have_visible_names_and_fit_narrow_layouts() {
             scene.modules = ["kcm_kscreen", "kcm_networkmanagement", "kcm_pulseaudio", "kcm_bluetooth"];
+            verify(!findChild(controls, "kcm_kscreen").visible, "device settings start folded away");
+            controls.infoExpanded = true;
             for (const width of [300, 240]) {
                 controls.width = width;
                 wait(30);
@@ -253,7 +265,8 @@ Item {
             const bluetooth = button("bluetoothToggle");
             const wifiSettings = button("wifiSettings");
             const bluetoothSettings = button("bluetoothSettings");
-            compare(wifi.status, "무선 차단됨");
+            compare(wifi.status, "비행기 모드·하드웨어 스위치로 꺼짐");
+            verify(!wifi.on);
             compare(wifiSettings.label, "저장된 Wi-Fi");
             compare(bluetoothSettings.label, "페어링된 블루투스 기기");
             for (const width of [240, 300, 360, 392]) {
@@ -287,6 +300,92 @@ Item {
             scene.modules = [];
             verify(wifiSettings.visible && bluetoothSettings.visible);
             verify(!settings.visible);
+        }
+        function test_wifi_status_names_each_state() {
+            const cases = [
+                [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
+                [{enabled: true, name: "우리 집", state: "connected", connectivity: "full"}, "연결됨 · 우리 집", true],
+                [{enabled: true, name: "우리 집", state: "connected"}, "연결됨 · 우리 집", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "limited"}, "인터넷 없음", true],
+                [{enabled: true, name: "카페", state: "connected", connectivity: "none"}, "인터넷 없음", true],
+                [{enabled: true, name: "", state: "disconnected"}, "켜짐 · 연결 안 됨", true],
+                [{enabled: false, name: "", state: "blocked"}, "비행기 모드·하드웨어 스위치로 꺼짐", false],
+                [{enabled: false, name: "", state: "disconnected"}, "꺼짐", false],
+                // Native radio events and older helpers report only enabled/name.
+                [{enabled: true, name: "작업실"}, "연결됨 · 작업실", true],
+                [{enabled: true, name: ""}, "켜짐 · 연결 안 됨", true]
+            ];
+            for (const [wifi, status, on] of cases) {
+                scene.device = {wifi: wifi};
+                const tile = button("wifiToggle");
+                compare(tile.status, status, JSON.stringify(wifi));
+                compare(tile.on, on, JSON.stringify(wifi));
+                compare(tile.Accessible.checked, on);
+            }
+        }
+        function test_disconnected_wifi_tile_opens_the_network_list() {
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
+                            wifiList: [{name: "작업실", active: false}]};
+            wait(20); // the tier heading appears with the first radio
+            const tile = button("wifiToggle");
+            const drawer = findChild(controls, "radioDrawer");
+            mouseClick(tile);
+            compare(scene.actions, [{action: "wifi-list", value: ""}], "the radio stays on");
+            verify(drawer.expanded);
+            verify(tile.Accessible.description.indexOf("목록") >= 0);
+            mouseClick(tile);
+            verify(drawer.expanded, "a second tap refreshes the open list");
+            compare(scene.actions[1], {action: "wifi-list", value: ""});
+            activate("wifiDrawerTurnOff");
+            compare(scene.actions[2], {action: "wifi", value: "off"});
+            scene.device = {wifi: {enabled: true, name: "작업실", state: "connected"}};
+            verify(!findChild(controls, "wifiDrawerTurnOff").visible);
+            mouseClick(tile);
+            compare(scene.actions[3], {action: "wifi", value: "off"}, "a connected tile still switches");
+        }
+        function test_wifi_rows_show_connecting_until_the_result() {
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
+                            wifiList: [{name: "우리 집", active: true}, {name: "작업실", active: false},
+                                       {name: "카페", active: false}]};
+            activate("wifiSettings");
+            const work = activate("wifiProfile_작업실");
+            compare(scene.actions[1], {action: "wifi-connect", value: "작업실"});
+            compare(work.status, "연결 중…");
+            compare(button("wifiProfile_카페").status, "");
+            activate("wifiProfile_카페");
+            compare(scene.actions.length, 2, "one connection at a time");
+            scene.device = Object.assign({}, scene.device, {
+                wifi: {enabled: true, name: "작업실", state: "connected"},
+                wifiList: [{name: "작업실", active: true}, {name: "우리 집", active: false}, {name: "카페", active: false}]
+            });
+            compare(button("wifiProfile_작업실").status, "연결됨");
+            compare(controls.wifiConnecting, "");
+            const cafe = activate("wifiProfile_카페");
+            compare(cafe.status, "연결 중…");
+            scene.actionMessage = "Wi-Fi에 연결하지 못했습니다.";
+            compare(cafe.status, "", "a failure ends the indicator");
+        }
+        function test_wifi_list_failure_offers_retry_and_settings_fallback() {
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}};
+            activate("wifiSettings");
+            const message = findChild(controls, "radioDrawerMessage");
+            const retry = findChild(controls, "radioDrawerRetry");
+            const hint = findChild(controls, "radioDrawerSettingsHint");
+            compare(message.text, "목록을 불러오는 중");
+            verify(!retry.visible);
+            verify(hint.visible, "without the network module the drawer says where to go");
+            compare(hint.text, "이 기기에서는 인터넷 설정 화면을 열 수 없습니다. 새 Wi-Fi는 기기 설정에서 추가하세요.");
+            for (const jargon of ["nmtui", "KDE", "모듈"]) verify(hint.text.indexOf(jargon) < 0, jargon);
+            verify(!findChild(controls, "radioDrawerSettings").visible);
+            scene.actionMessage = "기기 상태를 읽지 못했습니다.";
+            compare(message.text, "목록을 불러오지 못했습니다");
+            activate("radioDrawerRetry");
+            compare(scene.actions[1], {action: "wifi-list", value: ""});
+            scene.actionMessage = "";
+            verify(!retry.visible);
+            scene.modules = ["kcm_networkmanagement"];
+            verify(!hint.visible);
+            verify(button("radioDrawerSettings").visible);
         }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
@@ -355,6 +454,7 @@ Item {
         function test_disclosures_rotate_and_finish_when_reduced_motion_changes() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
             scene.device = {wifi: {enabled: true, name: "우리 집"}, wifiList: [{name: "우리 집", active: true}]};
+            wait(20);
             const disclosure = button("wifiSettings");
             const glyph = disclosure.contentItem.children[0];
             const drawer = findChild(controls, "radioDrawer");
@@ -375,6 +475,8 @@ Item {
             scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},
                 {name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920}];
             const map=findChild(controls,"standaloneDisplayLayout");
+            verify(!map.visible, "display details wait in the closed device section");
+            controls.infoExpanded=true;
             verify(map.visible);
             // Qt Quick lays out the newly visible group and creates delegates
             // on a later polish pass, rather than synchronously on assignment.
@@ -395,6 +497,8 @@ Item {
             scene.modules = ["kcm_kscreen"];
             scene.standaloneDisplays = [{name:"DP-1",width:2560,height:1440,refreshHz:119.88,scale:1.5,transform:"normal"}];
             const group=findChild(controls,"standaloneDisplayGroup");
+            verify(!group.visible);
+            controls.infoExpanded=true;
             verify(group.visible);
             compare(controls.modules.length,0);
             const mode=findChild(controls,"standaloneDisplayMode-DP-1");
@@ -426,13 +530,35 @@ Item {
             tryCompare(scene, "actions", [{action:"session",value:"logout"}]);
             verify(!controls.logoutConfirmation);
         }
+        function test_session_confirmations_take_keyboard_focus() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["logout", "suspend"];
+            activate("session_logout");
+            const cancelLogout = findChild(controls, "cancelStandaloneLogout");
+            verify(cancelLogout.activeFocus, "logout confirmation focuses Cancel");
+            keyClick(Qt.Key_Tab);
+            verify(findChild(controls, "confirmStandaloneLogout").activeFocus);
+            keyClick(Qt.Key_Backtab);
+            keyClick(Qt.Key_Space);
+            verify(!controls.logoutConfirmation);
+            activate("session_suspend");
+            const cancelSuspend = findChild(controls, "cancelStandaloneSuspend");
+            verify(cancelSuspend.activeFocus, "suspend confirmation focuses Cancel");
+            tryVerify(() => {
+                const y = cancelSuspend.mapToItem(controls, 0, 0).y;
+                return y >= 0 && y + cancelSuspend.height <= controls.height + 1;
+            }, 1000, "the confirmation is scrolled into view");
+            keyClick(Qt.Key_Space);
+            verify(!controls.suspendConfirmation);
+            compare(scene.actions.length, 0);
+        }
         function test_screen_idle_request_is_independent_bounded_and_revocable() {
             scene.standaloneMode=true;
             scene.idleInhibit=idleLease;
             verify(!idleLease.startScreen(15));
             idleLease.screenAvailable=true;
             scene.screenIdleReady=true;
-            activate("screenIdle-15");
+            activate("keepAwake-15");
             verify(idleLease.screenRequested);
             compare(idleLease.mode,"screen");
             verify(!idleLease.start(30));
@@ -446,7 +572,7 @@ Item {
             idleLease.screenAvailable=true;
             verify(!idleLease.screenRequested,"no replay after recovery");
             verify(idleLease.startScreen(60));
-            activate("idleInhibitStop");
+            activate("keepAwakeOff");
             verify(!idleLease.screenRequested);
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
@@ -454,7 +580,7 @@ Item {
             scene.idleInhibit=idleLease;
             const worker=findChild(idleLease,"idleInhibitWorker");
             verify(!idleLease.start(61));
-            activate("idleInhibit-15");
+            activate("keepAwake-15");
             compare(worker.command,["fixture-daemon","--idle-inhibit","15"]);
             compare(idleLease.phase,"starting");
             verify(!idleLease.start(30));
@@ -462,7 +588,7 @@ Item {
             compare(idleLease.phase,"starting");
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
             compare(idleLease.phase,"active");
-            activate("idleInhibitStop");
+            activate("keepAwakeOff");
             compare(idleLease.phase,"stopping");
             verify(worker.sentSignals.includes(15));
             const watchdog=findChild(idleLease,"idleInhibitShutdown");
@@ -474,7 +600,7 @@ Item {
             worker.running=false;
             tryCompare(idleLease,"phase","idle");
             verify(!worker.running);
-            activate("idleInhibit-30");
+            activate("keepAwake-30");
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"unavailable"}));
             worker.running=false;
             tryCompare(idleLease,"phase","idle");
@@ -533,14 +659,73 @@ Item {
             tryCompare(scene,"actions",[{action:"session",value:"suspend"}]);
             verify(!controls.suspendConfirmation);
         }
+        function radioNamed(item, name) {
+            if (!item) return null;
+            if (item.Accessible && item.Accessible.role === Accessible.RadioButton && item.Accessible.name === name) return item;
+            for (const child of item.children) {
+                const match = radioNamed(child, name);
+                if (match) return match;
+            }
+            return null;
+        }
         function test_power_profile_buttons_follow_supported_values() {
             scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};
-            const saver = findChild(controls,"powerProfile-power-saver");
-            verify(saver && saver.visible);
-            verify(findChild(controls,"powerProfile-performance") === null);
+            wait(20);
+            const track = findChild(controls, "powerModeControl");
+            verify(track && track.visible);
+            compare(track.options.map(option => option[1]), ["절전", "균형"], "only supported profiles, in a fixed order");
+            const saver = radioNamed(track, "절전");
+            const balanced = radioNamed(track, "균형");
+            verify(saver !== null && balanced !== null);
+            verify(radioNamed(track, "성능") === null);
+            verify(balanced.Accessible.checked);
+            verify(!saver.Accessible.checked);
             saver.forceActiveFocus(Qt.TabFocusReason);
+            verify(saver.activeFocus, "focus " + saver);
             keyClick(Qt.Key_Space);
             compare(scene.actions[0],{action:"power-profile",value:"power-saver"});
+            scene.device = {powerProfile:"power-saver",powerProfiles:["power-saver","balanced"]};
+            verify(saver.Accessible.checked);
+            verify(!balanced.Accessible.checked);
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
+            compare(track.options.map(option => option[0]), ["power-saver", "balanced", "performance"]);
+        }
+        // Power mode and keep-awake appear once even when the session helper
+        // also offers them: the clipboard card no longer repeats them.
+        function test_session_helper_power_and_keep_awake_are_not_duplicated() {
+            const extras = createTemporaryObject(extrasComponent, root);
+            verify(extras !== null);
+            scene.sessionExtras = extras;
+            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
+            const card = findChild(controls, "sessionExtrasLoader").item;
+            verify(extras.powerViewers.includes(controls), "the control center watches the helper's profiles");
+            verify(!extras.powerViewers.includes(card));
+            verify(findChild(card, "keepAwakeToggle") === null, "no second keep-awake switch");
+            extras.power = {profiles: ["power-saver", "balanced", "performance"], active: "balanced"};
+            const track = findChild(controls, "powerModeControl");
+            compare(track.options.length, 3);
+            compare(track.current, "balanced");
+            // The bridge's own reading wins and the helper stops polling.
+            scene.device = {powerProfile: "performance", powerProfiles: ["balanced", "performance"]};
+            compare(track.current, "performance");
+            verify(!extras.powerViewers.includes(controls));
+            scene.device = null;
+            verify(extras.powerViewers.includes(controls));
+
+            const lease = findChild(extras, "awakeLease");
+            compare(findChild(controls, "keepAwakeOff").Accessible.checked, true);
+            activate("keepAwake-30");
+            verify(extras.awakeRequested);
+            compare(lease.command[lease.command.length - 1], "30");
+            verify(findChild(controls, "keepAwake-30").Accessible.checked);
+            verify(!findChild(controls, "keepAwake-15").enabled, "one request at a time");
+            lease.stdout.read(JSON.stringify({ready: true}));
+            verify(findChild(controls, "keepAwakeStatus").text.indexOf("분 뒤 꺼집니다") >= 0);
+            activate("keepAwakeOff");
+            verify(!extras.awakeRequested);
+            lease.running = false;
+            scene.sessionExtras = null;
+            verify(!extras.powerViewers.includes(controls));
         }
         function test_compact_shortcuts_keep_their_keyboard_routes_and_session_actions() {
             scene.captureReady = true;
@@ -551,22 +736,42 @@ Item {
             wait(20);
             const grid = findChild(controls, "shellPageShortcuts");
             compare(grid.columns, 2);
+            const footer = findChild(controls, "sessionFooter");
             for (const [index, action] of scene.sessionActions.entries()) {
                 const session = activate("session_" + action);
                 verify(session.mapToItem(controls, session.width, session.height).x <= controls.width);
-                verify(session.mapToItem(controls, 0, session.height).y < grid.mapToItem(controls, 0, 0).y);
+                let owner = session.parent;
+                while (owner && owner !== footer) owner = owner.parent;
+                verify(owner === footer, action + " lives in the pinned footer");
                 compare(scene.actions[index], {action: "session", value: action});
             }
-            const pages = [
+            const primary = [
                 ["notificationCenter", "알림", "notifications"], ["openMemo", "메모", "memo"],
                 ["openTasks", "할 일", "tasks"], ["captureScreen", "화면 캡처", "capture"],
-                ["openTools", "빠른 도구", "tools"],
-                ["appearanceTab", "모양과 움직임", "appearance"],
-                ["openAppLab", "앱 꾸미기 실험실", "app-lab"], ["openWeather", "날씨와 배경", "weather"],
-                ["openPairing", "두 창 나란히", "windows"], ["openTips", "쓰는 법", "tips"]
+                ["appearanceTab", "모양 바꾸기", "appearance"], ["openTips", "쓰는 법", "tips"]
             ];
-            button(pages[0][0]).forceActiveFocus(Qt.TabFocusReason);
-            for (const [name, text, destination] of pages) {
+            button(primary[0][0]).forceActiveFocus(Qt.TabFocusReason);
+            for (const [name, text, destination] of primary) {
+                const shortcut = button(name);
+                compare(shortcut.text, text);
+                verify(shortcut.activeFocus, name + " receives Tab focus");
+                verify(shortcut.mapToItem(controls, shortcut.width, 0).x <= controls.width);
+                keyClick(Qt.Key_Return);
+                compare(scene.page, destination);
+                keyClick(Qt.Key_Tab);
+            }
+            const more = button("moreShortcutsToggle");
+            verify(more.activeFocus, "더 보기 follows the primary tiles");
+            compare(more.Accessible.expanded, false);
+            keyClick(Qt.Key_Return);
+            verify(controls.moreExpanded);
+            compare(more.Accessible.expanded, true);
+            keyClick(Qt.Key_Tab);
+            const secondary = [
+                ["openTools", "빠른 도구", "tools"], ["openWeather", "날씨와 배경", "weather"],
+                ["openAppLab", "앱 꾸미기", "app-lab"], ["openPairing", "두 창 나란히", "windows"]
+            ];
+            for (const [name, text, destination] of secondary) {
                 const shortcut = button(name);
                 compare(shortcut.text, text);
                 verify(shortcut.activeFocus, name + " receives Tab focus");
@@ -576,11 +781,172 @@ Item {
                 keyClick(Qt.Key_Tab);
             }
             verify(scene.pairingRequested);
-            const dock = button("openDock");
-            verify(dock.activeFocus);
-            keyClick(Qt.Key_Return);
-            compare(scene.actions[4], {action: "dock", value: true});
-            compare(scene.actions.length, 5);
+            verify(findChild(controls, "openDock") === null, "the app bar has its own gesture and key");
+            compare(scene.actions.length, 4);
+        }
+        function visibleTiles(grid) {
+            return grid.children.filter(item => item.visible && item.objectName !== "" && item.symbol !== undefined);
+        }
+        function test_three_short_tiers_with_six_primary_tiles_and_distinct_icons() {
+            scene.notify = {count: 0};
+            scene.pairingVerified = true;
+            scene.device = {wifi: {enabled: true, name: "우리 집"}, sound: {value: 40, muted: false}};
+            scene.modules = ["kcm_kscreen"];
+            wait(20);
+            const headers = ["connectionHeader", "nowHeader", "shortcutsHeader"].map(name => findChild(controls, name));
+            compare(headers.map(header => header.text), ["연결과 소리", "지금", "바로 가기"]);
+            for (const header of headers) {
+                verify(header.visible);
+                compare(header.Accessible.role, Accessible.Heading);
+            }
+            verify(headers[0].mapToItem(controls, 0, 0).y < headers[1].mapToItem(controls, 0, 0).y);
+            verify(headers[1].mapToItem(controls, 0, 0).y < headers[2].mapToItem(controls, 0, 0).y);
+            const primary = visibleTiles(findChild(controls, "shellPageShortcuts"));
+            verify(primary.length <= 6, "at most six primary tiles: " + primary.length);
+            for (const name of ["openTools", "openWeather", "openAppLab", "openPairing"]) {
+                const tile = findChild(controls, name);
+                verify(!tile.visible, name + " waits behind 더 보기");
+            }
+            controls.moreExpanded = true;
+            const tiles = primary.concat(visibleTiles(findChild(controls, "secondaryShortcuts")));
+            const symbols = tiles.map(tile => tile.symbol);
+            compare(new Set(symbols).size, symbols.length, "no two tiles share an icon: " + symbols.join(", "));
+            // Idle, with no media, the timer is a single slim row.
+            const timer = findChild(controls, "timerCard");
+            verify(timer.height <= 64, "idle timer row stays slim: " + timer.height);
+            verify(!findChild(controls, "focusStart").visible);
+            verify(!findChild(controls, "kcm_kscreen").visible, "device information starts closed");
+            compare(findChild(controls, "deviceInfoToggle").text, "기기 정보와 문제 해결");
+        }
+        function test_focus_control_opens_the_section_that_holds_the_target() {
+            controls.height = 260;
+            scene.modules = ["kcm_kscreen"];
+            wait(20);
+            verify(!controls.moreExpanded && !controls.infoExpanded);
+            verify(controls.focusControl("openWeather"));
+            verify(controls.moreExpanded, "더 보기 opens for a target inside it");
+            verify(findChild(controls, "openWeather").activeFocus);
+            verify(controls.focusControl("kcm_kscreen"));
+            verify(controls.infoExpanded, "기기 정보와 문제 해결 opens for a target inside it");
+            const target = findChild(controls, "kcm_kscreen");
+            tryVerify(() => {
+                const y = target.mapToItem(controls, 0, 0).y;
+                return y >= -1 && y + target.height <= controls.height + 1;
+            }, 1000, "the target is scrolled into view");
+            verify(controls.focusControl("focusStart"));
+            verify(findChild(controls, "timerCard").optionsOpen, "the timer's choices open too");
+            compare(scene.actions.length, 0, "focusing never activates");
+        }
+        function test_sections_open_with_scale_and_slide_motion() {
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
+            const section = findChild(controls, "moreShortcuts");
+            compare(section.reveal, 0);
+            verify(!section.visible);
+            controls.moreExpanded = true;
+            verify(section.visible);
+            const body = section.children[0];
+            tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
+            verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
+            verify(body.transform[1].y < 0, "content slides into place");
+            verify(section.height < body.implicitHeight, "height follows the reveal");
+            tryCompare(section, "reveal", 1, 3000);
+            compare(body.transform[0].xScale, 1);
+            compare(body.transform[1].y, 0);
+            controls.moreExpanded = false;
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
+            compare(section.reveal, 0, "reduced motion finishes at once");
+            controls.moreExpanded = true;
+            compare(section.reveal, 1);
+            config.applyOptions(config.normalized({animationsEnabled: false}));
+            controls.moreExpanded = false;
+            compare(section.reveal, 0);
+        }
+        function test_session_footer_stays_pinned_and_confirms_in_place() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "suspend", "logout"];
+            scene.modules = [];
+            controls.height = 320;
+            controls.moreExpanded = true;
+            wait(20);
+            const footer = findChild(controls, "sessionFooter");
+            const row = findChild(controls, "sessionRow");
+            const lock = button("session_lock");
+            let flick = findChild(controls, "shellPageShortcuts");
+            while (flick && flick.contentY === undefined) flick = flick.parent;
+            verify(flick.contentHeight > flick.height, "the sheet scrolls");
+            for (const y of [0, flick.contentHeight - flick.height]) {
+                flick.contentY = y;
+                wait(20);
+                const top = lock.mapToItem(controls, 0, 0).y;
+                verify(top >= 0 && top + lock.height <= controls.height + 1, "session row always reachable");
+            }
+            verify(footer.mapToItem(controls, 0, 0).y >= flick.mapToItem(controls, 0, flick.height).y,
+                   "footer sits outside the scrolling area");
+            const rowY = row.mapToItem(controls, 0, 0).y;
+            activate("session_logout");
+            verify(!row.visible, "the row is replaced");
+            const bar = findChild(controls, "sessionConfirmBar");
+            verify(bar.visible);
+            compare(bar.mapToItem(controls, 0, 0).y, footer.mapToItem(controls, 0, 0).y, "in place, in the footer");
+            compare(findChild(controls, "sessionConfirmMessage").text,
+                    "로그아웃하면 열린 창이 모두 닫힙니다. 저장하지 않은 작업을 먼저 저장하세요.");
+            const cancel = findChild(controls, "cancelStandaloneLogout");
+            const confirm = findChild(controls, "confirmStandaloneLogout");
+            verify(cancel.activeFocus);
+            compare(cancel.text, "취소");
+            verify(cancel.plain && !cancel.strong);
+            verify(confirm.strong);
+            compare(confirm.text, "로그아웃");
+            keyClick(Qt.Key_Space);
+            verify(row.visible);
+            verify(button("session_logout").activeFocus, "focus returns to the session button");
+            verify(Math.abs(row.mapToItem(controls, 0, 0).y - rowY) <= 1);
+            activate("session_suspend");
+            compare(findChild(controls, "sessionConfirmMessage").text, "화면을 잠그고 절전합니다.");
+            compare(findChild(controls, "confirmStandaloneSuspend").text, "절전");
+            verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
+            compare(scene.actions.length, 0);
+        }
+        function test_suspend_asks_first_even_outside_the_managed_session() {
+            scene.sessionActions = ["lock", "suspend", "logout"];
+            activate("session_suspend");
+            verify(controls.suspendConfirmation);
+            compare(scene.actions.length, 0);
+            activate("confirmStandaloneSuspend");
+            compare(scene.actions, [{action: "session", value: "suspend"}]);
+            activate("session_logout");
+            compare(scene.actions[1], {action: "session", value: "logout"}, "Plasma shows its own logout dialog");
+            verify(!controls.logoutConfirmation);
+        }
+        function test_capture_tile_stays_visible_and_says_when_tools_are_missing() {
+            const tile = button("captureScreen");
+            verify(tile.visible);
+            compare(tile.note, "설치 필요");
+            activate("captureScreen");
+            compare(scene.page, "capture");
+            scene.captureReady = true;
+            compare(tile.note, "");
+        }
+        function test_focus_control_reaches_named_controls_without_activating_them() {
+            controls.height = 220;
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}, bluetooth: {enabled: false},
+                            sound: {value: 40, muted: false}, brightness: 60};
+            wait(20);
+            for (const name of ["brightnessSlider", "wifiToggle", "volumeSlider", "bluetoothToggle"]) {
+                verify(controls.focusControl(name), name);
+                const item = findChild(controls, name);
+                verify(item.activeFocus, name + " has focus");
+                tryVerify(() => {
+                    const y = item.mapToItem(controls, 0, 0).y;
+                    return y >= -1 && y + item.height <= controls.height + 1;
+                }, 1000, name + " is scrolled into view");
+            }
+            compare(scene.actions.length, 0, "focusing never activates");
+            compare(findChild(controls, "volumeSlider").value, 40);
+            verify(!controls.focusControl("noSuchControl"));
+            verify(!controls.focusControl(""));
+            scene.device = {wifi: null};
+            verify(!controls.focusControl("brightnessSlider"), "hidden controls are not focused");
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
@@ -681,8 +1047,8 @@ Item {
         function volumeActions() { return scene.actions.filter(item => item.action === "volume"); }
         function test_mouse_click_and_wheel_apply_slider_levels_data() {
             return [
-                {tag: "volume", objectName: "volumeBar", action: "volume"},
-                {tag: "brightness", objectName: "brightnessBar", action: "brightness"}
+                {tag: "volume", objectName: "volumeSlider", action: "volume"},
+                {tag: "brightness", objectName: "brightnessSlider", action: "brightness"}
             ];
         }
         function test_mouse_click_and_wheel_apply_slider_levels(row) {
@@ -713,7 +1079,7 @@ Item {
         function test_volume_follows_the_live_output() {
             scene.device = {sound: {value: 10, muted: false}};
             scene.liveVolume = pipewire;
-            const bar = findChild(controls, "volumeBar");
+            const bar = findChild(controls, "volumeSlider");
             compare(bar.value, 30, "the live reading wins over the polled snapshot");
             pipewire.percent = 55;
             compare(bar.value, 55, "same turn, no poll");
@@ -725,7 +1091,8 @@ Item {
         // C10: readings of writes sent mid-drag must not pull the bar back after release.
         function test_released_level_ignores_stale_readings() {
             scene.liveVolume = pipewire;
-            const bar = findChild(controls, "volumeBar");
+            wait(20);
+            const bar = findChild(controls, "volumeSlider");
             compare(bar.value, 30);
             const y = bar.height / 2;
             // Settle the test window's pointer state on the icon before sending touch.
@@ -753,7 +1120,7 @@ Item {
         }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;
-            const bar = findChild(controls, "volumeBar");
+            const bar = findChild(controls, "volumeSlider");
             bar.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Right);
             compare(bar.value, 35);
@@ -766,7 +1133,7 @@ Item {
         function test_vertical_drag_on_the_bar_scrolls_instead_of_changing_volume() {
             controls.height = 220;
             scene.liveVolume = pipewire;
-            const bar = findChild(controls, "volumeBar");
+            const bar = findChild(controls, "volumeSlider");
             let flick = bar;
             while (flick && flick.contentY === undefined) flick = flick.parent;
             verify(flick !== null);

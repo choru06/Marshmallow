@@ -512,7 +512,10 @@ TestCase {
         waitForRendering(appearance);
         const tabs = findChild(appearance, "customizationSections");
         verify(tabs.height >= 48);
-        mouseClick(tabs, tabs.width * 5 / 8, tabs.height / 2);
+        compare(tabs.count, 5);
+        mouseClick(tabs.itemAt(3));
+        compare(appearance.selectedSection, "behavior");
+        keyClick(Qt.Key_Left);
         compare(appearance.selectedSection, "island");
         const enabled = findChild(appearance, "islandEnabledToggle");
         verify(enabled.height >= 48);

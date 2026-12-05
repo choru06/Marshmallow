@@ -37,6 +37,7 @@ Item {
             store.persistedText = "";
             studio.mode = "mix";
             studio.colorComparisonOpen = false;
+            studio.hexOpen = false;
             studio.syncColorFields(true);
             studioViewport.width = 780;
             studioViewport.height = 1100;
@@ -56,6 +57,11 @@ Item {
             wait(20);
             return item;
         }
+        function openHexFields() {
+            focusStudioControl("themeHexToggle");
+            keyClick(Qt.Key_Space);
+            tryCompare(findChild(studio, "customAccentField"), "visible", true);
+        }
         function test_main_appearance_has_one_color_editor() {
             const appearance = createTemporaryObject(appearanceComponent, root);
             verify(appearance !== null);
@@ -68,6 +74,7 @@ Item {
             mouseClick(picker, picker.width / 2, picker.height / 2);
             compare(config.editingOptions.accentMode, "custom");
             compare(config.editingOptions.customColorsEnabled, false);
+            openHexFields();
             const tint = findChild(studio, "customTintField");
             compare(tint.enabled, false);
             const previousTint = config.customTint;
@@ -106,6 +113,7 @@ Item {
         }
         function test_studio_full_hex_validation_and_unsaved_day_night_previews() {
             config.applyOptions(config.normalized({appearanceMode: "light", animationsEnabled: false}));
+            openHexFields();
             const input = focusStudioControl("customAccentField");
             const tint = findChild(studio, "customTintField");
             const apply = findChild(studio, "applyCustomColors");
@@ -140,6 +148,7 @@ Item {
             studioViewport.width = 300;
             studioViewport.height = 240;
             wait(20);
+            openHexFields();
             for (const name of ["themeColorMode", "customAccentField", "applyCustomColors", "themeAccentSwatch_장미",
                                 "themeAccentSwatch_바다", "themeAccentSwatch_흑연", "themeColorPreviewToggle"]) {
                 const item = focusStudioControl(name);

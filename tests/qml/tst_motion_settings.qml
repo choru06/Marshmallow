@@ -10,6 +10,10 @@ Item {
     width: 800
     height: 650
     Component { id: configComponent; Shell.Config {} }
+    Component {
+        id: behaviorComponent
+        Shell.AppearanceSettings { width: root.width; selectedSection: "behavior" }
+    }
     Component { id: studioComponent; Shell.MotionSettings { anchors.fill: parent } }
 
     TestCase {
@@ -470,12 +474,17 @@ Item {
         }
         function test_switch_taps_during_a_pending_write_are_not_lost() {
             TestFileStore.deferWrites = true;
-            const animations = part("studioAnimationsToggle");
-            show(animations);
-            mouseClick(animations);
+            compare(findChild(studio, "studioAnimationsToggle"), null);
+            compare(findChild(studio, "studioReducedMotionToggle"), null);
+            const behavior = createTemporaryObject(behaviorComponent, studio, {theme: config});
+            verify(behavior !== null);
+            const animations = findChild(behavior, "animationsToggle");
+            verify(animations.visible);
+            animations.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
             compare(config.editingOptions.animationsEnabled, false);
             compare(animations.current, false, "the switch shows the requested state");
-            mouseClick(animations);
+            keyClick(Qt.Key_Space);
             compare(config.editingOptions.animationsEnabled, true, "a second tap during the write flips it back");
             TestFileStore.deferWrites = false;
             while (TestFileStore.pending.length) { TestFileStore.finishOne(); wait(0); }

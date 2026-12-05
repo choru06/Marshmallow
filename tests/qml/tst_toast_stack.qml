@@ -215,6 +215,14 @@ Item {
             compare(root.popupCalls, 1);
             compare(root.dismissCalls, 0, "an action hides the popup without dismissing history");
         }
+        function test_close_hides_popup_and_preserves_history() {
+            make(1);
+            const close = findChild(card(0), "notificationClose");
+            verify(close !== null);
+            mouseClick(close);
+            compare(root.popupCalls, 1);
+            compare(root.dismissCalls, 0);
+        }
         function test_tall_card_actions_remain_reachable_without_expiring_unread() {
             output.width = 320;
             output.height = 240;

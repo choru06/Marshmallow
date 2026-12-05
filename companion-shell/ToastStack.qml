@@ -113,7 +113,7 @@ PanelWindow {
                     Timer { id: layoutSettle; interval: 0; onTriggered: toast.shownWhole = !toast.clipped }
                     expiryPaused: !toasts.visible || viewport.Window.visibility === Window.Hidden
                         || viewport.Window.visibility === Window.Minimized || viewport.moving || !shownWhole
-                    onCloseRequested: toast.note.dismiss()
+                    onCloseRequested: shell.notify.dismissPopup(toast.note)
                     onActivated: shell.notify.dismissPopup(toast.note)
                     // A swipe or timeout only hides the popup; its history entry remains.
                     onSwiped: shell.notify.dismissPopup(toast.note)

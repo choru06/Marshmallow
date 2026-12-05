@@ -16,7 +16,7 @@ var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
     "customColorsEnabled", "customAccent", "customTint", "effectLayers", "effectStrength", "surfaceMaterials",
-    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
+    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
@@ -27,7 +27,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
+var behaviourKeys = ["textScale", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -284,6 +284,7 @@ function normalize(data, design) {
         pinnedApps: appIds(data.pinnedApps, ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"], 8),
         recentApps: appIds(data.recentApps, [], 7),
         fontChoice: font,
+        textScale: bounded(data.textScale, 1, 0.9, 1.3),
         useSystemFont: font === "system",
         animationsEnabled: flag(data.animationsEnabled, scale > 0),
         reducedMotion: flag(data.reducedMotion, false),

@@ -31,7 +31,15 @@ ColumnLayout {
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
     readonly property bool hasTranslucentSurface: [options.material].concat(Object.values(options.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
-    signal openProfiles()
+    property bool saveOpen: false
+    property bool hexOpen: false
+    readonly property bool canSaveLook: options.customProfiles.length < 8
+    function saveLook() {
+        if (!canSaveLook || !lookName.text.trim() || !theme.saveProfile(lookName.text)) return;
+        lookName.clear();
+        saveOpen = false;
+        saveButton.forceActiveFocus(Qt.OtherFocusReason);
+    }
     property string observedAccent: ""
     property string observedTint: ""
     property bool colorComparisonOpen: false
@@ -137,13 +145,48 @@ ColumnLayout {
         Layout.alignment: Qt.AlignTop
         spacing: 10
     }
-    component ColorField: TextField {
+    // Keep the content mounted while its visible height and pose settle.
+    component RevealPanel: Item {
+        id: panel
+        required property var theme
+        required property bool expanded
+        default property alias content: body.data
+        property alias spacing: body.spacing
+        Layout.fillWidth: true
+        implicitHeight: body.implicitHeight * progress
+        readonly property real progress: panelMotion.spatial
+            ? Math.max(0, Math.min(1, pose.reveal)) : (expanded ? 1 : 0)
+        visible: expanded || progress > 0
+        enabled: expanded
+        clip: true
+
+        MotionStyle { id: panelMotion; theme: panel.theme; channel: "controls" }
+        MotionTransition {
+            id: pose
+            style: panelMotion
+            shown: panel.expanded
+            animateOnCompleted: false
+            entryScale: 0.96
+            exitScale: entryScale
+            entryX: 0
+            exitX: 0
+            entryY: Math.min(8, panelMotion.travel)
+            exitY: entryY
+        }
+        ColumnLayout {
+            id: body
+            width: panel.width
+            height: implicitHeight
+            transformOrigin: Item.Top
+            scale: panelMotion.spatial ? pose.poseScale : 1
+            transform: Translate { y: panelMotion.spatial ? pose.poseY : 0 }
+        }
+    }
+    component StudioField: TextField {
         Layout.fillWidth: true
         implicitHeight: 52
         leftPadding: 14
         rightPadding: 12
-        // Keep the complete input so an eight-digit colour is not silently
-        // truncated into a different, valid six-digit colour.
         maximumLength: 32
         selectByMouse: true
         inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
@@ -159,7 +202,76 @@ ColumnLayout {
             border.width: parent.activeFocus ? 2 : 1
             border.color: parent.activeFocus ? studio.theme.berry : studio.theme.stroke
         }
-        onAccepted: studio.applyColors()
+        property var submit: studio.applyColors
+        onAccepted: submit()
+    }
+
+    component ColorSwatches: GridLayout {
+        id: swatches
+        property bool tint: false
+        Layout.fillWidth: true
+        columns: width >= 440 ? 6 : 3
+        columnSpacing: 8
+        rowSpacing: 8
+        Repeater {
+            model: swatches.tint ? [
+                {color: "#F5CEDB", name: "장밋빛"}, {color: "#D5E9FC", name: "하늘"},
+                {color: "#D4EEDF", name: "민트"}, {color: "#E8DCF8", name: "라벤더"},
+                {color: "#FCE5C8", name: "살구"}, {color: "#E4E7ED", name: "안개"}
+            ] : [
+                {color: "#B34F70", name: "장미"}, {color: "#3978BA", name: "바다"},
+                {color: "#428966", name: "숲"}, {color: "#8B65B8", name: "포도"},
+                {color: "#D38A31", name: "노을"}, {color: "#626B78", name: "흑연"}
+            ]
+            Button {
+                id: accentSwatch
+                required property var modelData
+                readonly property bool selected: studio.colorMode !== "palette"
+                    && AppearanceColors.normalizeHex(swatches.tint ? studio.options.customTint : studio.options.customAccent)
+                        === AppearanceColors.normalizeHex(modelData.color)
+                objectName: (swatches.tint ? "themeTintSwatch_" : "themeAccentSwatch_") + modelData.name
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                implicitHeight: 48
+                focusPolicy: Qt.StrongFocus
+                Accessible.role: Accessible.RadioButton
+                Accessible.name: modelData.name + (swatches.tint ? " 바탕색" : " 강조색")
+                Accessible.checkable: true
+                Accessible.checked: selected
+                onClicked: {
+                    if (swatches.tint) {
+                        tintField.text = modelData.color;
+                        studio.theme.setOptions({colorMode: "custom", customTint: modelData.color});
+                    } else studio.chooseAccent(modelData.color);
+                }
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: modelData.name
+                background: Rectangle {
+                    radius: studio.corner(14)
+                    color: accentSwatch.down ? studio.theme.pressed : accentSwatch.hovered ? studio.theme.hover : studio.theme.card
+                    border.width: accentSwatch.visualFocus || accentSwatch.selected ? 2 : 1
+                    border.color: accentSwatch.visualFocus || accentSwatch.selected ? studio.theme.berry : studio.theme.stroke
+                }
+                contentItem: ColumnLayout {
+                    spacing: 2
+                    Rectangle {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        radius: 10
+                        color: accentSwatch.modelData.color
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        text: accentSwatch.modelData.name
+                        color: studio.theme.ink
+                        font.family: studio.theme.fontFamily
+                        font.pixelSize: studio.theme.typeScale.caption
+                    }
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -254,19 +366,56 @@ ColumnLayout {
                         theme: studio.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        text: "되돌리기"
-                        label: "직전 테마로 되돌리기"
+                        text: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
+                        label: text
                         enabled: studio.theme.canUndoTheme === true
                         onClicked: if (studio.theme.undoThemeChange()) studio.syncColorFields(true)
                     }
                     TouchButton {
+                        id: saveButton
                         objectName: "saveThemeCombination"
                         theme: studio.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        text: "프리셋으로 저장"
-                        label: "프리셋에서 현재 테마 저장"
-                        onClicked: studio.openProfiles()
+                        text: "이 모습 저장"
+                        Accessible.checkable: true
+                        Accessible.checked: studio.saveOpen
+                        onClicked: {
+                            studio.saveOpen = !studio.saveOpen;
+                            if (studio.saveOpen && studio.canSaveLook)
+                                lookName.forceActiveFocus(Qt.OtherFocusReason);
+                        }
+                    }
+                }
+                RevealPanel {
+                    theme: studio.theme
+                    expanded: studio.saveOpen
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        StudioField {
+                            id: lookName
+                            objectName: "inlineProfileName"
+                            placeholderText: studio.canSaveLook ? "저장할 이름" : "8개까지 저장할 수 있습니다"
+                            Accessible.name: "저장할 꾸밈 이름"
+                            maximumLength: 32
+                            enabled: studio.canSaveLook
+                            inputMethodHints: Qt.ImhNone
+                            submit: studio.saveLook
+                            Keys.onEscapePressed: {
+                                studio.saveOpen = false;
+                                saveButton.forceActiveFocus(Qt.OtherFocusReason);
+                            }
+                        }
+                        TouchButton {
+                            objectName: "saveInlineProfile"
+                            theme: studio.theme
+                            text: "저장"
+                            baseHeight: 52
+                            accent: enabled
+                            enabled: studio.canSaveLook && !!lookName.text.trim()
+                            onClicked: studio.saveLook()
+                        }
                     }
                 }
             }
@@ -451,122 +600,134 @@ ColumnLayout {
                     }
                 }
             }
-            Segmented {
+            TabBar {
+                id: colorModes
                 objectName: "themeColorMode"
+                Layout.fillWidth: true
+                Accessible.name: "테마 색 바꾸기"
+                readonly property var options: [["palette", "테마 색 그대로"], ["accent", "강조색만 바꾸기"],
+                    ["custom", "강조색과 바탕색"]]
+                currentIndex: options.findIndex(option => option[0] === studio.colorMode)
+                padding: 4
+                spacing: 2
+                function selectTab(index) {
+                    const next = (index + count) % count;
+                    studio.chooseColorMode(options[next][0]);
+                    itemAt(next).forceActiveFocus(Qt.TabFocusReason);
+                }
+                background: Rectangle { radius: 20; color: studio.theme.card }
+                Repeater {
+                    model: colorModes.options
+                    TabButton {
+                        id: tab
+                        required property var modelData
+                        text: modelData[1]
+                        focusPolicy: checked || activeFocus ? Qt.StrongFocus : Qt.ClickFocus
+                        Accessible.name: text
+                        padding: 4
+                        implicitHeight: Math.max(48, contentItem.implicitHeight + 8)
+                        height: colorModes.availableHeight
+                        onClicked: studio.chooseColorMode(modelData[0])
+                        Keys.onLeftPressed: colorModes.selectTab(colorModes.currentIndex + (mirrored ? 1 : -1))
+                        Keys.onRightPressed: colorModes.selectTab(colorModes.currentIndex + (mirrored ? -1 : 1))
+                        background: Rectangle {
+                            radius: 16
+                            color: tab.checked ? studio.theme.tint : tab.hovered ? studio.theme.hover : "transparent"
+                            border.width: tab.visualFocus ? 2 : 0
+                            border.color: studio.theme.berry
+                        }
+                        contentItem: Text {
+                            text: tab.text
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            color: tab.checked ? studio.theme.berry : studio.theme.ink
+                            font.family: studio.theme.fontFamily
+                            font.pixelSize: studio.theme.typeScale.control
+                        }
+                    }
+                }
+            }
+            Caption { text: "강조색" }
+            ColorSwatches {}
+            Caption { visible: studio.colorMode === "custom"; text: "바탕색" }
+            ColorSwatches { tint: true; visible: studio.colorMode === "custom" }
+            TouchButton {
+                objectName: "themeHexToggle"
                 theme: studio.theme
                 Layout.fillWidth: true
-                label: "사용자 색상 범위"
-                options: [["palette", "팔레트"], ["accent", "강조색"], ["custom", "강조+바탕"]]
-                current: studio.colorMode
-                onChosen: value => studio.chooseColorMode(value)
+                text: studio.hexOpen ? "직접 입력 닫기" : "직접 입력"
+                Accessible.checkable: true
+                Accessible.checked: studio.hexOpen
+                onClicked: studio.hexOpen = !studio.hexOpen
             }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                columnSpacing: 10
-                rowSpacing: 6
-                Caption { text: "강조색" }
-                Caption { text: "바탕색" }
-                ColorField {
-                    id: accentField
-                    objectName: "customAccentField"
-                    placeholderText: "#A34F70"
-                    Accessible.name: "사용자 강조색 6자리 HEX"
-                    Accessible.description: "# 뒤에 여섯 자리 16진수를 입력하세요. 앞뒤 공백은 제거합니다."
-                }
-                ColorField {
-                    id: tintField
-                    objectName: "customTintField"
-                    placeholderText: "#F5CEDB"
-                    enabled: studio.colorMode !== "accent"
-                    opacity: enabled ? 1 : 0.5
-                    Accessible.name: "사용자 바탕색 6자리 HEX"
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 10
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 10
-                    color: studio.draftAccent || studio.theme.card
-                    border.width: 1
-                    border.color: studio.theme.stroke
-                }
-                Rectangle {
-                    width: 28
-                    height: 28
-                    radius: 10
-                    color: studio.colorMode === "accent" ? livePreview.sampleTheme.tint : studio.draftTint || studio.theme.card
-                    border.width: 1
-                    border.color: studio.theme.stroke
-                }
-                TouchButton {
-                    objectName: "applyCustomColors"
-                    theme: studio.theme
+            RevealPanel {
+                theme: studio.theme
+                expanded: studio.hexOpen
+                spacing: 8
+                GridLayout {
                     Layout.fillWidth: true
-                    text: studio.colorMode === "accent" ? "강조색 적용" : "이 색으로 섞기"
-                    enabled: studio.validColorDraft
-                    onClicked: studio.applyColors()
+                    columns: 2
+                    columnSpacing: 10
+                    rowSpacing: 6
+                    Caption { text: "강조색" }
+                    Caption { text: "바탕색" }
+                    // Keep invalid long input intact so it can be corrected.
+                    StudioField {
+                        id: accentField
+                        objectName: "customAccentField"
+                        placeholderText: "#A34F70"
+                        Accessible.name: "사용자 강조색 6자리 HEX"
+                        Accessible.description: "# 뒤에 여섯 자리 16진수를 입력하세요. 앞뒤 공백은 제거합니다."
+                    }
+                    StudioField {
+                        id: tintField
+                        objectName: "customTintField"
+                        placeholderText: "#F5CEDB"
+                        enabled: studio.colorMode !== "accent"
+                        opacity: enabled ? 1 : 0.5
+                        Accessible.name: "사용자 바탕색 6자리 HEX"
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Rectangle {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 10
+                        color: studio.draftAccent || studio.theme.card
+                        border.width: 1
+                        border.color: studio.theme.stroke
+                    }
+                    Rectangle {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        radius: 10
+                        color: studio.colorMode === "accent" ? livePreview.sampleTheme.tint : studio.draftTint || studio.theme.card
+                        border.width: 1
+                        border.color: studio.theme.stroke
+                    }
+                    TouchButton {
+                        objectName: "applyCustomColors"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        text: studio.colorMode === "accent" ? "강조색 적용" : "이 색으로 섞기"
+                        enabled: studio.validColorDraft
+                        onClicked: studio.applyColors()
+                    }
+                }
+                Caption {
+                    objectName: "themeColorValidation"
+                    visible: !studio.validColorDraft
+                    text: "# 뒤에 6자리 색상 코드를 입력해 주세요. 예: #F5CEDB"
+                    color: studio.theme.berry
+                    Accessible.role: Accessible.AlertMessage
                 }
             }
             PalettePicker {
                 theme: studio.theme
                 Layout.fillWidth: true
-            }
-            Caption {
-                objectName: "themeColorValidation"
-                visible: !studio.validColorDraft
-                text: "# 뒤에 6자리 색상 코드를 입력해 주세요. 예: #F5CEDB"
-                color: studio.theme.berry
-                Accessible.role: Accessible.AlertMessage
-            }
-            GridLayout {
-                Layout.fillWidth: true
-                columns: width >= 330 ? 6 : 3
-                columnSpacing: 8
-                rowSpacing: 8
-                Repeater {
-                    model: [
-                        {color: "#B34F70", name: "장미"}, {color: "#3978BA", name: "바다"},
-                        {color: "#428966", name: "숲"}, {color: "#8B65B8", name: "포도"},
-                        {color: "#D38A31", name: "노을"}, {color: "#626B78", name: "흑연"}
-                    ]
-                    Button {
-                        id: accentSwatch
-                        required property var modelData
-                        readonly property bool selected: studio.colorMode !== "palette"
-                            && AppearanceColors.normalizeHex(studio.options.customAccent) === AppearanceColors.normalizeHex(modelData.color)
-                        objectName: "themeAccentSwatch_" + modelData.name
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        implicitHeight: 48
-                        focusPolicy: Qt.StrongFocus
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.name: modelData.name + " 강조색"
-                        Accessible.checkable: true
-                        Accessible.checked: selected
-                        onClicked: studio.chooseAccent(modelData.color)
-                        ToolTip.visible: hovered || visualFocus
-                        ToolTip.text: modelData.name
-                        background: Rectangle {
-                            radius: studio.corner(14)
-                            color: accentSwatch.down ? studio.theme.pressed : accentSwatch.hovered ? studio.theme.hover : studio.theme.card
-                            border.width: accentSwatch.visualFocus || accentSwatch.selected ? 2 : 1
-                            border.color: accentSwatch.visualFocus || accentSwatch.selected ? studio.theme.berry : studio.theme.stroke
-                        }
-                        contentItem: Item {
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 24
-                                height: 24
-                                radius: 12
-                                color: accentSwatch.modelData.color
-                            }
-                        }
-                    }
-                }
             }
             TouchButton {
                 objectName: "themeColorPreviewToggle"
@@ -577,46 +738,42 @@ ColumnLayout {
                 Accessible.checked: studio.colorComparisonOpen
                 onClicked: studio.colorComparisonOpen = !studio.colorComparisonOpen
             }
-            Loader {
-                Layout.fillWidth: true
-                active: studio.colorComparisonOpen
-                visible: active
-                sourceComponent: ColumnLayout {
-                    spacing: 8
-                    GridLayout {
+            RevealPanel {
+                theme: studio.theme
+                expanded: studio.colorComparisonOpen
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: width >= 360 && studio.theme.darkPalettes ? 2 : 1
+                    columnSpacing: 10
+                    rowSpacing: 10
+                    AccentPreview {
+                        objectName: "themeLightColorPreview"
                         Layout.fillWidth: true
-                        columns: width >= 360 && studio.theme.darkPalettes ? 2 : 1
-                        columnSpacing: 10
-                        rowSpacing: 10
-                        AccentPreview {
-                            objectName: "themeLightColorPreview"
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.preferredWidth: 1
-                            theme: studio.theme
-                            samplePalette: studio.theme.lightPalettes[studio.options.flavour]
-                            themeOptions: studio.draftColorOptions
-                            title: "밝은 화면"
-                            dark: false
-                            seed: studio.draftAccent || studio.options.customAccent
-                            custom: studio.draftColorOptions.colorMode !== "palette"
-                            cornerRadius: studio.options.surfaceRoundness
-                        }
-                        AccentPreview {
-                            objectName: "themeDarkColorPreview"
-                            visible: studio.theme.darkPalettes !== null
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            Layout.preferredWidth: 1
-                            theme: studio.theme
-                            samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.options.flavour]
-                            themeOptions: studio.draftColorOptions
-                            title: "어두운 화면"
-                            dark: true
-                            seed: studio.draftAccent || studio.options.customAccent
-                            custom: studio.draftColorOptions.colorMode !== "palette"
-                            cornerRadius: studio.options.surfaceRoundness
-                        }
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: 1
+                        theme: studio.theme
+                        samplePalette: studio.theme.lightPalettes[studio.options.flavour]
+                        themeOptions: studio.draftColorOptions
+                        title: "밝은 화면"
+                        dark: false
+                        seed: studio.draftAccent || studio.options.customAccent
+                        custom: studio.draftColorOptions.colorMode !== "palette"
+                        cornerRadius: studio.options.surfaceRoundness
+                    }
+                    AccentPreview {
+                        objectName: "themeDarkColorPreview"
+                        visible: studio.theme.darkPalettes !== null
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredWidth: 1
+                        theme: studio.theme
+                        samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.options.flavour]
+                        themeOptions: studio.draftColorOptions
+                        title: "어두운 화면"
+                        dark: true
+                        seed: studio.draftAccent || studio.options.customAccent
+                        custom: studio.draftColorOptions.colorMode !== "palette"
+                        cornerRadius: studio.options.surfaceRoundness
                     }
                 }
             }

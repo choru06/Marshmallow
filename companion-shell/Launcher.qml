@@ -16,6 +16,8 @@ ColumnLayout {
     readonly property bool enteringSpatial: launcherMotion.spatial
         && (launcherMotion.entryX !== 0 || launcherMotion.entryY !== 0 || launcherMotion.entryScale !== 1)
     signal settleAppearances()
+    // A settings result opened its page and names the control to focus there.
+    signal settingActivated(string page, string section, string focusTarget)
     onSettleAppearances: appearanceTurn.stop()
     Timer { id: appearanceTurn; interval: 0; onTriggered: library.beginAppearance() }
     Timer {
@@ -34,6 +36,7 @@ ColumnLayout {
     }
     Component.onCompleted: {
         motionReady = true;
+        readCapabilities();
         queueAppearance();
     }
     function queueAppearance() {
@@ -47,12 +50,14 @@ ColumnLayout {
         categoryFade.stop();
         gestureRebound.stop();
         menuArrival.stop();
+        emptyEnter.stop();
+        emptyArrival = 1;
         gridFrame.settleOffset = 0;
         gridFrame.settleY = 0;
         gridFrame.settleScale = 1;
         gridFrame.restingDrag = 0;
         gridFrame.opacity = 1;
-        appMenu.opacity = 1;
+        appMenu.rest();
         settleAppearances();
     }
     function beginAppearance() {
@@ -77,15 +82,48 @@ ColumnLayout {
         } else gridFrame.restingDrag = 0;
     }
     property string category: ""
+    // Menus and empty states arrive by growing from popScale while sliding a
+    // short way; without spatial motion (or with a fade-only entrance) they
+    // keep their place and at most fade.
+    readonly property bool popping: launcherMotion.spatial && launcherMotion.entryStyle !== "fade"
+    readonly property real popScale: popping ? 0.94 : 1
+    readonly property real popTravel: popping ? Math.min(8, launcherMotion.travel) : 0
+    readonly property bool categoryEmpty: category !== "" && !searching && entries.length === 0
+    readonly property bool emptyShown: noResults || categoryEmpty
+    property real emptyArrival: 1
+    readonly property real emptyScale: popping ? 0.94 + 0.06 * emptyArrival : 1
+    readonly property real emptyLift: popping ? popTravel * (1 - emptyArrival) : 0
+    readonly property real emptyOpacity: launcherMotion.fade
+        ? launcherMotion.entryOpacity + (1 - launcherMotion.entryOpacity) * Math.max(0, Math.min(1, emptyArrival)) : 1
+    onEmptyShownChanged: {
+        emptyEnter.stop();
+        emptyArrival = 1;
+        if (!motionReady || !emptyShown || (!popping && !launcherMotion.fade)) return;
+        emptyArrival = 0;
+        emptyEnter.restart();
+    }
+    NumberAnimation {
+        id: emptyEnter
+        target: library
+        property: "emptyArrival"
+        to: 1
+        duration: launcherMotion.duration(library.popping ? "enter" : "fade")
+        easing.type: launcherMotion.easing("enter")
+        easing.bezierCurve: launcherMotion.bezierCurve(library.popping ? "enter" : "fade")
+    }
     readonly property var categories: [
         ["", "전체"], ["Office", "사무"], ["Graphics", "그래픽"],
         ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
+    // "설정에서 찾기" switches the field to settings without putting syntax into
+    // it; a typed "설정: 글꼴" still works.
+    property bool settingsMode: false
     // Typing searches every app; the chips only narrow browsing.
-    readonly property bool searching: search.text.trim() !== ""
+    readonly property bool searching: settingsMode || search.text.trim() !== ""
     readonly property var settingQuery: Logic.settingQuery(search.text)
+        ?? (settingsMode ? search.text.trim() : null)
     readonly property bool settingsSearching: settingQuery !== null
     readonly property var ranking: settingsSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
@@ -109,6 +147,7 @@ ColumnLayout {
         const carry = gesture ? gridFrame.dragOffset : 0;
         appMenu.close();
         finishMotion();
+        settingsMode = false;
         category = categories[index][0];
         if (gesture && launcherMotion.spatial) {
             // Preserve the full horizontal pose even when ordinary entrances
@@ -117,9 +156,9 @@ ColumnLayout {
             categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
                 Math.min(-28, carry), Math.max(28, carry))]);
         } else if (enteringSpatial) {
-            gridFrame.settleOffset = direction * launcherMotion.entryX;
+            gridFrame.settleOffset = direction * Math.max(launcherMotion.entryX, popTravel);
             gridFrame.settleY = launcherMotion.entryY;
-            gridFrame.settleScale = launcherMotion.entryScale;
+            gridFrame.settleScale = Math.min(popScale, launcherMotion.entryScale);
             categoryEnter.restart();
             categoryX.restart();
         }
@@ -143,7 +182,7 @@ ColumnLayout {
         menuByKeyboard = keyboard === true;
         const point = source.mapToItem(library, source.width / 2, source.height);
         appMenu.x = Math.max(0, Math.min(width - appMenu.width, point.x - appMenu.width / 2));
-        appMenu.y = Math.max(0, Math.min(height - appMenu.height, point.y + 8));
+        appMenu.restY = Math.max(0, Math.min(height - appMenu.height, point.y + 8));
         appMenu.open();
         if (menuByKeyboard) Qt.callLater(() => appMenu.currentIndex = 1);
     }
@@ -170,7 +209,40 @@ ColumnLayout {
         const options = theme.editingOptions && typeof theme.editingOptions === "object" ? theme.editingOptions : theme;
         return Array.isArray(options[key]) ? options[key] : [];
     }
-    readonly property bool browsing: category === "" && search.text.trim() === ""
+    readonly property bool browsing: category === "" && !searching
+    readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
+        && Number.isFinite(stateModel.device.brightness)
+    readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness})
+    // The scene reads devices only while a page showing them is open, so the
+    // first search asks once whether there is a brightness control at all.
+    function readCapabilities() {
+        if (!searching || (stateModel.device && stateModel.device.brightness !== undefined)) return;
+        if (stateModel.deviceState && typeof stateModel.deviceState.refresh === "function")
+            stateModel.deviceState.refresh(true);
+    }
+    onSearchingChanged: readCapabilities()
+    // Opening a settings result only navigates; it never changes a setting.
+    function openSetting(entry) {
+        const scene = stateModel;
+        const target = Logic.settingFocusTarget(entry);
+        const customize = !!entry.section && typeof scene.openCustomization === "function";
+        // openCustomization may take the target; openPage's second argument
+        // means something else, so pages are told through focusSetting.
+        const opened = customize ? scene.openCustomization(entry.section, target) : scene.openPage(entry.page);
+        if (opened === false || target === "") return;
+        if (!customize && typeof scene.focusSetting === "function") scene.focusSetting(target);
+        library.settingActivated(entry.page, entry.section || "", target);
+    }
+    function settingAction(entry) {
+        return {label: entry.name, hint: entry.hint, symbol: "configure", exact: true, run: () => library.openSetting(entry),
+            destination: Logic.destinationKey(entry.page, entry.section, Logic.settingFocusTarget(entry))};
+    }
+    // Up to two settings listed below the apps for a search without a prefix.
+    readonly property var settingRows: !searching || settingsSearching || answer !== "" ? []
+        : Logic.settingSuggestions(search.text, settingFeatures, actions.map(action => action.destination || ""))
+            .map(settingAction)
+    readonly property bool noResults: searching && entries.length === 0 && answer === ""
+        && actions.length === 0 && settingRows.length === 0
     // The search field also runs the shell's own actions: "타이머 10분", "어둡게", "메모", "캡처".
     // Two kinds, matched differently so a short app prefix ("da", "li", "co")
     // never changes the theme or starts a timer:
@@ -181,26 +253,20 @@ ColumnLayout {
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
-        if (settingsSearching) {
-            const results = Logic.settingMatches(settingQuery, {captureReady: stateModel.captureReady === true});
-            return results.map(entry => ({label: entry.name, hint: entry.hint, symbol: "configure", exact: true,
-                run: () => {
-                    if (entry.section && typeof stateModel.openCustomization === "function")
-                        stateModel.openCustomization(entry.section);
-                    else stateModel.openPage(entry.page);
-                }}));
-        }
+        if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
         const s = stateModel;
         const found = [];
-        const add = (exact, label, hint, symbol, run) =>
-            found.push({label: label, hint: hint, symbol: symbol, run: run, exact: exact});
-        const offer = (words, label, hint, symbol, run) => {
+        const add = (exact, label, hint, symbol, run, destination) =>
+            found.push({label: label, hint: hint, symbol: symbol, run: run, exact: exact, destination: destination || ""});
+        // `place` is [page, section] for an action that only navigates, so the
+        // same destination is not listed again among the settings.
+        const offer = (words, label, hint, symbol, run, place) => {
             const exact = words.some(word => typed === word || typed.startsWith(word + " "));
             if (exact || words.some(word => (word.length >= 2 && typed.startsWith(word))
                     || (typed.length >= 3 && word.startsWith(typed))))
-                add(exact, label, hint, symbol, run);
+                add(exact, label, hint, symbol, run, place ? Logic.destinationKey(place[0], place[1]) : "");
         };
         const change = (words, label, hint, symbol, run) => {
             if (words.includes(typed)) add(true, label, hint, symbol, run);
@@ -215,19 +281,19 @@ ColumnLayout {
                () => { s.shellTimer.startFocus(); s.page = ""; });
         change(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
                () => { s.shellTimer.startBreak(); s.page = ""; });
-        offer(["위젯", "widget"], "위젯 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"));
-        offer(["아일랜드", "island"], "아일랜드 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"));
-        offer(["프리셋", "preset"], "프리셋 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"));
-        offer(["실험실", "아이콘", "앱 꾸미기", "lab", "icon"], "앱 꾸미기 실험실", "아이콘 생성 · 앱별 테마", "preferences-desktop-color", () => s.openPage("app-lab"));
-        offer(["날씨", "배경", "눈", "비", "weather", "wallpaper"], "날씨와 배경", "날씨 위젯 · 움직이는 배경", "video-display-brightness", () => s.openPage("weather"));
+        offer(["바탕 화면 카드", "위젯", "widget"], "바탕 화면 카드 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"), ["appearance", "widgets"]);
+        offer(["진행 중인 일", "아일랜드", "island"], "진행 중인 일 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"), ["appearance", "island"]);
+        offer(["저장한 꾸밈", "프리셋", "preset"], "저장한 꾸밈 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"), ["appearance", "profiles"]);
+        offer(["실험실", "아이콘", "앱 꾸미기", "lab", "icon"], "앱 꾸미기 실험실", "아이콘 생성 · 앱별 테마", "preferences-desktop-color", () => s.openPage("app-lab"), ["app-lab"]);
+        offer(["날씨", "배경", "눈", "비", "weather", "wallpaper"], "날씨와 배경", "날씨 카드 · 움직이는 배경", "video-display-brightness", () => s.openPage("weather"), ["weather"]);
         offer(["메모", "memo", "note"], "메모 열기", "", "edit", () => s.openPage("memo"));
         offer(["할 일", "할일", "todo", "task"], "할 일 열기", "추가·완료·목록 정리", "edit", () => s.openPage("tasks"));
-        offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"));
+        offer(["제어", "설정", "control"], "제어 센터 열기", "", "configure", () => s.openPage("controls"), ["controls"]);
         if (typeof s.openSessionExtras === "function")
             offer(["클립보드", "복사 기록", "전원", "절전", "clipboard", "power"], "세션 편의 도구 열기",
                 "클립보드 기록 · 전원 프로필 · 화면 꺼짐 방지", "power", () => s.openSessionExtras());
-        offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"));
-        offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"));
+        offer(["모양", "테마", "색", "theme"], "모양 열기", "", "preferences-desktop-color", () => s.openPage("appearance"), ["appearance"]);
+        offer(["모션", "움직임", "디저트", "motion"], "디저트 모션 열기", "눌림과 움직임을 조절합니다", "preferences-desktop-color", () => s.openPage("motion"), ["motion"]);
         offer(["달력", "calendar"], "달력 보기", "", "configure", () => {
             // Only when the page really opened (a busy pairing can refuse it).
             if (typeof s.openCalendar === "function") s.openCalendar();
@@ -235,7 +301,7 @@ ColumnLayout {
         });
         offer(["열린", "창", "window"], "열린 창 보기", "", "preferences-system-windows", () => s.openPage("windows"));
         if (s.notify) offer(["알림", "notification"], "알림 보기", "", "notifications", () => s.openPage("notifications"));
-        if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"));
+        if (s.captureReady) offer(["캡처", "스크린샷", "화면", "capture", "screenshot"], "캡처 도구 열기", "영역·창·지연 촬영", "camera", () => s.openPage("capture"), ["capture"]);
         if (s.remoteTool) offer(["원격", "원격 데스크톱", "rdp", "windows", "윈도우", "remote"], "원격 데스크톱", "고선명 Windows RDP · HDR 보정", "display", () => s.openPage("remote"));
         offer(["도구", "tools", "단위", "변환", "unit", "convert"], "단위 변환", "길이·각도·질량·온도·용량", "configure", () => s.openTools("units"));
         offer(["비율", "크기", "퍼센트", "백분율", "ratio", "resize", "percent"], "비율과 백분율 계산", "크기를 비율대로 바꿉니다", "configure", () => s.openTools("ratio"));
@@ -253,25 +319,82 @@ ColumnLayout {
     }
     // What Enter in the search field does, shown on that row or tile:
     // the calculator answer; else an app named exactly or by its beginning;
-    // else a whole shell command; else the best app; else the best guess at an action.
+    // else a whole shell command; else the best app; else the best guess at an action;
+    // else the first setting.
     readonly property string enterTarget: !searching ? ""
         : answer !== "" ? "answer"
         : strongApp ? "app"
         : actions.length > 0 && actions[0].exact ? "action"
         : entries.length > 0 ? "app"
-        : actions.length > 0 ? "action" : ""
+        : actions.length > 0 ? "action"
+        : settingRows.length > 0 ? "setting" : ""
     // The hint is drawn only while Enter would reach it: from the search field.
     readonly property bool showEnterTarget: search.activeFocus && enterTarget !== ""
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
         else if (enterTarget === "action") actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
+        else if (enterTarget === "setting") settingRows[0].run();
     }
     // Plain arithmetic typed into the search field is answered in place.
     readonly property string answer: settingsSearching ? "" : Logic.calculate(search.text)
-    function launch(entry) {
-        if (!entry) return;
+    // The id under which the app already has a window, or "". Matched as the dock does.
+    function runningId(entry) {
+        if (!entry) return "";
+        const own = String(entry.id).toLowerCase();
+        const known = Artwork.AppIcons.entries || {};
+        return Array.from(stateModel.runningIds || []).find(open => {
+            const live = String(open).toLowerCase();
+            return live === own || (!!known[live] && (known[live] === entry || known[live] === known[own]));
+        }) || "";
+    }
+    // Brings a running app's window forward. Unlike a dock tap it never minimizes
+    // or cycles. "shown", "refused" (it cannot be focused here) or "gone".
+    function activateRunning(entry, running) {
+        const scene = stateModel;
+        const monitor = scene.taskMonitor;
+        if (scene.standaloneMonitor === true) {
+            const output = scene.targetScreen ? String(scene.targetScreen.name) : "";
+            const rows = Array.from(monitor.windows || []).filter(row => row.appId === running);
+            const local = rows.filter(row => row.output === output);
+            const choices = local.length > 0 ? local : rows;
+            const row = choices.find(window => window.active) || choices[0];
+            if (row && monitor.windowAction("activate", row.id, scene)) return "shown";
+            const message = "창 전환을 시작할 수 없습니다. 새 창은 앱의 ⋯ 메뉴에서 열 수 있습니다.";
+            if (typeof scene.showNotice === "function") scene.showNotice(message);
+            else scene.actionMessage = message;
+            return "refused";
+        }
+        if (monitor && typeof monitor.windowCards === "function" && typeof monitor.requestWindow === "function") {
+            const cards = monitor.windowCards(running, scene.outputRect);
+            if (cards.length > 0 && monitor.requestWindow(running, cards[0].key, false)) return "shown";
+        }
+        if (monitor && typeof monitor.activateApp === "function")
+            return monitor.activateApp(running, scene.outputRect) ? "shown" : "gone";
+        // Without a shared monitor only the scene can reach the window.
+        if (typeof scene.launchPinned === "function") {
+            scene.launchPinned({entry: entry, pinned: false, running: running}, null);
+            return "shown";
+        }
+        return "gone";
+    }
+    function startApp(entry) {
+        const scene = stateModel;
+        if (typeof scene.trackLaunch === "function") {
+            // The retry outlives this page, so it only goes through the scene.
+            const retry = typeof scene.launchPinned === "function"
+                ? () => scene.launchPinned({entry: entry, pinned: false, running: ""}, null) : entry;
+            scene.trackLaunch(entry.id, entry.name, retry);
+        }
         library.appLauncher.launch(entry, theme.styleApps, theme.flavour);
+    }
+    // Opens an app, or shows its window when it has one unless a new one is asked for.
+    function launch(entry, newWindow) {
+        if (!entry) return;
+        const running = newWindow === true ? "" : runningId(entry);
+        const shown = running === "" ? "gone" : activateRunning(entry, running);
+        if (shown === "refused") return;
+        if (shown === "gone") startApp(entry);
         if (/^[\w.-]{1,120}$/.test(entry.id)) {
             const recent = savedList("recentApps").filter(id => id !== entry.id);
             recent.unshift(entry.id);
@@ -299,7 +422,7 @@ ColumnLayout {
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {
-            stateModel.actionMessage = "독에는 앱을 여덟 개까지 고정할 수 있습니다.";
+            stateModel.actionMessage = "앱 바에는 앱을 여덟 개까지 고정할 수 있습니다.";
             return;
         }
         theme.setOption("pinnedApps", pins);
@@ -314,12 +437,33 @@ ColumnLayout {
         }
         return rows;
     }
-    // Focus result row `index`; past the last row, the first app; before the first, the search field.
+    // Focus result row `index`; past the last row, the first app (or without apps,
+    // the first setting or recovery button); before the first, the search field.
     function focusResult(index) {
         const rows = resultRows();
         if (index < 0) search.forceActiveFocus(Qt.TabFocusReason);
         else if (index < rows.length) rows[index].forceActiveFocus(Qt.TabFocusReason);
         else if (grid.count > 0) focusEntry(0);
+        else if (settingRows.length > 0) focusSettingRow(0);
+        else if (noResults) clearSearchButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function focusSettingRow(index) {
+        if (index >= 0) {
+            const row = settingRepeater.itemAt(Math.min(index, settingRepeater.count - 1));
+            if (row) row.forceActiveFocus(Qt.TabFocusReason);
+        } else if (grid.count > 0) focusEntry(grid.currentIndex);
+        else focusResult(resultRows().length - 1);
+    }
+    function replaceSearch(text) {
+        search.text = text;
+        search.cursorPosition = search.length;
+        search.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    // Keeps the typed words when some setting matches them, else lists them all.
+    function findInSettings() {
+        const words = search.text.trim();
+        settingsMode = true;
+        replaceSearch(Logic.settingMatches(words, settingFeatures).length > 0 ? words : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -378,12 +522,30 @@ ColumnLayout {
         id: gestureRebound
         onSampled: values => gridFrame.restingDrag = values[0]
     }
-    NumberAnimation {
+    ParallelAnimation {
         id: menuArrival
-        target: appMenu
-        property: "opacity"
-        to: 1
-        duration: launcherMotion.duration("fade")
+        NumberAnimation {
+            target: appMenu
+            property: "opacity"
+            to: 1
+            duration: launcherMotion.duration("fade")
+        }
+        NumberAnimation {
+            target: appMenu
+            property: "scale"
+            to: 1
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+        }
+        NumberAnimation {
+            target: appMenu
+            property: "lift"
+            to: 0
+            duration: launcherMotion.duration("enter")
+            easing.type: launcherMotion.easing("enter")
+            easing.bezierCurve: launcherMotion.bezierCurve("enter")
+        }
     }
 
     // What Enter in the search field runs is told by place, not by a badge:
@@ -407,6 +569,61 @@ ColumnLayout {
         Layout.preferredWidth: 14
         Layout.preferredHeight: 14
         Accessible.ignored: true
+    }
+    component ResultRow: Button {
+        id: act
+        required property var modelData
+        required property int index
+        property bool enterTarget: false
+        Layout.fillWidth: true
+        implicitHeight: 60
+        leftPadding: 20
+        rightPadding: 20
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: modelData.label
+        Accessible.description: (enterTarget ? "검색창에서 Enter로 실행. " : "") + modelData.hint
+        onClicked: modelData.run()
+        Keys.onReturnPressed: modelData.run()
+        Keys.onEnterPressed: modelData.run()
+        background: PressSurface {
+            id: actFace
+            theme: library.theme
+            pressed: act.down
+            hovered: act.hovered
+            selected: act.enterTarget
+            keyboardFocus: act.visualFocus
+            curve: 20
+            EnterRing { visible: act.enterTarget }
+        }
+        contentItem: RowLayout {
+            spacing: 14
+            ShellGlyph {
+                theme: library.theme
+                tone: library.theme.berry
+                source: Fluent.urlFor(act.modelData.symbol)
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+            }
+            Text {
+                Layout.fillWidth: true
+                text: act.modelData.label
+                elide: Text.ElideRight
+                color: actFace.foreground
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: library.theme.typeScale.body
+            }
+            EnterGlyph { visible: act.enterTarget }
+            Text {
+                visible: text !== ""
+                text: act.modelData.hint
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.caption + 1
+            }
+        }
     }
     component AppMenuItem: MenuItem {
         id: actionItem
@@ -438,6 +655,12 @@ ColumnLayout {
         padding: 8
         modal: true
         dim: false
+        // The resting place, and how far above it the arriving menu still is.
+        property real restY: 0
+        property real lift: 0
+        y: restY + lift
+        transformOrigin: Popup.Top
+        function rest() { menuArrival.stop(); opacity = 1; scale = 1; lift = 0; }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
             radius: 20
@@ -451,10 +674,14 @@ ColumnLayout {
         exit: Transition {}
         onAboutToShow: {
             library.settleAppearances();
+            appMenu.rest();
+            if (!library.popping && !launcherMotion.fade) return;
             appMenu.opacity = launcherMotion.entryOpacity;
-            if (launcherMotion.fade) menuArrival.restart();
+            appMenu.scale = library.popScale;
+            appMenu.lift = -library.popTravel;
+            menuArrival.restart();
         }
-        onAboutToHide: { menuArrival.stop(); appMenu.opacity = 1; }
+        onAboutToHide: appMenu.rest()
         onClosed: {
             if (library.menuByKeyboard && library.menuSource)
                 library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
@@ -471,9 +698,17 @@ ColumnLayout {
             onTriggered: library.launch(library.menuEntry)
         }
         AppMenuItem {
+            objectName: "newWindowAction"
+            readonly property bool offered: library.runningId(library.menuEntry) !== ""
+            visible: offered
+            height: offered ? implicitHeight : 0
+            text: "새 창"
+            onTriggered: library.launch(library.menuEntry, true)
+        }
+        AppMenuItem {
             objectName: "pinAppAction"
-            text: library.isPinned(library.menuEntry) ? "독에서 빼기"
-                : library.savedList("pinnedApps").length >= 8 ? "독이 가득 찼습니다 (8/8)" : "독에 고정"
+            text: library.isPinned(library.menuEntry) ? "앱 바에서 빼기"
+                : library.savedList("pinnedApps").length >= 8 ? "앱 바가 가득 찼습니다 (8/8)" : "앱 바에 고정"
             enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
             onTriggered: library.togglePin(library.menuEntry)
         }
@@ -500,10 +735,11 @@ ColumnLayout {
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: "앱·빠른 동작 검색 (설정: 밝기)"
+            placeholderText: library.settingsMode ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
             maximumLength: 120
-            Accessible.name: "앱 검색"
-            Accessible.description: "앱 이름이나 키워드를 입력하세요. 아래 방향키로 검색 결과에 이동합니다."
+            Accessible.name: library.settingsMode ? "설정 검색" : "앱 검색"
+            Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
+                : "앱 이름이나 키워드를 입력하세요. ") + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -548,8 +784,9 @@ ColumnLayout {
             // field it is not handled, so the sheet closes as everywhere else.
             Keys.onEscapePressed: event => {
                 if (inputMethodComposing) { event.accepted = true; return; }
-                if (text.length === 0) { event.accepted = false; return; }
-                clear();
+                if (text.length === 0 && !library.settingsMode) { event.accepted = false; return; }
+                if (text.length === 0) library.settingsMode = false;
+                else clear();
                 forceActiveFocus(Qt.OtherFocusReason);
                 event.accepted = true;
             }
@@ -569,6 +806,44 @@ ColumnLayout {
             symbol: "window-close"
             label: "앱 보관함 닫기"
             onClicked: library.stateModel.page = ""
+        }
+    }
+    Text {
+        objectName: "searchCaption"
+        visible: search.text === "" && search.preeditText === "" && !library.settingsMode
+        Layout.fillWidth: true
+        Layout.leftMargin: 20
+        Layout.topMargin: -8
+        text: "타이머 10분, 계산식, 설정 이름도 입력할 수 있어요."
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Normal)
+        font.pixelSize: library.theme.typeScale.caption
+    }
+    RowLayout {
+        objectName: "settingsModeHeader"
+        visible: library.settingsMode
+        Layout.fillWidth: true
+        spacing: 8
+        TouchButton {
+            objectName: "settingsModeChip"
+            theme: library.theme
+            accent: true
+            curve: height / 2
+            text: "설정 ×"
+            label: "설정 검색 끝내기"
+            onClicked: { library.settingsMode = false; search.forceActiveFocus(Qt.OtherFocusReason); }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "설정에서 찾는 중"
+            elide: Text.ElideRight
+            color: library.theme.secondary
+            font.family: library.theme.fontFamily
+            font.variableAxes: library.theme.fontAxes(Font.Normal)
+            font.pixelSize: library.theme.typeScale.caption + 1
         }
     }
     Flickable {
@@ -603,7 +878,10 @@ ColumnLayout {
                         else if (x + width > filterStrip.contentX + filterStrip.width)
                             filterStrip.contentX = x + width - filterStrip.width;
                     }
-                    onClicked: library.chooseCategory(index, index > library.categoryIndex ? 1 : -1)
+                    onClicked: {
+                        library.settingsMode = false;
+                        library.chooseCategory(index, index > library.categoryIndex ? 1 : -1);
+                    }
                 }
             }
         }
@@ -667,68 +945,41 @@ ColumnLayout {
             }
         }
     }
-    ColumnLayout {
+    // Browsing settings can list more rows than fit, so the rows scroll then.
+    Flickable {
+        id: actionScroll
+        objectName: "actionScroll"
         Layout.fillWidth: true
+        Layout.fillHeight: library.settingsSearching
+        Layout.preferredHeight: actionColumn.implicitHeight
+        Layout.maximumHeight: actionColumn.implicitHeight
+        Layout.minimumHeight: library.settingsSearching ? Math.min(60, actionColumn.implicitHeight) : actionColumn.implicitHeight
         visible: library.actions.length > 0
-        spacing: 6
-        Repeater {
-            id: actionRepeater
-            model: library.actions
-            Button {
-                id: act
-                required property var modelData
-                required property int index
-                readonly property bool enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
-                objectName: "quickAction-" + index
-                Layout.fillWidth: true
-                implicitHeight: 60
-                leftPadding: 20
-                rightPadding: 20
-                focusPolicy: Qt.StrongFocus
-                Accessible.name: modelData.label
-                Accessible.description: (library.enterTarget === "action" && index === 0 ? "검색창에서 Enter로 실행. " : "") + modelData.hint
-                onClicked: modelData.run()
-                Keys.onReturnPressed: modelData.run()
-                Keys.onEnterPressed: modelData.run()
-                Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(act) - 1)
-                Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(act) + 1)
-                background: PressSurface {
-                    id: actFace
-                    theme: library.theme
-                    pressed: act.down
-                    hovered: act.hovered
-                    selected: act.enterTarget
-                    keyboardFocus: act.visualFocus
-                    curve: 20
-                    EnterRing { visible: act.enterTarget }
-                }
-                contentItem: RowLayout {
-                    spacing: 14
-                    ShellGlyph {
-                        theme: library.theme
-                        tone: library.theme.berry
-                        source: Fluent.urlFor(act.modelData.symbol)
-                        Layout.preferredWidth: 22
-                        Layout.preferredHeight: 22
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: act.modelData.label
-                        elide: Text.ElideRight
-                        color: actFace.foreground
-                        font.family: library.theme.fontFamily
-                        font.variableAxes: library.theme.fontAxes(Font.Bold)
-                        font.weight: Font.Bold
-                        font.pixelSize: library.theme.typeScale.body
-                    }
-                    EnterGlyph { visible: act.enterTarget }
-                    Text {
-                        visible: text !== ""
-                        text: act.modelData.hint
-                        color: library.theme.secondary
-                        font.family: library.theme.fontFamily
-                        font.variableAxes: library.theme.fontAxes(Font.Normal)
-                        font.pixelSize: library.theme.typeScale.caption + 1
+        contentWidth: width
+        contentHeight: actionColumn.implicitHeight
+        interactive: contentHeight > height
+        clip: interactive
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        ScrollIndicator.vertical: ScrollIndicator {}
+        ColumnLayout {
+            id: actionColumn
+            width: actionScroll.width
+            spacing: 6
+            Repeater {
+                id: actionRepeater
+                model: library.actions
+                onModelChanged: actionScroll.contentY = 0
+                ResultRow {
+                    id: actionRow
+                    objectName: "quickAction-" + index
+                    enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
+                    Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
+                    Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
+                    onActiveFocusChanged: if (activeFocus) {
+                        if (y < actionScroll.contentY) actionScroll.contentY = y;
+                        else if (y + height > actionScroll.contentY + actionScroll.height)
+                            actionScroll.contentY = y + height - actionScroll.height;
                     }
                 }
             }
@@ -842,9 +1093,12 @@ ColumnLayout {
     RowLayout {
         objectName: "categoryEmptyRow"
         // The chips already name the category; a count adds nothing.
-        visible: library.category !== "" && !library.searching && library.entries.length === 0
+        visible: library.categoryEmpty
         Layout.fillWidth: true
         spacing: 8
+        opacity: library.emptyOpacity
+        scale: library.emptyScale
+        transform: Translate { y: library.emptyLift }
         Text {
             Layout.fillWidth: true
             text: library.categoryName + "에 앱이 없습니다."
@@ -864,8 +1118,15 @@ ColumnLayout {
     Item {
         id: gridFrame
         objectName: "appGridFrame"
+        // With settings listed below, the grid takes only the height its apps need.
+        readonly property bool fitted: library.settingRows.length > 0
+        readonly property real appsHeight: Math.ceil(library.entries.length / grid.columns) * grid.cellHeight
+        visible: !library.settingsSearching || library.actions.length === 0
         Layout.fillWidth: true
         Layout.fillHeight: true
+        Layout.preferredHeight: fitted ? appsHeight : -1
+        Layout.maximumHeight: fitted ? appsHeight : Number.POSITIVE_INFINITY
+        Layout.minimumHeight: fitted ? Math.min(grid.cellHeight, appsHeight) : 0
         property real settleOffset: 0
         property real settleY: 0
         property real settleScale: 1
@@ -994,7 +1255,11 @@ ColumnLayout {
                         if (cell.index < grid.columns) library.focusResult(library.resultRows().length - 1);
                         else library.focusEntry(cell.index - grid.columns);
                     }
-                    Keys.onDownPressed: library.focusEntry(cell.index + grid.columns)
+                    Keys.onDownPressed: {
+                        const lastRow = Math.floor(cell.index / grid.columns) === Math.floor((grid.count - 1) / grid.columns);
+                        if (lastRow && library.settingRows.length > 0) library.focusSettingRow(0);
+                        else library.focusEntry(cell.index + grid.columns);
+                    }
                     onPressed: library.settleAppearances()
                     onClicked: library.launch(cell.modelData)
                     onPressAndHold: library.openAppMenu(cell.modelData, tile, false)
@@ -1006,7 +1271,7 @@ ColumnLayout {
                         }
                     }
                     Accessible.description: (library.enterTarget === "app" && cell.index === 0 ? "검색창에서 Enter로 엽니다. " : "")
-                        + (library.isPinned(cell.modelData) ? "독에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
+                        + (library.isPinned(cell.modelData) ? "앱 바에 고정됨. " : "") + "길게 누르거나 메뉴 버튼을 눌러 앱 메뉴를 엽니다."
                     TapHandler {
                         acceptedButtons: Qt.RightButton
                         onTapped: library.openAppMenu(cell.modelData, tile, false)
@@ -1117,18 +1382,26 @@ ColumnLayout {
                 }
             }
             Mascot {
-                visible: grid.count === 0 && library.searching && library.answer === "" && library.actions.length === 0
+                opacity: library.emptyOpacity
+                scale: library.emptyScale
+                transform: Translate { y: library.emptyLift }
+                visible: library.noResults
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.max(0, parent.height / 2 - height - 22)
                 theme: library.theme
             }
             Text {
+                id: noResultsText
+                objectName: "noResultsText"
+                opacity: library.emptyOpacity
+                scale: library.emptyScale
+                transform: Translate { y: library.emptyLift }
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: parent.height / 2 + 2
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                visible: grid.count === 0 && library.searching && library.answer === "" && library.actions.length === 0
-                text: "검색 결과가 없습니다."
+                visible: library.noResults
+                text: library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: library.theme.secondary
@@ -1137,5 +1410,59 @@ ColumnLayout {
                 font.pixelSize: library.theme.typeScale.body
             }
         }
+        // Above the swipe area, so a tap on a button is never taken as a swipe.
+        Flow {
+            objectName: "noResultsActions"
+            visible: library.noResults
+            z: 2
+            width: Math.min(parent.width, clearSearchButton.implicitWidth
+                + (findSettingButton.visible ? findSettingButton.implicitWidth + spacing : 0))
+            opacity: library.emptyOpacity
+            scale: library.emptyScale
+            transform: Translate { y: library.emptyLift }
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Math.min(parent.height - height, parent.height / 2 + noResultsText.height + 14)
+            spacing: 8
+            TouchButton {
+                id: clearSearchButton
+                objectName: "noResultsClear"
+                theme: library.theme
+                text: "검색어 지우기"
+                onClicked: library.replaceSearch("")
+                Keys.onUpPressed: library.focusResult(-1)
+                Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
+            }
+            TouchButton {
+                id: findSettingButton
+                objectName: "noResultsSettings"
+                theme: library.theme
+                text: "설정에서 찾기"
+                visible: !library.settingsMode
+                onClicked: library.findInSettings()
+                Keys.onUpPressed: library.focusResult(-1)
+                Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+    }
+    ColumnLayout {
+        objectName: "settingSuggestions"
+        Layout.fillWidth: true
+        visible: library.settingRows.length > 0
+        spacing: 6
+        Repeater {
+            id: settingRepeater
+            model: library.settingRows
+            ResultRow {
+                objectName: "settingResult-" + index
+                enterTarget: library.showEnterTarget && library.enterTarget === "setting" && index === 0
+                Keys.onUpPressed: library.focusSettingRow(index - 1)
+                Keys.onDownPressed: library.focusSettingRow(index + 1)
+            }
+        }
+    }
+    // Keeps rows together at the top when the grid is not taking the rest.
+    Item {
+        Layout.fillHeight: true
+        visible: !gridFrame.visible || gridFrame.fitted
     }
 }

@@ -544,6 +544,27 @@ Item {
             compare(part("edgeDwell").interval, 360);
             scene.fullscreenWindow = false;
         }
+        function test_menu_pops_up_out_of_its_icon_and_uses_the_app_bar_name() {
+            testTheme.durationLimit = 1200;
+            const bubble = part("bubble");
+            compare(bubble.transformOrigin, Item.Bottom);
+            const icon = part("pinned-test.app0");
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            tryCompare(bubble, "visible", true);
+            tryVerify(() => bubble.pop > 0 && bubble.pop < 1);
+            verify(bubble.scale >= 0.9 && bubble.scale < 1.05 && bubble.scale !== 1);
+            tryCompare(bubble, "pop", 1, 3000);
+            compare(bubble.scale, 1);
+            compare(part("dockMenuChoice-1").modelData[0], "pin");
+            compare(part("dockMenuChoice-1").modelData[1], "앱 바에서 빼기");
+            // Reduced motion shows it at rest.
+            part("dock").hideBubble();
+            testTheme.reducedMotion = true;
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            tryCompare(bubble, "visible", true);
+            compare(bubble.pop, 1);
+            compare(bubble.scale, 1);
+        }
         function test_right_click_opens_the_menu_and_middle_click_starts_a_window() {
             const icon = part("pinned-test.app0");
             mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
@@ -780,6 +801,168 @@ Item {
             other.page = "";
             compare(owner.owner, null);
             scene.sheetOwner = null;
+        }
+        function menuKinds() {
+            const kinds = [];
+            for (let i = 0; ; ++i) {
+                const choice = findChild(scene, "dockMenuChoice-" + i);
+                if (!choice) return kinds;
+                kinds.push(choice.modelData[0]);
+            }
+        }
+        function focusedChoice() {
+            for (let i = 0; ; ++i) {
+                const choice = findChild(scene, "dockMenuChoice-" + i);
+                if (!choice) return "";
+                if (choice.activeFocus) return choice.modelData[0];
+            }
+        }
+        function test_return_and_arrows_drive_the_dock_from_the_keyboard() {
+            const apps = part("dockApps");
+            apps.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(part("pinned-test.app0").activeFocus, "Right moves to the first app");
+            keyClick(Qt.Key_Right);
+            verify(part("pinned-test.app1").activeFocus);
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_Left);
+            verify(apps.activeFocus);
+            keyClick(Qt.Key_Left);
+            verify(part("dockWindows").activeFocus, "Left wraps to the last button");
+            keyClick(Qt.Key_Left);
+            verify(part("dockHome").activeFocus);
+            const icon = part("pinned-test.app2");
+            icon.activateFromKey({isAutoRepeat: true, accepted: false});
+            compare(scene.launches, 0, "a held Return does not launch again");
+            icon.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(scene.launches, 1);
+            scene.revealDock(false, true);
+            wait(120);
+            part("dockWindows").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(scene.page, "windows", "TouchButton handles Enter for the dock buttons");
+        }
+        function test_keyboard_menu_stays_until_esc_or_focus_leaves() {
+            const icon = part("pinned-test.app1");
+            const dock = part("dock");
+            // A long press (here a right click) keeps its menu much longer than a label.
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            tryCompare(dock, "bubbleMenu", true);
+            compare(dock.bubbleHeld, true);
+            verify(part("dockBubbleRest").interval >= 30000);
+            dock.hideBubble();
+            compare(part("dockBubbleRest").interval, 5000);
+            icon.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_F10, Qt.ShiftModifier);
+            tryCompare(dock, "bubbleMenu", true);
+            tryCompare(dock, "bubbleByKey", true);
+            tryVerify(() => focusedChoice() === "new", 1000, "Shift+F10 opens the menu on its first choice");
+            const rest = part("dockBubbleRest");
+            rest.interval = 30;
+            rest.restart();
+            wait(150);
+            compare(dock.bubbleMenu, true, "a keyboard menu does not time out");
+            keyClick(Qt.Key_Escape);
+            compare(dock.bubbleMenu, false, "Esc closes the menu");
+            verify(icon.activeFocus, "and returns to its icon");
+            compare(scene.dockRequested, true, "without hiding the dock");
+            keyClick(Qt.Key_Menu);
+            tryCompare(dock, "bubbleMenu", true);
+            tryVerify(() => focusedChoice() === "new");
+            part("dockApps").forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(dock, "bubbleMenu", false, 1000, "the menu closes when the keyboard leaves it");
+        }
+        function test_pinned_apps_move_forward_and_back_from_their_menu() {
+            testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2"];
+            const dock = part("dock");
+            const icon = part("pinned-test.app1");
+            icon.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Menu);
+            tryCompare(dock, "bubbleMenu", true);
+            compare(menuKinds(), ["new", "pin", "forward", "backward"]);
+            const forward = part("dockMenuChoice-2");
+            compare(forward.modelData[1], "앞으로 옮기기");
+            compare(part("dockMenuChoice-3").modelData[1], "뒤로 옮기기");
+            const bubble = part("bubble");
+            verify(bubble.x >= 0 && bubble.x + bubble.width <= dock.width, "four choices fit");
+            for (let i = 0; i < 4; ++i) {
+                const choice = part("dockMenuChoice-" + i);
+                verify(choice.height >= 48);
+                const p = choice.mapToItem(bubble, 0, 0);
+                verify(p.x >= 0 && p.x + choice.width <= bubble.width, "choice " + i + " stays inside the menu");
+            }
+            forward.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(testTheme.pinnedApps, ["test.app1", "test.app0", "test.app2"]);
+            tryCompare(dock, "bubbleMenu", true, 1000, "the menu comes back for another step");
+            tryVerify(() => menuKinds().indexOf("forward") < 0, 1000, "the first app cannot move further forward");
+            tryVerify(() => focusedChoice() === "backward", 1000, "the keyboard stays on moving");
+            keyClick(Qt.Key_Return);
+            compare(testTheme.pinnedApps, ["test.app0", "test.app1", "test.app2"]);
+            tryVerify(() => focusedChoice() === "backward");
+            keyClick(Qt.Key_Escape);
+            compare(dock.bubbleMenu, false);
+            // An app that is not saved as a pin offers no move.
+            testTheme.pinnedApps = [];
+            keyClick(Qt.Key_Menu);
+            tryCompare(dock, "bubbleMenu", true);
+            compare(menuKinds(), ["new", "pin"]);
+            keyClick(Qt.Key_Escape);
+        }
+        function test_running_apps_past_ten_icons_gather_on_overflow() {
+            compare(part("dockOverflow").visible, false, "ten icons fit without it");
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            for (let i = 10; i < 13; ++i)
+                entries.push({entry: {id: "test.app" + i, name: "테스트 앱 " + i}, pinned: false, running: "test.app" + i});
+            scene.pinnedEntries = entries;
+            const more = part("dockOverflow");
+            tryCompare(more, "visible", true);
+            compare(more.text, "+3");
+            compare(more.label, "열린 앱 3개 더 보기");
+            compare(findChild(scene, "pinned-test.app10"), null, "the eleventh app is not squeezed in");
+            verify(more.width >= 48 && more.height >= 48);
+            const p = more.mapToItem(part("dockBody"), 0, 0);
+            verify(p.x >= 0 && p.x + more.width <= part("dockBody").width + 1, "it stays inside the dock");
+            part("dockWindows").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_Left);
+            verify(more.activeFocus, "the arrows reach it");
+            mouseClick(more);
+            compare(scene.page, "windows");
+        }
+        function test_launch_feedback_follows_the_app_even_with_auto_hide() {
+            compare(testTheme.dockAutoHide, true);
+            scene.taskMonitor = tasks;
+            const feedback = part("dockLaunchFeedback");
+            mouseClick(part("pinned-test.app3"));
+            compare(scene.launches, 1);
+            compare(scene.islandNotice, "‘테스트 앱 3’ 여는 중…");
+            verify(feedback.running);
+            compare(feedback.interval, 10000, "ten seconds by default");
+            tasks.appCounts = {"test.app3": 1};
+            compare(scene.islandNotice, "", "the notice leaves once the app is running");
+            compare(feedback.running, false);
+            // No window: the island says so and offers to try again.
+            scene.launchFeedbackTimeout = 1000;
+            scene.revealDock(false, true);
+            wait(120);
+            mouseClick(part("pinned-test.app4"));
+            compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
+            const retry = scene.pendingLaunch.retry;
+            verify(typeof retry === "function");
+            tryCompare(scene, "islandNotice", "‘테스트 앱 4’이(가) 열리지 않았습니다", 3000);
+            compare(scene.pendingLaunch, null);
+            scene.retryLaunch({id: "test.app4", name: "테스트 앱 4", retry: retry});
+            compare(scene.launches, 3, "다시 시도 launches it again");
+            compare(scene.islandNotice, "‘테스트 앱 4’ 여는 중…");
+            scene.cancelLaunchFeedback();
+            compare(scene.islandNotice, "");
+            // An app that is already running needs no feedback.
+            compare(scene.trackLaunch("test.app3", "테스트 앱 3"), false);
+            compare(scene.subjectParticle("카카오톡"), "이");
+            compare(scene.subjectParticle("메모"), "가");
+            scene.taskMonitor = null;
         }
         // C23: a full dock says so instead of ignoring the request.
         function test_pinning_a_ninth_app_explains_the_limit() {

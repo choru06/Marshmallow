@@ -36,6 +36,8 @@ Item {
     property bool clipboard: true
     property bool audio: true
     property bool initializedFromProfile: false
+    property bool savePending: false
+    property string pendingDelete: ""
 
     implicitHeight: Math.min(640, content.implicitHeight)
 
@@ -44,7 +46,8 @@ Item {
             if (profiles[i].id === selectedProfileId) return profiles[i];
         return null;
     }
-    readonly property bool hasSavedSecret: !!currentProfile && currentProfile.hasSecret === true
+    readonly property bool profileMatchesServer: !!currentProfile && currentProfile.server === serverText.trim()
+    readonly property bool hasSavedSecret: profileMatchesServer && currentProfile.hasSecret === true
 
     readonly property var targetMonitorObj: {
         if (selectedMonitor) {
@@ -60,6 +63,7 @@ Item {
 
     function loadProfile(item) {
         if (!item) return;
+        pendingDelete = "";
         selectedProfileId = item.id || "";
         profileName = item.name || "";
         serverText = item.server || "";
@@ -79,6 +83,8 @@ Item {
     }
 
     function startNewProfile() {
+        pendingDelete = "";
+        initializedFromProfile = true;
         selectedProfileId = "";
         profileName = "";
         serverText = "";
@@ -98,7 +104,7 @@ Item {
 
     function buildPayload() {
         return {
-            id: selectedProfileId,
+            id: profileMatchesServer ? selectedProfileId : "",
             name: profileName.trim(),
             server: serverText.trim(),
             username: usernameText.trim(),
@@ -116,34 +122,67 @@ Item {
     }
 
     function submitConnect() {
-        if (!remoteState || active) return;
+        if (!available || active || remoteState.saving) return;
         const payload = buildPayload();
         if (!payload.server) {
-            remoteState.errorMessage = "원격 PC의 서버 주소를 입력하세요.";
+            showValidationError("원격 PC의 서버 주소를 입력하세요.");
             return;
         }
         if (!payload.username) {
-            remoteState.errorMessage = "Windows 사용자 이름을 입력하세요.";
+            showValidationError("Windows 사용자 이름을 입력하세요.");
             return;
         }
         if (!passwordText && !hasSavedSecret) {
-            remoteState.errorMessage = "Windows 비밀번호를 입력하세요.";
+            showValidationError("Windows 비밀번호를 입력하세요.");
             return;
         }
-        remoteState.saveProfile(payload, passwordText, savePassword && passwordText !== "");
-        remoteState.connect(payload, passwordText, savePassword && passwordText !== "");
-        if (passwordText !== "") passwordText = "";
+        save(payload);
+        remoteState.connect(payload, passwordText, shouldSavePassword);
     }
 
     function submitSave() {
-        if (!remoteState || remoteState.saving) return;
+        if (!remoteState || active || remoteState.saving) return;
         const payload = buildPayload();
         if (!payload.server) {
-            remoteState.errorMessage = "저장할 서버 주소를 먼저 입력하세요.";
+            showValidationError("저장할 서버 주소를 먼저 입력하세요.");
             return;
         }
-        remoteState.saveProfile(payload, passwordText, savePassword && passwordText !== "");
-        if (savePassword && passwordText !== "") passwordText = "";
+        save(payload);
+    }
+
+    readonly property bool shouldSavePassword: !!remoteState && remoteState.keyringAvailable
+        && savePassword && passwordText !== ""
+
+    function save(payload) {
+        pendingDelete = "";
+        if (remoteState.saveProfile(payload, passwordText, shouldSavePassword)) {
+            initializedFromProfile = true;
+            savePending = true;
+        }
+    }
+
+    function requestDelete(action) {
+        if (!profileMatchesServer || active || remoteState.saving) return;
+        if (pendingDelete !== action) {
+            pendingDelete = action;
+            deleteTimeout.restart();
+            return;
+        }
+        pendingDelete = "";
+        deleteTimeout.stop();
+        if (action === "profile") remoteState.deleteProfile(selectedProfileId);
+        else if (action === "password" && hasSavedSecret) remoteState.clearSecret(currentProfile.server);
+    }
+
+    function showValidationError(message) {
+        remoteState.errorMessage = message;
+        Qt.callLater(revealError);
+    }
+
+    function revealError() {
+        if (!visible) return;
+        if (errorBanner.visible) scroller.reveal(errorBanner);
+        else if (probeBanner.visible) scroller.reveal(probeBanner);
     }
 
     function monitorSummary(mon) {
@@ -162,20 +201,46 @@ Item {
     Component.onCompleted: {
         if (remoteState) {
             if (!remoteState.probedOnce) remoteState.refresh();
-            if (profiles.length > 0 && !initializedFromProfile) loadProfile(profiles[0]);
+            if (!remoteState.saving && profiles.length > 0 && !initializedFromProfile) loadProfile(profiles[0]);
             else if (monitors.length > 0 && !selectedMonitor) selectedMonitor = targetMonitorObj.output;
         }
+        Qt.callLater(revealError);
     }
+
+    onServerTextChanged: pendingDelete = ""
+    onVisibleChanged: {
+        if (visible) Qt.callLater(revealError);
+        else pendingDelete = "";
+    }
+    onProfilesChanged: {
+        if (savePending || (!initializedFromProfile && remoteState && remoteState.saving)) return;
+        if (profiles.length > 0 && !initializedFromProfile) {
+            loadProfile(profiles[0]);
+        } else if (selectedProfileId && !profiles.some(p => p.id === selectedProfileId)) {
+            if (profiles.length > 0) loadProfile(profiles[0]);
+            else startNewProfile();
+        }
+    }
+    Timer { id: deleteTimeout; interval: 4000; onTriggered: panel.pendingDelete = "" }
 
     Connections {
         target: panel.remoteState
-        function onProfilesChanged() {
-            if (panel.profiles.length > 0 && !panel.initializedFromProfile) {
-                panel.loadProfile(panel.profiles[0]);
-            } else if (panel.selectedProfileId) {
-                const match = panel.profiles.find(p => p.id === panel.selectedProfileId);
-                if (!match && panel.profiles.length > 0) panel.loadProfile(panel.profiles[0]);
-            }
+        function onProfileSaved(savedId) {
+            if (!panel.savePending && panel.initializedFromProfile) return;
+            const saved = panel.remoteState.profiles.find(p => p.id === savedId);
+            if (saved) panel.loadProfile(saved);
+            else panel.passwordText = "";
+        }
+        function onSavingChanged() {
+            if (panel.remoteState.saving) return;
+            panel.savePending = false;
+            if (!panel.initializedFromProfile && panel.profiles.length > 0) panel.loadProfile(panel.profiles[0]);
+        }
+        function onErrorMessageChanged() {
+            if (panel.remoteState.errorMessage) Qt.callLater(panel.revealError);
+        }
+        function onProbeErrorChanged() {
+            if (panel.remoteState.probeError) Qt.callLater(panel.revealError);
         }
         function onMonitorsChanged() {
             if (!panel.selectedMonitor && panel.targetMonitorObj)
@@ -240,6 +305,14 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         ScrollIndicator.vertical: ScrollIndicator {}
 
+        function reveal(item) {
+            const y = item.mapToItem(content, 0, 0).y;
+            if (y < contentY)
+                contentY = Math.max(0, y - 8);
+            else if (y + item.height > contentY + height)
+                contentY = Math.min(Math.max(0, contentHeight - height), y + item.height - height + 8);
+        }
+
         Connections {
             target: panel.Window.window
             function onActiveFocusItemChanged() {
@@ -248,11 +321,7 @@ Item {
                 let ancestor = focused;
                 while (ancestor && ancestor !== content) ancestor = ancestor.parent;
                 if (!ancestor) return;
-                const pos = focused.mapToItem(content, 0, 0);
-                if (pos.y < scroller.contentY) scroller.contentY = Math.max(0, pos.y - 8);
-                else if (pos.y + focused.height > scroller.contentY + scroller.height)
-                    scroller.contentY = Math.min(Math.max(0, scroller.contentHeight - scroller.height),
-                                                pos.y + focused.height - scroller.height + 8);
+                scroller.reveal(focused);
             }
         }
 
@@ -395,9 +464,29 @@ Item {
             // Missing FreeRDP notice
             Caption {
                 objectName: "remoteUnavailable"
-                visible: !!panel.remoteState && panel.remoteState.probedOnce && !panel.available
+                visible: !!panel.remoteState && panel.remoteState.probedOnce && !panel.available && !probeBanner.visible
                 text: "FreeRDP 3(sdl-freerdp3)이 설치되어 있지 않습니다. freerdp 패키지를 설치한 뒤 새로고침하세요."
                 color: panel.theme.berry
+            }
+
+            CardBox {
+                id: probeBanner
+                visible: probeMessage.text !== ""
+                Caption {
+                    id: probeMessage
+                    text: panel.remoteState ? panel.remoteState.probeError : ""
+                    color: panel.theme.berry
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
+                }
+                TouchButton {
+                    objectName: "remoteRetryProbe"
+                    theme: panel.theme
+                    enabled: !!panel.remoteState && !panel.remoteState.loading
+                    text: enabled ? "다시 시도" : "확인 중…"
+                    label: "원격 데스크톱 상태 확인 다시 시도"
+                    onClicked: panel.remoteState.refresh()
+                }
             }
 
             // Saved profiles quick strip
@@ -406,6 +495,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 6
                 visible: panel.profiles.length > 0
+                enabled: !!panel.remoteState && !panel.remoteState.saving
 
                 Repeater {
                     model: panel.profiles
@@ -440,6 +530,7 @@ Item {
             // Main responsive grid: Left = Connection, Right = Display & HDR
             GridLayout {
                 Layout.fillWidth: true
+                enabled: !!panel.remoteState && !panel.remoteState.saving
                 columns: panel.twoColumns ? 2 : 1
                 columnSpacing: 12
                 rowSpacing: 12
@@ -454,16 +545,25 @@ Item {
                         SectionTitle { text: "연결 대상" }
                         TouchButton {
                             objectName: "remoteDeleteProfile"
-                            visible: panel.selectedProfileId !== "" && !!panel.currentProfile
+                            visible: panel.profileMatchesServer
                             theme: panel.theme
-                            plain: true
+                            plain: !strong
+                            strong: panel.pendingDelete === "profile"
                             baseHeight: 34
                             curve: 17
-                            text: "삭제"
-                            label: "선택한 프로필 삭제"
-                            enabled: !panel.active && !!panel.remoteState && !panel.remoteState.saving
-                            onClicked: panel.remoteState.deleteProfile(panel.selectedProfileId)
+                            text: strong ? "삭제 확인" : "삭제"
+                            label: strong ? "프로필 삭제 확인. 저장된 비밀번호도 함께 지워요." : "선택한 프로필 삭제"
+                            enabled: !panel.active
+                            onClicked: panel.requestDelete("profile")
                         }
+                    }
+                    Caption {
+                        objectName: "remoteDeleteProfileWarning"
+                        visible: panel.pendingDelete === "profile"
+                        text: "저장된 비밀번호도 함께 지워요."
+                        color: panel.theme.berry
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: text
                     }
 
                     FieldLabel { text: "표시 이름 (선택)" }
@@ -575,11 +675,12 @@ Item {
                             visible: panel.hasSavedSecret
                             theme: panel.theme
                             baseHeight: 44
-                            plain: true
-                            text: "암호 삭제"
-                            label: "저장된 비밀번호 삭제"
-                            enabled: !panel.active && !panel.remoteState.saving
-                            onClicked: panel.remoteState.clearSecret(panel.serverText.trim())
+                            plain: !strong
+                            strong: panel.pendingDelete === "password"
+                            text: strong ? "암호 삭제 확인" : "암호 삭제"
+                            label: strong ? "저장된 비밀번호 삭제 확인" : "저장된 비밀번호 삭제"
+                            enabled: !panel.active
+                            onClicked: panel.requestDelete("password")
                         }
                     }
                 }
@@ -834,7 +935,8 @@ Item {
                         : panel.active ? "연결 중…"
                         : "원격 연결"
                     label: panel.active ? "원격 연결 끊기" : "Windows 원격 데스크톱 연결"
-                    enabled: panel.available && (!panel.active || panel.remoteState.phase !== "disconnecting")
+                    enabled: panel.active ? panel.remoteState.phase !== "disconnecting"
+                        : panel.available && !panel.remoteState.saving
                     onClicked: panel.active ? panel.remoteState.disconnect() : panel.submitConnect()
                 }
                 TouchButton {
@@ -858,6 +960,7 @@ Item {
                 Accessible.name: text
             }
             Caption {
+                id: errorBanner
                 objectName: "remoteError"
                 visible: text !== ""
                 text: panel.remoteState ? panel.remoteState.errorMessage : ""

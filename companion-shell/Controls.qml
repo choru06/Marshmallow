@@ -7,6 +7,9 @@ import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
 import "standalone/StandaloneLogic.js" as Standalone
 
+// The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
+// Secondary shortcuts and device read-outs wait behind closed disclosures,
+// and the session row is pinned below the scrolling area.
 Item {
     id: controls
     required property var stateModel
@@ -29,6 +32,48 @@ Item {
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
     readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
     readonly property var wifi: (device && device.wifi) || null
+    // "off" is the radio switched off in software; "blocked" is rfkill (airplane
+    // mode or a hardware switch). Native radio events carry only enabled/name.
+    readonly property string wifiState: {
+        if (!wifi) return "";
+        if (wifi.blocked === true || wifi.state === "blocked") return "blocked";
+        if (wifi.enabled !== true) return "off";
+        if (["connected", "connecting", "disconnected"].includes(wifi.state)) return wifi.state;
+        return wifi.name ? "connected" : "disconnected";
+    }
+    readonly property bool wifiOffline: wifiState === "connected" && ["limited", "none"].includes(wifi.connectivity)
+    readonly property string wifiStatusText: wifiState === "blocked" ? "비행기 모드·하드웨어 스위치로 꺼짐"
+        : wifiState === "off" ? "꺼짐"
+        : wifiState === "connecting" ? "연결 중…"
+        : wifiState === "disconnected" ? "켜짐 · 연결 안 됨"
+        : wifiOffline ? "인터넷 없음"
+        : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
+    // The saved profile a tap in the network list is activating.
+    property string wifiConnecting: ""
+    function connectWifi(name) {
+        if (wifiConnecting !== "") return;
+        wifiConnecting = name;
+        wifiConnectDeadline.restart();
+        stateModel.runAction("wifi-connect", name);
+    }
+    function finishWifiConnect() { wifiConnecting = ""; wifiConnectDeadline.stop(); }
+    // bridge.py gives nmcli 20 s; a reply always arrives before this.
+    Timer { id: wifiConnectDeadline; interval: 25000; onTriggered: controls.wifiConnecting = "" }
+    Connections {
+        target: controls.stateModel
+        ignoreUnknownSignals: true
+        function onActionMessageChanged() {
+            if (controls.stateModel.actionMessage) controls.finishWifiConnect();
+        }
+    }
+    onDeviceChanged: {
+        if (wifiConnecting === "" || !device) return;
+        const list = Array.isArray(device.wifiList) ? device.wifiList : [];
+        if (list.some(row => row.name === wifiConnecting && row.active === true)
+                || (wifi && wifi.state === "connected" && wifi.name === wifiConnecting)) finishWifiConnect();
+    }
+    readonly property bool captureAvailable: stateModel.captureReady === true
+        || (!!stateModel.captureTool && stateModel.captureTool.available === true)
     readonly property var bluetooth: (device && device.bluetooth) || null
     readonly property var dnd: (device && device.dnd) || null
     readonly property bool hasBrightness: !!device && typeof device.brightness === "number" && Number.isFinite(device.brightness)
@@ -39,17 +84,97 @@ Item {
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property var sessionActions: stateModel.sessionActions || []
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    readonly property var extras: stateModel.sessionExtras || null
+
+    // ONE power mode control. The bridge's status is preferred; the session
+    // helper (SessionExtras) answers where the bridge does not report profiles.
+    readonly property bool devicePower: !!device && Array.isArray(device.powerProfiles) && device.powerProfiles.length > 0
+    readonly property var powerState: devicePower ? {profiles: device.powerProfiles, active: device.powerProfile || ""}
+        : !!extras && !!extras.power && Array.isArray(extras.power.profiles) && extras.power.profiles.length > 0
+        ? {profiles: extras.power.profiles, active: extras.power.active || ""} : null
+    readonly property var powerOptions: powerState
+        ? [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]].filter(option => powerState.profiles.includes(option[0]))
+        : []
+    readonly property bool powerBusy: !devicePower && !!extras && extras.powerBusy === true
+    function choosePower(name) {
+        if (!powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
+        if (devicePower) stateModel.runAction("power-profile", name);
+        else if (extras) extras.choosePower(name);
+    }
+    // The helper reads profiles only while someone is looking at them.
+    property var watchedExtras: null
+    readonly property bool wantsExtrasPower: visible && !!extras && !devicePower
+    onWantsExtrasPowerChanged: syncPowerWatch()
+    onExtrasChanged: syncPowerWatch()
+    function syncPowerWatch() {
+        const next = wantsExtrasPower ? extras : null;
+        if (watchedExtras && watchedExtras !== next) watchedExtras.watchPower(controls, false);
+        if (next) next.watchPower(controls, true);
+        watchedExtras = next;
+    }
+    Component.onCompleted: syncPowerWatch()
+    Component.onDestruction: if (watchedExtras) watchedExtras.watchPower(controls, false)
+
+    // ONE "화면 켜 두기" row: the standalone session's idle inhibitor (screen
+    // first, system idle as the fallback) or the Plasma keep-awake helper.
+    readonly property bool keepAwakeAvailable: idleInhibit !== null || !!extras
+    readonly property bool keepAwakeActive: idleInhibit ? idleInhibit.busy === true
+        : !!extras && extras.awakeRequested === true
+    readonly property int keepAwakeMinutes: idleInhibit ? (idleInhibit.busy ? idleInhibit.minutes : 0)
+        : !!extras && extras.awakeRequested ? extras.awakeMinutes : 0
+    readonly property bool keepAwakeStoppable: idleInhibit ? idleInhibit.busy && idleInhibit.phase !== "stopping" : keepAwakeActive
+    readonly property string keepAwakeStatus: {
+        if (idleInhibit) {
+            if (idleInhibit.phase === "starting") return "준비 중…";
+            if (idleInhibit.phase === "stopping") return "끄는 중…";
+            if (idleInhibit.phase === "active") return idleInhibit.minutes + "분 동안 화면을 켜 둡니다";
+            return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
+                : "화면이 저절로 꺼지지 않게 합니다";
+        }
+        if (extras) {
+            if (extras.awake) return extras.awakeDeadline > 0 ? "약 " + extras.awakeRemaining + "분 뒤 꺼집니다" : "켜 둠";
+            if (extras.awakeRequested) return "준비 중…";
+            return extras.awakeMessage || "화면이 저절로 꺼지지 않게 합니다";
+        }
+        return "";
+    }
+    function startKeepAwake(minutes) {
+        if (keepAwakeActive) return false;
+        if (idleInhibit) {
+            if (stateModel.screenIdleReady === true && idleInhibit.startScreen(minutes)) return true;
+            return idleInhibit.start(minutes);
+        }
+        if (!extras) return false;
+        extras.awakeMinutes = minutes;
+        extras.setAwake(true);
+        return true;
+    }
+    function stopKeepAwake() {
+        if (idleInhibit) return idleInhibit.stop();
+        if (extras && extras.awakeRequested) extras.setAwake(false);
+        return true;
+    }
+
+    // Disclosures. "더 보기" keeps its state while the shell runs; device
+    // information always opens closed.
+    property bool moreExpanded: false
+    property bool infoExpanded: false
+
     property bool logoutConfirmation: false
     property bool suspendConfirmation: false
+    readonly property bool confirming: logoutConfirmation || suspendConfirmation
+    // The last confirmation kind, kept while the bar slides away.
+    property string confirmKind: "logout"
+    property var sessionOpener: null
     property bool diagnosticsExpanded: false
     property var diagnosticRows: []
     property string diagnosticMessage: ""
     function refreshDiagnostics() {
         if (stateModel.standaloneMode !== true || !diagnosticsExpanded || diagnosticsRequest.running) return;
         diagnosticRows=[];
-        diagnosticMessage=qsTr("세션을 확인하는 중입니다.");
+        diagnosticMessage=qsTr("확인하는 중입니다.");
         if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"]))
-            diagnosticMessage=qsTr("진단을 시작하지 못했습니다.");
+            diagnosticMessage=qsTr("점검을 시작하지 못했습니다.");
     }
     BridgeProcess {
         id: diagnosticsRequest
@@ -58,24 +183,33 @@ Item {
             if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
             const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
             controls.diagnosticRows=rows || [];
-            controls.diagnosticMessage=rows ? qsTr("현재 관측된 상태입니다. 실제 캡처·입력·잠금 동작을 보장하지 않습니다.")
-                : qsTr("세션 진단에 실패했습니다. 다시 확인하세요.");
+            controls.diagnosticMessage=rows ? qsTr("지금 관측된 상태입니다. 실제 동작까지 보장하지는 않습니다.")
+                : qsTr("점검에 실패했습니다. 다시 확인하세요.");
         }
     }
-    Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.logoutConfirmation = false }
-    Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.suspendConfirmation = false }
+    Timer { id: logoutDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
+    Timer { id: suspendDeadline; interval: 15000; onTriggered: controls.closeSessionConfirmation(false) }
     onSessionActionsChanged: {
-        if (!sessionActions.includes("logout")) { logoutConfirmation=false; logoutDeadline.stop(); }
-        if (!sessionActions.includes("suspend")) { suspendConfirmation=false; suspendDeadline.stop(); }
+        if (logoutConfirmation && !sessionActions.includes("logout")) closeSessionConfirmation(false);
+        if (suspendConfirmation && !sessionActions.includes("suspend")) closeSessionConfirmation(false);
     }
     // System Settings modules offered by name, when installed.
     readonly property var systemPages: [["kcm_kscreen", "화면", "display"], ["kcm_networkmanagement", "인터넷", "wifi"],
                                         ["kcm_pulseaudio", "소리", "audio-volume-high"], ["kcm_bluetooth", "블루투스", "bluetooth"]]
-    implicitHeight: contents.implicitHeight
+    readonly property bool hasSystemPages: systemPages.some(page => modules.includes(page[0]))
+    implicitHeight: contents.implicitHeight + (sessionFooter.visible ? sessionFooter.height + 8 : 0)
     // Cards follow the roundness setting like every Group on this sheet.
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
-    onVisibleChanged: if (!visible) { radioDrawer.expanded = false; logoutConfirmation = false; logoutDeadline.stop(); suspendConfirmation=false; suspendDeadline.stop(); diagnosticsExpanded=false; diagnosticRows=[]; diagnosticMessage=""; }
+    onVisibleChanged: if (!visible) {
+        radioDrawer.expanded = false;
+        closeSessionConfirmation(false);
+        diagnosticsExpanded = false;
+        diagnosticRows = [];
+        diagnosticMessage = "";
+        infoExpanded = false;
+        timerCard.optionsOpen = false;
+    }
     onWifiChanged: if (!wifi && radioDrawer.isWifi) radioDrawer.expanded = false
     onBluetoothChanged: if (!bluetooth && !radioDrawer.isWifi) radioDrawer.expanded = false
 
@@ -100,6 +234,101 @@ Item {
         radioDrawer.isWifi = wifiDrawer;
         radioDrawer.expanded = true;
         stateModel.runAction(wifiDrawer ? "wifi-list" : "bt-list", "");
+    }
+    // A Wi-Fi radio that is on but not joined: the tile shows the networks
+    // instead of switching the radio off, the action people usually want.
+    function openWifiNetworks() {
+        if (radioDrawer.expanded && radioDrawer.isWifi) stateModel.runAction("wifi-list", "");
+        else toggleRadioDrawer("wifi");
+    }
+
+    // 절전 always asks first; 로그아웃 asks in the managed session (Plasma shows
+    // its own dialog). The confirmation replaces the session row in place and
+    // keyboard users land on "취소", so Space/Enter backs out at once.
+    function needsSessionConfirmation(kind) {
+        return kind === "suspend" || (kind === "logout" && stateModel.standaloneMode === true);
+    }
+    function openSessionConfirmation(kind, fromKeyboard, opener) {
+        confirmKind = kind;
+        sessionOpener = opener || null;
+        logoutConfirmation = kind === "logout";
+        suspendConfirmation = kind === "suspend";
+        if (logoutConfirmation) { suspendDeadline.stop(); logoutDeadline.restart(); }
+        else { logoutDeadline.stop(); suspendDeadline.restart(); }
+        if (sessionCancel.visible) sessionCancel.forceActiveFocus(fromKeyboard ? Qt.TabFocusReason : Qt.OtherFocusReason);
+    }
+    // Closing returns keyboard focus to the session button that asked.
+    function closeSessionConfirmation(restoreFocus) {
+        const hadFocus = sessionCancel.activeFocus || sessionConfirm.activeFocus;
+        logoutConfirmation = false;
+        suspendConfirmation = false;
+        logoutDeadline.stop();
+        suspendDeadline.stop();
+        const opener = sessionOpener;
+        sessionOpener = null;
+        if ((restoreFocus || hadFocus) && opener && opener.visible) opener.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function confirmSessionAction() {
+        const kind = confirmKind;
+        if (!sessionActions.includes(kind)) return;
+        closeSessionConfirmation(true);
+        stateModel.runAction("session", kind);
+    }
+
+    function revealItem(item) {
+        let ancestor = item ? item.parent : null;
+        while (ancestor && ancestor !== contents) ancestor = ancestor.parent;
+        if (!ancestor) return;
+        const pos = item.mapToItem(contents, 0, 0);
+        if (pos.y < scroller.contentY) scroller.contentY = Math.max(0, pos.y - 4);
+        else if (pos.y + item.height > scroller.contentY + scroller.height)
+            scroller.contentY = Math.min(Math.max(0, scroller.contentHeight - scroller.height),
+                                         pos.y + item.height - scroller.height + 4);
+    }
+    function findControl(item, name) {
+        if (!item) return null;
+        if (item.objectName === name) return item;
+        for (const child of item.children) {
+            const match = findControl(child, name);
+            if (match) return match;
+        }
+        return null;
+    }
+    // Opens every closed disclosure (더 보기, 기기 정보와 문제 해결, the timer's
+    // choices) that holds the item, so a named control is never left hidden.
+    function openDisclosuresAround(item) {
+        for (let node = item ? item.parent : null; node && node !== controls; node = node.parent)
+            if (node.revealDisclosure === true && !node.expanded && typeof node.opener === "function") node.opener();
+    }
+    // Moves keyboard focus to a named control (e.g. "wifiToggle",
+    // "brightnessSlider") and scrolls it into view without activating it.
+    // Returns false when that control is absent, hidden or disabled.
+    function focusControl(targetName) {
+        const name = String(targetName || "");
+        const target = name ? (findControl(contents, name) || findControl(sessionFooter, name)) : null;
+        if (!target) return false;
+        openDisclosuresAround(target);
+        if (!target.visible || !target.enabled) return false;
+        target.forceActiveFocus(Qt.TabFocusReason);
+        if (!target.activeFocus) return false;
+        revealItem(target);
+        Qt.callLater(() => { if (target.activeFocus) revealItem(target); });
+        // A section that just opened is laid out on a later frame.
+        revealFollow.target = target;
+        revealFollow.remaining = 4;
+        revealFollow.restart();
+        return true;
+    }
+    Timer {
+        id: revealFollow
+        property var target: null
+        property int remaining: 0
+        interval: 30
+        repeat: true
+        onTriggered: {
+            if (target && target.activeFocus) controls.revealItem(target);
+            if (--remaining <= 0 || !target || !target.activeFocus) { stop(); target = null; }
+        }
     }
 
     component ActionButton: TouchButton {
@@ -137,41 +366,161 @@ Item {
         }
     }
 
-    component InlineDrawer: Item {
-        id: drawer
-        default property alias rows: card.rows
+    // Every disclosure on this sheet opens the same way: its height grows
+    // while the content settles from a slightly smaller, raised pose (scale +
+    // slide, not a plain fade). Reduced motion or disabled animations snap.
+    component Reveal: Item {
+        id: disclosure
+        default property alias content: body.data
+        readonly property bool revealDisclosure: true
         property bool expanded: false
+        // Called by focusControl() to open a closed disclosure.
+        property var opener: null
         property bool snappingMotion: false
         property real reveal: expanded ? 1 : 0
+        readonly property real shown: Math.max(0, Math.min(1, reveal))
+        readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
+        readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
+        readonly property real poseScale: 1 - (1 - reveal) * (1 - hiddenScale)
+        signal settled()
         Layout.fillWidth: true
-        implicitHeight: card.implicitHeight * reveal
+        implicitHeight: body.implicitHeight * shown
         visible: expanded || reveal > 0
         clip: reveal < 1
         Behavior on reveal {
-            enabled: motion.spatial && controls.visible && !drawer.snappingMotion
+            enabled: motion.spatial && controls.visible && !disclosure.snappingMotion
             NumberAnimation {
-                duration: motion.duration(drawer.expanded ? "enter" : "exit")
-                easing.type: Easing.OutCubic
-                onRunningChanged: if (!running && drawer.expanded) scroller.revealFocus()
+                duration: motion.duration(disclosure.expanded ? "enter" : "exit")
+                easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")
+                easing.bezierCurve: motion.bezierCurve(disclosure.expanded ? "enter" : "exit")
+                onRunningChanged: if (!running) {
+                    if (disclosure.expanded) scroller.revealFocus();
+                    disclosure.settled();
+                }
             }
         }
         Connections {
             target: motion
             function onSignatureChanged() {
-                drawer.snappingMotion = true;
-                drawer.reveal = Qt.binding(() => drawer.expanded ? 1 : 0);
-                drawer.snappingMotion = false;
+                disclosure.snappingMotion = true;
+                disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
+                disclosure.snappingMotion = false;
             }
         }
-        Group {
-            id: card
-            theme: controls.theme
-            width: drawer.width
-            height: implicitHeight
-            enabled: drawer.expanded
-            opacity: motion.fade ? drawer.reveal : 1
+        ColumnLayout {
+            id: body
+            width: disclosure.width
+            spacing: 6
+            enabled: disclosure.expanded
+            opacity: motion.fade ? Math.min(1, disclosure.shown * 2) : 1
+            transform: [
+                Scale {
+                    origin.x: body.width / 2
+                    origin.y: 0
+                    xScale: disclosure.poseScale
+                    yScale: disclosure.poseScale
+                },
+                Translate { y: (1 - disclosure.reveal) * disclosure.hiddenShift }
+            ]
         }
     }
+
+    // A short Korean heading above each tier.
+    component SectionHeader: Text {
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        leftPadding: 4
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.family: controls.theme.fontFamily
+        font.variableAxes: controls.theme.fontAxes(Font.Bold)
+        font.weight: Font.Bold
+        font.pixelSize: controls.theme.typeScale.caption
+        color: controls.theme.secondary
+        Accessible.role: Accessible.Heading
+        Accessible.name: text
+    }
+
+    // A full-width row that opens or closes a Reveal below it.
+    component DisclosureRow: ActionButton {
+        id: disclosureRow
+        property bool expanded: false
+        property string note: ""
+        Layout.fillWidth: true
+        leftPadding: 14
+        rightPadding: 12
+        curve: Math.min(controls.cardRadius, 24)
+        Accessible.expandable: true
+        Accessible.expanded: expanded
+        Accessible.description: note
+        contentItem: RowLayout {
+            spacing: 10
+            transform: Translate {
+                x: disclosureRow.background.contentOffsetX
+                y: disclosureRow.background.contentOffset
+            }
+            ShellGlyph {
+                visible: disclosureRow.symbol !== ""
+                theme: controls.theme
+                source: Fluent.urlFor(disclosureRow.symbol)
+                tone: disclosureRow.background.foreground
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+            }
+            Text {
+                text: disclosureRow.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                Layout.fillWidth: disclosureRow.note === ""
+                font.family: controls.theme.fontFamily
+                font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                font.weight: Font.DemiBold
+                font.pixelSize: controls.theme.typeScale.control
+                color: disclosureRow.background.foreground
+            }
+            Text {
+                visible: disclosureRow.note !== ""
+                Layout.fillWidth: true
+                text: disclosureRow.note
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignRight
+                font.family: controls.theme.fontFamily
+                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                font.pixelSize: controls.theme.typeScale.caption
+                color: controls.theme.secondary
+            }
+            Chevron {
+                expanded: disclosureRow.expanded
+                tone: disclosureRow.background.foreground
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+            }
+        }
+    }
+
+    // One choice in a short row of mutually exclusive chips.
+    component ChoiceChip: TouchButton {
+        property bool selected: false
+        theme: controls.theme
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        baseHeight: 48
+        curve: 24
+        plain: !selected
+        accent: selected
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: selected
+    }
+
+    // Timer starts share one look in the slim timer row's choices.
+    component TimerChip: TouchButton {
+        theme: controls.theme
+        baseHeight: 48
+        curve: 24
+    }
+
 
     component DrawerRow: ActionButton {
         id: row
@@ -305,6 +654,8 @@ Item {
         property alias status: power.status
         required property string action
         required property string drawerLabel
+        // When set, a tap opens the radio's list instead of switching it off.
+        property bool opensList: false
         readonly property bool expanded: radioDrawer.expanded && radioDrawer.isWifi === (action === "wifi")
         Layout.fillWidth: true
         Layout.preferredWidth: 1
@@ -314,7 +665,12 @@ Item {
             id: power
             objectName: radio.action + "Toggle"
             symbol: radio.action
+            Accessible.description: radio.opensList ? status + ". 누르면 네트워크 목록을 엽니다" : status
             onClicked: {
+                if (radio.opensList) {
+                    controls.openWifiNetworks();
+                    return;
+                }
                 controls.stateModel.runAction(radio.action, on ? "off" : "on");
                 if (!on && radio.expanded)
                     controls.stateModel.runAction(radio.action === "wifi" ? "wifi-list" : "bt-list", "");
@@ -456,24 +812,26 @@ Item {
 
     Flickable {
         id: scroller
-        anchors.fill: parent
+        objectName: "controlsScroller"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: sessionFooter.visible ? sessionFooter.top : parent.bottom
+        anchors.bottomMargin: sessionFooter.visible ? 8 : 0
         contentWidth: width
         contentHeight: contents.implicitHeight
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
         clip: contentHeight > height
         ScrollIndicator.vertical: ScrollIndicator {}
-        function revealFocus() {
-            const focused = controls.Window.window?.activeFocusItem;
-            if (!focused) return;
-            let ancestor = focused.parent;
-            while (ancestor && ancestor !== contents) ancestor = ancestor.parent;
-            if (!ancestor) return;
-            const pos = focused.mapToItem(contents, 0, 0);
-            if (pos.y < contentY) contentY = Math.max(0, pos.y - 4);
-            else if (pos.y + focused.height > contentY + height)
-                contentY = Math.min(Math.max(0, contentHeight - height), pos.y + focused.height - height + 4);
+        // A section that folds away must not leave the sheet scrolled past its end.
+        function clampContent() {
+            const limit = Math.max(0, contentHeight - height);
+            if (contentY > limit) contentY = limit;
         }
+        onContentHeightChanged: clampContent()
+        onHeightChanged: clampContent()
+        function revealFocus() { controls.revealItem(controls.Window.window?.activeFocusItem || null); }
         Connections {
             target: controls.Window.window
             function onActiveFocusItemChanged() { scroller.revealFocus(); }
@@ -481,7 +839,7 @@ Item {
         ColumnLayout {
             id: contents
             width: scroller.width
-            spacing: 12
+            spacing: 8
 
             Group {
                 objectName: "beginnerWelcome"
@@ -526,6 +884,13 @@ Item {
                 }
             }
 
+            // ── Tier 1: 연결과 소리 ─────────────────────────────────────
+            SectionHeader {
+                objectName: "connectionHeader"
+                visible: toggles.visible || levels.visible
+                text: "연결과 소리"
+            }
+
             GridLayout {
                 id: toggles
                 Layout.fillWidth: true
@@ -541,9 +906,9 @@ Item {
                     action: "wifi"
                     drawerLabel: "저장된 Wi-Fi"
                     text: "Wi-Fi"
-                    on: !!controls.wifi && controls.wifi.enabled === true
-                    status: controls.wifi && controls.wifi.blocked === true ? "무선 차단됨"
-                        : !on ? "꺼짐" : controls.wifi.name || "연결 안 됨"
+                    on: !!controls.wifi && controls.wifi.enabled === true && controls.wifiState !== "blocked"
+                    status: controls.wifiStatusText
+                    opensList: controls.wifiState === "disconnected"
                 }
                 RadioTile {
                     id: bluetoothTile
@@ -577,102 +942,134 @@ Item {
                 }
             }
 
-            InlineDrawer {
+            Reveal {
                 id: radioDrawer
                 objectName: "radioDrawer"
                 property bool isWifi: true
                 readonly property var radio: isWifi ? controls.wifi : controls.bluetooth
                 readonly property bool radioOn: !!radio && radio.enabled && radio.blocked !== true
+                    && (!isWifi || controls.wifiState !== "blocked")
                 readonly property var entries: controls.device
                     ? (isWifi ? controls.device.wifiList : controls.device.btDevices) : undefined
+                readonly property bool loadFailed: radioOn && !entries && !!controls.stateModel.actionMessage
                 readonly property string module: isWifi ? "kcm_networkmanagement" : "kcm_bluetooth"
+                readonly property bool moduleReady: controls.modules.includes(module)
 
-                DrawerMessage {
-                    objectName: "radioDrawerMessage"
-                    visible: !radioDrawer.radioOn || !radioDrawer.entries || radioDrawer.entries.length === 0
-                    text: {
-                        if (!radioDrawer.radioOn) {
-                            if (!radioDrawer.isWifi) return "블루투스가 꺼져 있습니다";
-                            return radioDrawer.radio && radioDrawer.radio.blocked ? "Wi-Fi가 차단되어 있습니다" : "Wi-Fi가 꺼져 있습니다";
-                        }
-                        if (!radioDrawer.entries)
-                            return controls.stateModel.actionMessage ? "목록을 불러오지 못했습니다" : "목록을 불러오는 중";
-                        return radioDrawer.isWifi ? "저장된 네트워크가 없습니다" : "페어링된 기기가 없습니다";
-                    }
-                }
-                Flickable {
-                    id: radioList
-                    objectName: "radioDrawerList"
-                    Layout.fillWidth: true
-                    implicitHeight: Math.min(contentHeight, 240)
-                    contentWidth: width
-                    contentHeight: radioRows.implicitHeight
-                    interactive: contentHeight > height
-                    flickableDirection: Flickable.VerticalFlick
-                    boundsBehavior: Flickable.StopAtBounds
-                    clip: true
-                    ScrollIndicator.vertical: ScrollIndicator {}
-                    Connections {
-                        target: controls.Window.window
-                        function onActiveFocusItemChanged() {
-                            const focused = controls.Window.window?.activeFocusItem;
-                            if (!focused) return;
-                            let ancestor = focused.parent;
-                            while (ancestor && ancestor !== radioRows) ancestor = ancestor.parent;
-                            if (!ancestor) return;
-                            const pos = focused.mapToItem(radioRows, 0, 0);
-                            if (pos.y < radioList.contentY) radioList.contentY = Math.max(0, pos.y);
-                            else if (pos.y + focused.height > radioList.contentY + radioList.height)
-                                radioList.contentY = Math.min(Math.max(0, radioList.contentHeight - radioList.height),
-                                                              pos.y + focused.height - radioList.height);
+                Group {
+                    theme: controls.theme
+                    DrawerMessage {
+                        objectName: "radioDrawerMessage"
+                        visible: !radioDrawer.radioOn || !radioDrawer.entries || radioDrawer.entries.length === 0
+                        text: {
+                            if (!radioDrawer.radioOn) {
+                                if (!radioDrawer.isWifi) return "블루투스가 꺼져 있습니다";
+                                return radioDrawer.radio && radioDrawer.radio.blocked ? "Wi-Fi가 차단되어 있습니다" : "Wi-Fi가 꺼져 있습니다";
+                            }
+                            if (!radioDrawer.entries)
+                                return radioDrawer.loadFailed ? "목록을 불러오지 못했습니다" : "목록을 불러오는 중";
+                            return radioDrawer.isWifi ? "저장된 네트워크가 없습니다" : "페어링된 기기가 없습니다";
                         }
                     }
-                    ColumnLayout {
-                        id: radioRows
-                        width: radioList.width
-                        spacing: 0
-                        Repeater {
-                            model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
-                            DrawerRow {
-                                required property var modelData
-                                objectName: radioDrawer.isWifi ? "wifiProfile_" + modelData.name : "btDevice_" + modelData.address
-                                text: modelData.name || modelData.address
-                                current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
-                                status: current ? "연결됨" : radioDrawer.isWifi ? "" : "연결"
-                                onClicked: {
-                                    if (radioDrawer.isWifi) {
-                                        if (!current) controls.stateModel.runAction("wifi-connect", modelData.name);
-                                    } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                    DrawerRow {
+                        objectName: "radioDrawerRetry"
+                        visible: radioDrawer.loadFailed
+                        text: "다시 시도"
+                        label: radioDrawer.isWifi ? "Wi-Fi 목록 다시 불러오기" : "블루투스 기기 목록 다시 불러오기"
+                        onClicked: controls.stateModel.runAction(radioDrawer.isWifi ? "wifi-list" : "bt-list", "")
+                    }
+                    Flickable {
+                        id: radioList
+                        objectName: "radioDrawerList"
+                        Layout.fillWidth: true
+                        implicitHeight: Math.min(contentHeight, 240)
+                        contentWidth: width
+                        contentHeight: radioRows.implicitHeight
+                        interactive: contentHeight > height
+                        flickableDirection: Flickable.VerticalFlick
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+                        ScrollIndicator.vertical: ScrollIndicator {}
+                        Connections {
+                            target: controls.Window.window
+                            function onActiveFocusItemChanged() {
+                                const focused = controls.Window.window?.activeFocusItem;
+                                if (!focused) return;
+                                let ancestor = focused.parent;
+                                while (ancestor && ancestor !== radioRows) ancestor = ancestor.parent;
+                                if (!ancestor) return;
+                                const pos = focused.mapToItem(radioRows, 0, 0);
+                                if (pos.y < radioList.contentY) radioList.contentY = Math.max(0, pos.y);
+                                else if (pos.y + focused.height > radioList.contentY + radioList.height)
+                                    radioList.contentY = Math.min(Math.max(0, radioList.contentHeight - radioList.height),
+                                                                  pos.y + focused.height - radioList.height);
+                            }
+                        }
+                        ColumnLayout {
+                            id: radioRows
+                            width: radioList.width
+                            spacing: 0
+                            Repeater {
+                                model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
+                                DrawerRow {
+                                    required property var modelData
+                                    objectName: radioDrawer.isWifi ? "wifiProfile_" + modelData.name : "btDevice_" + modelData.address
+                                    text: modelData.name || modelData.address
+                                    readonly property bool connecting: radioDrawer.isWifi && !current
+                                        && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
+                                    current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
+                                    status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
+                                    onClicked: {
+                                        if (radioDrawer.isWifi) {
+                                            if (!current) controls.connectWifi(modelData.name);
+                                        } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                DrawerRow {
-                    objectName: "radioDrawerSettings"
-                    visible: controls.modules.includes(radioDrawer.module)
-                    text: radioDrawer.isWifi ? "인터넷 설정 열기" : "블루투스 설정 열기"
-                    navigation: true
-                    onClicked: controls.openModule(radioDrawer.module)
+                    DrawerRow {
+                        objectName: "radioDrawerSettings"
+                        visible: radioDrawer.moduleReady
+                        text: radioDrawer.isWifi ? "인터넷 설정 열기" : "블루투스 설정 열기"
+                        navigation: true
+                        onClicked: controls.openModule(radioDrawer.module)
+                    }
+                    // Without a network settings screen here, say where to go
+                    // instead of showing a missing link.
+                    Text {
+                        objectName: "radioDrawerSettingsHint"
+                        visible: radioDrawer.isWifi && !radioDrawer.moduleReady
+                        Layout.fillWidth: true
+                        leftPadding: 12
+                        rightPadding: 12
+                        topPadding: 6
+                        bottomPadding: 6
+                        text: "이 기기에서는 인터넷 설정 화면을 열 수 없습니다. 새 Wi-Fi는 기기 설정에서 추가하세요."
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                    }
+                    // The tile opens this list while Wi-Fi is on but not joined, so the
+                    // radio can still be switched off from here.
+                    DrawerRow {
+                        objectName: "wifiDrawerTurnOff"
+                        visible: radioDrawer.isWifi && controls.wifiState === "disconnected"
+                        text: "Wi-Fi 끄기"
+                        onClicked: controls.stateModel.runAction("wifi", "off")
+                    }
                 }
             }
 
             ColumnLayout {
+                id: levels
                 Layout.fillWidth: true
                 visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs
                 spacing: 6
                 LevelBar {
-                    objectName: "volumeBar"
-                    theme: controls.theme
-                    Layout.fillWidth: true
-                    visible: controls.sound !== null
-                    label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
-                    symbol: "audio-volume-high"
-                    level: controls.sound ? Math.min(100, controls.sound.value) : 0
-                    onSettled: level => controls.stateModel.runAction("volume", String(level))
-                }
-                LevelBar {
-                    objectName: "brightnessBar"
+                    objectName: "brightnessSlider"
                     theme: controls.theme
                     Layout.fillWidth: true
                     visible: controls.hasBrightness
@@ -680,6 +1077,16 @@ Item {
                     symbol: "video-display-brightness"
                     level: controls.hasBrightness ? controls.device.brightness : 0
                     onSettled: level => controls.stateModel.runAction("brightness", String(level))
+                }
+                LevelBar {
+                    objectName: "volumeSlider"
+                    theme: controls.theme
+                    Layout.fillWidth: true
+                    visible: controls.sound !== null
+                    label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
+                    symbol: "audio-volume-high"
+                    level: controls.sound ? Math.min(100, controls.sound.value) : 0
+                    onSettled: level => controls.stateModel.runAction("volume", String(level))
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -720,36 +1127,46 @@ Item {
                         }
                     }
                 }
-                InlineDrawer {
+                Reveal {
+                    objectName: "audioOutputDrawer"
                     expanded: outputPicker.expanded
-                    DrawerMessage {
-                        visible: controls.outputs.length === 0
-                        text: {
-                            if (controls.device && controls.device.sinks !== undefined) return "소리 출력 장치가 없습니다";
-                            return controls.stateModel.actionMessage ? "소리 출력 장치를 불러오지 못했습니다"
-                                                                     : "소리 출력 장치를 불러오는 중";
+                    Group {
+                        theme: controls.theme
+                        DrawerMessage {
+                            visible: controls.outputs.length === 0
+                            text: {
+                                if (controls.device && controls.device.sinks !== undefined) return "소리 출력 장치가 없습니다";
+                                return controls.stateModel.actionMessage ? "소리 출력 장치를 불러오지 못했습니다"
+                                                                         : "소리 출력 장치를 불러오는 중";
+                            }
                         }
-                    }
-                    Repeater {
-                        model: controls.outputs
-                        DrawerRow {
-                            id: output
-                            required property var modelData
-                            objectName: "audioOutput_" + modelData.id
-                            text: modelData.name || "출력 장치 " + modelData.id
-                            current: modelData.id === controls.activeSinkId
-                            status: current ? "사용 중" : ""
-                            onClicked: {
-                                const id = modelData.id;
-                                if (activeFocus) outputPicker.forceActiveFocus(focusReason);
-                                outputPicker.expanded = false;
-                                if (id === controls.activeSinkId) return;
-                                if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
-                                else controls.stateModel.runAction("set-sink", String(id));
+                        Repeater {
+                            model: controls.outputs
+                            DrawerRow {
+                                id: output
+                                required property var modelData
+                                objectName: "audioOutput_" + modelData.id
+                                text: modelData.name || "출력 장치 " + modelData.id
+                                current: modelData.id === controls.activeSinkId
+                                status: current ? "사용 중" : ""
+                                onClicked: {
+                                    const id = modelData.id;
+                                    if (activeFocus) outputPicker.forceActiveFocus(focusReason);
+                                    outputPicker.expanded = false;
+                                    if (id === controls.activeSinkId) return;
+                                    if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
+                                    else controls.stateModel.runAction("set-sink", String(id));
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            // ── Tier 2: 지금 ────────────────────────────────────────────
+            SectionHeader {
+                objectName: "nowHeader"
+                text: "지금"
             }
 
             Loader {
@@ -767,14 +1184,25 @@ Item {
             }
 
             // The same timer is available in the widget board and the island.
-            // Actions wrap on narrow sheets instead of squeezing the time label.
+            // Idle, it is one slim "타이머 시작" row whose choices open in place;
+            // running or finished, it becomes the full card.
             Rectangle {
                 id: timerCard
+                objectName: "timerCard"
                 readonly property var timer: controls.stateModel.shellTimer
                 readonly property bool counting: !!timer && (timer.running || timer.paused)
                 readonly property bool finished: !!timer && timer.finished
+                readonly property bool idle: !counting && !finished
+                property bool optionsOpen: false
+                onIdleChanged: {
+                    if (idle) return;
+                    // A start from the choices keeps keyboard focus on the card.
+                    const focusInside = timerStartRow.activeFocus || timerOptions.holds(controls.Window.window?.activeFocusItem);
+                    optionsOpen = false;
+                    if (focusInside && counting) Qt.callLater(() => timerPause.forceActiveFocus(Qt.TabFocusReason));
+                }
                 Layout.fillWidth: true
-                implicitHeight: timerLayout.implicitHeight + 24
+                implicitHeight: timerLayout.implicitHeight + (idle ? 8 : 24)
                 radius: Math.min(controls.cardRadius, height / 2)
                 color: controls.theme.card
                 ColumnLayout {
@@ -782,9 +1210,64 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 12
-                    spacing: 10
+                    anchors.margins: timerCard.idle ? 4 : 12
+                    spacing: 8
+                    DisclosureRow {
+                        id: timerStartRow
+                        objectName: "timerStartToggle"
+                        visible: timerCard.idle
+                        plain: true
+                        symbol: "timer"
+                        text: "타이머 시작"
+                        note: "집중 " + controls.theme.focusMinutes + "분 · 휴식 " + controls.theme.breakMinutes + "분"
+                        expanded: timerCard.optionsOpen
+                        onClicked: timerCard.optionsOpen = !timerCard.optionsOpen
+                    }
+                    Reveal {
+                        id: timerOptions
+                        objectName: "timerOptions"
+                        expanded: timerCard.optionsOpen && timerCard.idle
+                        opener: () => { timerCard.optionsOpen = true; }
+                        function holds(item) {
+                            for (let node = item; node; node = node.parent) if (node === timerOptions) return true;
+                            return false;
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 6
+                            Layout.rightMargin: 6
+                            Layout.bottomMargin: 6
+                            spacing: 6
+                            enabled: !!timerCard.timer
+                            Repeater {
+                                model: [5, 10]
+                                TimerChip {
+                                    required property int modelData
+                                    plain: true
+                                    accent: true
+                                    text: modelData + "분"
+                                    label: modelData + "분 타이머 시작"
+                                    onClicked: timerCard.timer.start(modelData)
+                                }
+                            }
+                            TimerChip {
+                                objectName: "focusStart"
+                                strong: true
+                                text: "집중 " + controls.theme.focusMinutes + "분"
+                                label: text + (controls.stateModel.standaloneMode === true || controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
+                                onClicked: timerCard.timer.startFocus()
+                            }
+                            TimerChip {
+                                objectName: "breakStart"
+                                plain: true
+                                text: "휴식 " + controls.theme.breakMinutes + "분"
+                                label: text + " 시작"
+                                onClicked: timerCard.timer.startBreak()
+                            }
+                        }
+                    }
                     RowLayout {
+                        visible: !timerCard.idle
                         Layout.fillWidth: true
                         spacing: 10
                         ShellGlyph {
@@ -799,7 +1282,7 @@ Item {
                             objectName: "timerHeading"
                             text: timerCard.finished ? "타이머가 끝났습니다" : timerCard.counting
                                 ? (timerCard.timer.focus ? "집중 · " : "") + controls.clock(timerCard.timer.remaining)
-                                : "타이머와 집중"
+                                : "타이머"
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             font.family: controls.theme.fontFamily
@@ -818,7 +1301,7 @@ Item {
                         }
                     }
                     Rectangle {
-                        visible: timerCard.counting || timerCard.finished
+                        visible: !timerCard.idle
                         Layout.fillWidth: true
                         Layout.preferredHeight: 5
                         radius: 2.5
@@ -830,253 +1313,146 @@ Item {
                             color: controls.theme.berry
                         }
                     }
+                    // Actions wrap on narrow sheets instead of squeezing the time label.
                     Flow {
+                        visible: !timerCard.idle
                         Layout.fillWidth: true
                         spacing: 6
                         enabled: !!timerCard.timer
-                        Repeater {
-                            model: [5, 10]
-                            TouchButton {
-                                required property int modelData
-                                visible: !timerCard.counting && !timerCard.finished
-                                theme: controls.theme
-                                baseHeight: 48
-                                curve: 24
-                                plain: true
-                                accent: true
-                                text: modelData + "분"
-                                label: modelData + "분 타이머 시작"
-                                onClicked: timerCard.timer.start(modelData)
-                            }
-                        }
-                        TouchButton {
-                            objectName: "focusStart"
-                            visible: !timerCard.counting && !timerCard.finished
-                            theme: controls.theme
-                            baseHeight: 48
-                            curve: 24
-                            strong: true
-                            text: "집중 " + controls.theme.focusMinutes + "분"
-                            label: text + (controls.stateModel.standaloneMode === true || controls.theme.shellNotifications ? ", 끝날 때까지 알림 팝업을 숨깁니다" : " 시작")
-                            onClicked: timerCard.timer.startFocus()
-                        }
-                        TouchButton {
-                            objectName: "breakStart"
-                            visible: !timerCard.counting
-                            theme: controls.theme
-                            baseHeight: 48
-                            curve: 24
-                            plain: true
-                            text: "휴식 " + controls.theme.breakMinutes + "분"
-                            label: text + " 시작"
-                            onClicked: timerCard.timer.startBreak()
-                        }
-                        TouchButton {
+                        TimerChip {
+                            id: timerPause
                             objectName: "timerPause"
                             visible: timerCard.counting
-                            theme: controls.theme
-                            baseHeight: 48
-                            curve: 24
                             strong: true
                             symbol: timerCard.timer && timerCard.timer.paused ? "play" : "pause"
                             text: timerCard.timer && timerCard.timer.paused ? "재개" : "일시 정지"
                             label: "타이머 " + text
                             onClicked: timerCard.timer.togglePause()
                         }
-                        TouchButton {
+                        TimerChip {
                             visible: timerCard.counting
-                            theme: controls.theme
-                            baseHeight: 48
-                            curve: 24
                             plain: true
                             accent: true
                             text: "+1분"
                             label: "타이머 1분 더하기"
                             onClicked: timerCard.timer.add(1)
                         }
-                        TouchButton {
+                        TimerChip {
                             objectName: "timerCancel"
-                            visible: timerCard.counting || timerCard.finished
-                            theme: controls.theme
-                            baseHeight: 48
-                            curve: 24
                             symbol: "window-close"
                             text: timerCard.finished ? "확인" : "취소"
                             label: timerCard.finished ? "타이머 완료 확인" : "타이머 취소"
                             onClicked: timerCard.timer.cancel()
                         }
+                        TimerChip {
+                            objectName: "breakNext"
+                            visible: timerCard.finished
+                            plain: true
+                            text: "휴식 " + controls.theme.breakMinutes + "분"
+                            label: text + " 시작"
+                            onClicked: timerCard.timer.startBreak()
+                        }
                     }
                 }
             }
 
-            Loader {
-                id: sessionCard
-                Layout.fillWidth: true
-                active: !!controls.stateModel.sessionExtras
-                visible: active
-                property int handledRequest: 0
-                function revealRequested() {
-                    const request = Number(controls.stateModel.sessionExtrasRequest) || 0;
-                    if (!item || !request || request === handledRequest) return;
-                    handledRequest = request;
-                    Qt.callLater(() => {
-                        if (!sessionCard.item || !sessionCard.visible) return;
-                        const y = sessionCard.mapToItem(contents, 0, 0).y;
-                        scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
-                    });
-                }
-                onLoaded: revealRequested()
-                Connections {
-                    target: controls.stateModel
-                    ignoreUnknownSignals: true
-                    function onSessionExtrasRequestChanged() { sessionCard.revealRequested(); }
-                }
-                sourceComponent: SessionExtrasCard {
-                    theme: controls.theme
-                    extras: controls.stateModel.sessionExtras
-                    stateModel: controls.stateModel
-                    artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
-                }
-            }
-
-            Loader {
-                Layout.fillWidth: true
-                active: !!controls.stateModel.trayParentWindow
-                visible: active
-                sourceComponent: TrayDrawer {
-                    theme: controls.theme
-                    panelWindow: controls.stateModel.trayParentWindow
-                }
-            }
-
+            // One power mode control and one keep-awake row, whatever the backend.
             Group {
+                objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: !!controls.device && Array.isArray(controls.device.powerProfiles) && controls.device.powerProfiles.length > 0
-                Text { text: "전원 모드"; Layout.fillWidth: true; color: controls.theme.ink; font.family: controls.theme.fontFamily; font.pixelSize: controls.theme.typeScale.body }
-                RowLayout {
+                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Repeater {
-                        model: controls.device && controls.device.powerProfiles ? controls.device.powerProfiles : []
-                        TouchButton {
-                            required property string modelData
+                    Layout.margins: 12
+                    spacing: 8
+                    RowLayout {
+                        visible: controls.powerOptions.length > 0
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Text {
+                            text: "전원 모드"
+                            textFormat: Text.PlainText
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.weight: Font.DemiBold
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.ignored: true
+                        }
+                        Segmented {
+                            objectName: "powerModeControl"
                             theme: controls.theme
                             Layout.fillWidth: true
-                            objectName: "powerProfile-" + modelData
-                            text: (controls.device && controls.device.powerProfile === modelData ? "✓ " : "") + ({"power-saver":"절전","balanced":"균형","performance":"성능"})[modelData]
-                            plain: true
-                            onClicked: controls.stateModel.runAction("power-profile", modelData)
+                            label: "전원 모드"
+                            options: controls.powerOptions
+                            current: controls.powerState ? controls.powerState.active : ""
+                            enabled: !controls.powerBusy
+                            onChosen: value => controls.choosePower(value)
                         }
                     }
-                }
-            }
-            Group {
-                theme: controls.theme
-                visible: controls.logoutConfirmation && controls.sessionActions.includes("logout")
-                Text {
-                    Layout.fillWidth: true
-                    Layout.margins: 12
-                    text: "로그아웃하면 이 실험 세션의 창이 종료됩니다. 저장하지 않은 작업을 먼저 저장하세요."
-                    wrapMode: Text.WordWrap
-                    color: controls.theme.ink
-                    font.pixelSize: controls.theme.typeScale.body
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    TouchButton { theme: controls.theme; Layout.fillWidth: true; text: "취소"; plain: true; onClicked: { controls.logoutConfirmation = false; logoutDeadline.stop(); } }
-                    TouchButton {
-                        objectName: "confirmStandaloneLogout"
-                        theme: controls.theme
+                    ColumnLayout {
+                        objectName: "keepAwakeRow"
+                        visible: controls.keepAwakeAvailable
                         Layout.fillWidth: true
-                        text: "로그아웃 확인"
-                        plain: true
-                        onClicked: {
-                            controls.logoutConfirmation = false;
-                            logoutDeadline.stop();
-                            controls.stateModel.runAction("session", "logout");
-                        }
-                    }
-                }
-            }
-            Group {
-                theme: controls.theme
-                visible: controls.suspendConfirmation && controls.sessionActions.includes("suspend")
-                Text {
-                    Layout.fillWidth: true
-                    Layout.margins: 12
-                    text: qsTr("화면을 잠근 뒤 컴퓨터 전체를 절전합니다. 다른 세션의 작업도 일시 중지됩니다.")
-                    wrapMode: Text.WordWrap
-                    color: controls.theme.ink
-                    font.pixelSize: controls.theme.typeScale.body
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    TouchButton { objectName:"cancelStandaloneSuspend"; theme:controls.theme; Layout.fillWidth:true; text:qsTr("취소"); plain:true; onClicked:{controls.suspendConfirmation=false; suspendDeadline.stop();} }
-                    TouchButton {
-                        objectName:"confirmStandaloneSuspend"
-                        theme:controls.theme
-                        Layout.fillWidth:true
-                        text:qsTr("잠금 및 절전")
-                        plain:true
-                        enabled:controls.sessionActions.includes("suspend")
-                        onClicked:{
-                            controls.suspendConfirmation=false;
-                            suspendDeadline.stop();
-                            controls.stateModel.runAction("session","suspend");
-                        }
-                    }
-                }
-            }
-            // Leaving the session. Log out, restart and shut down open KDE's own confirmation;
-            // managed (standalone) sessions use an explicit shell confirmation above.
-            RowLayout {
-                Layout.fillWidth: true
-                visible: controls.sessionActions.length > 0
-                spacing: 0
-                Repeater {
-                    model: [["lock", "잠금", "lock"], ["logout", "로그아웃", "logout"], ["suspend", "절전", "power"],
-                            ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
-                    Item {
-                        id: leave
-                        required property var modelData
-                        visible: controls.sessionActions.includes(modelData[0])
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        implicitHeight: leaveColumn.implicitHeight
-                        ColumnLayout {
-                            id: leaveColumn
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            spacing: 3
-                            ActionButton {
-                                objectName: "session_" + leave.modelData[0]
-                                Layout.alignment: Qt.AlignHCenter
-                                Layout.preferredWidth: 48
-                                Layout.preferredHeight: 48
-                                curve: 24
-                                symbol: leave.modelData[2]
-                                label: leave.modelData[1]
-                                onClicked: {
-                                    if (leave.modelData[0] === "logout" && controls.stateModel.standaloneMode === true) {
-                                        controls.suspendConfirmation=false; suspendDeadline.stop();
-                                        controls.logoutConfirmation = true;
-                                        logoutDeadline.restart();
-                                    } else if (leave.modelData[0] === "suspend" && controls.stateModel.standaloneMode === true) {
-                                        controls.logoutConfirmation=false; logoutDeadline.stop();
-                                        controls.suspendConfirmation=true; suspendDeadline.restart();
-                                    } else controls.stateModel.runAction("session", leave.modelData[0]);
-                                }
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: "화면 켜 두기"
+                                textFormat: Text.PlainText
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                                font.weight: Font.DemiBold
+                                font.pixelSize: controls.theme.typeScale.control
+                                color: controls.theme.ink
+                                Accessible.role: Accessible.Heading
                             }
                             Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: leave.modelData[1]
+                                objectName: "keepAwakeStatus"
+                                Layout.fillWidth: true
+                                text: controls.keepAwakeStatus
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                horizontalAlignment: Text.AlignRight
                                 font.family: controls.theme.fontFamily
                                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                                 font.pixelSize: controls.theme.typeScale.caption
                                 color: controls.theme.secondary
-                                Accessible.ignored: true
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Repeater {
+                                model: [[15, "15분"], [30, "30분"], [60, "1시간"]]
+                                ChoiceChip {
+                                    required property var modelData
+                                    objectName: "keepAwake-" + modelData[0]
+                                    text: modelData[1]
+                                    label: "화면 " + modelData[1] + " 켜 두기"
+                                    selected: controls.keepAwakeActive && controls.keepAwakeMinutes === modelData[0]
+                                    enabled: !controls.keepAwakeActive || selected
+                                    onClicked: if (!selected) controls.startKeepAwake(modelData[0])
+                                }
+                            }
+                            ChoiceChip {
+                                objectName: "keepAwakeOff"
+                                text: "끄기"
+                                label: "화면 켜 두기 끄기"
+                                selected: !controls.keepAwakeActive
+                                enabled: controls.keepAwakeStoppable
+                                onClicked: controls.stopKeepAwake()
                             }
                         }
                     }
                 }
+            }
+
+            // ── Tier 3: 바로 가기 ───────────────────────────────────────
+            SectionHeader {
+                objectName: "shortcutsHeader"
+                text: "바로 가기"
             }
 
             GridLayout {
@@ -1112,64 +1488,18 @@ Item {
                 }
                 ShortcutTile {
                     objectName: "captureScreen"
-                    visible: controls.stateModel.captureReady === true
+                    // Shown even without the tools: the panel says what to install.
                     text: "화면 캡처"
+                    note: controls.captureAvailable ? "" : "설치 필요"
                     symbol: "camera"
                     onClicked: controls.stateModel.openPage("capture")
                 }
                 ShortcutTile {
-                    objectName: "openTools"
-                    text: "빠른 도구"
-                    symbol: "grid"
-                    onClicked: controls.stateModel.openPage("tools")
-                }
-                ShortcutTile {
-                    objectName: "openRemote"
-                    visible: !!controls.stateModel.remoteTool
-                    text: "원격 데스크톱"
-                    note: controls.stateModel.remoteTool && controls.stateModel.remoteTool.connected ? "연결됨"
-                        : controls.stateModel.remoteTool && controls.stateModel.remoteTool.active ? "연결 중…" : "Windows RDP"
-                    symbol: "display"
-                    onClicked: controls.stateModel.openPage("remote")
-                }
-                ShortcutTile {
-                    objectName: "settingsSearch"
-                    visible: typeof controls.stateModel.openAppSearch === "function"
-                    text: "설정 검색"
-                    note: "이름으로 설정 찾기"
-                    symbol: "configure"
-                    onClicked: controls.stateModel.openAppSearch("설정:")
-                }
-                ShortcutTile {
                     objectName: "appearanceTab"
-                    text: "모양과 움직임"
+                    text: "모양 바꾸기"
                     note: controls.theme.palette.name
-                    symbol: "preferences-desktop-color"
+                    symbol: "palette"
                     onClicked: controls.stateModel.openPage("appearance")
-                }
-                ShortcutTile {
-                    objectName: "openAppLab"
-                    text: "앱 꾸미기 실험실"
-                    symbol: "preferences-desktop-color"
-                    onClicked: controls.stateModel.openPage("app-lab")
-                }
-                ShortcutTile {
-                    objectName: "openWeather"
-                    text: "날씨와 배경"
-                    note: controls.theme.weatherLocationName || ""
-                    symbol: "video-display-brightness"
-                    onClicked: controls.stateModel.openPage("weather")
-                }
-                ShortcutTile {
-                    objectName: "openPairing"
-                    visible: controls.stateModel.pairingVerified === true
-                    text: "두 창 나란히"
-                    symbol: "columns"
-                    onClicked: {
-                        const model = controls.stateModel;
-                        model.pairingRequested = true;
-                        if (model.openPage("windows") === false) model.pairingRequested = false;
-                    }
                 }
                 ShortcutTile {
                     objectName: "openTips"
@@ -1177,329 +1507,586 @@ Item {
                     symbol: "help"
                     onClicked: controls.stateModel.openPage("tips")
                 }
-                ShortcutTile {
-                    objectName: "openDock"
-                    text: "앱 바 열기"
-                    symbol: "view-grid"
-                    enabled: typeof controls.stateModel.showDockFromControls === "function" && !controls.stateModel.notificationBusy
-                    keyboardAction: () => controls.stateModel.showDockFromControls(true)
-                    Keys.onSpacePressed: event => activateFromKey(event)
-                    Accessible.onPressAction: controls.stateModel.showDockFromControls(true)
-                    onClicked: controls.stateModel.showDockFromControls(false)
+            }
+
+            Loader {
+                Layout.fillWidth: true
+                active: !!controls.stateModel.trayParentWindow
+                visible: active
+                sourceComponent: TrayDrawer {
+                    theme: controls.theme
+                    panelWindow: controls.stateModel.trayParentWindow
                 }
             }
 
-            Group {
-                objectName: "standaloneDisplayGroup"
-                theme: controls.theme
-                visible: controls.stateModel.standaloneMode === true
-                Item {
+            DisclosureRow {
+                id: moreToggle
+                objectName: "moreShortcutsToggle"
+                text: "더 보기"
+                label: controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
+                note: controls.moreExpanded ? "" : "빠른 도구 · 날씨 · 앱 꾸미기"
+                symbol: "apps"
+                expanded: controls.moreExpanded
+                onClicked: controls.moreExpanded = !controls.moreExpanded
+            }
+
+            Reveal {
+                id: moreSection
+                objectName: "moreShortcuts"
+                expanded: controls.moreExpanded
+                opener: () => { controls.moreExpanded = true; }
+                onSettled: sessionCard.scrollIntoView()
+                GridLayout {
+                    objectName: "secondaryShortcuts"
                     Layout.fillWidth: true
-                    implicitHeight: displayHeading.implicitHeight + 24
-                    Text {
-                        id: displayHeading
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.margins: 14
-                        text: controls.displayLayout.length || controls.displays.length
-                            ? qsTr("연결된 디스플레이 · %1개").arg(controls.displayLayout.length || controls.displays.length)
-                            : qsTr("디스플레이 정보 · 현재 컴포지터에서 세부 정보를 제공하지 않습니다.")
-                        wrapMode: Text.Wrap
-                        color: controls.theme.ink
-                        font.family: controls.theme.fontFamily
-                        font.pixelSize: controls.theme.typeScale.control
-                        Accessible.role: Accessible.Heading
+                    columns: width >= 240 ? 2 : 1
+                    columnSpacing: 6
+                    rowSpacing: 6
+                    ShortcutTile {
+                        objectName: "openTools"
+                        text: "빠른 도구"
+                        symbol: "grid"
+                        onClicked: controls.stateModel.openPage("tools")
                     }
-                }
-                Item {
-                    id: displayMap
-                    objectName: "standaloneDisplayLayout"
-                    Layout.fillWidth: true
-                    visible: controls.displayLayout.length > 0
-                    Layout.preferredHeight: visible ? 154 : 0
-                    implicitHeight: visible ? 154 : 0
-                    Accessible.role: Accessible.Graphic
-                    Accessible.name: qsTr("디스플레이 논리적 배치")
-                    readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
-                    Repeater {
-                        model: displayMap.preview
-                        Rectangle {
-                            required property var modelData
-                            objectName: "displayLayout-" + modelData.name
-                            x: modelData.x; y: modelData.y
-                            width: modelData.width; height: modelData.height
-                            radius: Math.min(8,width/4,height/4)
-                            color: modelData.name === controls.currentDisplay ? controls.theme.card : "transparent"
-                            border.color: modelData.name === controls.currentDisplay ? controls.theme.ink : controls.theme.secondary
-                            border.width: modelData.name === controls.currentDisplay ? 2 : 1
-                            clip: true
-                            Text {
-                                anchors.centerIn: parent
-                                width: Math.max(0,parent.width-8)
-                                text: modelData.name
-                                textFormat: Text.PlainText
-                                horizontalAlignment: Text.AlignHCenter
-                                elide: Text.ElideRight
-                                color: controls.theme.ink
-                                font.family: controls.theme.fontFamily
-                                font.pixelSize: 11
-                                visible: parent.width>=24 && parent.height>=16
-                            }
+                    ShortcutTile {
+                        objectName: "openRemote"
+                        visible: !!controls.stateModel.remoteTool
+                        text: "원격 데스크톱"
+                        note: controls.stateModel.remoteTool && controls.stateModel.remoteTool.connected ? "연결됨"
+                            : controls.stateModel.remoteTool && controls.stateModel.remoteTool.active ? "연결 중…" : "Windows RDP"
+                        symbol: "display"
+                        onClicked: controls.stateModel.openPage("remote")
+                    }
+                    ShortcutTile {
+                        objectName: "openWeather"
+                        text: "날씨와 배경"
+                        note: controls.theme.weatherLocationName || ""
+                        symbol: "sun"
+                        onClicked: controls.stateModel.openPage("weather")
+                    }
+                    ShortcutTile {
+                        objectName: "openAppLab"
+                        text: "앱 꾸미기"
+                        symbol: "apps"
+                        onClicked: controls.stateModel.openPage("app-lab")
+                    }
+                    ShortcutTile {
+                        objectName: "settingsSearch"
+                        visible: typeof controls.stateModel.openAppSearch === "function"
+                        text: "설정 검색"
+                        symbol: "search"
+                        onClicked: controls.stateModel.openAppSearch("설정:")
+                    }
+                    ShortcutTile {
+                        objectName: "openPairing"
+                        visible: controls.stateModel.pairingVerified === true
+                        text: "두 창 나란히"
+                        symbol: "columns"
+                        onClicked: {
+                            const model = controls.stateModel;
+                            model.pairingRequested = true;
+                            if (model.openPage("windows") === false) model.pairingRequested = false;
                         }
                     }
                 }
-                Repeater {
-                    model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
-                    Item {
-                        required property var modelData
-                        objectName: "standaloneDisplayFallback-" + modelData.name
-                        Layout.fillWidth: true
-                        implicitHeight: fallbackInfo.implicitHeight + 20
-                        Text {
-                            id: fallbackInfo
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 14
-                            text: modelData.name + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
-                                + "\n" + qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(modelData.width).arg(modelData.height).arg(modelData.x).arg(modelData.y)
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                        }
+                // Clipboard history, the input candidate window and window previews.
+                Loader {
+                    id: sessionCard
+                    objectName: "sessionExtrasLoader"
+                    Layout.fillWidth: true
+                    active: !!controls.stateModel.sessionExtras
+                    visible: active
+                    property int handledRequest: 0
+                    property bool scrollPending: false
+                    function revealRequested() {
+                        const request = Number(controls.stateModel.sessionExtrasRequest) || 0;
+                        if (!item || !request || request === handledRequest) return;
+                        handledRequest = request;
+                        scrollPending = true;
+                        controls.moreExpanded = true;
+                        Qt.callLater(scrollIntoView);
+                    }
+                    // Waits for "더 보기" to finish opening before scrolling.
+                    function scrollIntoView() {
+                        if (!scrollPending || !item || !visible || moreSection.reveal < 1) return;
+                        scrollPending = false;
+                        const y = sessionCard.mapToItem(contents, 0, 0).y;
+                        scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
+                    }
+                    onLoaded: revealRequested()
+                    Connections {
+                        target: controls.stateModel
+                        ignoreUnknownSignals: true
+                        function onSessionExtrasRequestChanged() { sessionCard.revealRequested(); }
+                    }
+                    sourceComponent: SessionExtrasCard {
+                        theme: controls.theme
+                        extras: controls.stateModel.sessionExtras
+                        stateModel: controls.stateModel
+                        artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
                 }
-                Repeater {
-                    model: controls.displays
+            }
+
+            // ── 기기 정보와 문제 해결 (closed by default) ──────────────────
+            DisclosureRow {
+                id: infoToggle
+                objectName: "deviceInfoToggle"
+                visible: controls.stateModel.standaloneMode === true || controls.hasSystemPages
+                text: "기기 정보와 문제 해결"
+                label: controls.infoExpanded ? "기기 정보와 문제 해결 접기" : "기기 정보와 문제 해결 열기"
+                symbol: "configure"
+                filled: false
+                expanded: controls.infoExpanded
+                onClicked: controls.infoExpanded = !controls.infoExpanded
+            }
+
+            Reveal {
+                id: infoSection
+                objectName: "deviceInfoSection"
+                expanded: controls.infoExpanded && infoToggle.visible
+                opener: () => { controls.infoExpanded = true; }
+
+                Group {
+                    theme: controls.theme
+                    visible: controls.hasSystemPages
+                    // Keep the actual system settings route, with names people can read.
                     Item {
-                        required property var modelData
-                        objectName: "standaloneDisplay-" + modelData.name
+                        id: shortcuts
                         Layout.fillWidth: true
-                        implicitHeight: displayInfo.implicitHeight + 20
+                        implicitHeight: shortcutColumn.implicitHeight + 28
                         ColumnLayout {
-                            id: displayInfo
+                            id: shortcutColumn
                             anchors.left: parent.left
                             anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.top: parent.top
                             anchors.margins: 14
-                            spacing: 4
+                            spacing: 8
                             Text {
                                 Layout.fillWidth: true
-                                text: modelData.name + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
-                                textFormat: Text.PlainText
+                                text: "기기 설정"
                                 color: controls.theme.ink
                                 font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                                font.weight: Font.Bold
                                 font.pixelSize: controls.theme.typeScale.control
-                                elide: Text.ElideRight
+                                Accessible.role: Accessible.Heading
                             }
-                            Text {
-                                objectName: "standaloneDisplayMode-" + modelData.name
+                            GridLayout {
+                                objectName: "systemSettingsShortcuts"
                                 Layout.fillWidth: true
-                                text: qsTr("%1 × %2 · %3 Hz").arg(modelData.width).arg(modelData.height)
-                                    .arg(Math.round(modelData.refreshHz * 100) / 100)
-                                    + (modelData.scaleKind === "integer-buffer" ? qsTr(" · 버퍼 배율 %1×").arg(modelData.scale)
-                                        : qsTr(" · %1%").arg(Math.round(modelData.scale * 100)))
-                                    + (modelData.transform && modelData.transform !== "normal" ? qsTr(" · 변환 %1").arg(modelData.transform) : "")
-                                color: controls.theme.secondary
-                                font.family: controls.theme.fontFamily
-                                font.pixelSize: controls.theme.typeScale.caption
-                                wrapMode: Text.Wrap
-                            }
-                            Text {
-                                readonly property var geometry: controls.displayGeometry(modelData.name)
-                                visible: geometry !== null
-                                Layout.fillWidth: true
-                                text: geometry ? qsTr("논리 크기 %1 × %2 · 위치 (%3, %4)").arg(geometry.width).arg(geometry.height).arg(geometry.x).arg(geometry.y) : ""
-                                color: controls.theme.secondary
-                                font.family: controls.theme.fontFamily
-                                font.pixelSize: controls.theme.typeScale.caption
-                                wrapMode: Text.Wrap
-                            }
-                        }
-                    }
-                }
-            }
-            Group {
-                objectName:"standaloneIdleGroup"
-                theme:controls.theme
-                visible:controls.idleInhibit !== null
-                Text {
-                    Layout.fillWidth:true
-                    Layout.margins:12
-                    text:qsTr("유휴 절전 및 화면 유지")
-                    color:controls.theme.ink
-                    font.family:controls.theme.fontFamily
-                    font.pixelSize:controls.theme.typeScale.control
-                    Accessible.role:Accessible.Heading
-                }
-                Text {
-                    Layout.fillWidth:true
-                    Layout.leftMargin:12
-                    Layout.rightMargin:12
-                    text:controls.idleInhibit && controls.idleInhibit.message ? controls.idleInhibit.message
-                        : qsTr("시스템 유휴 절전과 컴포지터 화면 유휴 억제는 서로 별개입니다. 수동 잠금 및 절전은 막지 않습니다.")
-                    wrapMode:Text.Wrap
-                    color:controls.theme.secondary
-                    font.family:controls.theme.fontFamily
-                    font.pixelSize:controls.theme.typeScale.caption
-                }
-                RowLayout {
-                    Layout.fillWidth:true
-                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy
-                    Repeater {
-                        model:[15,30,60]
-                        TouchButton {
-                            required property int modelData
-                            objectName:"idleInhibit-"+modelData
-                            theme:controls.theme
-                            Layout.fillWidth:true
-                            plain:true
-                            text:qsTr("시스템 %1분").arg(modelData)
-                            onClicked:if (controls.idleInhibit) controls.idleInhibit.start(modelData)
-                        }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth:true
-                    visible:controls.idleInhibit !== null && !controls.idleInhibit.busy && controls.stateModel.screenIdleReady === true
-                    Repeater {
-                        model:[15,30,60]
-                        TouchButton {
-                            required property int modelData
-                            objectName:"screenIdle-"+modelData
-                            theme:controls.theme
-                            Layout.fillWidth:true
-                            plain:true
-                            text:qsTr("화면 %1분").arg(modelData)
-                            onClicked:if (controls.idleInhibit && controls.stateModel.screenIdleReady === true) controls.idleInhibit.startScreen(modelData)
-                        }
-                    }
-                }
-                TouchButton {
-                    objectName:"idleInhibitStop"
-                    theme:controls.theme
-                    Layout.fillWidth:true
-                    visible:controls.idleInhibit !== null && controls.idleInhibit.busy
-                    enabled:controls.idleInhibit !== null && controls.idleInhibit.phase!=="stopping"
-                    plain:true
-                    text:qsTr("해제")
-                    onClicked:if (controls.idleInhibit) controls.idleInhibit.stop()
-                }
-            }
-            Group {
-                objectName:"standaloneDiagnosticsGroup"
-                theme:controls.theme
-                visible:controls.stateModel.standaloneMode === true
-                ActionButton {
-                    objectName:"standaloneDiagnosticsToggle"
-                    Layout.fillWidth:true
-                    text:controls.diagnosticsExpanded ? qsTr("세션 진단 닫기") : qsTr("세션 진단")
-                    symbol:"help"
-                    plain:true
-                    onClicked:{
-                        controls.diagnosticsExpanded=!controls.diagnosticsExpanded;
-                        if (controls.diagnosticsExpanded) controls.refreshDiagnostics();
-                        else { controls.diagnosticRows=[]; controls.diagnosticMessage=""; }
-                    }
-                }
-                ColumnLayout {
-                    Layout.fillWidth:true
-                    Layout.margins:12
-                    visible:controls.diagnosticsExpanded
-                    Text {
-                        objectName:"standaloneDiagnosticMessage"
-                        Layout.fillWidth:true
-                        text:controls.diagnosticMessage
-                        wrapMode:Text.Wrap
-                        font.family:controls.theme.fontFamily
-                        font.pixelSize:controls.theme.typeScale.caption
-                        color:controls.theme.secondary
-                        Accessible.role:Accessible.StaticText
-                    }
-                    Repeater {
-                        model:controls.diagnosticRows
-                        RowLayout {
-                            required property var modelData
-                            Layout.fillWidth:true
-                            Text {
-                                Layout.fillWidth:true
-                                text:modelData.label
-                                textFormat:Text.PlainText
-                                elide:Text.ElideRight
-                                color:controls.theme.ink
-                                font.family:controls.theme.fontFamily
-                                font.pixelSize:controls.theme.typeScale.caption
-                            }
-                            Text {
-                                text:modelData.value
-                                textFormat:Text.PlainText
-                                color:controls.theme.secondary
-                                font.family:controls.theme.fontFamily
-                                font.pixelSize:controls.theme.typeScale.caption
-                            }
-                        }
-                    }
-                    ActionButton {
-                        objectName:"standaloneDiagnosticsRefresh"
-                        Layout.fillWidth:true
-                        text:qsTr("다시 확인")
-                        plain:true
-                        enabled:!diagnosticsRequest.running
-                        onClicked:controls.refreshDiagnostics()
-                    }
-                }
-            }
-            Group {
-                theme: controls.theme
-                visible: controls.systemPages.some(page => controls.modules.includes(page[0]))
-                // Keep the actual system settings route, with names people can read.
-                Item {
-                    id: shortcuts
-                    Layout.fillWidth: true
-                    implicitHeight: shortcutColumn.implicitHeight + 28
-                    ColumnLayout {
-                        id: shortcutColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 14
-                        spacing: 8
-                        Text {
-                            Layout.fillWidth: true
-                            text: "기기 설정"
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                            font.weight: Font.Bold
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
-                        }
-                        GridLayout {
-                            objectName: "systemSettingsShortcuts"
-                            Layout.fillWidth: true
-                            columns: width >= 260 ? 2 : 1
-                            columnSpacing: 8
-                            rowSpacing: 8
-                            Repeater {
-                                model: controls.systemPages
-                                ActionButton {
-                                    required property var modelData
-                                    objectName: modelData[0]
-                                    visible: controls.modules.includes(modelData[0])
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 1
-                                    filled: false
-                                    text: modelData[1]
-                                    symbol: modelData[2]
-                                    label: modelData[1] + " 설정 열기"
-                                    Accessible.description: "시스템 설정에서 자세한 내용을 조절합니다."
-                                    onClicked: controls.openModule(modelData[0])
+                                columns: width >= 260 ? 2 : 1
+                                columnSpacing: 8
+                                rowSpacing: 8
+                                Repeater {
+                                    model: controls.systemPages
+                                    ActionButton {
+                                        required property var modelData
+                                        objectName: modelData[0]
+                                        visible: controls.modules.includes(modelData[0])
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        filled: false
+                                        text: modelData[1]
+                                        symbol: modelData[2]
+                                        label: modelData[1] + " 설정 열기"
+                                        Accessible.description: "시스템 설정에서 자세한 내용을 조절합니다."
+                                        onClicked: controls.openModule(modelData[0])
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+
+                Group {
+                    objectName: "standaloneDisplayGroup"
+                    theme: controls.theme
+                    visible: controls.stateModel.standaloneMode === true
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: displayHeading.implicitHeight + 24
+                        Text {
+                            id: displayHeading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 14
+                            text: controls.displayLayout.length || controls.displays.length
+                                ? qsTr("연결된 화면 · %1개").arg(controls.displayLayout.length || controls.displays.length)
+                                : qsTr("화면 정보를 아직 받지 못했습니다.")
+                            wrapMode: Text.Wrap
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                    }
+                    Item {
+                        id: displayMap
+                        objectName: "standaloneDisplayLayout"
+                        Layout.fillWidth: true
+                        visible: controls.displayLayout.length > 0
+                        Layout.preferredHeight: visible ? 154 : 0
+                        implicitHeight: visible ? 154 : 0
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: qsTr("화면 배치")
+                        readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
+                        Repeater {
+                            model: displayMap.preview
+                            Rectangle {
+                                required property var modelData
+                                objectName: "displayLayout-" + modelData.name
+                                x: modelData.x; y: modelData.y
+                                width: modelData.width; height: modelData.height
+                                radius: Math.min(8,width/4,height/4)
+                                color: modelData.name === controls.currentDisplay ? controls.theme.card : "transparent"
+                                border.color: modelData.name === controls.currentDisplay ? controls.theme.ink : controls.theme.secondary
+                                border.width: modelData.name === controls.currentDisplay ? 2 : 1
+                                clip: true
+                                Text {
+                                    anchors.centerIn: parent
+                                    width: Math.max(0,parent.width-8)
+                                    text: modelData.name
+                                    textFormat: Text.PlainText
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: 11
+                                    visible: parent.width>=24 && parent.height>=16
+                                }
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
+                        Item {
+                            required property var modelData
+                            objectName: "standaloneDisplayFallback-" + modelData.name
+                            Layout.fillWidth: true
+                            implicitHeight: fallbackInfo.implicitHeight + 20
+                            Text {
+                                id: fallbackInfo
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.margins: 14
+                                text: modelData.name + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                    + "\n" + qsTr("크기 %1 × %2 · 위치 (%3, %4)").arg(modelData.width).arg(modelData.height).arg(modelData.x).arg(modelData.y)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: controls.theme.secondary
+                                font.family: controls.theme.fontFamily
+                                font.pixelSize: controls.theme.typeScale.caption
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: controls.displays
+                        Item {
+                            required property var modelData
+                            objectName: "standaloneDisplay-" + modelData.name
+                            Layout.fillWidth: true
+                            implicitHeight: displayInfo.implicitHeight + 20
+                            ColumnLayout {
+                                id: displayInfo
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.margins: 14
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
+                                    textFormat: Text.PlainText
+                                    color: controls.theme.ink
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    objectName: "standaloneDisplayMode-" + modelData.name
+                                    Layout.fillWidth: true
+                                    text: qsTr("%1 × %2 · %3 Hz").arg(modelData.width).arg(modelData.height)
+                                        .arg(Math.round(modelData.refreshHz * 100) / 100)
+                                        + (modelData.scaleKind === "integer-buffer" ? qsTr(" · 버퍼 배율 %1×").arg(modelData.scale)
+                                            : qsTr(" · %1%").arg(Math.round(modelData.scale * 100)))
+                                        + (modelData.transform && modelData.transform !== "normal" ? qsTr(" · 변환 %1").arg(modelData.transform) : "")
+                                    color: controls.theme.secondary
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    readonly property var geometry: controls.displayGeometry(modelData.name)
+                                    visible: geometry !== null
+                                    Layout.fillWidth: true
+                                    text: geometry ? qsTr("크기 %1 × %2 · 위치 (%3, %4)").arg(geometry.width).arg(geometry.height).arg(geometry.x).arg(geometry.y) : ""
+                                    color: controls.theme.secondary
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    wrapMode: Text.Wrap
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Group {
+                    objectName:"standaloneDiagnosticsGroup"
+                    theme:controls.theme
+                    visible:controls.stateModel.standaloneMode === true
+                    ActionButton {
+                        objectName:"standaloneDiagnosticsToggle"
+                        Layout.fillWidth:true
+                        text:controls.diagnosticsExpanded ? qsTr("점검 결과 닫기") : qsTr("연결 상태 점검")
+                        symbol:"help"
+                        plain:true
+                        onClicked:{
+                            controls.diagnosticsExpanded=!controls.diagnosticsExpanded;
+                            if (controls.diagnosticsExpanded) controls.refreshDiagnostics();
+                            else { controls.diagnosticRows=[]; controls.diagnosticMessage=""; }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth:true
+                        Layout.margins:12
+                        visible:controls.diagnosticsExpanded
+                        Text {
+                            objectName:"standaloneDiagnosticMessage"
+                            Layout.fillWidth:true
+                            text:controls.diagnosticMessage
+                            wrapMode:Text.Wrap
+                            font.family:controls.theme.fontFamily
+                            font.pixelSize:controls.theme.typeScale.caption
+                            color:controls.theme.secondary
+                            Accessible.role:Accessible.StaticText
+                        }
+                        Repeater {
+                            model:controls.diagnosticRows
+                            RowLayout {
+                                required property var modelData
+                                Layout.fillWidth:true
+                                Text {
+                                    Layout.fillWidth:true
+                                    text:modelData.label
+                                    textFormat:Text.PlainText
+                                    elide:Text.ElideRight
+                                    color:controls.theme.ink
+                                    font.family:controls.theme.fontFamily
+                                    font.pixelSize:controls.theme.typeScale.caption
+                                }
+                                Text {
+                                    text:modelData.value
+                                    textFormat:Text.PlainText
+                                    color:controls.theme.secondary
+                                    font.family:controls.theme.fontFamily
+                                    font.pixelSize:controls.theme.typeScale.caption
+                                }
+                            }
+                        }
+                        ActionButton {
+                            objectName:"standaloneDiagnosticsRefresh"
+                            Layout.fillWidth:true
+                            text:qsTr("다시 확인")
+                            plain:true
+                            enabled:!diagnosticsRequest.running
+                            onClicked:controls.refreshDiagnostics()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Session footer, pinned below the scrolling area ─────────────────
+    // 로그아웃 / 절전 swap the row in place for a confirmation bar. Both
+    // share one clock: the row sinks and shrinks while the bar rises.
+    Item {
+        id: sessionFooter
+        objectName: "sessionFooter"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: controls.sessionActions.length > 0
+        property bool snappingMotion: false
+        property real confirmReveal: controls.confirming ? 1 : 0
+        readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
+        readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
+        height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
+        clip: confirmReveal > 0 && confirmReveal < 1
+        Behavior on confirmReveal {
+            enabled: motion.spatial && controls.visible && !sessionFooter.snappingMotion
+            NumberAnimation {
+                duration: motion.duration(controls.confirming ? "enter" : "exit")
+                easing.type: motion.easing(controls.confirming ? "enter" : "exit")
+                easing.bezierCurve: motion.bezierCurve(controls.confirming ? "enter" : "exit")
+            }
+        }
+        Connections {
+            target: motion
+            function onSignatureChanged() {
+                sessionFooter.snappingMotion = true;
+                sessionFooter.confirmReveal = Qt.binding(() => controls.confirming ? 1 : 0);
+                sessionFooter.snappingMotion = false;
+            }
+        }
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: controls.theme.tint
+            opacity: 1 - sessionFooter.shown
+        }
+
+        // Leaving the session. Plasma's log out, restart and shut down open its
+        // own confirmation; the shell asks only where nothing else will.
+        Item {
+            id: sessionRow
+            objectName: "sessionRow"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            implicitHeight: sessionRowContent.implicitHeight + 6
+            height: implicitHeight
+            visible: !controls.confirming || sessionFooter.confirmReveal < 1
+            enabled: !controls.confirming
+            transform: [
+                Scale {
+                    origin.x: sessionRow.width / 2
+                    origin.y: sessionRow.height
+                    xScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
+                    yScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
+                },
+                Translate { y: sessionFooter.confirmReveal * 24 }
+            ]
+            RowLayout {
+                id: sessionRowContent
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: 6
+                spacing: 0
+                Repeater {
+                    model: [["lock", "잠금", "lock"], ["suspend", "절전", "power"], ["logout", "로그아웃", "logout"],
+                            ["reboot", "다시 시작", "restart"], ["shutdown", "종료", "power"]]
+                    Item {
+                        id: leave
+                        required property var modelData
+                        visible: controls.sessionActions.includes(modelData[0])
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        implicitHeight: leaveColumn.implicitHeight
+                        ColumnLayout {
+                            id: leaveColumn
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            spacing: 2
+                            ActionButton {
+                                id: leaveButton
+                                objectName: "session_" + leave.modelData[0]
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.preferredWidth: 48
+                                Layout.preferredHeight: 48
+                                curve: 24
+                                symbol: leave.modelData[2]
+                                label: leave.modelData[1]
+                                onClicked: {
+                                    const kind = leave.modelData[0];
+                                    if (controls.needsSessionConfirmation(kind))
+                                        controls.openSessionConfirmation(kind, visualFocus, leaveButton);
+                                    else controls.stateModel.runAction("session", kind);
+                                }
+                            }
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: leave.modelData[1]
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                                font.pixelSize: controls.theme.typeScale.caption
+                                color: controls.theme.secondary
+                                Accessible.ignored: true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: confirmBar
+            objectName: "sessionConfirmBar"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            implicitHeight: confirmColumn.implicitHeight + 24
+            height: implicitHeight
+            visible: controls.confirming || sessionFooter.confirmReveal > 0
+            radius: Math.min(controls.cardRadius, 24)
+            color: controls.theme.card
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: confirmText.text
+            transform: [
+                Scale {
+                    origin.x: confirmBar.width / 2
+                    origin.y: confirmBar.height
+                    xScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
+                    yScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
+                },
+                Translate { y: (1 - sessionFooter.confirmReveal) * Math.max(24, confirmBar.height * 0.6) }
+            ]
+            ColumnLayout {
+                id: confirmColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 12
+                spacing: 10
+                Text {
+                    id: confirmText
+                    objectName: "sessionConfirmMessage"
+                    Layout.fillWidth: true
+                    text: controls.confirmKind === "logout"
+                        ? "로그아웃하면 열린 창이 모두 닫힙니다. 저장하지 않은 작업을 먼저 저장하세요."
+                        : "화면을 잠그고 절전합니다."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: controls.theme.ink
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.control
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    enabled: controls.confirming
+                    TouchButton {
+                        id: sessionCancel
+                        objectName: controls.confirmKind === "logout" ? "cancelStandaloneLogout" : "cancelStandaloneSuspend"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        baseHeight: 48
+                        curve: 24
+                        plain: true
+                        text: "취소"
+                        label: controls.confirmKind === "logout" ? "로그아웃 취소" : "절전 취소"
+                        onClicked: controls.closeSessionConfirmation(true)
+                    }
+                    TouchButton {
+                        id: sessionConfirm
+                        objectName: controls.confirmKind === "logout" ? "confirmStandaloneLogout" : "confirmStandaloneSuspend"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        baseHeight: 48
+                        curve: 24
+                        strong: true
+                        text: controls.confirmKind === "logout" ? "로그아웃" : "절전"
+                        label: controls.confirmKind === "logout" ? "로그아웃 확인" : "절전 확인"
+                        enabled: controls.sessionActions.includes(controls.confirmKind)
+                        onClicked: controls.confirmSessionAction()
                     }
                 }
             }

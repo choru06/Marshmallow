@@ -426,7 +426,7 @@ FocusScope {
                     plain: true
                     iconSize: 16
                     symbol: "window-close"
-                    label: "알림 지우기"
+                    label: card.floating ? "팝업 닫기" : "알림 지우기"
                     onClicked: if (!card.activationBlocked && !card.dismissing) card.closeRequested()
                 }
             }

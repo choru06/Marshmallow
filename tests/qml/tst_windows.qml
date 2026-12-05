@@ -420,5 +420,78 @@ Item {
             compare(root.sheetCloses, 1, "with no filter, Esc closes the sheet");
             compare(windowState.calls.length, 0, "filtering never activates or closes a window");
         }
+        function test_touch_can_open_and_clear_the_filter_without_a_keyboard() {
+            open(namedRows(), "");
+            const toggle = part("windowFilterToggle");
+            verify(toggle.visible && toggle.width >= 48 && toggle.height >= 48, "a visible 48px search button");
+            compare(part("windowFilter").visible, false);
+            mouseClick(toggle);
+            tryCompare(part("windowFilter"), "visible", true);
+            verify(part("windowFilterField").activeFocus, "the field takes the keyboard for the on-screen keyboard");
+            compare(part("windowFilterClear").visible, false, "nothing to clear yet");
+            part("windowFilterField").text = "카카오";
+            compare(part("windowGrid").count, 1);
+            const clear = part("windowFilterClear");
+            tryCompare(clear, "visible", true);
+            verify(clear.width >= 48 && clear.height >= 48, "a 48px clear button");
+            waitForRendering(page);
+            const at = clear.mapToItem(toggle, 0, 0);
+            verify(at.x + clear.width <= 0, "the clear button sits apart from the search button");
+            mouseClick(clear);
+            compare(page.filterText, "");
+            compare(part("windowGrid").count, 3);
+            verify(part("windowFilter").visible, "the pill stays for the next word");
+            verify(part("windowFilterField").activeFocus);
+            keyClick(Qt.Key_Escape);
+            tryCompare(part("windowFilter"), "visible", false);
+            compare(root.sheetCloses, 0, "the first Esc closes the filter only");
+            mouseClick(toggle);
+            tryCompare(part("windowFilter"), "visible", true);
+            part("windowFilterField").text = "kate";
+            mouseClick(toggle);
+            compare(page.filterText, "", "the search button closes and clears the filter");
+            tryCompare(part("windowFilter"), "visible", false);
+            compare(part("windowGrid").count, 3);
+            compare(windowState.calls.length, 0);
+        }
+        function test_escape_leaves_pairing_before_closing_the_sheet() {
+            windowState.pairingVerified = true;
+            open([windowRow("a"), windowRow("b")], "");
+            page.choosingPair = true;
+            part("windowPairBack").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(page.choosingPair, false, "Esc returns to the open windows");
+            compare(root.sheetCloses, 0, "and keeps the sheet");
+            tryVerify(() => part("windowPairEntry").activeFocus, 1000, "on the button that started it");
+            keyClick(Qt.Key_Escape);
+            compare(root.sheetCloses, 1);
+            windowState.pairingVerified = false;
+        }
+        function test_filter_pill_pops_in_and_snaps_without_motion() {
+            theme.applyOptions(theme.normalized({animationsEnabled: true}));
+            open(namedRows(), "");
+            const filter = part("windowFilter");
+            page.openFilter();
+            tryCompare(filter, "reveal", 1, 2000);
+            compare(filter.popping, true);
+            page.clearFilter();
+            tryCompare(filter, "visible", false, 2000);
+            theme.applyOptions(theme.normalized({animationsEnabled: false}));
+            page.openFilter();
+            compare(filter.reveal, 1, "no animation to wait for");
+            compare(filter.popping, false);
+            page.clearFilter();
+            compare(filter.visible, false);
+        }
+        function test_plain_words_replace_developer_terms() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            open([windowRow("a")], "");
+            compare(part("windowReadOnlyHint").text, "이 화면에서는 창을 보기만 할 수 있습니다.");
+            compare(part("windowFilterToggle").label, "창 찾기");
+            compare(part("windowFilterField").Accessible.name, "창 찾기");
+            windowState.standaloneMode = false;
+            windowState.standaloneWindowCapabilities = [];
+        }
     }
 }

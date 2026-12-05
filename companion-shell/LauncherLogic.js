@@ -217,20 +217,22 @@ function calculate(text) {
 // Settings search is a navigation-only namespace. A search can never toggle
 // a preference, run an arbitrary command or invoke a system module by name.
 var settingPages = [
-    {id:"display", name:"화면 밝기와 화면 설정", keywords:["밝기","화면","배율","모니터","brightness","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
-    {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리"},
-    {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷"},
-    {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스"},
+    // Brightness needs a controllable backlight; the other display settings do not.
+    {id:"brightness", name:"화면 밝기", keywords:["밝기","백라이트","brightness","backlight"], page:"controls", hint:"제어 센터 · 화면 밝기", feature:"brightness", focusTarget:"brightnessSlider"},
+    {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
+    {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리", focusTarget:"volumeSlider"},
+    {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷", focusTarget:"wifiToggle"},
+    {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스", focusTarget:"bluetoothToggle"},
     {id:"appearance", name:"테마와 색상", keywords:["모양","테마","색상","다크 모드","밝은 모드","강조색","theme","color","appearance","dark mode","light mode","accent"], page:"appearance", section:"appearance", hint:"모양 · 테마 공방"},
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
-    {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴"},
+    {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴", focusTarget:"fontSelector"},
     {id:"edges", name:"화면 모서리", keywords:["둥근","모서리","반경","radius","corner","rounded edges"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"graphics", name:"그래픽 품질", keywords:["성능","그래픽","저사양","절전","graphics","performance","quality"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
-    {id:"dock", name:"독과 스와이프 제스처", keywords:["앱 바","독","제스처","자동 숨기기","dock","gesture","touch","auto hide"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
+    {id:"dock", name:"앱 바와 스와이프 제스처", aliases:["독"], keywords:["앱 바","독","제스처","자동 숨기기","dock","gesture","touch","auto hide"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"motion", name:"움직임과 접근성", keywords:["모션","애니메이션","움직임 줄이기","motion","animation","reduced motion","accessibility"], page:"motion", hint:"디저트 모션 스튜디오"},
-    {id:"widgets", name:"바탕 화면 위젯", keywords:["위젯","카드","시계","달력","widget","clock","calendar"], page:"appearance", section:"widgets", hint:"꾸미기 · 위젯"},
-    {id:"island", name:"다이나믹 아일랜드", keywords:["아일랜드","음악","미디어","자동 접기","island","media","music"], page:"appearance", section:"island", hint:"꾸미기 · 아일랜드"},
-    {id:"profiles", name:"프리셋과 설정 백업", keywords:["프리셋","백업","가져오기","내보내기","복원","preset","profile","backup","restore","import","export"], page:"appearance", section:"profiles", hint:"꾸미기 · 프리셋"},
+    {id:"widgets", name:"바탕 화면 카드", aliases:["위젯"], keywords:["바탕 화면 위젯","위젯","카드","시계","달력","widget","clock","calendar"], page:"appearance", section:"widgets", hint:"꾸미기 · 바탕 화면 카드"},
+    {id:"island", name:"진행 중인 일", aliases:["다이나믹 아일랜드","아일랜드"], keywords:["다이나믹 아일랜드","아일랜드","음악","미디어","자동 접기","island","media","music"], page:"appearance", section:"island", hint:"꾸미기 · 진행 중인 일"},
+    {id:"profiles", name:"저장한 꾸밈과 설정 백업", aliases:["프리셋"], keywords:["저장한 꾸밈","프리셋","백업","가져오기","내보내기","복원","preset","profile","backup","restore","import","export"], page:"appearance", section:"profiles", hint:"꾸미기 · 저장한 꾸밈", focusTarget:"backupSection"},
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
@@ -245,10 +247,64 @@ function settingQuery(text) {
     const match = /^(?:설정|settings)(?:\s*:\s*|\s+)(.*)$/.exec(value);
     return match ? match[1].trim().slice(0, 120) : null;
 }
+function settingAllowed(entry, features) {
+    return !entry.feature || !!features && features[entry.feature] === true;
+}
 function settingMatches(query, features) {
     if (query === null || typeof query !== "string") return [];
     const wanted = normalized(query).slice(0, 120);
-    const allowed = entry => !entry.feature || (features && features[entry.feature] === true);
-    if (!wanted) return settingPages.filter(allowed).slice(0, 3);
-    return ranked(settingIndex, wanted, "").map(result => result.entry).filter(allowed).slice(0, 3);
+    const found = wanted ? ranked(settingIndex, wanted, "").map(result => result.entry) : settingPages;
+    return found.filter(entry => settingAllowed(entry, features)).slice(0, 10);
+}
+
+// Settings offered beside ordinary app search. Stricter than the namespace, so
+// that typing an app's name does not list every setting containing its letters:
+// a whole name or keyword, the start of their words (three Latin letters or two
+// other characters at least), two or more 초성 of a name, or the same word
+// starts typed with the Korean input method left on.
+function startsSettingWords(terms, text) {
+    const words = text.split(/[\s\-_.·]+/).filter(Boolean);
+    return words.length > 0 && words.every(word => terms.some(term =>
+        (" " + term.replace(/[\s\-_.·]+/g, " ")).includes(" " + word)));
+}
+function suggestsSetting(entry, query, tier) {
+    const terms = [entry.name].concat(entry.keywords).map(normalized);
+    if (terms.includes(query)) return true;
+    if (isInitialsQuery(query)) {
+        const compact = query.replace(/\s+/g, "");
+        // Former names count like the name, so their 초성 still finds them.
+        return compact.length >= 2 && (tier === 4
+            || (entry.aliases || []).some(alias => initials(normalized(alias)).includes(compact)));
+    }
+    if (query.length >= (/^[\x00-\x7f]*$/.test(query) ? 3 : 2) && startsSettingWords(terms, query)) return true;
+    const keys = keyboardText(query);
+    return keys.length >= 3 && startsSettingWords(terms, keys);
+}
+// Where opening something lands: a page, its section and the control focused
+// there. The appearance page without a section is its appearance section.
+function destinationKey(page, section, focusTarget) {
+    return [page, section || (page === "appearance" ? "appearance" : ""), focusTarget || ""].join("/");
+}
+// `taken` holds the destination keys already listed above the suggestions; each
+// destination is offered only once.
+function settingSuggestions(text, features, taken) {
+    const query = normalized(text).slice(0, 120);
+    if (!query || settingQuery(text) !== null) return [];
+    const listed = Array.from(taken || []);
+    return ranked(settingIndex, query, "")
+        .filter(result => settingAllowed(result.entry, features) && suggestsSetting(result.entry, query, result.tier))
+        .map(result => result.entry)
+        .filter(entry => {
+            const key = destinationKey(entry.page, entry.section, settingFocusTarget(entry));
+            if (listed.indexOf(key) >= 0) return false;
+            listed.push(key);
+            return true;
+        }).slice(0, 2);
+}
+
+// The only controls a settings result may ask the destination page to focus.
+var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
+    "fontSelector", "backupSection"];
+function settingFocusTarget(entry) {
+    return entry && settingFocusTargets.indexOf(entry.focusTarget) >= 0 ? entry.focusTarget : "";
 }

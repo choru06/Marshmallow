@@ -134,11 +134,27 @@ class RemoteHelperTests(unittest.TestCase):
              patch.object(remote.shutil, "which", return_value=None):
             result = remote.cmd_save_profile()
         self.assertEqual(len(result["profiles"]), 1)
+        self.assertEqual(result["savedId"], result["profiles"][0]["id"])
         stored_path = remote.config_path()
         self.assertEqual(stat.S_IMODE(stored_path.stat().st_mode), 0o600)
         raw_text = stored_path.read_text(encoding="utf-8")
         self.assertNotIn("super-secret-password", raw_text)
         self.assertIn("192.168.0.20:3389", raw_text)
+
+    def test_save_without_id_updates_target_and_keeps_colliding_profile(self):
+        original = remote.sanitize_profile({"server": "pc.local", "name": "Original"})
+        remote.write_profiles([original])
+        profile = {"id": "", "server": "pc-local", "name": "New target"}
+        with patch.object(remote, "read_stdin_json", return_value={"profile": profile}), \
+             patch.object(remote, "detect_monitors", return_value=[]), \
+             patch.object(remote.shutil, "which", return_value=None):
+            created = remote.cmd_save_profile()
+            self.assertNotEqual(created["savedId"], original["id"])
+            profile["name"] = "Updated target"
+            updated = remote.cmd_save_profile()
+        self.assertEqual(updated["savedId"], created["savedId"])
+        self.assertEqual([(p["id"], p["name"]) for p in updated["profiles"]],
+                         [(created["savedId"], "Updated target"), (original["id"], "Original")])
 
     def test_build_command_applies_codec_dpi_monitor_and_keyboard_grab(self):
         monitors = remote.merge_monitors(

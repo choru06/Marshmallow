@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+
+// A settings search result, from the real launcher through the real sheet to
+// the real control it names. Focusing must never operate that control.
+Item {
+    id: root
+    width: 1000
+    height: 640
+    Shell.Config { id: config }
+    Shell.TimerState { id: countdown; theme: config }
+    Shell.MediaState { id: sharedMedia }
+    QtObject { id: clock; property date date: new Date(2026, 11, 5, 18, 30) }
+    QtObject {
+        id: scene
+        property var theme: config
+        property var shellTimer: countdown
+        property var shellMedia: sharedMedia
+        property var clock: clock
+        property var device: null
+        property var deviceState: null
+        property var liveVolume: null
+        property var modules: []
+        property var sessionActions: []
+        property bool standaloneMode: false
+        property var idleInhibit: null
+        property bool screenIdleReady: false
+        property var standaloneDisplays: []
+        property var standaloneScreens: []
+        property var targetScreen: ({name: "DP-1"})
+        property rect outputRect: Qt.rect(0, 0, 1000, 640)
+        property var notify: null
+        property var notificationState: null
+        property bool quiet: false
+        property bool calendarOpen: false
+        property bool captureReady: false
+        property bool pairingVerified: false
+        property bool pairingRequested: false
+        property bool notificationBusy: false
+        property bool blurAvailable: false
+        property color panelColor: config.paper
+        property string initialQuery: ""
+        property string actionMessage: ""
+        property string deviceMessage: ""
+        property string appearanceSection: "appearance"
+        property string pendingSettingTarget: ""
+        property string page: "apps"
+        property string displayedPage: "apps"
+        property var actions: []
+        property var trackLaunch: null
+        property var launchPinned: null
+        property var togglePinned: null
+        property var runningIds: []
+        property var taskMonitor: null
+        property bool standaloneMonitor: false
+        onPageChanged: {
+            pendingSettingTarget = "";
+            if (page !== "") displayedPage = page;
+        }
+        // The same contract as ScreenShell.
+        function openPage(name) { page = name; return true; }
+        function openCustomization(section, target) { appearanceSection = section; openPage("appearance"); focusSetting(target); return true; }
+        function focusSetting(target) { pendingSettingTarget = page === "" ? "" : String(target || ""); }
+        function runAction(action, value) { actions = actions.concat([action]); }
+        function openModule(name) {}
+        function showNotice(message) {}
+    }
+    Shell.Surface { id: surface; anchors.fill: parent; stateModel: scene }
+
+    TestCase {
+        name: "SettingFocus"
+        when: windowShown
+        function init() {
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.applyOptions(config.normalized({animationsEnabled: false}));
+            scene.page = "";
+            scene.device = null;
+            scene.appearanceSection = "appearance";
+            scene.openPage("apps");
+            scene.actions = [];
+            wait(50);
+        }
+        function choose(query) {
+            const search = findChild(surface, "appSearch");
+            verify(search !== null);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            search.text = query;
+            wait(50);
+            keyClick(Qt.Key_Return);
+        }
+        function focused(name) {
+            let item = surface.Window.window.activeFocusItem;
+            while (item && item.objectName !== name) item = item.parent;
+            return !!item;
+        }
+        function test_font_choice_is_focused_in_view() {
+            const before = config.fontChoice;
+            choose("설정: 글꼴");
+            compare(scene.page, "appearance");
+            tryVerify(() => focused("fontChoice"));
+            compare(scene.pendingSettingTarget, "");
+            const item = surface.Window.window.activeFocusItem;
+            tryVerify(() => {
+                const y = item.mapToItem(root, 0, 0).y;
+                return y >= 0 && y + item.height <= root.height;
+            });
+            compare(config.fontChoice, before);
+        }
+        function test_backup_search_focuses_the_closed_sections_button() {
+            choose("설정: 백업");
+            tryVerify(() => focused("backupToggle"));
+            compare(findChild(surface, "backupSection").visible, false, "nothing is opened");
+        }
+        function test_controls_wait_for_the_device_and_are_not_operated_data() {
+            return [{tag: "wifi", query: "설정: 와이파이", control: "wifiToggle"},
+                    {tag: "bluetooth", query: "설정: 블루투스", control: "bluetoothToggle"},
+                    {tag: "volume", query: "설정: 음량", control: "volumeSlider"}];
+        }
+        function test_controls_wait_for_the_device_and_are_not_operated(data) {
+            choose(data.query);
+            compare(scene.page, "controls");
+            wait(250);
+            compare(scene.pendingSettingTarget, data.control, "still waiting for the device");
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, bluetooth: {enabled: true},
+                            sound: {value: 40, muted: false}};
+            tryVerify(() => focused(data.control));
+            compare(scene.pendingSettingTarget, "");
+            compare(scene.actions.length, 0);
+        }
+        function test_a_missing_control_is_given_up_and_closing_drops_the_request() {
+            scene.openPage("controls");
+            scene.focusSetting("brightnessSlider");
+            tryCompare(scene, "pendingSettingTarget", "", 5000);
+            scene.focusSetting("brightnessSlider");
+            scene.page = "";
+            compare(scene.pendingSettingTarget, "");
+        }
+    }
+}

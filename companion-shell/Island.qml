@@ -70,7 +70,7 @@ FocusScope {
     readonly property bool hasNotice: theme.islandShowNotices !== false && notice !== ""
     readonly property bool hasNoticeAction: hasNotice && noticeAction !== ""
     readonly property bool compactAction: !expanded && primaryKind === "notice" && hasNoticeAction
-    readonly property real compactActionWidth: compactAction ? actionMetrics.width + 32 + 8 : 0
+    readonly property real compactActionWidth: compactAction ? Math.max(48, actionMetrics.width + 32) + pill.radius : 0
     readonly property bool active: theme.islandEnabled !== false && (hasTimer || hasMedia || hasLevel || hasNotice)
     readonly property int activityCount: (hasTimer ? 1 : 0) + (hasMedia ? 1 : 0)
     // Completion must stay visible even when the volume keys are pressed. Other
@@ -128,12 +128,50 @@ FocusScope {
     property real displayLevel: Math.max(0, Math.min(100, levelMuted ? 0 : level))
     readonly property bool kineticMorphing: kineticMorph.running
     readonly property bool morphing: morphPending || morph.running || kineticMorphing
+    // While a morph runs the owner's native window, its input region and the
+    // opened layout hold one size. They change once when the morph starts and
+    // once when it ends, never on every frame in between.
+    // Read as functions by width and height, so a new target takes the held
+    // size in the same evaluation, with no settled size in between.
+    function holding() {
+        return moving && active && presentationVisible
+            && (morphPending || morph.running || kineticMorphing
+                || Math.abs(displayWidth - targetWidth) > 0.01 || Math.abs(displayHeight - targetHeight) > 0.01);
+    }
+    // The larger end of the morph, with room for the spring's bounded overshoot.
+    function reserve(start, target, limit) {
+        return Math.min(Math.max(0, limit), Math.max(start, target) * 1.025);
+    }
+    readonly property bool sizeHeld: holding()
+    // Input follows where the pill is going: an opening island can be used
+    // at once, and a closing one gives the app under it back at once.
+    readonly property real inputWidth: !active ? 0 : sizeHeld ? targetWidth : pill.width
+    readonly property real inputHeight: !active ? 0 : sizeHeld ? targetHeight : pill.height
+    readonly property real inputRadius: Math.min(roundness, inputHeight / 2)
+    readonly property real roundness: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 24
     readonly property bool blendContents: islandMotion.spatial && islandMotion.fade && islandMotion.resolved.islandContentBlend > 0
     readonly property real blendPhase: Math.max(0, Math.min(1, contentMix))
-    readonly property real compactOpacity: blendContents ? 1 - blendPhase : expanded ? 0 : 1 - blendPhase
-    readonly property real expandedOpacity: blendContents ? blendPhase : expanded ? blendPhase : 0
-    readonly property real compactShift: blendContents ? -6 * islandMotion.resolved.islandContentBlend * blendPhase : 0
-    readonly property real expandedShift: blendContents ? 8 * islandMotion.resolved.islandContentBlend * (1 - blendPhase) : 0
+    // With spatial motion the two layouts trade places by size and position:
+    // the folded row shrinks away at the top of the pill while the opened
+    // controls grow out of that same edge. Opacity only hides the overlap.
+    // Reduced motion keeps the plain fade, or no transition at all.
+    readonly property bool choreographed: moving
+    function ramp(value, from, to) {
+        const t = Math.max(0, Math.min(1, (value - from) / (to - from)));
+        return t * t * (3 - 2 * t);
+    }
+    readonly property real compactOpacity: !choreographed ? (blendContents ? 1 - blendPhase : expanded ? 0 : 1 - blendPhase)
+        : islandMotion.fade ? 1 - ramp(blendPhase, 0, 0.5) : blendPhase < 0.5 ? 1 : 0
+    readonly property real expandedOpacity: !choreographed ? (blendContents ? blendPhase : expanded ? blendPhase : 0)
+        : islandMotion.fade ? ramp(blendPhase, 0.25, 1) : blendPhase < 0.5 ? 0 : 1
+    readonly property real contentTravel: choreographed
+        ? Math.min(16, islandMotion.travel) * (1 + islandMotion.resolved.islandContentBlend) : 0
+    readonly property real compactShift: contentTravel * 0.5 * blendPhase
+    readonly property real expandedShift: -contentTravel * (1 - blendPhase)
+    readonly property real compactScale: choreographed ? 1 - 0.08 * blendPhase : 1
+    readonly property real expandedScale: choreographed ? 0.92 + 0.08 * blendPhase : 1
+    // The folded row keeps its place in the top strip while the pill grows down.
+    readonly property real compactRest: Math.min(Math.max(0, availableHeight), Math.max(32, compactHeight))
     MotionStyle {
         id: islandMotion
         theme: island.theme
@@ -151,10 +189,11 @@ FocusScope {
         expanded ? expandedHeight : Math.max(32, compactHeight))
     readonly property alias body: pill
 
-    width: Math.max(pill.width, targetWidth)
-    height: Math.max(pill.height, targetHeight)
+    width: holding() ? reserve(morphStartWidth, targetWidth, availableWidth) : Math.max(pill.width, targetWidth)
+    height: Math.max(holding() ? reserve(morphStartHeight, targetHeight, availableHeight)
+                               : Math.max(pill.height, targetHeight), compactAction ? 48 : 0)
     Accessible.role: Accessible.Pane
-    Accessible.name: "다이나믹 아일랜드"
+    Accessible.name: "진행 중인 일"
     Accessible.description: "Space: 재생 또는 일시 정지. 좌우 화살표: " + seekStep
         + "초 이동. Ctrl과 좌우 화살표: 이전 또는 다음 곡. Esc: 접기."
     Keys.onEscapePressed: event => { collapse(); event.accepted = true; }
@@ -379,8 +418,10 @@ FocusScope {
         if (!motionReady) return;
         contentsFade.stop();
         contentsFade.to = expanded ? 1 : 0;
-        contentsFade.duration = islandMotion.duration("fade");
-        if (islandMotion.fade && presentationVisible) contentsFade.restart();
+        // The contents travel on the morph's clock; a plain fade keeps its own.
+        contentsFade.duration = islandMotion.duration(moving ? "settle" : "fade");
+        contentsFade.easing.type = moving ? Easing.OutCubic : Easing.Linear;
+        if ((moving || islandMotion.fade) && presentationVisible) contentsFade.restart();
         else contentMix = expanded ? 1 : 0;
     }
     onPinnedChanged: restartRest()
@@ -617,7 +658,7 @@ FocusScope {
         height: Math.min(Math.max(0, island.availableHeight),
             Math.max(Math.min(island.morphStartHeight, island.targetHeight) * 0.975,
                 Math.min(Math.max(island.morphStartHeight, island.targetHeight) * 1.025, island.displayHeight)))
-        radius: Math.min(typeof island.theme.surfaceRoundness === "number" ? island.theme.surfaceRoundness : 24, height / 2)
+        radius: Math.min(island.roundness, height / 2)
         color: island.ground
         clip: true
         scale: Math.min(1.035, island.displayScale)
@@ -657,13 +698,21 @@ FocusScope {
         }
         RowLayout {
             id: closed
-            anchors.verticalCenter: parent.verticalCenter
+            y: (Math.min(parent.height, island.compactRest) - height) / 2
             x: 14
             width: Math.max(0, parent.width - 28 - island.compactActionWidth)
             spacing: 8
             opacity: island.compactOpacity
             visible: opacity > 0
-            transform: Translate { y: island.compactShift }
+            transform: [
+                Scale {
+                    origin.x: closed.width / 2
+                    origin.y: closed.height / 2
+                    xScale: island.compactScale
+                    yScale: island.compactScale
+                },
+                Translate { y: island.compactShift }
+            ]
             enabled: false
             Accessible.ignored: true
             ShellGlyph {
@@ -694,40 +743,26 @@ FocusScope {
             }
         }
 
-        // The notice's single action sits at the end of the folded pill, so
-        // one tap does it without opening the island first.
-        Button {
-            id: noticeCompactButton
-            objectName: "islandNoticeActionCompact"
-            visible: island.compactAction
-            anchors.right: parent.right
-            anchors.rightMargin: Math.max(4, Math.min(8, (pill.height - height) / 2))
-            anchors.verticalCenter: parent.verticalCenter
-            implicitWidth: actionMetrics.width + 32
-            implicitHeight: Math.max(24, Math.min(40, pill.height - 8))
-            focusPolicy: Qt.StrongFocus
-            Accessible.name: island.noticeActionName || island.noticeAction
-            onClicked: island.runNoticeAction()
-            background: ActionSurface { id: compactActionSurface; control: noticeCompactButton; solid: true }
-            contentItem: Label {
-                transform: Translate { y: compactActionSurface.contentOffset }
-                text: island.noticeAction
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                textWeight: Font.DemiBold
-                color: island.ground
-            }
-        }
         Item {
             id: open
             anchors.top: parent.top
             anchors.topMargin: 14
             anchors.horizontalCenter: parent.horizontalCenter
-            width: Math.max(0, island.targetWidth - 28)
-            height: Math.max(0, pill.height - 28)
-            // Keep its layout while folded so the target height is known before opening.
+            // Laid out at the opened size even while folded, so the target
+            // height is known before opening and a morph never reflows it:
+            // the pill's clip reveals and covers it instead.
+            width: Math.max(0, island.widthLimit - 28)
+            height: Math.max(0, (island.sizeHeld ? Math.max(island.morphStartHeight, island.targetHeight) : pill.height) - 28)
             opacity: island.expandedOpacity
-            transform: Translate { y: island.expandedShift }
+            transform: [
+                Scale {
+                    origin.x: open.width / 2
+                    origin.y: 0
+                    xScale: island.expandedScale
+                    yScale: island.expandedScale
+                },
+                Translate { y: island.expandedShift }
+            ]
             enabled: island.expanded
             Accessible.ignored: !island.expanded
             RowLayout {
@@ -736,7 +771,7 @@ FocusScope {
                 spacing: 6
                 Label {
                     Layout.fillWidth: true
-                    text: island.pinned ? "펼친 상태로 유지" : "지금 하는 일"
+                    text: island.pinned ? "펼친 상태로 유지" : "진행 중인 일"
                     color: island.faint
                     font.pixelSize: 13
                 }
@@ -751,7 +786,7 @@ FocusScope {
                 RoundButton {
                     objectName: "islandCollapse"
                     symbol: "dismiss"
-                    Accessible.name: "아일랜드 접기"
+                    Accessible.name: "진행 중인 일 접기"
                     onClicked: island.collapse()
                 }
             }
@@ -1062,6 +1097,38 @@ FocusScope {
                     }
                 }
             }
+        }
+    }
+
+    // The notice's single action sits at the end of the folded pill, so
+    // one tap does it without opening the island first.
+    Button {
+        id: noticeCompactButton
+        objectName: "islandNoticeActionCompact"
+        // The flat bar's input region extends below the pill between its rounded ends.
+        visible: island.compactAction && island.presentationVisible
+        enabled: island.active
+        opacity: pill.opacity
+        x: pill.x + pill.width - pill.radius - width
+        y: pill.y
+        implicitWidth: Math.max(48, actionMetrics.width + 32)
+        implicitHeight: Math.max(48, pill.height)
+        readonly property real inset: Math.max(4, (pill.height - 40) / 2)
+        topInset: inset
+        bottomInset: height - pill.height + inset
+        topPadding: topInset
+        bottomPadding: bottomInset
+        focusPolicy: Qt.StrongFocus
+        Accessible.name: island.noticeActionName || island.noticeAction
+        onClicked: island.runNoticeAction()
+        background: ActionSurface { id: compactActionSurface; control: noticeCompactButton; solid: true }
+        contentItem: Label {
+            transform: Translate { y: compactActionSurface.contentOffset }
+            text: island.noticeAction
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            textWeight: Font.DemiBold
+            color: island.ground
         }
     }
 }
