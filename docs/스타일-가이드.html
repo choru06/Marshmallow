@@ -1,232 +1,842 @@
 <!doctype html>
-<html lang="ko" data-flavour="Strawberry" data-material="milk">
+<html lang="ko" data-mode="light" data-material="milk" data-reduced="false">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>마시멜로 · 눌러보는 스타일 가이드</title>
+<title>마시멜로 · 디자인 샌드박스</title>
 <style>
 @font-face{font-family:Round;src:url("../typography/rounded/NanumSquareRoundR.ttf") format("truetype");font-weight:400;font-display:swap}
 @font-face{font-family:Round;src:url("../typography/rounded/NanumSquareRoundB.ttf") format("truetype");font-weight:700;font-display:swap}
 @font-face{font-family:Suit;src:url("../typography/SUIT-Variable.ttf") format("truetype");font-weight:100 900;font-display:swap}
+/* Every colour below is one of seven semantic tokens. The script fills them
+   from a seed palette or from any accent + surface the visitor picks; the
+   greys here are only what shows before the script runs. */
 :root{
-  --window:#FAEDF0;--view:#FFF8F8;--card:#FFF0F0;--tint:#F5D1D8;--accent:#934358;--ink:#493239;--muted:#7B5D66;
-  --radius:16px;--target:48px;--press:90ms;--release:280ms;--heading:34px;
+  --window:#ececec;--view:#fafafa;--card:#f1f1f1;--tint:#dcdcdc;--accent:#3d3d3d;--ink:#202020;--muted:#555;
+  --island-bg:var(--ink);--island-fg:var(--view);
+  --radius:16px;--sheet-radius:calc(var(--radius) + 12px);--target:48px;
+  --f-cap:13px;--f-ctl:15px;--f-body:16px;--f-sec:24px;--f-title:34px;
+  --press:90ms;--release:280ms;--open:320ms;--close:180ms;--size:320ms;--fade:160ms;--travel:12px;
+  --s90:.9;--s95:.95;--s96:.96;--s97:.97;--pressed:.97;
+  --spring:cubic-bezier(.2,.85,.33,1.15);--settle:cubic-bezier(.2,.8,.2,1);--exit:cubic-bezier(.4,0,.8,1);
   --shade-rest:0 2px 5px color-mix(in srgb,var(--ink) 12%,transparent);
-  --shade-panel:0 5px 14px color-mix(in srgb,var(--ink) 14%,transparent);
-  --shade-down:0 1px 2px color-mix(in srgb,var(--ink) 8%,transparent);
-  --curve:cubic-bezier(.2,.85,.33,1.15);
-  --paper:color-mix(in srgb,var(--view) 45%,white);
+  --shade-panel:0 7px 14px color-mix(in srgb,var(--ink) 14%,transparent);
+  --surface:var(--view);
 }
+/* Reduced motion: nothing moves or resizes; a fade of at most 120ms remains. */
+html[data-reduced="true"]{--travel:0px;--s90:1;--s95:1;--s96:1;--s97:1;--pressed:1;--press:0ms;--release:120ms;--open:120ms;--close:120ms;--size:0ms;--fade:120ms;--spring:linear;--settle:linear;--exit:linear}
+[data-reduced="true"] .ambient,[data-reduced="true"] .ambient *{animation:none!important}
+html:not([data-ready]) *{transition:none!important}
+[data-material="tint"]{--surface:color-mix(in srgb,var(--tint) 42%,var(--view))}
+[data-material="glass"]{--surface:color-mix(in srgb,var(--view) 74%,transparent)}
 *{box-sizing:border-box}
-html{color-scheme:light}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 16px/1.55 Suit,system-ui,sans-serif;font-variation-settings:"wght" 450;word-break:keep-all;overflow-wrap:anywhere}
+[hidden]{display:none!important}
+body{margin:0;background:var(--window);color:var(--ink);font:400 var(--f-body)/1.5 Suit,system-ui,sans-serif;font-variation-settings:"wght" 450;word-break:keep-all;overflow-wrap:anywhere;transition:background-color var(--fade) linear,color var(--fade) linear}
 h1,h2,h3,p,fieldset,legend{margin:0}
-h1,h2,h3,legend,.rounded{font-family:Round,Suit,system-ui,sans-serif;font-variation-settings:normal}
+h1,h2,h3,legend,.rounded,button{font-family:Round,Suit,system-ui,sans-serif;font-variation-settings:normal}
 button,input{font:inherit;color:inherit}
-button,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-button{border:0;cursor:pointer}
-.page{width:min(1168px,100%);margin:0 auto;padding:clamp(22px,5vw,64px) clamp(16px,4vw,48px) 32px}
-.brand{display:flex;align-items:center;gap:15px;margin-bottom:clamp(24px,4vw,40px)}
-.brand img{width:56px;height:56px;display:block;flex:none}
-.brand h1{font-size:var(--heading);line-height:1.1;letter-spacing:-.055em}
-.brand p{margin-top:4px;color:var(--muted);font-size:14px}
-.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,248px);gap:clamp(24px,3.6vw,48px);align-items:start}
-.stage{position:relative;isolation:isolate;display:grid;align-items:center;justify-items:start;min-height:570px;padding:32px clamp(20px,5vw,68px) 65px;border-radius:var(--radius);background:var(--window);box-shadow:var(--shade-panel);overflow:hidden}
-.wallpaper{position:absolute;z-index:-1;inset:0;width:100%;height:100%;object-fit:cover;object-position:right bottom}
-.note{width:min(100%,362px);padding:23px 26px 22px;background:var(--view);border-radius:var(--radius);box-shadow:var(--shade-panel)}
-[data-material="tint"] .note{background:color-mix(in srgb,var(--tint) 57%,var(--view))}
-[data-material="glass"] .note{background:color-mix(in srgb,var(--view) 63%,transparent);backdrop-filter:blur(15px);-webkit-backdrop-filter:blur(15px)}
-.note-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-7px -5px 12px -3px}
-.app-name{display:flex;align-items:center;gap:6px;font-weight:700;font-size:15px}
-.app-name img{width:33px;height:33px;display:block}
-.circular{width:var(--target);height:var(--target);aspect-ratio:1/1;min-width:var(--target);border-radius:50%;display:grid;place-items:center;background:var(--paper)}
-.circular svg{width:20px;height:20px;display:block;fill:transparent;stroke:var(--muted);stroke-width:1.7;stroke-linejoin:round}
-.circular[aria-pressed="true"] svg{fill:var(--accent);stroke:var(--accent)}
-.note h2{font-size:clamp(25px,2.6vw,32px);line-height:1.26;letter-spacing:-.055em}
-.note-intro{margin:10px 0 19px;line-height:1.65}
-.note h3{font-size:15px;line-height:1.45}
-.items{display:grid;margin-top:4px}
-.item{display:flex;align-items:center;gap:12px;position:relative;min-height:var(--target);cursor:pointer;border-radius:var(--radius)}
-.item input,.option input,.motion input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
-.check,.sample-dot{width:24px;height:24px;flex:0 0 24px;border-radius:50%;display:grid;place-items:center}
-.check{background:color-mix(in srgb,var(--ink) 10%,var(--view))}
-.check svg,.sample-dot svg{width:15px;height:15px;display:block;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;opacity:0}
-.item input:checked+.check{background:var(--accent);color:white}
-.item input:checked+.check svg,.option input:checked~.sample-dot svg{opacity:1}
-.item input:checked~.item-text{color:var(--muted);text-decoration:line-through;text-decoration-thickness:1px}
-.note-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:17px}
-.counter{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums}
-.primary{min-height:var(--target);padding:0 18px;border-radius:var(--radius);background:var(--accent);color:white;font-weight:700}
-.side{padding-top:5px;display:grid;gap:26px}
-fieldset{border:0;padding:0;min-width:0}
-legend,.motion-title{font-size:18px;font-weight:700;line-height:1.4;letter-spacing:-.035em}
-.options{display:grid;gap:8px;margin-top:11px}
-.flavours{grid-template-columns:repeat(2,minmax(0,1fr))}
-.option,.motion{position:relative;cursor:pointer}
-.option{display:flex;align-items:center;gap:9px;min-height:var(--target);padding:0 12px;border-radius:var(--radius);background:var(--paper);font:400 15px/1.45 Round,Suit,system-ui,sans-serif}
-.option:has(input:checked){background:var(--tint);font-weight:700}
-.sample-dot{width:20px;height:20px;flex-basis:20px;background:var(--chip);color:#392d31}
-.flavours .option:has(input:checked) .sample-dot{background:var(--accent);color:var(--view)}
-.sample-dot svg{width:12px;height:12px}
-.materials .option::after{content:"";margin-left:auto;display:block;width:10px;height:10px;border-radius:50%;background:transparent}
-.materials .option:has(input:checked)::after{background:var(--accent)}
-.material-chip{width:24px;height:24px;flex:0 0 24px;border-radius:min(var(--radius),50%);box-shadow:var(--shade-rest)}
-.chip-milk{background:var(--view)}
-.chip-tint{background:color-mix(in srgb,var(--tint) 65%,var(--view))}
-.chip-glass{background:linear-gradient(125deg,var(--tint) 8%,var(--view) 43%,var(--tint) 58%,var(--window) 91%)}
-.motion{min-height:var(--target);display:flex;align-items:center;justify-content:space-between;gap:12px}
-.switch{width:48px;height:28px;flex:0 0 48px;border-radius:100px;padding:4px;background:color-mix(in srgb,var(--muted) 28%,var(--view));display:flex;align-items:center;box-shadow:var(--shade-rest)}
-.knob{width:20px;height:20px;border-radius:50%;background:white;box-shadow:0 1px 2px #0002;transition:transform var(--release) var(--curve)}
-.motion input:checked+.switch{background:var(--accent)}
-.motion input:checked+.switch .knob{transform:translateX(20px)}
-.lift{box-shadow:var(--shade-rest);transition:transform var(--release) var(--curve),box-shadow var(--release) ease}
-.lift:active,.lift.pressing{transform:translate(var(--pull-x,0px),calc(2px + var(--pull-y,0px))) scale(.985);box-shadow:var(--shade-down);transition-duration:var(--press);transition-timing-function:cubic-bezier(.215,.61,.355,1),ease}
-.item:active .check{transform:translateY(1px) scale(.94)}
-button:focus-visible,.option:has(input:focus-visible),.motion:has(input:focus-visible),.item:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
-@supports(corner-shape:squircle){.stage,.note,.primary,.option,.item,.material-chip{corner-shape:squircle}}
-[data-reduced="true"] *,[data-reduced="true"] *::before,[data-reduced="true"] *::after{transition:none!important;animation:none!important}
-[data-reduced="true"] .lift:active,[data-reduced="true"] .lift.pressing,[data-reduced="true"] .item:active .check{transform:none}
-@media(max-width:790px){
-  .layout{grid-template-columns:1fr;gap:24px}
-  .stage{min-height:490px;padding:28px clamp(20px,7vw,64px) 40px}
-  .side{grid-template-columns:1fr 1fr;gap:18px 24px}
-  .motion{align-self:start;grid-column:1/-1;max-width:270px}
+button{border:0;background:none;padding:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+svg.i{width:22px;height:22px;flex:none;display:block;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+svg.i.solid{fill:currentColor;stroke-width:1.2}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* ── layout ─────────────────────────────────────────────── */
+.page{width:min(1240px,100%);margin:0 auto;padding:clamp(18px,3.5vw,44px) clamp(12px,3vw,40px) 40px}
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:clamp(16px,3vw,28px)}
+.brand img{width:48px;height:48px;flex:none}
+.brand h1{font-size:var(--f-title);line-height:1.1;letter-spacing:-.05em}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:clamp(16px,2.6vw,32px);align-items:start}
+.stages{display:grid;gap:clamp(16px,2.4vw,24px);min-width:0}
+.pair{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:clamp(16px,2.4vw,24px);align-items:start}
+.panel{position:sticky;top:12px;display:grid;gap:14px;padding:16px;border-radius:var(--sheet-radius);background:var(--surface);box-shadow:var(--shade-panel);max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain}
+[data-material="glass"] .panel,[data-material="glass"] .sheet,[data-material="glass"] .app{backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+legend,.label{font-size:var(--f-ctl);font-weight:700;padding:0}
+fieldset{border:0;padding:0;min-width:0;display:grid;gap:8px}
+
+/* ── shared pieces ──────────────────────────────────────── */
+/* Press: only the painted face moves; the 48px target stays where it is. */
+.press{transition:transform var(--release) var(--spring),background-color var(--fade) linear,color var(--fade) linear}
+.press:active{transform:translateY(1px) scale(var(--pressed));transition-duration:var(--press)}
+.btn{min-height:var(--target);min-width:var(--target);padding:0 18px;border-radius:999px;background:var(--card);font-size:var(--f-ctl);font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn.strong{background:var(--accent);color:var(--view)}
+.btn.plain{background:transparent;color:var(--muted)}
+.btn.wide{width:100%}
+.btn:hover{background:color-mix(in srgb,var(--accent) 8%,var(--card))}
+.btn.strong:hover{background:color-mix(in srgb,var(--ink) 10%,var(--accent))}
+.round{width:var(--target);height:var(--target);border-radius:50%;display:grid;place-items:center;flex:none;background:var(--card)}
+.round.plain{background:transparent}
+/* Scale + slide entrance/exit. --dy: -1 arrives from above, 1 from below. */
+[data-pop]{transform-origin:var(--origin,50% 0);transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+[data-pop][data-open="false"]{opacity:0;visibility:hidden;transform:translateY(calc(var(--dy,1)*var(--travel))) scale(var(--from,var(--s96)));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+/* MarshmallowSection */
+.section{background:var(--card);border-radius:var(--radius);padding:16px;display:grid;gap:12px;min-width:0}
+.section-head{display:flex;align-items:center;gap:8px;min-height:24px}
+.section-head svg{color:var(--accent);width:20px;height:20px}
+.section-head h3{flex:1;font-size:var(--f-body);font-weight:700;line-height:1.3;min-width:0}
+.badge{min-width:26px;padding:3px 9px;border-radius:999px;background:var(--tint);color:var(--ink);font-size:var(--f-cap);font-weight:700;text-align:center;font-variant-numeric:tabular-nums}
+/* DisclosureSection: scale 0.96 -> 1, slide down from the header, height reveal */
+.disc{background:var(--card);border-radius:var(--radius);min-width:0}
+.disc-head{width:100%;min-height:var(--target);padding:8px 12px 8px 16px;display:flex;align-items:center;gap:8px;border-radius:var(--radius);text-align:left;font-size:var(--f-body);font-weight:700}
+.disc-head:hover{background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.disc-head .t{flex:1;min-width:0}
+.disc-head .sum{color:var(--muted);font:400 var(--f-ctl)/1.3 Suit,system-ui,sans-serif}
+.disc-head svg{color:var(--muted);width:20px;height:20px;transition:transform var(--open) var(--spring)}
+.disc[data-open="true"]>.disc-head svg{transform:rotate(90deg)}
+[data-reduced="true"] .disc-head svg{transition:none}
+.disc-clip{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--size) var(--settle)}
+.disc[data-open="false"]>.disc-clip{grid-template-rows:0fr;transition-duration:var(--close)}
+[data-reduced="true"] .disc-clip{transition:none}
+.disc-body{min-height:0;overflow:hidden}
+.disc-in{padding:4px 16px 16px;display:grid;gap:10px;transform-origin:50% 0;transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+.disc[data-open="false"]>.disc-clip .disc-in{opacity:0;visibility:hidden;transform:translateY(calc(var(--travel)*-1)) scale(var(--s96));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+/* InlineConfirmBar: the row sinks and shrinks, the bar rises over it */
+.confirm{position:relative;transition:height var(--size) var(--settle);overflow:clip;overflow-clip-margin:8px}
+.confirm>*{position:absolute;left:0;right:0;bottom:0;transform-origin:50% 100%;transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+.confirm[data-confirming="true"]>.confirm-row{opacity:0;visibility:hidden;transform:translateY(calc(var(--travel)*2)) scale(var(--s95));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.confirm[data-confirming="false"]>.confirm-bar{opacity:0;visibility:hidden;transform:translateY(calc(var(--travel)*3)) scale(var(--s95));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.confirm-bar{background:var(--card);border-radius:var(--radius);padding:12px;display:grid;gap:8px}
+.confirm-bar p{font-size:var(--f-ctl);line-height:1.45;padding:0 4px}
+.confirm-bar .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+/* StatusChip */
+.chip{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:2px 12px;border-radius:999px;background:var(--tint);color:var(--ink);font-size:var(--f-cap);font-weight:700;white-space:nowrap;transform-origin:100% 50%;transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,background-color var(--fade) linear,color var(--fade) linear,visibility 0s}
+.chip[data-status=""]{opacity:0;visibility:hidden;transform:translateY(calc(var(--travel)*-.66)) scale(var(--s90));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.chip[data-kind="failed"]{background:var(--accent);color:var(--view)}
+.chip svg{width:14px;height:14px;stroke-width:2.6;display:none}
+.chip[data-kind="applied"] .ok,.chip[data-kind="failed"] .no{display:block}
+.chip .dots{display:none;gap:3px}
+.chip[data-kind="saving"] .dots{display:inline-flex}
+.dots i{width:4px;height:4px;border-radius:50%;background:currentColor;animation:hop .9s infinite}
+.dots i:nth-child(2){animation-delay:.15s}.dots i:nth-child(3){animation-delay:.3s}
+@keyframes hop{0%,60%,100%{transform:none}30%{transform:translateY(-3px)}}
+.chip.nudge{animation:nudge var(--release) var(--spring)}
+.chip.nudge .chip-text{animation:rise var(--release) var(--spring)}
+@keyframes nudge{from{transform:scale(.94)}}
+@keyframes rise{from{transform:translateY(6px)}}
+.chip-text{display:inline-block}
+/* controls */
+.switch-row{min-height:var(--target);display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;position:relative;font-size:var(--f-ctl);border-radius:var(--radius)}
+.switch-row input,.opt input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
+.switch{width:48px;height:28px;flex:none;border-radius:99px;padding:4px;background:color-mix(in srgb,var(--muted) 34%,var(--view));display:flex;align-items:center;transition:background-color var(--fade) linear}
+.knob{width:20px;height:20px;border-radius:50%;background:var(--view);box-shadow:0 1px 2px #0003;transition:transform var(--release) var(--spring)}
+input:checked+.switch{background:var(--accent)}
+input:checked+.switch .knob{transform:translateX(20px)}
+[data-reduced="true"] .knob{transition:none}
+.switch-row:has(input:focus-visible),.opt:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:3px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:var(--target);margin:0;background:transparent;cursor:pointer;border-radius:99px;min-width:0}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:99px;background:linear-gradient(to right,var(--accent) var(--p,50%),var(--tint) var(--p,50%))}
+input[type=range]::-moz-range-track{height:8px;border-radius:99px;background:var(--tint)}
+input[type=range]::-moz-range-progress{height:8px;border-radius:99px;background:var(--accent)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-8px;border-radius:50%;background:var(--accent);border:3px solid var(--view);box-shadow:var(--shade-rest)}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--accent);border:3px solid var(--view);box-shadow:var(--shade-rest)}
+.slide{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:10px}
+.slide svg{color:var(--muted)}
+.slide output{min-width:3.2ch;text-align:right;font-size:var(--f-ctl);font-variant-numeric:tabular-nums;color:var(--muted)}
+.opts{display:grid;gap:8px}
+.opt{position:relative;min-height:var(--target);display:flex;align-items:center;justify-content:center;gap:8px;padding:4px 8px;border-radius:var(--radius);background:var(--card);cursor:pointer;font:400 var(--f-cap)/1.3 Round,Suit,system-ui,sans-serif;text-align:center}
+.opt:has(input:checked){background:var(--tint);font-weight:700}
+.swatches{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.swatches .opt{flex-direction:column;gap:5px;padding:8px 2px 6px;min-height:64px}
+.sw{width:30px;height:30px;border-radius:50%;background:conic-gradient(var(--a) 0 34%,var(--t) 0 67%,var(--v) 0);box-shadow:0 0 0 2px var(--view),0 0 0 3px color-mix(in srgb,var(--ink) 22%,transparent);transition:transform var(--release) var(--spring)}
+.opt:has(input:checked) .sw{transform:scale(1.12)}
+.two-up{grid-template-columns:1fr 1fr}.three-up{grid-template-columns:repeat(3,1fr)}
+.mat{width:20px;height:20px;border-radius:min(var(--radius),50%);box-shadow:var(--shade-rest);flex:none}
+.mat.milk{background:var(--view)}.mat.tint{background:color-mix(in srgb,var(--tint) 65%,var(--view))}
+.mat.glass{background:linear-gradient(125deg,var(--tint) 8%,var(--view) 43%,var(--tint) 58%,var(--window) 91%)}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.pick label{display:grid;gap:4px;font-size:var(--f-cap);color:var(--muted)}
+.pick input[type=color]{width:100%;height:var(--target);padding:0;border:0;border-radius:var(--radius);background:var(--card);cursor:pointer}
+.pick input[type=color]::-webkit-color-swatch-wrapper{padding:6px}
+.pick input[type=color]::-webkit-color-swatch{border:0;border-radius:calc(var(--radius) - 6px)}
+.pick input[type=color]::-moz-color-swatch{border:0;border-radius:calc(var(--radius) - 6px)}
+/* live WCAG badge */
+.aa{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:var(--tint);color:var(--ink);font-size:var(--f-cap);font-weight:700;font-variant-numeric:tabular-nums}
+.aa[data-pass="false"]{background:var(--ink);color:var(--view)}
+.pairs{display:grid;gap:6px}
+.pairrow{display:grid;grid-template-columns:40px minmax(0,1fr) auto auto;align-items:center;gap:8px;font-size:var(--f-cap)}
+.pairrow .demo{height:28px;border-radius:8px;display:grid;place-items:center;font-weight:700;box-shadow:0 0 0 1px color-mix(in srgb,var(--ink) 16%,transparent)}
+.pairrow .r{font-variant-numeric:tabular-nums;color:var(--muted)}
+.pairrow .v{font-weight:700;min-width:2.6em;text-align:right}
+
+/* ── the screen: bar, live activity, control center ─────── */
+.screen{position:relative;isolation:isolate;height:clamp(640px,92vh,900px);border-radius:var(--sheet-radius);overflow:hidden;box-shadow:var(--shade-panel);
+  background:radial-gradient(120% 90% at 88% 100%,var(--tint),transparent 62%),linear-gradient(160deg,var(--window),color-mix(in srgb,var(--tint) 55%,var(--window)))}
+.bar{position:absolute;inset:8px 8px auto;height:var(--target);display:flex;justify-content:space-between;align-items:center;z-index:1}
+.barchip{height:var(--target);padding:0 14px;border-radius:999px;background:var(--surface);box-shadow:var(--shade-rest);display:inline-flex;align-items:center;gap:8px;font-size:var(--f-ctl);font-weight:700;font-variant-numeric:tabular-nums}
+.barchip svg{width:18px;height:18px}
+/* The overlay keeps one fixed size; only the pill inside it changes. */
+.overlay{position:absolute;inset:8px 8px auto;height:320px;pointer-events:none;z-index:3}
+.island{position:absolute;top:0;left:50%;width:160px;height:var(--target);margin:0;transform:translateX(-50%);border-radius:24px;background:var(--island-bg);color:var(--island-fg);overflow:hidden;pointer-events:auto;box-shadow:var(--shade-panel);
+  transition:width var(--size) var(--spring),height var(--size) var(--spring),border-radius var(--size) var(--settle),background-color var(--fade) linear}
+.island :focus-visible{outline-color:var(--island-fg);outline-offset:-4px}
+.island-pill{position:absolute;inset:0 0 auto;height:var(--target);width:100%;border-radius:24px;color:inherit;transform-origin:50% 0;transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+.island[data-open="true"] .island-pill{opacity:0;visibility:hidden;transform:translateY(calc(var(--travel)*-1)) scale(var(--s90));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.face{position:absolute;top:0;left:50%;height:var(--target);padding:0 16px;display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:var(--f-ctl);font-weight:700;font-variant-numeric:tabular-nums;transform:translateX(-50%);transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+.face svg{width:18px;height:18px}
+.face[data-on="false"]{opacity:0;visibility:hidden;transform:translate(-50%,calc(var(--dy,1)*var(--travel))) scale(var(--s90));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.eq{display:inline-flex;align-items:flex-end;gap:2px;height:14px}
+.eq i{width:3px;height:100%;border-radius:2px;background:currentColor;transform-origin:50% 100%;animation:eq 1s ease-in-out infinite}
+.eq i:nth-child(2){animation-delay:-.4s}.eq i:nth-child(3){animation-delay:-.7s}
+@keyframes eq{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
+.island[data-playing="false"] .eq i{animation-play-state:paused}
+.island-card{position:absolute;top:0;left:50%;padding:10px 12px 12px;display:grid;gap:4px;transform:translateX(-50%);transform-origin:50% 0;transition:transform var(--open) var(--spring),opacity var(--fade) ease-out,visibility 0s}
+.island[data-open="false"] .island-card{opacity:0;visibility:hidden;transform:translate(-50%,calc(var(--travel)*.66)) scale(var(--s96));transition:transform var(--close) var(--exit),opacity var(--close) ease-in,visibility 0s linear var(--close)}
+.island-card .row{display:flex;align-items:center;gap:10px;min-height:var(--target)}
+.island-card .grow{flex:1;min-width:0;display:grid}
+.island-card b{font-size:var(--f-ctl);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.island-card small{font-size:var(--f-cap);opacity:.82}
+.island-card .round,.island-card .btn{background:color-mix(in srgb,var(--island-fg) 16%,transparent);color:inherit}
+.island-card .round.plain{background:transparent}
+.island input[type=range]{--accent:var(--island-fg);--tint:color-mix(in srgb,var(--island-fg) 28%,transparent);--view:var(--island-bg)}
+.island-card .time{font-size:var(--f-ctl);font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+/* Control center: grows out of the status chip at the top right. */
+.sheet{position:absolute;top:calc(var(--target) + 16px);right:8px;width:min(400px,calc(100% - 16px));max-height:calc(100% - var(--target) - 24px);display:flex;flex-direction:column;gap:12px;padding:16px;border-radius:var(--sheet-radius);background:var(--surface);box-shadow:var(--shade-panel);z-index:2}
+.sheet-head{display:flex;align-items:flex-start;gap:8px}
+.sheet-head .clock{flex:1;min-width:0}
+.sheet-head .clock b{display:block;font:700 40px/1.1 Round,Suit,system-ui,sans-serif;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.sheet-head .clock span{font-size:var(--f-ctl);color:var(--muted)}
+.sheet-head .chip{margin-top:10px}
+.sheet-body{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;display:grid;gap:12px;align-content:start;margin:-4px;padding:4px;overscroll-behavior:contain}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tiles.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.tile{min-height:56px;padding:8px 12px;border-radius:var(--radius);background:var(--view);display:flex;align-items:center;gap:10px;text-align:left;font-size:var(--f-ctl);font-weight:700;min-width:0}
+.tile .grow{display:grid;min-width:0}
+.tile small{font:400 var(--f-cap)/1.3 Suit,system-ui,sans-serif;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile svg{color:var(--muted)}
+.tile[aria-pressed="true"]{background:var(--tint)}
+.tile[aria-pressed="true"] svg{color:var(--accent)}
+.tile[aria-pressed="true"] small{color:var(--ink)}
+.tile.short{flex-direction:column;justify-content:center;gap:4px;min-height:68px;padding:8px 4px;text-align:center;font-size:var(--f-cap)}
+.media{display:flex;align-items:center;gap:10px;min-width:0}
+.art{width:var(--target);height:var(--target);border-radius:calc(var(--radius) - 4px);flex:none;background:linear-gradient(135deg,var(--accent),var(--tint))}
+.media .grow{flex:1;display:grid;min-width:0}
+.media b{font-size:var(--f-ctl);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.media small{font-size:var(--f-cap);color:var(--muted)}
+.media .round{background:var(--accent);color:var(--view)}
+.facts{display:grid;gap:2px;margin:0}
+.facts div{display:flex;justify-content:space-between;gap:12px;min-height:32px;align-items:center;font-size:var(--f-ctl)}
+.facts dt{color:var(--muted)}.facts dd{margin:0;font-variant-numeric:tabular-nums}
+.sheet-foot{border-top:1px solid color-mix(in srgb,var(--accent) 24%,var(--view));padding-top:8px}
+.session{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+.session button{display:grid;justify-items:center;gap:2px;padding:2px 0;border-radius:var(--radius);font:400 var(--f-cap)/1.3 Suit,system-ui,sans-serif;color:var(--muted)}
+.session .round{color:var(--ink)}
+
+/* ── the screen template: a small memo app ─────────────── */
+.app{background:var(--surface);border-radius:var(--sheet-radius);box-shadow:var(--shade-panel);padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.app-head{display:flex;align-items:center;gap:8px;min-height:var(--target)}
+.app-head h2{flex:1;font-size:var(--f-sec);line-height:1.2;letter-spacing:-.03em}
+.swap{display:grid;min-height:268px}
+.swap>*{grid-area:1/1;min-width:0}
+.swap>.list{display:grid;gap:12px;align-content:start;--origin:50% 0;--dy:-1}
+.swap>.empty{--origin:50% 50%;--dy:1;align-self:center}
+.rows{display:grid}
+.row{display:flex;align-items:center;gap:12px;min-height:var(--target);border-radius:var(--radius);cursor:pointer;position:relative;font-size:var(--f-body);animation:arrive var(--open) var(--spring)}
+@keyframes arrive{from{opacity:.4;transform:translateY(var(--travel)) scale(var(--s96))}}
+[data-reduced="true"] .row{animation:none}
+.row input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
+.row:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+.tick{width:24px;height:24px;flex:none;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--ink) 12%,var(--card));color:var(--view);transition:transform var(--release) var(--spring),background-color var(--fade) linear}
+.tick svg{width:14px;height:14px;stroke-width:3;opacity:0}
+.row input:checked+.tick{background:var(--accent);transform:scale(1.08)}
+.row input:checked+.tick svg{opacity:1}
+.row input:checked~span{color:var(--muted);text-decoration:line-through}
+.rows[data-hide-done="true"] .row:has(input:checked){display:none}
+.empty{display:grid;justify-items:center;gap:12px;padding:24px 12px;text-align:center}
+.empty p{font-size:var(--f-body)}
+.mascot{width:76px;height:60px;overflow:visible}
+.mascot .body{fill:color-mix(in srgb,var(--tint) 14%,#fffaf4);stroke:color-mix(in srgb,var(--accent) 34%,var(--tint));stroke-width:2}
+.mascot .blush{fill:color-mix(in srgb,var(--accent) 42%,#fff)}
+.mascot .ground{fill:color-mix(in srgb,var(--accent) 30%,transparent)}
+.mascot .eye{fill:#3b3236;transform-box:fill-box;transform-origin:50% 50%;animation:blink 4.2s infinite}
+.mascot .mouth{fill:none;stroke:#3b3236;stroke-width:2;stroke-linecap:round}
+@keyframes blink{0%,94%,100%{transform:none}97%{transform:scaleY(.1)}}
+.empty[data-open="true"] .mascot{animation:land var(--open) var(--spring)}
+@keyframes land{from{transform:translateY(calc(var(--travel)*-1)) scale(var(--s90))}}
+.fail{display:grid;gap:8px;--dy:-1}
+.fail p{font-size:var(--f-ctl)}
+.demo-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-height:var(--target)}
+.demo-row .chip{margin-left:auto}
+.stack{display:grid;gap:clamp(16px,2.4vw,24px);min-width:0}
+@supports(corner-shape:squircle){.section,.disc,.disc-head,.confirm-bar,.tile,.opt,.screen,.sheet,.app,.panel,.art{corner-shape:squircle}}
+@media(max-width:1020px){
+  .layout{grid-template-columns:1fr}
+  .panel{position:static;max-height:none;order:-1;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .panel .full{grid-column:1/-1}
 }
-@media(max-width:480px){
-  .page{padding:20px 14px 28px}.brand{gap:9px;margin-bottom:20px}.brand img{width:47px;height:47px}.brand h1{font-size:29px}
-  .stage{min-height:442px;padding:20px 15px 35px}.note{padding:18px 19px;max-width:310px}.note-head{margin-bottom:6px}
-  .side{grid-template-columns:1fr;gap:20px}.flavours{grid-template-columns:repeat(2,1fr)}
-  .materials{grid-template-columns:repeat(3,minmax(0,1fr))}.materials .option{justify-content:center;padding:0 5px;gap:5px}.materials .option::after{display:none}
-  .material-chip{width:17px;height:17px;flex-basis:17px}.motion{width:100%;max-width:none}
+@media(max-width:700px){
+  .pair{grid-template-columns:1fr}
+  .panel{grid-template-columns:1fr}
+  .barchip.lead span{display:none}
+  .brand h1{font-size:calc(var(--f-title)*.8)}
 }
-[data-mode="dark"] .wallpaper{opacity:.18}
-[data-mode="dark"] .stage{background:var(--window)}
 </style>
 </head>
 <body>
 <main class="page">
-<header class="brand"><img src="../data/icons/MarshmallowPaper/scalable/apps/org.marshmallow.launcher.svg" width="56" height="56" alt=""><div><h1>마시멜로</h1><p>눌러보는 스타일 가이드</p></div></header>
+<header class="brand"><img src="../data/icons/MarshmallowPaper/scalable/apps/org.marshmallow.launcher.svg" width="48" height="48" alt=""><h1>디자인 샌드박스</h1></header>
 <div class="layout">
-<section class="stage" aria-label="메모 화면 견본">
-<img id="wallpaper" class="wallpaper" src="../art/Strawberry-Landscape.svg" alt="">
-<article class="note" aria-labelledby="note-title">
-<div class="note-head"><span class="app-name rounded"><img src="../data/icons/MarshmallowPaper/scalable/apps/org.kde.kwrite.svg" width="33" height="33" alt="">메모</span>
-<button class="circular lift" type="button" id="favorite" aria-label="즐겨찾기" aria-pressed="false" title="즐겨찾기"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.3 3.8 12.6C-1.2 7.6 6.2.5 12 7.1 17.8.5 25.2 7.6 20.2 12.6Z"/></svg></button></div>
-<h2 id="note-title">토요일, 작은 책방</h2>
-<p class="note-intro">오전 열한 시에 다리 건너 책방에서 만나기.<br>돌아오는 길에는 강을 따라 걷자.</p>
-<h3>챙길 것</h3>
-<div class="items" id="items"></div>
-<div class="note-foot"><output class="counter" id="count" aria-live="polite"></output><button class="primary rounded lift" type="button" id="toggle-all">모두 챙기기</button></div>
-</article>
+<div class="stages">
+
+<!-- 1. Screen: live activity + control center -->
+<section class="screen" aria-label="화면 견본">
+  <div class="bar">
+    <span class="barchip lead"><svg class="i" data-i="note"></svg><span>메모</span></span>
+    <button class="barchip press" id="cc-chip" type="button" aria-expanded="true" aria-controls="cc" aria-label="제어 센터"><svg class="i" data-i="wifi"></svg><svg class="i" data-i="speaker"></svg><span class="now"></span></button>
+  </div>
+  <div class="overlay">
+    <div class="island" id="island" data-open="false" data-playing="true" role="group" aria-label="진행 중인 일">
+      <button class="island-pill" id="island-pill" type="button" aria-expanded="false" aria-label="진행 중인 일 펼치기">
+        <span class="face" data-face="media" data-on="true"><span class="eq ambient" aria-hidden="true"><i></i><i></i><i></i></span><span>달빛 산책</span></span>
+        <span class="face" data-face="volume" data-on="false" style="--dy:-1"><svg class="i" data-i="speaker"></svg><span id="island-volume">35%</span></span>
+      </button>
+      <div class="island-card" id="island-card">
+        <div class="row"><b class="grow rounded">진행 중인 일</b><button class="round plain press" type="button" id="island-close" aria-label="접기"><svg class="i" data-i="close"></svg></button></div>
+        <div class="row"><button class="round press" type="button" data-play aria-label="일시 정지"><svg class="i solid" data-i="pause"></svg></button><span class="grow"><b>달빛 산책</b><small>고요한 밴드</small></span></div>
+        <input type="range" min="0" max="230" value="102" aria-label="재생 위치">
+        <div class="row"><svg class="i" data-i="timer"></svg><span class="grow time">집중 · <span id="timer">24:59</span></span><button class="btn press" type="button" id="timer-toggle">일시 정지</button></div>
+      </div>
+    </div>
+  </div>
+  <section class="sheet" id="cc" data-pop data-open="true" style="--origin:100% 0;--dy:-1;--from:var(--s97)" aria-label="제어 센터">
+    <div class="sheet-head">
+      <div class="clock"><b class="now"></b><span class="today"></span></div>
+      <span class="chip" id="cc-status" data-status="" data-kind="" role="status"><svg class="i ok" data-i="check"></svg><svg class="i no" data-i="warn"></svg><span class="dots ambient" aria-hidden="true"><i></i><i></i><i></i></span><span class="chip-text"></span></span>
+      <button class="round press" type="button" id="cc-close" aria-label="닫기"><svg class="i" data-i="close"></svg></button>
+    </div>
+    <div class="sheet-body">
+      <section class="section" aria-labelledby="t1">
+        <div class="section-head"><svg class="i" data-i="wifi"></svg><h3 id="t1">연결과 소리</h3></div>
+        <div class="slide"><svg class="i" data-i="speaker"></svg><input type="range" id="volume" min="0" max="100" value="35" aria-label="음량"><output for="volume">35%</output></div>
+        <div class="slide"><svg class="i" data-i="sun"></svg><input type="range" id="bright" min="5" max="100" value="70" aria-label="밝기"><output for="bright">70%</output></div>
+        <div class="tiles">
+          <button class="tile press" type="button" aria-pressed="true" data-on="연결됨 · 우리집" data-off="꺼짐"><svg class="i" data-i="wifi"></svg><span class="grow">Wi-Fi<small></small></span></button>
+          <button class="tile press" type="button" aria-pressed="false" data-on="켜짐" data-off="꺼짐"><svg class="i" data-i="bluetooth"></svg><span class="grow">블루투스<small></small></span></button>
+        </div>
+      </section>
+      <section class="section" aria-labelledby="t2">
+        <div class="section-head"><svg class="i" data-i="play"></svg><h3 id="t2">지금</h3></div>
+        <div class="media"><span class="art" aria-hidden="true"></span><span class="grow"><b>달빛 산책</b><small>고요한 밴드</small></span><button class="round press" type="button" data-play aria-label="일시 정지"><svg class="i solid" data-i="pause"></svg></button></div>
+        <button class="tile press" type="button" aria-pressed="false" data-on="켜짐" data-off="꺼짐"><svg class="i" data-i="moon"></svg><span class="grow">방해 금지<small></small></span></button>
+      </section>
+      <section class="section" aria-labelledby="t3">
+        <div class="section-head"><svg class="i" data-i="grid"></svg><h3 id="t3">바로 가기</h3></div>
+        <div class="tiles three">
+          <button class="tile short press" type="button"><svg class="i" data-i="bell"></svg>알림</button>
+          <button class="tile short press" type="button"><svg class="i" data-i="note"></svg>메모</button>
+          <button class="tile short press" type="button"><svg class="i" data-i="check"></svg>할 일</button>
+          <button class="tile short press" type="button"><svg class="i" data-i="camera"></svg>화면 캡처</button>
+          <button class="tile short press" type="button"><svg class="i" data-i="palette"></svg>모양</button>
+          <button class="tile short press" type="button"><svg class="i" data-i="tool"></svg>도구</button>
+        </div>
+        <div class="disc" data-open="false" style="background:transparent">
+          <button class="disc-head press" type="button" style="padding-left:8px"><span class="t">더 보기</span><svg class="i" data-i="next"></svg></button>
+          <div class="disc-clip"><div class="disc-body"><div class="disc-in" style="padding:6px 6px 6px"><div class="tiles three">
+            <button class="tile short press" type="button"><svg class="i" data-i="cloud"></svg>날씨</button>
+            <button class="tile short press" type="button"><svg class="i" data-i="monitor"></svg>원격</button>
+            <button class="tile short press" type="button"><svg class="i" data-i="help"></svg>쓰는 법</button>
+          </div></div></div></div>
+        </div>
+      </section>
+      <div class="disc" data-open="false">
+        <button class="disc-head press" type="button"><span class="t">기기 정보와 문제 해결</span><svg class="i" data-i="next"></svg></button>
+        <div class="disc-clip"><div class="disc-body"><div class="disc-in">
+          <dl class="facts"><div><dt>배터리</dt><dd>82%</dd></div><div><dt>저장 공간</dt><dd>128GB 남음</dd></div><div><dt>버전</dt><dd>0.1</dd></div></dl>
+          <button class="btn press wide" type="button" style="background:var(--view)">진단 복사</button>
+        </div></div></div>
+      </div>
+    </div>
+    <div class="sheet-foot">
+      <div class="confirm" id="session" data-confirming="false">
+        <div class="confirm-row session">
+          <button type="button" data-act="잠금"><span class="round press"><svg class="i" data-i="lock"></svg></span>잠금</button>
+          <button type="button" data-act="절전" data-msg="화면을 잠그고 절전합니다."><span class="round press"><svg class="i" data-i="moon"></svg></span>절전</button>
+          <button type="button" data-act="로그아웃" data-msg="로그아웃하면 열린 창이 모두 닫힙니다."><span class="round press"><svg class="i" data-i="logout"></svg></span>로그아웃</button>
+          <button type="button" data-act="다시 시작" data-msg="다시 시작하면 열린 창이 모두 닫힙니다."><span class="round press"><svg class="i" data-i="restart"></svg></span>다시 시작</button>
+          <button type="button" data-act="종료" data-msg="종료하면 열린 창이 모두 닫힙니다."><span class="round press"><svg class="i" data-i="power"></svg></span>종료</button>
+        </div>
+        <div class="confirm-bar"><p role="alert"></p><div class="two"><button class="btn plain press" type="button" data-cancel>취소</button><button class="btn strong press" type="button" data-ok></button></div></div>
+      </div>
+    </div>
+  </section>
 </section>
-<aside class="side" aria-label="견본 설정">
-<fieldset><legend>색상</legend><div class="options flavours" id="flavours"></div></fieldset>
-<fieldset><legend>메모 표면</legend><div class="options materials" id="materials"></div></fieldset>
-<label class="motion"><span class="motion-title rounded">어두운 모드</span><input id="dark" type="checkbox" role="switch"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
-<label class="motion"><span class="motion-title rounded">움직임 줄이기</span><input id="reduced" type="checkbox" role="switch"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
+
+<div class="pair">
+<!-- 2. Screen template: header + sections + empty state + pinned confirm -->
+<section class="app" aria-labelledby="memo-title">
+  <div class="app-head"><h2 id="memo-title">메모</h2>
+    <span class="chip" id="memo-status" data-status="" data-kind="" role="status"><svg class="i ok" data-i="check"></svg><svg class="i no" data-i="warn"></svg><span class="dots ambient" aria-hidden="true"><i></i><i></i><i></i></span><span class="chip-text"></span></span>
+    <button class="round press" type="button" id="memo-add" aria-label="새 메모"><svg class="i" data-i="plus"></svg></button>
+  </div>
+  <div class="swap">
+    <div class="list" id="memo-list" data-pop data-open="true">
+      <section class="section" aria-labelledby="memo-today"><div class="section-head"><svg class="i" data-i="note"></svg><h3 id="memo-today">오늘</h3><span class="badge" id="memo-count">0</span></div><div class="rows" id="memo-rows"></div></section>
+      <div class="disc" data-open="false">
+        <button class="disc-head press" type="button"><span class="t">자세히</span><svg class="i" data-i="next"></svg></button>
+        <div class="disc-clip"><div class="disc-body"><div class="disc-in">
+          <label class="switch-row">끝낸 메모 숨기기<input type="checkbox" role="switch" id="memo-hide"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
+        </div></div></div>
+      </div>
+    </div>
+    <div class="empty" id="memo-empty" data-pop data-open="false">
+      <svg class="mascot ambient" viewBox="0 0 76 60" aria-hidden="true"><ellipse class="ground" cx="38" cy="57" rx="30" ry="3"/><path class="body" d="M6 34C6 16 20 5 38 5s32 11 32 29v8c0 8-5 13-13 13H19C11 55 6 50 6 42Z"/><ellipse class="blush" cx="18" cy="41" rx="6" ry="3.4"/><ellipse class="blush" cx="58" cy="41" rx="6" ry="3.4"/><ellipse class="eye" cx="27" cy="33" rx="3" ry="3.6"/><ellipse class="eye" cx="49" cy="33" rx="3" ry="3.6"/><path class="mouth" d="M35 40q3 2.4 6 0"/></svg>
+      <p>아직 메모가 없어요</p>
+      <button class="btn strong press" type="button" id="memo-new">새 메모</button>
+    </div>
+  </div>
+  <div class="confirm" id="memo-confirm" data-confirming="false" data-pop data-open="true" style="--origin:50% 100%">
+    <div class="confirm-row"><button class="btn press wide" type="button" id="memo-clear"><svg class="i" data-i="trash"></svg>모두 지우기</button></div>
+    <div class="confirm-bar"><p role="alert"></p><div class="two"><button class="btn plain press" type="button" data-cancel>취소</button><button class="btn strong press" type="button" data-ok></button></div></div>
+  </div>
+</section>
+
+<div class="stack">
+<!-- 3. Status chips: no silent saves -->
+<section class="app" aria-labelledby="save-title">
+  <div class="app-head"><h2 id="save-title">저장</h2>
+    <span class="chip" id="save-status" data-status="" data-kind="" role="status"><svg class="i ok" data-i="check"></svg><svg class="i no" data-i="warn"></svg><span class="dots ambient" aria-hidden="true"><i></i><i></i><i></i></span><span class="chip-text"></span></span>
+  </div>
+  <div class="demo-row"><button class="btn strong press" type="button" id="save-ok">저장</button><button class="btn press" type="button" id="save-bad">실패 보기</button></div>
+  <div class="fail section" id="save-fail" data-pop data-open="false" hidden><p role="alert">저장하지 못했습니다. 다시 시도하세요.</p><button class="btn press" type="button" id="save-retry" style="background:var(--view)">다시 시도</button></div>
+</section>
+<!-- 4. Disclosure + in-place confirmation on their own -->
+<section class="app" aria-labelledby="look-title">
+  <div class="app-head"><h2 id="look-title">모양</h2></div>
+  <div class="disc" data-open="true">
+    <button class="disc-head press" type="button"><span class="t">색</span><span class="sum" id="look-sum"></span><svg class="i" data-i="next"></svg></button>
+    <div class="disc-clip"><div class="disc-body"><div class="disc-in"><div class="pairs" id="look-tokens"></div></div></div></div>
+  </div>
+  <div class="confirm" id="look-confirm" data-confirming="false">
+    <div class="confirm-row"><button class="btn press wide" type="button" id="look-reset">초기화</button></div>
+    <div class="confirm-bar"><p role="alert"></p><div class="two"><button class="btn plain press" type="button" data-cancel>취소</button><button class="btn strong press" type="button" data-ok></button></div></div>
+  </div>
+</section>
+</div>
+</div>
+</div>
+
+<!-- Settings: every axis is equal; nothing here is "the" theme. -->
+<aside class="panel" aria-label="꾸미기">
+  <fieldset class="full"><legend>팔레트</legend><div class="opts swatches" id="palettes"></div>
+    <div class="disc" data-open="false" id="custom" style="background:transparent">
+      <div class="disc-clip"><div class="disc-body"><div class="disc-in" style="padding:6px">
+        <div class="pick"><label>강조<input type="color" id="accent" value="#2c6fbb"></label><label>바탕<input type="color" id="surface" value="#f6f9ff"></label></div>
+        <label class="switch-row">대비 맞춤<input type="checkbox" role="switch" id="fix" checked><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
+      </div></div></div>
+    </div>
+  </fieldset>
+  <fieldset><legend>모드</legend><div class="opts two-up" id="modes"></div></fieldset>
+  <fieldset><legend>재질</legend><div class="opts three-up" id="materials"></div></fieldset>
+  <div><span class="label rounded">둥글기</span><div class="slide" style="grid-template-columns:minmax(0,1fr) auto"><input type="range" id="round" min="0" max="32" value="16" aria-label="둥글기"><output for="round">16</output></div></div>
+  <div><span class="label rounded">글자</span><div class="slide" style="grid-template-columns:minmax(0,1fr) auto"><input type="range" id="scale" min="85" max="150" step="5" value="100" aria-label="글자 크기"><output for="scale">100%</output></div></div>
+  <label class="switch-row rounded full"><b>움직임 줄이기</b><input type="checkbox" role="switch" id="reduced"><span class="switch" aria-hidden="true"><span class="knob"></span></span></label>
+  <div class="disc full" data-open="false" id="contrast">
+    <button class="disc-head press" type="button"><span class="t">대비</span><span class="aa" id="aa" aria-live="polite"></span><svg class="i" data-i="next"></svg></button>
+    <div class="disc-clip"><div class="disc-body"><div class="disc-in"><div class="pairs" id="pairs"></div></div></div></div>
+  </div>
 </aside>
 </div>
 </main>
 <script type="application/json" id="tokens">{"design":{"geometry":{"radius":16,"minimumTarget":48,"spacing":[4,8,12,16,24,32,48],"displayRadius":16},"elevation":{"lightDirection":"top","rest":{"y":3,"blur":5,"opacity":0.09},"panel":{"y":7,"blur":14,"opacity":0.105},"pressed":{"y":1,"blur":2,"opacity":0.06}},"motion":{"pressMs":90,"releaseMs":280,"openMs":320,"closeMs":180,"overshoot":0.65,"travel":12},"type":{"family":"NanumSquareRound","alternateFamily":"SUIT Variable","caption":13,"control":15,"body":16,"section":24,"title":34}},"palettes":{"Cream":{"ko":"크림","window":"#FAF2E6","view":"#FFFBF3","card":"#FFF7E8","tint":"#F5DAAD","accent":"#86522C","ink":"#49372E","muted":"#776456"},"Strawberry":{"ko":"딸기우유","window":"#FAEDF0","view":"#FFF8F8","card":"#FFF0F0","tint":"#F5D1D8","accent":"#934358","ink":"#493239","muted":"#7B5D66"},"Lavender":{"ko":"라벤더","window":"#F1EDF8","view":"#FBF8FF","card":"#F5F0FF","tint":"#E1D7F3","accent":"#66518B","ink":"#3F364C","muted":"#70637D"},"Mint":{"ko":"민트","window":"#EAF4EE","view":"#F7FCF8","card":"#EEF8F1","tint":"#CDE8D8","accent":"#376D5A","ink":"#30473C","muted":"#576F61"}},"dark-palettes":{"Strawberry":{"ko":"딸기우유 · 밤","window":"#292126","view":"#211B20","card":"#382B31","tint":"#613644","accent":"#F4A9BD","ink":"#F9EDE3","muted":"#D0B9BB"},"Cream":{"ko":"크림 · 밤","window":"#2B251F","view":"#231E19","card":"#3B3127","tint":"#57432E","accent":"#EFC597","ink":"#F9EEDB","muted":"#D0BEA8"},"Lavender":{"ko":"라벤더 · 밤","window":"#292431","view":"#201D27","card":"#38313F","tint":"#514161","accent":"#D2B9F3","ink":"#F3ECF3","muted":"#C9BFD0"},"Mint":{"ko":"민트 · 밤","window":"#212A27","view":"#1A2320","card":"#2E3B35","tint":"#354F44","accent":"#A1D9BD","ink":"#EEF2E7","muted":"#B9CBBE"}}}</script>
 <script>
 'use strict';
-const doc = document.documentElement;
-const {design, palettes, 'dark-palettes': darkPalettes} = JSON.parse(document.getElementById('tokens').textContent);
+const doc = document.documentElement, $ = id => document.getElementById(id);
+const {design, palettes, 'dark-palettes': darkPalettes} = JSON.parse($('tokens').textContent);
 const prop = (name, value) => doc.style.setProperty('--' + name, value);
-const check = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>';
-function option(group, value, label, chip, first) {
-  const row = document.createElement('label');
-  row.className = 'option lift';
+
+// ── icons ──────────────────────────────────────────────────
+const ICONS = {
+  wifi:'M2.5 9.5a14 14 0 0 1 19 0M5.8 13a9 9 0 0 1 12.4 0M9 16.4a4.5 4.5 0 0 1 6 0M12 19.6h.01',
+  bluetooth:'M7 7.5l10 9-5 4v-17l5 4-10 9',
+  speaker:'M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11',
+  sun:'M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  moon:'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z',
+  bell:'M6 16.5v-5.5a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0',
+  note:'M6 3.5h9l4 4v13h-13zM14.5 3.5v4.5h4.5M9 12h6M9 16h4',
+  check:'M4.5 12.5l5 5 10-11',
+  camera:'M4 7.5h3l1.5-2.5h7l1.5 2.5h3v12h-16zM12 10.5a3 3 0 1 0 0 6a3 3 0 0 0 0-6z',
+  palette:'M12 3.5a8.5 8.5 0 1 0 0 17c1.5 0 2-1 1.5-2.2-.6-1.4.3-2.8 1.8-2.8h2.2a3 3 0 0 0 3-3c0-5-3.8-9-8.5-9zM8 11h.01M11 7.5h.01M15.5 8.5h.01',
+  tool:'M6 3.5h12v17h-12zM9 7.5h6M9 12h.01M12 12h.01M15 12h.01M9 16h.01M12 16h.01M15 16h.01',
+  cloud:'M7 18.5a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6-1.2A4.6 4.6 0 0 1 17.5 18.5z',
+  monitor:'M3.5 5h17v11h-17zM9 20h6M12 16v4',
+  help:'M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17zM9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8M12 16.8h.01',
+  lock:'M6.5 10.5h11v9h-11zM8.5 10.5v-3a3.5 3.5 0 0 1 7 0v3',
+  power:'M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0',
+  logout:'M14 4.5h-8v15h8M10.5 12h10M17.5 8.5l3.5 3.5-3.5 3.5',
+  restart:'M19.5 12a7.5 7.5 0 1 1-2.6-5.7M19.5 4v4.5h-4.5',
+  play:'M8 5.5v13l11-6.5z', pause:'M7 5.5h3v13h-3zM14 5.5h3v13h-3z',
+  next:'M9 6l6 6-6 6', close:'M6 6l12 12M18 6l-12 12', plus:'M12 5v14M5 12h14',
+  timer:'M12 8.5v4.5l3 2M12 5a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM9.5 2.5h5',
+  trash:'M5 7h14M9.5 7v-2.5h5v2.5M7 7l1 13h8l1-13', warn:'M12 5.5v8.5M12 18h.01',
+  grid:'M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z'
+};
+function paint(svg, name) {
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+  svg.dataset.i = name; svg.innerHTML = '<path d="' + ICONS[name] + '"/>';
+}
+for (const svg of document.querySelectorAll('svg[data-i]')) paint(svg, svg.dataset.i);
+
+// ── colour: any accent + any surface becomes the same seven tokens ──
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const hex = c => '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+const mix = (a, b, t) => { const x = rgb(a), y = rgb(b); return hex(x.map((v, i) => v + (y[i] - v) * t)); };
+function luminance(color) {
+  const [r, g, b] = rgb(color).map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
+// Move a colour toward black or white until it reads on every given ground.
+function readable(color, grounds, pole, target) {
+  for (let t = 0; t <= 1.0001; t += 0.02) {
+    const next = mix(color, pole, t);
+    if (grounds.every(ground => contrast(next, ground) >= target)) return next;
+  }
+  return pole;
+}
+function hsl(color) {
+  const [r, g, b] = rgb(color).map(v => v / 255), max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+function fromHsl(h, s, l) {
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  return hex([0, 8, 4].map(n => 255 * (l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)))));
+}
+function derive(accent, surface, fix) {
+  // Ink goes to whichever end of lightness reads better on this surface.
+  const light = luminance(surface) > 0.179, pole = light ? '#000000' : '#ffffff', far = light ? '#ffffff' : '#000000';
+  let view = surface;
+  // "대비 맞춤": a mid-tone surface cannot carry text, so it moves away from the ink first.
+  if (fix) for (let t = 0; contrast(pole, view) < 8 && t <= 1; t += 0.02) view = mix(surface, far, t);
+  const card = mix(mix(view, pole, light ? 0.035 : 0.09), accent, 0.04);
+  const window = mix(mix(view, pole, light ? 0.05 : 0.04), accent, 0.03);
+  let amount = light ? 0.22 : 0.3, tint = mix(view, accent, amount);
+  if (fix) while (contrast(pole, tint) < 5.5 && amount > 0) tint = mix(view, accent, amount = Math.max(0, amount - 0.02));
+  const ink = readable(mix(accent, pole, 0.72), [view, card, tint], pole, fix ? 7 : 4.5);
+  let muted = mix(ink, view, 0.3);
+  if (fix) {
+    muted = readable(muted, [view, card], pole, 4.6);
+    accent = readable(accent, [view, card], pole, 4.6);
+  }
+  return {window, view, card, tint, accent, ink, muted};
+}
+
+const START = 'Strawberry';   // what ships first; nothing below depends on it
+const state = {palette: START, dark: matchMedia('(prefers-color-scheme: dark)').matches, tokens: {}};
+function applyTheme() {
+  const custom = state.palette === 'custom';
+  const source = custom ? derive($('accent').value, $('surface').value, $('fix').checked)
+    : (state.dark ? darkPalettes : palettes)[state.palette];
+  const tokens = {};
+  for (const key of ['window', 'view', 'card', 'tint', 'accent', 'ink', 'muted']) { tokens[key] = source[key].toLowerCase(); prop(key, tokens[key]); }
+  // The live activity is the one inverted surface: dark by day, a lighter card by night.
+  const night = luminance(tokens.view) <= 0.179;
+  tokens.islandBg = night ? mix(tokens.card, tokens.ink, 0.1) : tokens.ink;
+  tokens.islandFg = night ? tokens.ink : tokens.view;
+  prop('island-bg', tokens.islandBg); prop('island-fg', tokens.islandFg);
+  state.tokens = tokens;
+  doc.dataset.mode = state.dark ? 'dark' : 'light';
+  doc.style.colorScheme = night ? 'dark' : 'light';
+  doc.dataset.palette = state.palette;
+  audit();
+}
+const PAIRS = [['본문', 'ink', 'view'], ['카드', 'ink', 'card'], ['보조', 'muted', 'card'], ['강조 글자', 'accent', 'card'],
+               ['강조 버튼', 'view', 'accent'], ['선택', 'ink', 'tint'], ['진행 중인 일', 'islandFg', 'islandBg']];
+function audit() {
+  const t = state.tokens, rows = PAIRS.map(([name, fg, bg]) => ({name, fg: t[fg], bg: t[bg], ratio: contrast(t[fg], t[bg])}));
+  const worst = Math.min(...rows.map(row => row.ratio)), pass = worst >= 4.5;
+  $('aa').dataset.pass = pass;
+  $('aa').textContent = (Math.floor(worst * 10) / 10).toFixed(1) + ' · ' + (pass ? 'AA' : 'AA 미달');
+  $('aa').setAttribute('aria-label', '가장 낮은 명도 대비 ' + worst.toFixed(1) + ' 대 1, ' + (pass ? 'AA 통과' : 'AA 미달'));
+  $('pairs').replaceChildren(...rows.map(row => {
+    const line = document.createElement('div'); line.className = 'pairrow';
+    const ok = row.ratio >= 4.5;
+    line.innerHTML = '<span class="demo" style="background:' + row.bg + ';color:' + row.fg + '">가</span><span>' + row.name
+      + '</span><span class="r">' + (Math.floor(row.ratio * 10) / 10).toFixed(1) + '</span><span class="v">' + (ok ? 'AA' : '미달') + '</span>';
+    return line;
+  }));
+  $('look-sum').textContent = t.accent.toUpperCase();
+  $('look-tokens').replaceChildren(...['view', 'card', 'tint', 'accent', 'ink', 'muted'].map(key => {
+    const line = document.createElement('div'); line.className = 'pairrow';
+    line.innerHTML = '<span class="demo" style="background:' + t[key] + '"></span><span>' + key + '</span><span class="r">' + t[key].toUpperCase() + '</span><span></span>';
+    return line;
+  }));
+}
+
+// ── settings panel ─────────────────────────────────────────
+function option(group, value, label, chip, checked) {
+  const row = document.createElement('label'); row.className = 'opt press';
   const radio = document.createElement('input');
-  radio.type = 'radio'; radio.name = group; radio.value = value; radio.checked = first;
-  row.append(radio, chip, document.createTextNode(label));
+  radio.type = 'radio'; radio.name = group; radio.value = value; radio.checked = checked;
+  row.append(radio); if (chip) row.append(chip); row.append(document.createTextNode(label));
   return row;
 }
-function setFlavour(name) {
-  const dark = document.getElementById("dark").checked;
-  doc.dataset.mode = dark ? "dark" : "light";
-  doc.style.colorScheme = doc.dataset.mode;
-  for (const [token, value] of Object.entries((dark ? darkPalettes : palettes)[name])) if (token !== 'ko') prop(token, value);
-  doc.dataset.flavour = name;
-  document.getElementById('wallpaper').src = '../art/' + name + '-Landscape.svg';
+function swatch(p) {
+  const chip = document.createElement('span'); chip.className = 'sw';
+  chip.style.setProperty('--a', p.accent); chip.style.setProperty('--t', p.tint); chip.style.setProperty('--v', p.view);
+  return chip;
 }
-for (const name of ['Strawberry','Cream','Lavender','Mint']) {
-  const chip = document.createElement('span');
-  chip.className = 'sample-dot'; chip.style.setProperty('--chip', palettes[name].tint); chip.innerHTML = check;
-  document.getElementById('flavours').append(option('flavour',name,palettes[name].ko,chip,name === 'Strawberry'));
+function buildPalettes() {
+  const set = state.dark ? darkPalettes : palettes, rows = [];
+  for (const name of Object.keys(palettes)) rows.push(option('palette', name, palettes[name].ko, swatch(set[name]), state.palette === name));
+  rows.push(option('palette', 'custom', '직접', swatch(derive($('accent').value, $('surface').value, $('fix').checked)), state.palette === 'custom'));
+  $('palettes').replaceChildren(...rows);
 }
-for (const [value, name] of [['milk','우유빛'],['tint','배경빛'],['glass','반투명']]) {
-  const chip = document.createElement('span'); chip.className = 'material-chip chip-' + value;
-  document.getElementById('materials').append(option('material',value,name,chip,value === 'milk'));
-}
-document.getElementById('flavours').addEventListener('change',e => setFlavour(e.target.value));
-document.getElementById('materials').addEventListener('change',e => {doc.dataset.material = e.target.value;});
-const items = document.getElementById('items');
-for (const [i, name] of ['물병','얇은 겉옷','돌려줄 책 한 권'].entries()) {
-  const row = document.createElement('label'); row.className = 'item';
-  const input = document.createElement('input'); input.type = 'checkbox'; input.checked = i === 0;
-  const mark = document.createElement('span'); mark.className = 'check'; mark.innerHTML = check;
-  const text = document.createElement('span'); text.className = 'item-text'; text.textContent = name;
-  row.append(input,mark,text); items.append(row);
-}
-const todos = [...items.querySelectorAll('input')], allButton = document.getElementById('toggle-all');
-function updateCount() {
-  const done = todos.filter(input => input.checked).length;
-  document.getElementById('count').textContent = done + ' / ' + todos.length + '개 챙김';
-  allButton.textContent = done === todos.length ? '모두 해제' : '모두 챙기기';
-}
-items.addEventListener('change',updateCount);
-allButton.addEventListener('click',() => {
-  const next = !todos.every(input => input.checked);
-  todos.forEach(input => {input.checked = next;}); updateCount();
+$('palettes').addEventListener('change', event => {
+  state.palette = event.target.value;
+  setDisclosure($('custom'), state.palette === 'custom');
+  applyTheme();
 });
-const heart = document.getElementById('favorite');
-heart.addEventListener('click',() => heart.setAttribute('aria-pressed',heart.getAttribute('aria-pressed') === 'false'));
-for (const button of document.querySelectorAll('button.lift')) {
-  button.addEventListener('keydown',e => {if (e.key === ' ' || e.key === 'Enter') button.classList.add('pressing');});
-  for (const event of ['keyup','blur']) button.addEventListener(event,() => button.classList.remove('pressing'));
+for (const id of ['accent', 'surface', 'fix']) $(id).addEventListener('input', () => {
+  if (state.palette !== 'custom') return;
+  applyTheme();
+  const chip = $('palettes').querySelector('input[value=custom]+.sw'), t = state.tokens;
+  chip.style.setProperty('--a', t.accent); chip.style.setProperty('--t', t.tint); chip.style.setProperty('--v', t.view);
+});
+$('modes').append(option('mode', 'light', '낮', null, !state.dark), option('mode', 'dark', '밤', null, state.dark));
+$('modes').addEventListener('change', event => {
+  state.dark = event.target.value === 'dark';
+  // A custom surface keeps its hue and moves to the other end of lightness.
+  const [h, s] = hsl($('surface').value);
+  $('surface').value = fromHsl(h, Math.min(s, state.dark ? 0.28 : 0.7), state.dark ? 0.11 : 0.975);
+  buildPalettes(); applyTheme();
+});
+for (const [value, name] of [['milk', '우유빛'], ['tint', '배경빛'], ['glass', '반투명']]) {
+  const chip = document.createElement('span'); chip.className = 'mat ' + value;
+  $('materials').append(option('material', value, name, chip, value === 'milk'));
 }
-const reduced = document.getElementById('reduced'), preference = matchMedia('(prefers-reduced-motion: reduce)');
+$('materials').addEventListener('change', event => { doc.dataset.material = event.target.value; });
+function fill(input) {
+  input.style.setProperty('--p', ((input.value - input.min) / (input.max - input.min) * 100) + '%');
+}
+for (const input of document.querySelectorAll('input[type=range]')) { fill(input); input.addEventListener('input', () => fill(input)); }
+$('round').addEventListener('input', event => { prop('radius', event.target.value + 'px'); event.target.nextElementSibling.textContent = event.target.value; });
+function setScale(percent) {
+  const k = percent / 100, type = design.type;
+  for (const [name, key] of [['f-cap', 'caption'], ['f-ctl', 'control'], ['f-body', 'body'], ['f-sec', 'section'], ['f-title', 'title']])
+    prop(name, Math.round(type[key] * k) + 'px');
+  $('scale').nextElementSibling.textContent = percent + '%';
+  requestAnimationFrame(layoutIsland);
+}
+$('scale').addEventListener('input', event => setScale(+event.target.value));
+const preference = matchMedia('(prefers-reduced-motion: reduce)');
 let followsSystem = true;
-function setReduced(on) {doc.dataset.reduced = String(on); reduced.checked = on;}
-reduced.addEventListener('change',() => {followsSystem = false; setReduced(reduced.checked);});
-preference.addEventListener('change',() => {if (followsSystem) setReduced(preference.matches);});
-setReduced(preference.matches);
-prop('radius',design.geometry.radius+'px'); prop('target',design.geometry.minimumTarget+'px'); prop('heading',design.type.title+'px');
-prop('press',design.motion.pressMs+'ms'); prop('release',design.motion.releaseMs+'ms');
-for (const [name,key] of [['shade-rest','rest'],['shade-panel','panel'],['shade-down','pressed']]) {
-  const v = design.elevation[key]; prop(name,'0 '+v.y+'px '+v.blur+'px color-mix(in srgb,var(--ink) '+v.opacity*100+'%,transparent)');
+function setReduced(on) { doc.dataset.reduced = String(on); $('reduced').checked = on; }
+$('reduced').addEventListener('change', () => { followsSystem = false; setReduced($('reduced').checked); });
+preference.addEventListener('change', () => { if (followsSystem) setReduced(preference.matches); });
+
+// ── motion tokens ──────────────────────────────────────────
+prop('target', design.geometry.minimumTarget + 'px');
+$('round').value = design.geometry.radius; fill($('round')); $('round').nextElementSibling.textContent = design.geometry.radius;
+prop('radius', design.geometry.radius + 'px');
+const motionRule = document.createElement('style');
+let spring = 'cubic-bezier(.2,.85,.33,1.15)';
+if (CSS.supports('transition-timing-function', 'linear(0,1)')) {
+  // The spatial track may overshoot (OutBack with the token's overshoot); colour and opacity never do.
+  const s = design.motion.overshoot, points = Array.from({length: 25}, (_, i) => { const x = i / 24 - 1; return (1 + (s + 1) * x * x * x + s * x * x).toFixed(4); });
+  spring = 'linear(' + points.join(',') + ')';
 }
-if (CSS.supports('transition-timing-function','linear(0,1)')) {
-  const s = design.motion.overshoot, points = Array.from({length:25},(_,i) => {const x=i/24-1;return (1+(s+1)*x*x*x+s*x*x).toFixed(4);});
-  prop('curve','linear('+points.join(',')+')');
+const m = design.motion;
+motionRule.textContent = ':root{--press:' + m.pressMs + 'ms;--release:' + m.releaseMs + 'ms;--open:' + m.openMs + 'ms;--size:' + m.openMs
+  + 'ms;--close:' + m.closeMs + 'ms;--travel:' + m.travel + 'px;--spring:' + spring + '}';
+document.head.append(motionRule);
+for (const [name, key] of [['shade-rest', 'rest'], ['shade-panel', 'panel']]) {
+  const v = design.elevation[key]; prop(name, '0 ' + v.y + 'px ' + v.blur + 'px color-mix(in srgb,var(--ink) ' + Math.round(v.opacity * 140) + '%,transparent)');
 }
-// The outer target remains stationary while the pressed content follows the pointer.
-for (const button of document.querySelectorAll('button.lift')) {
-  let origin;
-  button.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0) return;
-    origin = [event.clientX, event.clientY, event.pointerId];
+
+// ── DisclosureSection ──────────────────────────────────────
+function setDisclosure(disc, open) {
+  disc.dataset.open = open;
+  const head = disc.querySelector(':scope > .disc-head'), clip = disc.querySelector(':scope > .disc-clip');
+  if (head) head.setAttribute('aria-expanded', open);
+  clip.inert = !open;
+}
+for (const disc of document.querySelectorAll('.disc')) {
+  setDisclosure(disc, disc.dataset.open === 'true');
+  const head = disc.querySelector(':scope > .disc-head');
+  if (!head) continue;
+  head.addEventListener('click', () => setDisclosure(disc, disc.dataset.open !== 'true'));
+  // Esc inside an open body closes that one layer and returns to its header.
+  disc.querySelector(':scope > .disc-clip').addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || disc.dataset.open !== 'true') return;
+    event.stopPropagation(); setDisclosure(disc, false); head.focus();
   });
-  button.addEventListener('pointermove', event => {
-    if (!origin || event.pointerId !== origin[2] || doc.dataset.reduced === 'true') return;
-    const dx = event.clientX - origin[0], dy = event.clientY - origin[1];
-    const length = Math.hypot(dx, dy);
-    const factor = length ? 3.5 * Math.tanh(length / 24) / length : 0;
-    button.style.setProperty('--pull-x', (dx * factor) + 'px');
-    button.style.setProperty('--pull-y', (dy * factor) + 'px');
+}
+
+// ── InlineConfirmBar ───────────────────────────────────────
+function confirmBar(root) {
+  const row = root.querySelector('.confirm-row'), bar = root.querySelector('.confirm-bar');
+  const message = bar.querySelector('p'), cancel = bar.querySelector('[data-cancel]'), ok = bar.querySelector('[data-ok]');
+  let opener = null, done = null;
+  const size = () => { root.style.height = (root.dataset.confirming === 'true' ? bar : row).offsetHeight + 'px'; };
+  function set(on) { root.dataset.confirming = on; row.inert = on; bar.inert = !on; size(); }
+  function close() { set(false); if (opener && opener.isConnected) opener.focus(); opener = null; }
+  const observer = new ResizeObserver(size); observer.observe(row); observer.observe(bar);
+  cancel.addEventListener('click', close);
+  ok.addEventListener('click', () => { const run = done; close(); if (run) run(); });
+  root.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || root.dataset.confirming !== 'true') return;
+    event.stopPropagation(); close();
   });
-  function reset() {
-    origin = null;
-    button.style.removeProperty('--pull-x');
-    button.style.removeProperty('--pull-y');
+  set(false);
+  return {
+    get open() { return root.dataset.confirming === 'true'; }, close,
+    ask(from, text, action, run) {
+      opener = from; done = run; message.textContent = text; ok.textContent = action;
+      set(true); cancel.focus({preventScroll: true});     // the safe answer gets the focus
+    }
+  };
+}
+
+// ── StatusChip ─────────────────────────────────────────────
+const WORDS = {saving: '저장 중…', applied: '적용됨', failed: '저장 실패'};
+function setChip(chip, status, text) {
+  clearTimeout(chip.rest);
+  if (!status) { chip.dataset.status = ''; return; }
+  const before = chip.dataset.status;
+  chip.querySelector('.chip-text').textContent = text || WORDS[status];
+  chip.dataset.status = status; chip.dataset.kind = status;
+  chip.setAttribute('role', status === 'failed' ? 'alert' : 'status');
+  if (before && before !== status) { chip.classList.remove('nudge'); void chip.offsetWidth; chip.classList.add('nudge'); }
+  if (status === 'applied') chip.rest = setTimeout(() => { chip.dataset.status = ''; }, 2400);
+}
+function save(chip, succeeds, after) {
+  setChip(chip, 'saving');
+  clearTimeout(chip.work);
+  chip.work = setTimeout(() => { setChip(chip, succeeds ? 'applied' : 'failed'); if (after) after(); }, 800);
+}
+function pop(element, open) { element.hidden = false; void element.offsetWidth; element.dataset.open = open; element.inert = !open; }
+$('save-ok').addEventListener('click', () => { pop($('save-fail'), false); save($('save-status'), true); });
+$('save-bad').addEventListener('click', () => { pop($('save-fail'), false); save($('save-status'), false, () => pop($('save-fail'), true)); });
+$('save-retry').addEventListener('click', () => { $('save-ok').focus(); pop($('save-fail'), false); save($('save-status'), true); });
+$('save-fail').inert = true;
+const lookConfirm = confirmBar($('look-confirm'));
+$('look-reset').addEventListener('click', event => lookConfirm.ask(event.currentTarget, '모양을 처음으로 되돌립니다. 메모는 그대로입니다.', '초기화', resetLook));
+function resetLook() {
+  state.palette = START; state.dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  $('round').value = design.geometry.radius; $('round').dispatchEvent(new Event('input'));
+  $('scale').value = 100; setScale(100); fill($('scale'));
+  doc.dataset.material = 'milk'; $('materials').querySelector('input[value=milk]').checked = true;
+  $('modes').querySelector('input[value=' + (state.dark ? 'dark' : 'light') + ']').checked = true;
+  setDisclosure($('custom'), false); buildPalettes(); applyTheme();
+}
+
+// ── screen template: memo ──────────────────────────────────
+const memoConfirm = confirmBar($('memo-confirm')), rows = $('memo-rows');
+const samples = ['우유 사기', '책 돌려주기', '강가 산책', '화분 물 주기', '편지 쓰기'];
+let nextSample = 0;
+function memoRow(text, checked) {
+  const row = document.createElement('label'); row.className = 'row';
+  row.innerHTML = '<input type="checkbox"><span class="tick"><svg class="i"></svg></span><span></span>';
+  row.firstChild.checked = checked; paint(row.querySelector('svg'), 'check'); row.lastChild.textContent = text;
+  return row;
+}
+function syncMemo() {
+  const count = rows.children.length, empty = count === 0;
+  $('memo-count').textContent = count;
+  pop($('memo-list'), !empty); pop($('memo-empty'), empty); pop($('memo-confirm'), !empty);
+  $('memo-add').disabled = false;
+}
+function addMemo(from) {
+  const wasEmpty = rows.children.length === 0;
+  rows.append(memoRow(samples[nextSample++ % samples.length], false));
+  syncMemo(); save($('memo-status'), true);
+  if (wasEmpty && from === $('memo-new')) $('memo-add').focus();
+}
+$('memo-add').addEventListener('click', event => addMemo(event.currentTarget));
+$('memo-new').addEventListener('click', event => addMemo(event.currentTarget));
+$('memo-hide').addEventListener('change', event => { rows.dataset.hideDone = event.target.checked; save($('memo-status'), true); });
+$('memo-clear').addEventListener('click', event => memoConfirm.ask(event.currentTarget, '메모를 모두 지웁니다. 되돌릴 수 없습니다.', '모두 지우기', () => {
+  rows.replaceChildren(); syncMemo(); $('memo-new').focus();
+}));
+rows.append(memoRow('물병 챙기기', true), memoRow('얇은 겉옷', false), memoRow('책 한 권', false));
+syncMemo();
+
+// ── control center ─────────────────────────────────────────
+const sheet = $('cc'), ccChip = $('cc-chip'), session = confirmBar($('session'));
+function openSheet(open, restoreFocus) {
+  if (!open && session.open) session.close();
+  sheet.dataset.open = open; sheet.inert = !open; ccChip.setAttribute('aria-expanded', open);
+  if (!open && restoreFocus) ccChip.focus();
+}
+ccChip.addEventListener('click', () => openSheet(sheet.dataset.open !== 'true'));
+$('cc-close').addEventListener('click', () => openSheet(false, true));
+// Esc leaves one layer at a time: confirmation, then disclosure, then the sheet.
+sheet.addEventListener('keydown', event => { if (event.key === 'Escape') openSheet(false, true); });
+for (const tile of sheet.querySelectorAll('.tile[aria-pressed]')) {
+  const show = () => { tile.querySelector('small').textContent = tile.dataset[tile.getAttribute('aria-pressed') === 'true' ? 'on' : 'off']; };
+  tile.addEventListener('click', () => { tile.setAttribute('aria-pressed', tile.getAttribute('aria-pressed') !== 'true'); show(); });
+  show();
+}
+for (const button of $('session').querySelectorAll('[data-act]')) button.addEventListener('click', () => {
+  const act = button.dataset.act, ran = () => setChip($('cc-status'), 'applied', act + ' · 견본');
+  if (button.dataset.msg) session.ask(button, button.dataset.msg, act, ran); else ran();
+});
+$('bright').addEventListener('input', event => { event.target.nextElementSibling.textContent = event.target.value + '%'; });
+function tick() {
+  const now = new Date(), time = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  for (const node of document.querySelectorAll('.now')) node.textContent = time;
+  document.querySelector('.today').textContent = new Intl.DateTimeFormat('ko-KR', {month: 'long', day: 'numeric', weekday: 'long'}).format(now);
+}
+tick(); setInterval(tick, 15000);
+
+// ── live activity: one pill that changes size and content in place ──
+const island = $('island'), pill = $('island-pill'), card = $('island-card');
+let islandFace = 'media', faceRest = 0;
+function layoutIsland() {
+  const open = island.dataset.open === 'true', room = island.parentElement.clientWidth;
+  const wide = Math.min(360, room - 8);
+  card.style.width = wide + 'px';
+  const face = pill.querySelector('[data-face="' + islandFace + '"]');
+  island.style.width = (open ? wide : Math.min(room - 8, Math.max(96, Math.ceil(face.offsetWidth)))) + 'px';
+  island.style.height = open ? card.offsetHeight + 'px' : '';
+  island.style.borderRadius = open ? 'var(--sheet-radius)' : '';
+}
+function setIsland(open, restoreFocus) {
+  island.dataset.open = open; pill.setAttribute('aria-expanded', open);
+  pill.inert = open; card.inert = !open;
+  layoutIsland();
+  if (open) card.querySelector('[data-play]').focus({preventScroll: true});
+  else if (restoreFocus) pill.focus({preventScroll: true});
+}
+function showFace(name) {
+  islandFace = name;
+  for (const face of pill.querySelectorAll('.face')) face.dataset.on = face.dataset.face === name;
+  layoutIsland();
+}
+pill.addEventListener('click', () => setIsland(true));
+$('island-close').addEventListener('click', () => setIsland(false, true));
+island.addEventListener('keydown', event => { if (event.key === 'Escape' && island.dataset.open === 'true') { event.stopPropagation(); setIsland(false, true); } });
+document.addEventListener('pointerdown', event => { if (island.dataset.open === 'true' && !island.contains(event.target)) setIsland(false); });
+addEventListener('resize', layoutIsland);
+new ResizeObserver(layoutIsland).observe(card);
+let playing = true;
+function setPlaying(on) {
+  playing = on; island.dataset.playing = on;
+  for (const button of document.querySelectorAll('[data-play]')) {
+    button.setAttribute('aria-label', on ? '일시 정지' : '재생'); paint(button.querySelector('svg'), on ? 'pause' : 'play');
   }
-  for (const name of ['pointerup','pointercancel','blur','lostpointercapture','pointerleave'])
-    button.addEventListener(name, reset);
 }
-document.getElementById("dark").checked = matchMedia("(prefers-color-scheme: dark)").matches;
-document.getElementById("dark").addEventListener("change", () => setFlavour(doc.dataset.flavour));
-setFlavour('Strawberry'); updateCount();
+for (const button of document.querySelectorAll('[data-play]')) button.addEventListener('click', () => setPlaying(!playing));
+// A changed volume takes the pill for a moment, then the music comes back.
+$('volume').addEventListener('input', event => {
+  const value = event.target.value + '%';
+  event.target.nextElementSibling.textContent = value; $('island-volume').textContent = value;
+  showFace('volume'); clearTimeout(faceRest); faceRest = setTimeout(() => showFace('media'), 1600);
+});
+let remaining = 24 * 60 + 59, counting = true;
+$('timer-toggle').addEventListener('click', event => { counting = !counting; event.currentTarget.textContent = counting ? '일시 정지' : '계속'; });
+setInterval(() => {
+  if (!counting || remaining <= 0) return;
+  remaining--; $('timer').textContent = String(Math.floor(remaining / 60)).padStart(2, '0') + ':' + String(remaining % 60).padStart(2, '0');
+}, 1000);
+
+// ── start ──────────────────────────────────────────────────
+$('modes').querySelector('input[value=' + (state.dark ? 'dark' : 'light') + ']').checked = true;
+setReduced(preference.matches); setScale(100); buildPalettes(); applyTheme(); setIsland(false);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(layoutIsland);
+requestAnimationFrame(() => requestAnimationFrame(() => { doc.dataset.ready = 'true'; }));
 </script>
 </body>
 </html>
