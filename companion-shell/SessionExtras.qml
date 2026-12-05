@@ -82,7 +82,7 @@ Scope {
     Process {
         id: powerWatcher
         objectName: "powerWatcher"
-        command: ["python3", extras.helper, "power-watch"]
+        command: ["python3", "-B", extras.helper, "power-watch"]
         stdout: SplitParser {
             onRead: line => {
                 const value = extras.parse(line);
@@ -138,7 +138,7 @@ Scope {
         } else {
             now = Date.now();
             recordingDeadline = recordingMinutes > 0 ? now + recordingMinutes * 60000 : 0;
-            clipboardWatcher.command = ["python3", helper, "clipboard-watch", String(recordingMinutes)];
+            clipboardWatcher.command = ["python3", "-B", helper, "clipboard-watch", String(recordingMinutes)];
             clipboardWatcher.running = true;
             clipboardStart.restart();
         }
@@ -155,7 +155,7 @@ Scope {
     Process {
         id: clipboardWatcher
         objectName: "clipboardWatcher"
-        command: ["python3", extras.helper, "clipboard-watch", "30"]
+        command: ["python3", "-B", extras.helper, "clipboard-watch", "30"]
         stdout: SplitParser {
             onRead: line => {
                 if (!extras.recording) return;
@@ -197,7 +197,7 @@ Scope {
         if (wanted) {
             now = Date.now();
             awakeDeadline = awakeMinutes > 0 ? now + awakeMinutes * 60000 : 0;
-            awakeLease.command = ["python3", helper, "keep-awake", String(awakeMinutes)];
+            awakeLease.command = ["python3", "-B", helper, "keep-awake", String(awakeMinutes)];
             awakeLease.running = true;
             awakeStart.restart();
         } else {
@@ -210,7 +210,7 @@ Scope {
     Process {
         id: awakeLease
         objectName: "awakeLease"
-        command: ["python3", extras.helper, "keep-awake", "30"]
+        command: ["python3", "-B", extras.helper, "keep-awake", "30"]
         stdout: SplitParser {
             onRead: line => {
                 const value = extras.parse(line);
@@ -250,12 +250,12 @@ Scope {
             return;
         }
         powerRefreshPending = false;
-        powerRequest.start(["python3", helper, "power"]);
+        powerRequest.start(["python3", "-B", helper, "power"]);
     }
     function choosePower(name) {
         if (powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return;
         powerMessage = "";
-        powerRequest.start(["python3", helper, "power-set", name]);
+        powerRequest.start(["python3", "-B", helper, "power-set", name]);
     }
     BridgeProcess {
         id: powerRequest

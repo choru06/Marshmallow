@@ -49,12 +49,13 @@ Item {
             verify(!worker.running);
             paste.shellFocused = false;
             verify(worker.running);
-            compare(worker.command[2], "paste-key");
-            compare(worker.command[3], "123");
+            compare(worker.command[1], "-B");
+            compare(worker.command[3], "paste-key");
+            compare(worker.command[4], "123");
             verify(!paste.pending);
             paste.activeKey = "";
             paste.activeKey = "123";
-            compare(worker.command[3], "123");
+            compare(worker.command[4], "123");
         }
         function test_paste_gate_cancels_on_focus_or_clipboard_change() {
             const paste = createTemporaryObject(gate, root);

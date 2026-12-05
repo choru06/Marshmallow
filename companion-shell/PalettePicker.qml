@@ -43,7 +43,7 @@ ColumnLayout {
         coverStale = false;
         requestedArtwork = cover ? artwork : "";
         message = "이미지 색을 읽는 중…";
-        const args = ["python3", Quickshell.shellPath("session_extras.py"), cover ? "palette-file" : "palette-pick"];
+        const args = ["python3", "-B", Quickshell.shellPath("session_extras.py"), cover ? "palette-file" : "palette-pick"];
         if (cover) args.push(requestedArtwork);
         if (!reader.start(args)) message = "이미지 색 추천을 시작할 수 없습니다.";
     }

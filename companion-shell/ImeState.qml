@@ -76,7 +76,7 @@ Scope {
     Process {
         id: worker
         objectName: "imeWorker"
-        command: ["python3", Quickshell.shellPath("kimpanel_bridge.py")]
+        command: ["python3", "-B", Quickshell.shellPath("kimpanel_bridge.py")]
         stdinEnabled: true
         stdout: SplitParser {
             onRead: line => {

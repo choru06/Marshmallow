@@ -109,7 +109,7 @@ def watch_clipboard(minutes=30):
     child = None
     try:
         child = subprocess.Popen(
-            ["wl-paste", "--type", "text", "--watch", sys.executable,
+            ["wl-paste", "--type", "text", "--watch", sys.executable, "-B",
              str(Path(__file__).resolve()), "clipboard-event"],
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         if not stopping:
