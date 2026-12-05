@@ -285,6 +285,100 @@ Item {
             wait(0);
         }
 
+        function test_memo_newer_text_survives_an_older_successful_write() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            const memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            const note = findChild(memo, "memoText");
+            TestFileStore.deferWrites = true;
+            note.text = "첫 초안";
+            note.store(false);
+            compare(theme.pendingOptions.memo, "첫 초안");
+            note.text = "첫 초안과 새 내용";
+            note.cursorPosition = 3;
+            compare(theme.memoDraft, "첫 초안과 새 내용");
+            TestFileStore.finishOne();
+            compare(theme.memo, "첫 초안");
+            compare(note.text, "첫 초안과 새 내용");
+            compare(note.cursorPosition, 3);
+            note.store(false);
+            TestFileStore.finishOne();
+            compare(theme.memo, "첫 초안과 새 내용");
+            compare(theme.memoDraft, null);
+            compare(findChild(memo, "memoStatus").text, "저장됨");
+            compare(JSON.parse(TestFileStore.files[path]).memo, "첫 초안과 새 내용");
+            TestFileStore.deferWrites = false;
+        }
+
+        function test_memo_newer_text_survives_an_older_failed_write_and_reopen() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            let memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            let note = findChild(memo, "memoText");
+            TestFileStore.deferWrites = true;
+            note.text = "첫 초안";
+            note.store(false);
+            note.text = "최신 초안";
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            compare(theme.memo, "소중한 메모");
+            compare(note.text, "최신 초안");
+            compare(theme.memoDraft, "최신 초안");
+            verify(findChild(memo, "memoStatus").text.includes("저장하지 못했습니다"));
+            memo.destroy();
+            wait(0);
+            for (let i = 0; i < 5 && theme.optionsSaving; i++) {
+                TestFileStore.finishOne();
+                wait(0);
+            }
+            compare(theme.memoDraft, "최신 초안");
+            TestFileStore.deferWrites = false;
+            TestFileStore.failWrites = false;
+            memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            note = findChild(memo, "memoText");
+            compare(note.text, "최신 초안");
+            tryCompare(theme, "memo", "최신 초안", 3000);
+            compare(theme.memoDraft, null);
+        }
+
+        function test_memo_can_return_to_saved_text_while_older_write_is_pending() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            const memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            const note = findChild(memo, "memoText");
+            TestFileStore.deferWrites = true;
+            note.text = "취소할 변경";
+            note.store(false);
+            note.text = "소중한 메모";
+            compare(theme.memoDraft, "소중한 메모", "equal to disk is still a draft while the older write is pending");
+            note.store(false);
+            compare(theme.queuedOptions.memo, "소중한 메모");
+            TestFileStore.finishOne();
+            compare(note.text, "소중한 메모");
+            tryVerify(() => theme.pendingOptions !== null);
+            TestFileStore.finishOne();
+            compare(theme.memo, "소중한 메모");
+            compare(theme.memoDraft, null);
+            compare(JSON.parse(TestFileStore.files[path]).memo, "소중한 메모");
+            TestFileStore.deferWrites = false;
+        }
+
+        function test_unrelated_write_failure_does_not_report_a_memo_failure() {
+            const theme = config(precious);
+            const state = createTemporaryObject(memoState, root, {theme: theme});
+            const memo = createTemporaryObject(memoFactory, root, {stateModel: state});
+            const status = findChild(memo, "memoStatus");
+            TestFileStore.deferWrites = true;
+            verify(theme.setOption("flavour", "Lavender"));
+            compare(status.text, "저장됨");
+            TestFileStore.failWrites = true;
+            TestFileStore.finishOne();
+            compare(status.text, "저장됨");
+            compare(theme.memoDraft, null);
+            TestFileStore.failWrites = false;
+            TestFileStore.deferWrites = false;
+        }
+
         function test_memo_closed_before_its_write_fails_is_kept() {
             const theme = config(precious);
             const state = createTemporaryObject(memoState, root, {theme: theme});
