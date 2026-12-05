@@ -1601,6 +1601,7 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
+                    targetKey: controls.activeSinkId ?? null
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"

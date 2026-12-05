@@ -1674,6 +1674,59 @@ Item {
             pipewire.percent = 60;
             compare(bar.value, 60, "later changes, such as hardware keys, show again");
         }
+        function test_output_change_cancels_held_volume_and_old_echoes() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            const y = bar.height / 2;
+            mouseClick(bar, 20, y);
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 60, y).commit();
+            finger.move(0, bar, 60 + bar.width / 4, y).commit();
+            tryVerify(() => bar.held);
+            tryVerify(() => volumeActions().length > 0, 1000);
+            const sent = volumeActions().length;
+            // Even if the new output reports an earlier queued value, the
+            // old gesture and its echo suppression no longer own this slider.
+            pipewire.defaultSink = 4;
+            pipewire.percent = 15;
+            compare(bar.held, false);
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, 15);
+            finger.move(0, bar, 60 + bar.width / 2, y).commit();
+            wait(200);
+            finger.release(0, bar, 60 + bar.width / 2, y).commit();
+            compare(volumeActions().length, sent);
+            compare(bar.value, 15);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(volumeActions().length, sent + 1);
+            compare(volumeActions()[sent].value, "20");
+        }
+        function test_output_change_cancels_mouse_press_and_same_level_echo() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(bar.awaitingEcho);
+            compare(bar.value, 35);
+            // The next output has the same reported volume. It must still
+            // discard the previous device's optimistic value and echo timer.
+            pipewire.defaultSink = 4;
+            compare(bar.value, 30);
+            verify(!bar.awaitingEcho);
+            const count = volumeActions().length;
+            mousePress(bar, bar.width - 20, bar.height / 2);
+            verify(bar.held);
+            pipewire.defaultSink = 5;
+            pipewire.percent = 10;
+            mouseRelease(bar, bar.width - 20, bar.height / 2);
+            compare(volumeActions().length, count);
+            compare(bar.value, 10);
+        }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;
             const bar = findChild(controls, "volumeSlider");
