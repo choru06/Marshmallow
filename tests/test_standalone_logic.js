@@ -552,3 +552,20 @@ test("lock clock and weather lines", () => {
     assert.equal(context.lockWeatherSummary({}, "맑음", "3°C"), "맑음 · 3°C");
     assert.equal(context.lockWeatherSummary({}, "맑음", "—"), "맑음");
 });
+
+test("display draft builds one transaction containing only changed attributes",()=>{
+    const original={name:"DP-1",scale:1,rotation:"normal"};
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    assert.equal(context.displayChange(original,1,"normal"),null);
+    assert.deepEqual(plain(context.displayChange(original,1.5,"90")),{scale:1.5,rotation:"90",args:["--scale","1.5","--rotation","90"]});
+    assert.deepEqual(plain(context.displayChange(original,1,"270")).args,["--rotation","270"]);
+    assert.deepEqual(plain(context.displayChange(original,2,"normal")).args,["--scale","2"]);
+    assert.deepEqual(plain(context.displayChange({...original,scale:0.75},0.75,"180")).args,["--rotation","180"]);
+});
+test("display draft rejects malformed or unsupported changes before starting the worker",()=>{
+    const original={name:"DP-1",scale:1,rotation:"normal"};
+    for(const [row,scale,rotation] of [[null,1.25,"90"],[{...original,scale:NaN},1.25,"90"],
+        [{...original,rotation:"flipped"},1.25,"90"],[original,"1.25","90"],[original,0.75,"90"],
+        [original,1.2,"90"],[original,1.25,"flipped"],[original,Infinity,"90"]])
+        assert.equal(context.displayChange(row,scale,rotation),null);
+});

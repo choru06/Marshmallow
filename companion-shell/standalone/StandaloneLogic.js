@@ -710,3 +710,17 @@ function lockWeatherSummary(data, label, temperature) {
     if (!data || typeof label !== "string" || !label) return "";
     return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
 }
+
+// Staging never invents a setting. Omit unchanged options (including an
+// existing scale outside the GUI's selectable range) from the helper command.
+function displayChange(original,scale,rotation) {
+    const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
+    if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
+            || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
+            || !rotations.includes(original.rotation) || !rotations.includes(rotation)
+            || !Number.isFinite(scale) || (scale!==original.scale && !scales.includes(scale))) return null;
+    const args=[];
+    if (scale!==original.scale) args.push("--scale",String(scale));
+    if (rotation!==original.rotation) args.push("--rotation",rotation);
+    return args.length ? {scale:scale,rotation:rotation,args:args} : null;
+}

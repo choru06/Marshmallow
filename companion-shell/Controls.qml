@@ -359,6 +359,29 @@ Item {
         if (displayOpen) refreshDisplay();
     }
     property var editableOutput: null
+    property var draftDisplayScale: null
+    property string draftDisplayRotation: ""
+    onEditableOutputChanged: resetDisplayDraft()
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation)
+    readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
+        && !displayPreview.running && !displayApply.running && displayRequest === null
+    function resetDisplayDraft() {
+        draftDisplayScale = editableOutput ? editableOutput.scale : null;
+        draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
+    }
+    function stageDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            draftDisplayScale = value;
+        else if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            draftDisplayRotation = value;
+        else return false;
+        return true;
+    }
+    function applyDisplayDraft() {
+        if (!displayDraftEditable || !displayDraftChange) return false;
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation);
+    }
     property string displayExpectedState: ""
     property int displayPreviewEpoch: 0
     property var displayRequest: null
@@ -403,20 +426,27 @@ Item {
             if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
         }
     }
-    function changeDisplay(option, value) {
-        if (!displayOpen || !editableOutput || !displayExpectedState || displayApply.running || displayRequest !== null) return false;
-        if (option === "--rotation" ? !["normal","90","180","270"].includes(value)
-                : option !== "--scale" || ![1,1.25,1.5,1.75,2,2.5,3].includes(value)) return false;
+    // Keep the single-attribute entry point for existing callers/tests.
+    function changeDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            return startDisplayChange(editableOutput.scale,value);
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            return startDisplayChange(value,editableOutput.rotation);
+        return false;
+    }
+    function startDisplayChange(scale,rotation) {
+        if (!displayDraftEditable) return false;
+        const change=Standalone.displayChange(editableOutput,scale,rotation);
+        if (!change) return false;
         displayMessage = "";
         displayStale = false;
         displayDecisionSent = false;
         confirmationEnd = 0;
         remainingSeconds = 0;
-        displayRequest = {output: editableOutput.name,
-            scale: option === "--scale" ? value : editableOutput.scale,
-            rotation: option === "--rotation" ? value : editableOutput.rotation};
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation};
         displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
-            "--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+            "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
         displayLaunchCheck.restart();
         return true;
@@ -3383,12 +3413,30 @@ Item {
                             }
                         }
                     }
+                    ActionButton {
+                        objectName: "displayRefresh"
+                        Layout.fillWidth: true
+                        text: displayPreview.running ? qsTr("화면 설정 확인 중…") : qsTr("화면 설정 다시 확인")
+                        plain: true
+                        enabled: !displayPreview.running && !displayApply.running && controls.displayRequest === null
+                        onClicked: { controls.displayMessage = ""; controls.refreshDisplay(); }
+                    }
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !!controls.editableOutput
-                        enabled: !displayApply.running && controls.displayRequest === null
-                        RowLayout {
+                        enabled: controls.displayDraftEditable
+                        Text {
                             Layout.fillWidth: true
+                            text: qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 440 ? 4 : 2
+                            uniformCellWidths: true
                             Repeater {
                                 model: ["normal","90","180","270"]
                                 ActionButton {
@@ -3396,8 +3444,11 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     text: modelData === "normal" ? "기본 0°" : modelData + "°"
-                                    accent: !!controls.editableOutput && controls.editableOutput.rotation === modelData
-                                    onClicked: if (!accent) controls.changeDisplay("--rotation", modelData)
+                                    objectName: "displayDraftRotation-" + modelData
+                                    accent: controls.draftDisplayRotation === modelData
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    onClicked: controls.stageDisplay("--rotation", modelData)
                                 }
                             }
                         }
@@ -3418,11 +3469,12 @@ Item {
                                     if (background) background.transform = [scaleShift];
                                     if (contentItem) contentItem.transform = [scaleShift];
                                 }
-                                Accessible.name: qsTr("화면 배율")
+                                objectName: "displayDraftScale"
+                                Accessible.name: qsTr("변경할 화면 배율")
                                 implicitHeight: 48
                                 model: [1,1.25,1.5,1.75,2,2.5,3]
-                                currentIndex: controls.editableOutput ? model.indexOf(controls.editableOutput.scale) : -1
-                                displayText: controls.editableOutput ? Math.round(controls.editableOutput.scale * 100) + "%" : ""
+                                currentIndex: model.indexOf(controls.draftDisplayScale)
+                                displayText: controls.draftDisplayScale !== null ? Math.round(controls.draftDisplayScale * 100) + "%" : ""
                                 delegate: ItemDelegate {
                                     id: scaleChoice
                                     readonly property bool visualPressed: pressed || down || choicePull.tracking
@@ -3441,7 +3493,43 @@ Item {
                                     height: 48
                                     text: Math.round(modelData * 100) + "%"
                                 }
-                                onActivated: index => controls.changeDisplay("--scale", model[index])
+                                onActivated: index => controls.stageDisplay("--scale", model[index])
+                            }
+                        }
+                        Text {
+                            objectName: "displayDraftSummary"
+                            Layout.fillWidth: true
+                            visible: !!controls.displayDraftChange && !!controls.editableOutput
+                            text: controls.displayDraftChange && controls.editableOutput ? qsTr("현재 %1% · %2 → 변경 %3% · %4")
+                                .arg(Math.round(controls.editableOutput.scale * 100))
+                                .arg(controls.editableOutput.rotation === "normal" ? "0°" : controls.editableOutput.rotation + "°")
+                                .arg(Math.round(controls.draftDisplayScale * 100))
+                                .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°") : ""
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 300 ? 2 : 1
+                            uniformCellWidths: true
+                            ActionButton {
+                                objectName: "displayDraftReset"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 취소")
+                                plain: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.resetDisplayDraft()
+                            }
+                            ActionButton {
+                                objectName: "displayDraftApply"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 미리보기")
+                                accent: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.applyDisplayDraft()
                             }
                         }
                     }
