@@ -2697,6 +2697,22 @@ Item {
                             onClicked: timerCard.timer.cancel()
                         }
                         TimerChip {
+                            id: repeatTimer
+                            objectName: "timerRepeat"
+                            visible: timerCard.finished && timerCard.timer.canRepeat === true
+                            strong: true
+                            text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
+                            label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
+                            onClicked: {
+                                const restoreFocus = activeFocus;
+                                if (timerCard.timer.repeatCompleted() && restoreFocus)
+                                    Qt.callLater(() => {
+                                        if (timerCard.counting && timerPause.visible && timerPause.enabled)
+                                            timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                    });
+                            }
+                        }
+                        TimerChip {
                             objectName: "breakNext"
                             visible: timerCard.finished
                             plain: true
