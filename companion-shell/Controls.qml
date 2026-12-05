@@ -810,6 +810,7 @@ Item {
 
     component DrawerRow: ActionButton {
         id: row
+        property string detail: ""
         property string status: ""
         property bool current: false
         property bool navigation: false
@@ -818,19 +819,37 @@ Item {
         leftPadding: 12
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 12)
-        Accessible.description: status
+        baseHeight: detail ? Math.max(48, rowContent.implicitHeight + 12) : 48
+        Accessible.description: [status, detail].filter(value => value !== "").join(", ")
         contentItem: RowLayout {
+            id: rowContent
             spacing: 8
             transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
-            Text {
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: row.text
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.family: controls.theme.fontFamily
-                font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                font.pixelSize: controls.theme.typeScale.control
-                color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: row.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.control
+                    color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                }
+                Text {
+                    visible: row.detail !== ""
+                    Layout.fillWidth: true
+                    text: row.detail
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    Accessible.ignored: true
+                }
             }
             Rectangle {
                 visible: row.current
@@ -1481,6 +1500,8 @@ Item {
                                         && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
                                     current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
                                     status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
+                                    readonly property var batteryPercent: radioDrawer.isWifi ? null : Standalone.bluetoothBatteryPercent(modelData)
+                                    detail: batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent)
                                     onClicked: {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);

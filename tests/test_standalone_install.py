@@ -151,6 +151,34 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertFalse(self.standalone.bundle.exists())
         self.assertEqual((external / "ActiveWindowMonitor.qml").read_text(), "external")
 
+    def test_weather_bundle_uses_companion_source_without_plasma_tree(self):
+        mirror = session.PLASMA_WEATHER
+        canonical = "companion-shell/weather/WeatherScene.qml"
+        self.write(canonical, "canonical-v1\n")
+        self.write(mirror + "/WeatherScene.qml", "legacy-mirror\n")
+        self.cli("install", "--apply")
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        self.assertEqual((self.plasma.bundle / mirror / "WeatherScene.qml").read_text(), "legacy-mirror\n")
+        self.assertEqual((self.standalone.bundle / canonical).read_text(), "canonical-v1\n")
+        self.assertFalse((self.standalone.bundle / "data/plasma").exists())
+        receipt = self.standalone.receipt.read_bytes()
+        self.write(mirror + "/WeatherScene.qml", "changed mirror\n")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(self.standalone.receipt.read_bytes(), receipt)
+        # A distribution with no Plasma tree can update and freshly install.
+        shutil.rmtree(self.source / "data/plasma")
+        self.write(canonical, "canonical-v2\n")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual((self.standalone.bundle / canonical).read_text(), "canonical-v2\n")
+        self.assertNotEqual(self.standalone.receipt.read_bytes(), receipt)
+        self.cli("remove", "--apply", installed=True)
+        self.cli("install", "--standalone", "--apply")
+        self.assertEqual((self.standalone.bundle / canonical).read_text(), "canonical-v2\n")
+        self.assertFalse((self.standalone.bundle / "data/plasma").exists())
+        self.assertEqual((self.plasma.bundle / mirror / "WeatherScene.qml").read_text(), "legacy-mirror\n")
+        self.assertFalse(self.calls.exists())
+
     def test_missing_daemon_fails_before_install_or_update_writes(self):
         self.cli("install", "--standalone", "--apply", code=1)
         self.assertFalse(self.data.exists())
