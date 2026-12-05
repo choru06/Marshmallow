@@ -29,6 +29,16 @@ Item {
         ["configure", "달력", "제어 센터에서 시각 아래 날짜를 누릅니다."],
         ["configure", "제스처와 움직임", "모양과 움직임에서 제스처를 끄거나 움직임을 줄일 수 있습니다."]
     ]
+    // Keyboard shortcuts, one line each: what to press, then what opens.
+    readonly property var shortcuts: [
+        {keys: ["Super"], label: "앱 보관함"},
+        {keys: ["Alt+Tab", "Super+Tab"], label: "창 전환"},
+        {keys: ["Super+C"], label: "제어 센터"},
+        {keys: ["Super+N"], label: "알림"},
+        {keys: ["Super+I"], label: "진행 중인 일"},
+        {keys: ["Super+Shift+S"], label: "화면 캡처"},
+        {keys: ["Super+L"], label: "화면 잠금"}
+    ]
     implicitHeight: Math.min(560, column.implicitHeight)
 
     // The guide counts as seen only once the user acts on it: one of its
@@ -180,6 +190,91 @@ Item {
                                     font.family: page.theme.fontFamily
                                     font.variableAxes: page.theme.fontAxes(Font.Normal)
                                     font.pixelSize: page.theme.typeScale.caption + 1
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 4
+                Layout.topMargin: 4
+                text: "자주 쓰는 단축키"
+                color: page.theme.ink
+                wrapMode: Text.Wrap
+                font.family: page.theme.fontFamily
+                font.variableAxes: page.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: page.theme.typeScale.control
+                Accessible.role: Accessible.Heading
+            }
+            Group {
+                objectName: "beginnerGuideShortcuts"
+                theme: page.theme
+                Repeater {
+                    model: page.shortcuts
+                    Item {
+                        id: shortcut
+                        required property var modelData
+                        required property int index
+                        objectName: "guideShortcut_" + index
+                        Layout.fillWidth: true
+                        implicitHeight: Math.max(44, shortcutRow.implicitHeight + 16)
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: modelData.label + ": " + modelData.keys.join(", ")
+                        Rectangle {
+                            visible: shortcut.index < page.shortcuts.length - 1
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 16
+                            height: 1
+                            color: page.theme.tint
+                        }
+                        RowLayout {
+                            id: shortcutRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 16
+                            anchors.rightMargin: 16
+                            spacing: 12
+                            Text {
+                                Layout.fillWidth: true
+                                text: shortcut.modelData.label
+                                elide: Text.ElideRight
+                                color: page.theme.ink
+                                font.family: page.theme.fontFamily
+                                font.variableAxes: page.theme.fontAxes(Font.Normal)
+                                font.pixelSize: page.theme.typeScale.control
+                                Accessible.ignored: true
+                            }
+                            Row {
+                                objectName: "guideShortcutKeys"
+                                spacing: 6
+                                Repeater {
+                                    model: shortcut.modelData.keys
+                                    Rectangle {
+                                        id: keyCap
+                                        required property string modelData
+                                        width: keyText.implicitWidth + 16
+                                        height: keyText.implicitHeight + 8
+                                        radius: 8
+                                        color: page.theme.tint
+                                        Accessible.ignored: true
+                                        Text {
+                                            id: keyText
+                                            anchors.centerIn: parent
+                                            text: keyCap.modelData
+                                            color: page.theme.ink
+                                            font.family: page.theme.fontFamily
+                                            font.variableAxes: page.theme.fontAxes(Font.Bold)
+                                            font.weight: Font.Bold
+                                            font.pixelSize: page.theme.typeScale.caption
+                                        }
+                                    }
                                 }
                             }
                         }

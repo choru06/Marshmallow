@@ -160,6 +160,33 @@ Item {
             compare(model.requestedPage, "windows");
         }
 
+        function test_shortcut_section_lists_the_everyday_keys() {
+            const group = findChild(guide, "beginnerGuideShortcuts");
+            verify(group !== null);
+            const expected = [["Super", "앱 보관함"], ["Alt+Tab", "창 전환"], ["Super+Tab", "창 전환"],
+                              ["Super+C", "제어 센터"], ["Super+N", "알림"], ["Super+I", "진행 중인 일"],
+                              ["Super+Shift+S", "화면 캡처"], ["Super+L", "화면 잠금"]];
+            for (const [key, label] of expected) {
+                const entry = guide.shortcuts.find(item => item.label === label && item.keys.indexOf(key) >= 0);
+                verify(entry !== undefined, key + " → " + label);
+            }
+            for (let index = 0; index < guide.shortcuts.length; index++) {
+                const row = findChild(guide, "guideShortcut_" + index);
+                verify(row !== null);
+                verify(row.height >= 44, "a readable line");
+                verify(row.Accessible.name.indexOf(guide.shortcuts[index].label) === 0);
+            }
+            // Narrow screens keep every key cap inside its line.
+            guide.width = 300;
+            wait(30);
+            for (let index = 0; index < guide.shortcuts.length; index++) {
+                const row = findChild(guide, "guideShortcut_" + index);
+                const keys = findChild(row, "guideShortcutKeys");
+                const right = keys.mapToItem(row, keys.width, 0).x;
+                verify(right <= row.width - 16 + 0.5, "keys fit at 300 px");
+            }
+        }
+
         function test_guide_uses_the_everyday_names() {
             const names = guide.tips.map(tip => tip[1]);
             verify(names.indexOf("진행 중인 일") >= 0);

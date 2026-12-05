@@ -199,6 +199,59 @@ ShellRoot {
         const scene = scenes.find(s => s.switcherShown) || sceneFor("");
         return scene ? scene.switcherCommand(direction) : "no-output";
     }
+    // Each output's island answers only its own dock-<output> IPC handler
+    // (ScreenShell keeps the island private, and Quickshell's Scope children
+    // cannot be listed from JS), so ask that handler for the output in use.
+    function toggleIsland() {
+        const scene = sceneFor("");
+        if (!scene || !scene.targetScreen) return;
+        Quickshell.execDetached(["qs", "ipc", "--path", Quickshell.shellPath("shell.qml"),
+                                 "call", "dock-" + scene.targetScreen.name, "toggleIsland"]);
+    }
+    // ---- Motion mirror for KWin's Alt+Tab ----------------------------------
+    // KWin runs org.marshmallow.switcher in its own process and cannot read
+    // the settings file (Qt forbids local XMLHttpRequest), so the resolved
+    // "sheet" recipe, the same one NativeSwitcher and the sheets use, is
+    // written to a small INI file that the switcher reads with QtCore Settings
+    // each time it opens. Only resolved values are stored, never settings.
+    MotionStyle { id: switcherMotion; theme: palette; channel: "sheet" }
+    readonly property string motionMirrorPath: {
+        const xdg = Quickshell.env("XDG_CACHE_HOME") || "";
+        return (xdg.startsWith("/") ? xdg : Quickshell.env("HOME") + "/.cache") + "/marshmallow-touch-motion.ini";
+    }
+    // Keys are read by data/kwin/tabbox/.../switcher-motion.js profile().
+    readonly property string motionMirrorText: {
+        const style = switcherMotion;
+        const resolved = style.resolved;
+        const round = value => String(Math.round(Number(value) * 10000) / 10000);
+        const list = points => points.map(round).join(" ");
+        return ["[Motion]", "version=1",
+                "enabled=" + (resolved.enabled === true), "reduced=" + (resolved.reduced === true),
+                "spatial=" + (resolved.spatial === true), "fade=" + (resolved.fade === true),
+                "enter=" + style.duration("enter"), "fadeDuration=" + style.duration("fade"),
+                "select=" + style.duration("press"),
+                "entryScale=" + round(style.entryScale), "entryY=" + round(style.entryY),
+                "entryOpacity=" + round(style.entryOpacity),
+                "scaleCurve=" + list(style.transitionCurve("enter", "scale")),
+                "yCurve=" + list(style.transitionCurve("enter", "y")),
+                "fadeCurve=" + list(style.fadeCurve(true)),
+                "selectCurve=" + list(style.bezierCurve("settle")), ""].join("\n");
+    }
+    onMotionMirrorTextChanged: motionMirrorWrite.restart()
+    FileView {
+        id: motionMirror
+        path: root.motionMirrorPath
+        blockLoading: true
+        atomicWrites: true
+        printErrors: false
+    }
+    // Settle slider drags into one write.
+    Timer {
+        id: motionMirrorWrite
+        interval: 400
+        running: true
+        onTriggered: if (motionMirror.text() !== root.motionMirrorText) motionMirror.setText(root.motionMirrorText)
+    }
     IpcHandler {
         target: "marshmallow"
         function gesture(action: string, output: string): string { return root.gestureAction(action, output); }
@@ -210,6 +263,13 @@ ShellRoot {
             if (scene) scene.openSessionExtras();
         }
         function toggleNotifications(): void { root.togglePage(notifyCenter.item ? "notifications" : "controls"); }
+        // Super+I: the island ("진행 중인 일") on the output in use.
+        function toggleIsland(): void { root.toggleIsland(); }
+        // Super+L: the same session lock the control center's 잠금 uses.
+        function lockScreen(): void {
+            const scene = root.sceneFor("");
+            if (scene) scene.runAction("session", "lock");
+        }
         function toggleDock(): void {
             const scene = root.sceneFor("");
             if (scene) scene.toggleDock();

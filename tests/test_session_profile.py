@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -88,6 +89,56 @@ class SessionProfileTests(unittest.TestCase):
         ):
             files = profile.configs(backend, "/tmp/profile", "/tmp/shell", str(ROOT / "companion-shell/standalone/gesture.sh"), fmt)
             self.assertIn(expected, next(iter(files.values())))
+
+    def test_super_key_shortcuts_on_all_supported_backends(self):
+        gesture = str(ROOT / "companion-shell/standalone/gesture.sh")
+        ipc = ["qs", "ipc", "--path", str(ROOT / "companion-shell/shell.qml"), "call", "marshmallow"]
+        line = lambda *args: " ".join([*ipc, *args])
+        def config(backend, fmt="lua"):
+            return next(iter(profile.configs(backend, "/tmp/profile", "/tmp/shell", gesture, fmt).values()))
+        shortcuts = [("A", "toggleApps"), ("W", "toggleWindows"), ("C", "toggleControls"), ("D", "toggleDock"),
+                     ("N", "toggleNotifications"), ("I", "toggleIsland"), ("L", "lockScreen")]
+        switches = [("SUPER", "", "next"), ("ALT", "", "next"), ("SUPER", " SHIFT", "previous"), ("ALT", " SHIFT", "previous")]
+
+        conf = config("hyprland", "conf")
+        lua = config("hyprland")
+        for key, method in shortcuts:
+            self.assertIn(f"bind = SUPER, {key}, exec, {line(method)}\n", conf)
+            self.assertIn(f'hl.bind("SUPER + {key}", hl.dsp.exec_cmd("{line(method)}"))', lua)
+        self.assertIn(f"bindr = SUPER, Super_L, exec, {line('toggleApps')}\n", conf)
+        self.assertIn(f'hl.bind("SUPER + Super_L", hl.dsp.exec_cmd("{line("toggleApps")}"), {{ release = true }})', lua)
+        for mod, shift, direction in switches:
+            self.assertIn(f"bind = {mod}{shift}, Tab, exec, {line('switcher', direction)}\n", conf)
+            self.assertIn(f'hl.bind("{mod}{shift.replace(" ", " + ")} + Tab", hl.dsp.exec_cmd("{line("switcher", direction)}"))', lua)
+        # The gesture route on Super+Shift is kept.
+        self.assertIn(f"bind = SUPER SHIFT, A, exec, {gesture} apps\n", conf)
+
+        wayfire = config("wayfire")
+        for key, method in shortcuts:
+            self.assertRegex(wayfire, rf"binding_mm_key_\w+ = <super> KEY_{key}\ncommand_mm_key_\w+ = {line(method)}\n")
+        self.assertIn(f"binding_mm_super = <super>\ncommand_mm_super = {line('toggleApps')}\n", wayfire)
+        for chord, direction in [("<alt> KEY_TAB", "next"), ("<super> <shift> KEY_TAB", "previous"), ("<alt> <shift> KEY_TAB", "previous")]:
+            self.assertIn(f" = {chord}\ncommand_mm_switcher", wayfire)
+            self.assertIn(line("switcher", direction), wayfire)
+        names = re.findall(r"^(binding_mm_\w+) =", wayfire, re.M)
+        self.assertEqual(len(names), len(set(names)), "every Wayfire binding has its own name")
+
+        labwc = ET.fromstring(config("labwc"))
+        for key, method in shortcuts:
+            self.assertEqual(labwc.findtext(f".//keybind[@key='W-{key.lower()}']/action/command"), line(method))
+        for key, direction in [("W-Tab", "next"), ("A-Tab", "next"), ("W-S-Tab", "previous"), ("A-S-Tab", "previous")]:
+            self.assertEqual(labwc.findtext(f".//keybind[@key='{key}']/action/command"), line("switcher", direction))
+        tap = labwc.find(".//keybind[@key='Super_L']")
+        self.assertEqual(tap.get("onRelease"), "yes")
+        self.assertEqual(tap.findtext("action/command"), line("toggleApps"))
+        keys = [bind.get("key") for bind in labwc.iter("keybind")]
+        self.assertEqual(len(keys), len(set(keys)))
+
+        niri = config("niri")
+        for key, method in shortcuts:
+            self.assertIn(f"Super+{key} {{ spawn " + " ".join(map(json.dumps, [*ipc, method])) + "; }", niri)
+        for chord, direction in [("Alt+Tab", "next"), ("Super+Shift+Tab", "previous"), ("Alt+Shift+Tab", "previous")]:
+            self.assertIn(f"    {chord} {{ spawn " + " ".join(map(json.dumps, [*ipc, "switcher", direction])) + "; }", niri)
 
     def test_refuses_paths_that_can_change_config_grammar(self):
         with tempfile.TemporaryDirectory(prefix="mm-profile-") as folder:

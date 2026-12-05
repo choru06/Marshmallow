@@ -3,8 +3,24 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
-const raw = fs.readFileSync(path.join(__dirname, "../data/kwin/tabbox/org.marshmallow.switcher/contents/ui/switcher-motion.js"), "utf8");
-const api = new Function(raw.replace(/^\s*\.pragma library\s*$/m, "") + "\nreturn {duration,entryOpacity,thumbnailScale,markerScale};")();
+const ui = path.join(__dirname, "../data/kwin/tabbox/org.marshmallow.switcher/contents/ui");
+const raw = fs.readFileSync(path.join(ui, "switcher-motion.js"), "utf8");
+const api = new Function(raw.replace(/^\s*\.pragma library\s*$/m, "")
+    + "\nreturn {duration,entryOpacity,thumbnailScale,markerScale,profile,curve,entryScale,entryShift,fadeOpacity,VERSION};")();
+const shell = fs.readFileSync(path.join(__dirname, "../companion-shell/shell.qml"), "utf8");
+const main = fs.readFileSync(path.join(ui, "main.qml"), "utf8");
+const native = fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/NativeSwitcher.qml"), "utf8");
+
+// An INI mirror as shell.qml writes it, read the way QSettings returns it (strings).
+function mirror(values) {
+    const base = {version: "1", enabled: "true", reduced: "false", spatial: "true", fade: "true",
+                  enter: "340", fadeDuration: "180", select: "120", entryScale: "0.9773", entryY: "12",
+                  entryOpacity: "0", scaleCurve: "0.2 1.1 0.3 1 1 1", yCurve: "0.25 1 0.5 1 1 1",
+                  fadeCurve: "0.3333 1 0.6667 1 1 1", selectCurve: "0.2 1 0.4 1 1 1"};
+    const all = Object.assign(base, values);
+    return key => all[key];
+}
+
 test("KWin duration respects disabled animations and is capped", () => {
     for (const input of [0, -1, NaN, undefined, Infinity]) assert.equal(api.duration(input, 260), 0);
     assert.equal(api.duration(140, 260), 140);
@@ -21,4 +37,83 @@ test("entry and selection paint have exact bounded end states", () => {
         }
         assert.equal(api[name](1), 1);
     }
+});
+
+test("the mirrored Marshmallow recipe drives every duration, curve and pose", () => {
+    const p = api.profile(mirror({}), 100);
+    assert.equal(p.source, "marshmallow");
+    assert.equal(p.enter, 340);
+    assert.equal(p.fadeDuration, 180);
+    assert.equal(p.select, 120);
+    assert.deepEqual(p.scaleCurve, [0.2, 1.1, 0.3, 1, 1, 1]);
+    assert.deepEqual(p.yCurve, [0.25, 1, 0.5, 1, 1, 1]);
+    assert.equal(p.entryScale, 0.9773);
+    assert.equal(p.entryY, 12);
+    // A faster speed in Marshmallow is a shorter KWin entry: no fixed time.
+    assert.equal(api.profile(mirror({enter: "170", fadeDuration: "90"}), 100).enter, 170);
+    // Entry pose: starts at the recipe, rests exactly at identity.
+    assert.equal(api.entryScale(p, 0), 0.9773);
+    assert.equal(api.entryScale(p, 1), 1);
+    assert.equal(api.entryShift(p, 0, 20), 12);
+    assert.equal(api.entryShift(p, 1, 20), 0);
+    assert.equal(api.entryShift(p, 0, 5), 5, "the rise stays inside the dialog's shadow room");
+    assert.equal(api.fadeOpacity(p, 0), 0);
+    assert.equal(api.fadeOpacity(p, 2), 1);
+});
+
+test("reduced motion and animations off are honoured from either side", () => {
+    const reduced = api.profile(mirror({reduced: "true", enter: "900", fadeDuration: "300"}), 100);
+    assert.equal(reduced.spatial, false);
+    assert.equal(reduced.enter, 0, "no geometry with reduced motion");
+    assert.equal(reduced.entryScale, 1);
+    assert.equal(reduced.entryY, 0);
+    assert.ok(reduced.fadeDuration <= 120);
+    const off = api.profile(mirror({enabled: "false"}), 100);
+    assert.deepEqual([off.enter, off.fadeDuration, off.select, off.entryOpacity], [0, 0, 0, 1]);
+    // KDE's own "animations off" (shortDuration 0) also wins.
+    const kdeOff = api.profile(mirror({}), 0);
+    assert.deepEqual([kdeOff.enter, kdeOff.fadeDuration, kdeOff.select], [0, 0, 0]);
+    const fadeOnly = api.profile(mirror({spatial: "false"}), 100);
+    assert.deepEqual([fadeOnly.enter, fadeOnly.entryScale, fadeOnly.entryY, fadeOnly.fadeDuration], [0, 1, 0, 180]);
+});
+
+test("without a Marshmallow mirror KDE's short duration is the only clock", () => {
+    for (const read of [() => undefined, mirror({version: "99"}), () => { throw new Error("no file"); }]) {
+        const p = api.profile(read, 150);
+        assert.equal(p.source, "platform");
+        assert.deepEqual([p.enter, p.fadeDuration, p.select], [150, 150, 150]);
+        assert.equal(p.entryScale, 1);
+    }
+    assert.equal(api.profile(() => undefined, 0).fadeDuration, 0);
+});
+
+test("damaged mirror values are bounded and never reach the animation", () => {
+    const p = api.profile(mirror({enter: "99999", fadeDuration: "-5", select: "abc", entryScale: "0.1",
+                                  entryY: "1e9", scaleCurve: "1 2 3", yCurve: "0 0 0 0 0.5 0.5", fadeCurve: "NaN 1 1 1 1 1"}), 100);
+    assert.equal(p.enter, 1600);
+    assert.equal(p.fadeDuration, 0);
+    assert.equal(p.select, 0);
+    assert.equal(p.entryScale, 0.7);
+    assert.equal(p.entryY, 96);
+    for (const name of ["scaleCurve", "yCurve", "fadeCurve"]) assert.deepEqual(p[name], [1 / 3, 1, 2 / 3, 1, 1, 1]);
+    assert.equal(api.curve("0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1 1 1", []).length, 12, "timeline curves keep every segment");
+});
+
+test("shell.qml writes every key the KWin switcher reads", () => {
+    const written = [...shell.matchAll(/"(\w+)=" \+/g)].map(m => m[1]);
+    const read = [...raw.matchAll(/get\("(\w+)"\)/g)].map(m => m[1]);
+    assert.ok(read.length >= 10);
+    for (const key of read) assert.ok(written.includes(key) || shell.includes('"' + key + "=" + api.VERSION + '"'), key);
+    assert.match(shell, /"version=1"/);
+    assert.equal(api.VERSION, 1);
+    assert.match(shell, /marshmallow-touch-motion\.ini/);
+    assert.match(main, /marshmallow-touch-motion\.ini/);
+    assert.match(shell, /MotionStyle \{ id: switcherMotion; theme: palette; channel: "sheet" \}/);
+    assert.match(native, /MotionStyle \{ id: motion; theme: switcher.theme; channel: "sheet" \}/);
+});
+
+test("no hardcoded switcher timing remains", () => {
+    assert.doesNotMatch(main, /longDuration|Easing\.OutCubic|duration:\s*\d/);
+    assert.doesNotMatch(native, /duration:\s*\d|Behavior on reveal|0\.94 \+/);
+    assert.match(native, /Shell\.MotionTransition \{/);
 });

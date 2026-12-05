@@ -71,11 +71,26 @@ def desktop_entry(start):
             "Icon=org.marshmallow.launcher\n").encode("utf-8")
 
 
+def build_artifact(path):
+    """Caches and Cargo output (target/ beside Cargo.toml) never ship in the bundle.
+
+    The standalone daemon is built to build/standalone-rust, so a local
+    `cargo build` in companion-shell/standalone/rust only leaves gigabytes of
+    intermediates that would slow every update down."""
+    if path.name == "__pycache__" or path.suffix in {".pyc", ".pyo"}:
+        return True
+    return (path.name == "target" and not path.is_symlink() and path.is_dir()
+            and (path.parent / "Cargo.toml").is_file())
+
+
+def ignore_artifacts(directory, names):
+    return {name for name in names if build_artifact(Path(directory) / name)}
+
+
 def source_contents(path):
     if path.is_symlink() or not path.is_dir():
         return fingerprint(path)
-    return {p.name: source_contents(p) for p in sorted(path.iterdir())
-            if p.name != "__pycache__" and p.suffix not in {".pyc", ".pyo"}}
+    return {p.name: source_contents(p) for p in sorted(path.iterdir()) if not build_artifact(p)}
 
 
 class Layout:
@@ -315,7 +330,7 @@ def copy_payload(payload, dest):
             child.parent.mkdir(parents=True, exist_ok=True)
             copy_payload(source, child)
     elif payload.is_dir():
-        shutil.copytree(payload, dest, symlinks=True, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
+        shutil.copytree(payload, dest, symlinks=True, ignore=ignore_artifacts)
     else:
         shutil.copy2(payload, dest, follow_symlinks=False)
 

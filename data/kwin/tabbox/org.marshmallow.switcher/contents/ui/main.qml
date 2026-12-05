@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma ComponentBehavior: Bound
+import QtCore
 import QtQuick
 import QtQuick.Effects
 import org.kde.kirigami as Kirigami
@@ -58,20 +59,39 @@ KWin.TabBoxSwitcher {
             width: cellWidth * columns + margins
             height: gridHeight + headingSpace + margins
 
-            // KWin owns this dialog, so use KDE's platform animation
-            // durations rather than reaching into the shell's Config.
-            readonly property int entryDuration: Motion.duration(Kirigami.Units.longDuration, 260)
-            readonly property int selectionDuration: Motion.duration(Kirigami.Units.shortDuration, 180)
+            // The user's Marshmallow motion, mirrored by the shell (see
+            // switcher-motion.js). Read again each time the switcher opens, so
+            // a changed speed or reduced-motion setting applies on the next
+            // Alt+Tab. KDE's short duration is used only without a mirror.
+            Settings {
+                id: marshmallowMotion
+                location: StandardPaths.writableLocation(StandardPaths.GenericCacheLocation) + "/marshmallow-touch-motion.ini"
+            }
+            property var motion: Motion.profile(key => undefined, Kirigami.Units.shortDuration)
+            function readMotion() {
+                marshmallowMotion.sync();
+                motion = Motion.profile(key => marshmallowMotion.value("Motion/" + key), Kirigami.Units.shortDuration);
+            }
+            readonly property int selectionDuration: motion.select
+            // Geometry may overshoot with a spring recipe; the fade never does.
             property real entryPhase: 1
-            opacity: Motion.entryOpacity(entryPhase)
+            property real risePhase: 1
+            property real fadePhase: 1
+            opacity: Motion.fadeOpacity(motion, fadePhase)
+            scale: Motion.entryScale(motion, entryPhase)
+            transform: Translate { y: Motion.entryShift(surface.motion, surface.risePhase, surface.shadowRoom) }
             function showMotion() {
                 entryAnimation.stop();
-                if (!switcher.visible || entryDuration <= 0) { entryPhase = 1; return; }
-                entryPhase = 0;
-                entryAnimation.start();
+                riseAnimation.stop();
+                fadeAnimation.stop();
+                if (switcher.visible) readMotion();
+                entryPhase = switcher.visible && motion.enter > 0 ? 0 : 1;
+                risePhase = entryPhase;
+                fadePhase = switcher.visible && motion.fadeDuration > 0 ? 0 : 1;
+                if (entryPhase < 1) { entryAnimation.start(); riseAnimation.start(); }
+                if (fadePhase < 1) fadeAnimation.start();
             }
             Component.onCompleted: showMotion()
-            onEntryDurationChanged: if (entryDuration <= 0) { entryAnimation.stop(); entryPhase = 1; }
             Connections {
                 target: switcher
                 function onVisibleChanged() { surface.showMotion(); }
@@ -81,8 +101,27 @@ KWin.TabBoxSwitcher {
                 target: surface
                 property: "entryPhase"
                 to: 1
-                duration: surface.entryDuration
-                easing.type: Easing.OutCubic
+                duration: surface.motion.enter
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: surface.motion.scaleCurve
+            }
+            NumberAnimation {
+                id: riseAnimation
+                target: surface
+                property: "risePhase"
+                to: 1
+                duration: surface.motion.enter
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: surface.motion.yCurve
+            }
+            NumberAnimation {
+                id: fadeAnimation
+                target: surface
+                property: "fadePhase"
+                to: 1
+                duration: surface.motion.fadeDuration
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: surface.motion.fadeCurve
             }
 
             FontLoader {
@@ -257,7 +296,8 @@ KWin.TabBoxSwitcher {
                             target: cell
                             property: "selectionPhase"
                             duration: surface.selectionDuration
-                            easing.type: Easing.OutCubic
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: surface.motion.selectCurve
                         }
                         readonly property string title: model.caption || (surface.korean ? "제목 없는 창" : "Untitled window")
                         readonly property string contextText: [

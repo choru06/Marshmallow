@@ -128,28 +128,18 @@ Scope {
         onTriggered: if (switcher.shown && switcher.rows.length === 0) switcher.hide()
     }
 
+    // The same "sheet" recipe as every Marshmallow sheet (and, through the
+    // shell's motion mirror, KWin's Alt+Tab): speed, curves, entry scale and
+    // rise, fades, reduced motion and "animations off" all come from it.
     Shell.MotionStyle { id: motion; theme: switcher.theme; channel: "sheet" }
-    // Scale 0.94 -> 1 with a short rise. Only a spatial motion animates: when the
-    // motion settings leave nothing but a fade, the strip appears at rest
-    // (no dry fade), as it does with reduced motion or animations off.
-    readonly property bool revealAnimated: motion.spatial && motion.enabled
-    property real reveal: shown ? 1 : 0
-    Behavior on reveal {
-        id: revealBehavior
-        enabled: switcher.revealAnimated
-        NumberAnimation {
-            duration: motion.duration(revealBehavior.targetValue > 0 ? "enter" : "exit")
-            easing.type: motion.easing(revealBehavior.targetValue > 0 ? "enter" : "exit")
-            easing.bezierCurve: motion.bezierCurve(revealBehavior.targetValue > 0 ? "enter" : "exit")
-        }
-    }
-    readonly property real rise: Math.max(12, Math.min(32, motion.travel > 0 ? motion.travel : 20))
+    // 0 closed .. 1 open; the veil follows it.
+    readonly property real reveal: Math.max(0, Math.min(1, revealPose.reveal))
 
     PanelWindow {
         id: window
         screen: switcher.targetScreen
         anchors { left: true; right: true; top: true; bottom: true }
-        visible: switcher.shown || switcher.reveal > 0
+        visible: switcher.shown || revealPose.running
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
         // Input only while it is meant to be used; a closing strip passes taps through.
@@ -169,6 +159,13 @@ Scope {
             Connections {
                 target: switcher
                 function onShownChanged() { if (switcher.shown) surface.forceActiveFocus(); }
+            }
+            Shell.MotionTransition {
+                id: revealPose
+                objectName: "nativeSwitcherMotion"
+                style: motion
+                shown: switcher.shown
+                animateOnCompleted: false
             }
             Keys.onPressed: event => {
                 switch (event.key) {
@@ -215,10 +212,13 @@ Scope {
                 height: switcher.rows.length > 0 ? cardHeight + 2 * pad + header.height + 8 : 96
                 anchors.centerIn: parent
                 radius: Math.min(28, switcher.theme.radius + 8)
-                // Scale 0.94 -> 1.0 and a short rise, both from theme.motion.
-                scale: 0.94 + 0.06 * switcher.reveal
-                transform: Translate { y: (1 - switcher.reveal) * switcher.rise }
-                opacity: switcher.revealAnimated ? Math.min(1, switcher.reveal * 1.6) : (switcher.shown ? 1 : 0)
+                // Pose and fade straight from the shared transition.
+                scale: motion.spatial ? revealPose.poseScale : 1
+                transform: Translate {
+                    x: motion.spatial ? revealPose.poseX : 0
+                    y: motion.spatial ? revealPose.poseY : 0
+                }
+                opacity: revealPose.fadeAmount
                 // Taps on the panel itself are not taps on the veil.
                 TapHandler {}
 
@@ -292,7 +292,7 @@ Scope {
                         // The chosen card lifts slightly; the same motion tokens, no fade.
                         property real lift: selected ? 1 : 0
                         Behavior on lift {
-                            enabled: switcher.revealAnimated
+                            enabled: motion.enabled
                             NumberAnimation {
                                 duration: motion.duration("press")
                                 easing.type: motion.easing("settle")
