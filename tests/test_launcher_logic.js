@@ -200,7 +200,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'system-time':'systemTimeToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -348,4 +348,15 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),true);
     for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
         assert.equal(logic.isTrashQuery(query),false);
+});
+
+test('system time search only navigates to the standalone setting', () => {
+    for (const word of ['날짜와 시간','시간대','자동 시간 동기화','date and time','timezone','ntp']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'system-time'), false);
+        const row = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'system-time');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'systemTimeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'system-time'), word);
+    }
 });

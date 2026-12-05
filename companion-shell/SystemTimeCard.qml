@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+
+Group {
+    id: card
+    property bool requested: false
+    property int generation: 0
+    property var snapshot: null
+    property string chosen: ""
+    property string message: ""
+    readonly property bool busy: request.running
+    readonly property var visibleZones: {
+        const needle = zoneSearch.text.trim().toLowerCase().replace(/\s+/g, "_");
+        return snapshot ? snapshot.zones.filter(zone => zone.toLowerCase().includes(needle)) : [];
+    }
+
+    function validZone(value) {
+        return typeof value === "string" && value.length <= 128
+            && /^[A-Za-z0-9_][A-Za-z0-9_+.-]*(\/[A-Za-z0-9_][A-Za-z0-9_+.-]*){0,7}$/.test(value)
+            && !/[\r\n]/.test(value);
+    }
+    function validSnapshot(value) {
+        return value && validZone(value.zone) && typeof value.canNtp === "boolean"
+            && typeof value.ntp === "boolean" && typeof value.synchronized === "boolean"
+            && Array.isArray(value.zones) && value.zones.length > 0 && value.zones.length <= 1024
+            && value.zones.every(validZone) && new Set(value.zones).size === value.zones.length;
+    }
+    function start(kind, target) {
+        if (!requested || busy) return false;
+        const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "time-settings"];
+        if (kind !== "read") {
+            if (!snapshot) return false;
+            const current = kind === "zone" ? snapshot.zone : snapshot.ntp ? "on" : "off";
+            if (kind === "zone") {
+                if (!visibleZones.includes(target) || target === current) return false;
+            } else if (kind !== "ntp" || !snapshot.canNtp || !["on","off"].includes(target) || target === current) {
+                return false;
+            }
+            args.push(kind, target, current);
+        }
+        request.generation = generation;
+        request.kind = kind;
+        request.target = target;
+        chosen = "";
+        message = kind === "read" ? qsTr("확인하는 중…") : qsTr("변경하는 중…");
+        if (request.start(args)) return true;
+        snapshot = null;
+        message = qsTr("요청을 시작하지 못했습니다. 새로 고침하세요.");
+        return false;
+    }
+    onRequestedChanged: {
+        generation++;
+        snapshot = null;
+        chosen = "";
+        zoneSearch.text = "";
+        message = "";
+        if (requested && !busy) start("read", "");
+    }
+    BridgeProcess {
+        id: request
+        objectName: "systemTimeRequest"
+        timeoutMs: 35000
+        property int generation: -1
+        property string kind: ""
+        property string target: ""
+        onFinished: result => {
+            if (!card.requested) return;
+            if (generation !== card.generation) {
+                Qt.callLater(() => card.start("read", ""));
+                return;
+            }
+            const observed = card.validSnapshot(result.value) ? result.value : null;
+            card.snapshot = observed;
+            card.chosen = "";
+            const confirmed = observed && (kind === "read" || (kind === "zone" && observed.zone === target)
+                || (kind === "ntp" && observed.ntp === (target === "on")));
+            if (!result.ok || !confirmed) {
+                card.message = result.message || qsTr("시간 설정을 확인하지 못했습니다. 새로 고침하세요.");
+                return;
+            }
+            card.message = kind === "zone" ? qsTr("시간대를 변경했습니다.")
+                : kind === "ntp" ? qsTr("자동 시간 동기화 설정을 변경했습니다.") : "";
+        }
+    }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.margins: 12
+        spacing: 8
+        ToolLabel {
+            theme: card.theme
+            heading: true
+            text: card.snapshot ? qsTr("시간대: %1").arg(card.snapshot.zone) : qsTr("시간대: 확인되지 않음")
+        }
+        ToolField {
+            id: zoneSearch
+            objectName: "systemTimeZoneSearch"
+            theme: card.theme
+            label: qsTr("시간대 검색")
+            placeholderText: qsTr("도시 또는 지역 (예: Seoul)")
+            maximumLength: 128
+            enabled: card.requested && !!card.snapshot && !card.busy
+            onTextChanged: card.chosen = ""
+        }
+        ToolChoice {
+            objectName: "systemTimeZoneChoice"
+            theme: card.theme
+            label: qsTr("시간대 선택")
+            model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZones.map(zone => ({id:zone, label:zone})))
+            currentIndex: Math.max(0, model.findIndex(row => row.id === card.chosen))
+            enabled: card.requested && card.visibleZones.length > 0 && !card.busy
+            onActivated: card.chosen = currentValue
+        }
+        ToolLabel {
+            theme: card.theme
+            visible: !!card.snapshot && !card.visibleZones.length
+            text: qsTr("일치하는 시간대가 없습니다.")
+        }
+        TouchButton {
+            objectName: "systemTimeClearSearch"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: zoneSearch.text !== ""
+            enabled: card.requested && !card.busy
+            text: qsTr("검색어 지우기")
+            onClicked: zoneSearch.clear()
+        }
+        TouchButton {
+            objectName: "systemTimeApply"
+            theme: card.theme
+            Layout.fillWidth: true
+            text: qsTr("시간대 적용")
+            enabled: card.requested && !card.busy && !!card.snapshot && card.chosen !== card.snapshot.zone
+                && card.visibleZones.includes(card.chosen)
+            onClicked: card.start("zone", card.chosen)
+        }
+        ToolLabel {
+            theme: card.theme
+            heading: true
+            text: qsTr("자동 시간 동기화")
+        }
+        ToolLabel {
+            objectName: "systemTimeNtpStatus"
+            theme: card.theme
+            text: !card.snapshot ? qsTr("확인되지 않음")
+                : !card.snapshot.canNtp ? qsTr("지원하지 않는 시스템")
+                : card.snapshot.ntp ? qsTr("켜짐") : qsTr("꺼짐")
+        }
+        ToolLabel {
+            objectName: "systemTimeSyncStatus"
+            theme: card.theme
+            text: !card.snapshot ? qsTr("시계 동기화: 확인되지 않음")
+                : card.snapshot.synchronized ? qsTr("시계 동기화: 완료") : qsTr("시계 동기화: 확인되지 않음")
+        }
+        TouchButton {
+            objectName: "systemTimeNtp"
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.snapshot && card.snapshot.ntp ? qsTr("자동 동기화 끄기") : qsTr("자동 동기화 켜기")
+            enabled: card.requested && !card.busy && !!card.snapshot && card.snapshot.canNtp
+            onClicked: card.start("ntp", card.snapshot.ntp ? "off" : "on")
+        }
+        ToolLabel {
+            theme: card.theme
+            text: qsTr("시스템 전체에 적용됩니다. 변경 권한이 필요할 수 있습니다.")
+        }
+        TouchButton {
+            objectName: "systemTimeRefresh"
+            theme: card.theme
+            Layout.fillWidth: true
+            text: qsTr("새로 고침")
+            enabled: card.requested && !card.busy
+            onClicked: card.start("read", "")
+        }
+        ToolLabel {
+            objectName: "systemTimeMessage"
+            theme: card.theme
+            visible: card.message !== ""
+            text: card.message
+            Accessible.role: Accessible.AlertMessage
+        }
+    }
+}

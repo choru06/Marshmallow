@@ -1152,6 +1152,90 @@ def capture_available():
     return bool(shutil.which("spectacle"))
 
 
+# timedatectl exposes stable properties and the installed zone catalog. The
+# service owns the system settings; never edit /etc or bypass its authorization.
+TIME_ZONE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_+.-]*){0,7}\Z")
+TIME_FIELDS = ("Timezone", "CanNTP", "NTP", "NTPSynchronized")
+
+
+def valid_time_zone(value):
+    return isinstance(value, str) and len(value) <= 128 and TIME_ZONE.fullmatch(value) is not None
+
+
+def time_snapshot():
+    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
+    fields = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in TIME_FIELDS or key in fields:
+            raise ValueError("invalid timedate property")
+        fields[key] = value
+    if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
+        raise ValueError("invalid timedate state")
+    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
+    if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
+        raise ValueError("invalid zone list")
+    return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",
+            "synchronized": fields["NTPSynchronized"] == "yes", "zones": sorted(set(zones))}
+
+
+def time_settings(kind=None, target=None, expected=None):
+    if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
+        raise BridgeError("time-unavailable", "독립 세션에서만 이 시간 설정을 사용할 수 있습니다.")
+    try:
+        if kind is None:
+            return time_snapshot()
+        if kind == "zone":
+            if not valid_time_zone(target) or not valid_time_zone(expected):
+                raise BridgeError("time-choice", "시간대를 다시 선택하세요.")
+        elif kind == "ntp":
+            if target not in ("on", "off") or expected not in ("on", "off"):
+                raise BridgeError("time-choice", "자동 시간 동기화 상태를 다시 확인하세요.")
+        else:
+            raise BridgeError("time-choice", "지원하지 않는 시간 설정입니다.")
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        if not runtime.is_absolute():
+            raise ValueError("missing runtime directory")
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("invalid runtime directory")
+        fd = os.open(runtime / "marshmallow-time-settings.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("invalid lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = time_snapshot()
+            actual = before["zone"] if kind == "zone" else ("on" if before["ntp"] else "off")
+            if actual != expected:
+                raise BridgeError("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.", value=before)
+            if (kind == "zone" and target not in before["zones"]) or (kind == "ntp" and not before["canNtp"]):
+                raise BridgeError("time-choice", "이 시간 설정을 사용할 수 없습니다.", value=before)
+            if target == expected:
+                return before
+            command = ["set-timezone", target] if kind == "zone" else ["set-ntp", "true" if target == "on" else "false"]
+            try:
+                output(["timedatectl", "--no-ask-password", *command], timeout=8)
+            except (OSError, subprocess.SubprocessError) as error:
+                try:
+                    observed = time_snapshot()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    observed = None
+                raise BridgeError("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.", value=observed) from error
+            after = time_snapshot()
+            actual = after["zone"] if kind == "zone" else ("on" if after["ntp"] else "off")
+            if actual != target:
+                raise BridgeError("time-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.", value=after)
+            return after
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.") from error
+
+
 def settings_modules():
     """Only advertise installed, allowlisted Plasma settings pages."""
     if not shutil.which("systemsettings"):
@@ -1262,6 +1346,10 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if args == ["time-settings"]:
+        return time_settings()
+    if len(args) == 4 and args[0] == "time-settings":
+        return time_settings(args[1], args[2], args[3])
     if args == ["storage"]:
         return home_storage()
     if args == ["external-storage"]:

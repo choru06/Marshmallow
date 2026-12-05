@@ -533,5 +533,108 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertIn("시스템 트레이", reply["message"])
 
 
+class TimeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp.name, "MARSHMALLOW_STANDALONE": "1"}, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.zone, self.ntp, self.can, self.sync = "UTC", "yes", "yes", "no"
+        self.zones = "UTC\nAsia/Seoul\nAmerica/New_York\n"
+        self.writes = []
+        self.observe = True
+        self.deny = False
+        self.mock = patch.object(bridge, "output", side_effect=self.reply)
+        self.mock.start()
+        self.addCleanup(self.mock.stop)
+
+    def reply(self, args, **kwargs):
+        if "show" in args:
+            return f"Timezone={self.zone}\nCanNTP={self.can}\nNTP={self.ntp}\nNTPSynchronized={self.sync}\n"
+        if args[-1] == "list-timezones":
+            return self.zones
+        self.assertEqual(args[0:2], ["timedatectl", "--no-ask-password"])
+        self.writes.append(args[-2:])
+        if self.deny:
+            raise subprocess.CalledProcessError(1, args)
+        if self.observe:
+            if args[-2] == "set-timezone":
+                self.zone = args[-1]
+            elif args[-2] == "set-ntp":
+                self.ntp = "yes" if args[-1] == "true" else "no"
+        return ""
+
+    def test_reads_and_distinguishes_enabled_from_synchronized(self):
+        result = bridge.main(["time-settings"])
+        self.assertEqual(result, {"zone":"UTC", "canNtp":True, "ntp":True, "synchronized":False,
+                                  "zones":["America/New_York", "Asia/Seoul", "UTC"]})
+        self.assertEqual(self.writes, [])
+
+    def test_set_zone_and_ntp_only_after_revalidation(self):
+        self.assertEqual(bridge.main(["time-settings", "zone", "Asia/Seoul", "UTC"])["zone"], "Asia/Seoul")
+        self.assertFalse(bridge.main(["time-settings", "ntp", "off", "on"])["ntp"])
+        self.assertEqual(self.writes, [["set-timezone", "Asia/Seoul"], ["set-ntp", "false"]])
+
+    def test_bad_zone_stale_request_and_unsupported_ntp_do_not_write(self):
+        for requested, expected in (("--help", "UTC"), ("Europe/Paris", "UTC"), ("Asia/Seoul", "America/New_York")):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", requested, expected)
+        self.can = "no"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("ntp", "off", "on")
+        self.assertEqual(self.writes, [])
+
+    def test_denied_or_unconfirmed_change_is_not_success(self):
+        self.deny = True
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-write")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+        self.deny = False
+        self.observe = False
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-unconfirmed")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+
+    def test_bad_status_and_catalog_fail_closed(self):
+        self.ntp = "unknown"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.ntp = "yes"
+        self.zones += "--help\n"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.assertEqual(self.writes, [])
+
+    def test_shared_runtime_lock_and_link_are_refused(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "marshmallow-time-settings.lock"
+        with lock.open("wb") as stream:
+            lock.chmod(0o600)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        lock.unlink()
+        target = Path(self.tmp.name) / "sentinel"
+        target.write_text("unchanged")
+        lock.symlink_to(target)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(target.read_text(), "unchanged")
+        self.assertEqual(self.writes, [])
+
+    def test_plasma_and_missing_runtime_are_not_allowed_to_write(self):
+        os.environ["MARSHMALLOW_STANDALONE"] = "0"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        os.environ["MARSHMALLOW_STANDALONE"] = "1"
+        del os.environ["XDG_RUNTIME_DIR"]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(self.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
