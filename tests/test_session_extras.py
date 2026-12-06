@@ -116,15 +116,19 @@ class SessionExtrasTests(unittest.TestCase):
                 source.save(path, exif=exif, quality=95)
             original = ImageOps.exif_transpose
             sizes = []
+            oriented_sizes = []
 
             def observe(image, *args, **kwargs):
                 sizes.append(image.size)
-                return original(image, *args, **kwargs)
+                oriented = original(image, *args, **kwargs)
+                oriented_sizes.append(oriented.size)
+                return oriented
 
             with patch.object(ImageOps, "exif_transpose", side_effect=observe), \
                     patch.object(extras, "palette_from_pixels", wraps=extras.palette_from_pixels) as palette:
                 result = extras.image_palette(path)
                 self.assertEqual(sizes, [(64, 48)])
+                self.assertEqual(oriented_sizes, [(48, 64)])
                 pixels = list(palette.call_args.args[0])
                 self.assertEqual(len(pixels), 64 * 48)
                 self.assertEqual(result, extras.palette_from_pixels(pixels))
