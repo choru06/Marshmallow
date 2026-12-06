@@ -340,7 +340,9 @@ Scope {
         interval: state.detailed ? 8000 : 60000
         running: true
         repeat: true
-        triggeredOnStart: true
         onTriggered: state.refresh(state.detailed)
     }
+    // Initial device data must not depend on an animation-timer frame.
+    // The first detailed viewer still requests a full read via watch().
+    Component.onCompleted: refresh(false)
 }

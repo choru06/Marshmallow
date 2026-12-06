@@ -47,7 +47,7 @@ FocusScope {
         active: island.sharedSpectrum === null
         sourceComponent: SpectrumState {
             command: island.spectrumCommand
-            directRequested: island.spectrumActive
+            directRequested: island.sharedSpectrum === null && island.spectrumActive
         }
     }
     property string notice: ""
