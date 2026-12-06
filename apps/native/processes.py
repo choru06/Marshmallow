@@ -131,10 +131,24 @@ def sample_processes(root=Path("/proc"), *, clock_ticks=None, include_details=Fa
     return result
 
 
+def search_text(value):
+    return unicodedata.normalize("NFKC", value).casefold()
+
+
 def filter_processes(rows, query):
-    query = unicodedata.normalize("NFC", query.strip()).casefold()
-    return [row for row in rows if not query or query in str(row["pid"])
-            or query in unicodedata.normalize("NFC", row["name"]).casefold()]
+    terms = search_text(query).split()
+    if not terms:
+        return list(rows)
+
+    def matches(row):
+        pid = str(row["pid"])
+        name = search_text(row["name"])
+        # The explicit PID prefix is exact, never a substring or a name match.
+        # Unprefixed terms keep ordinary name/PID substring search.
+        return all(term[4:] == pid if term.startswith("pid:")
+                   else term in name or term in pid for term in terms)
+
+    return [row for row in rows if matches(row)]
 
 
 def select_processes(rows, query, order, limit=MAX_ROWS):
@@ -142,6 +156,10 @@ def select_processes(rows, query, order, limit=MAX_ROWS):
     if order == "cpu":
         matches.sort(key=lambda row: (row.get("cpuPercent") is None,
                                      -(row.get("cpuPercent") or 0), row["pid"]))
+    elif order == "name":
+        matches.sort(key=lambda row: (search_text(row["name"]), row["pid"]))
+    elif order == "pid":
+        matches.sort(key=lambda row: row["pid"])
     else:
         matches.sort(key=lambda row: (-row["rssBytes"], row["pid"]))
     return matches[:limit]

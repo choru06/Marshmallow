@@ -126,8 +126,9 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             maximumLength: 128
-            placeholderText: qsTr("프로세스 이름 또는 PID")
+            placeholderText: qsTr("이름 또는 PID (pid:42)")
             Accessible.name: qsTr("프로세스 검색")
+            Accessible.description: qsTr("여러 단어를 입력하거나 pid:42처럼 정확한 PID를 검색하세요.")
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             Keys.onEscapePressed: clear()
@@ -143,24 +144,35 @@ MallowWindow {
                 event.accepted = true
             }
         }
-        RowLayout {
+        GridLayout {
+            objectName: "processSortGrid"
             Layout.fillWidth: true
-            spacing: 6
-            MallowButton {
-                objectName: "sortMemory"
-                theme: root.theme
-                Layout.fillWidth: true
-                text: root.host.order === "memory" ? qsTr("메모리순 ✓") : qsTr("메모리순")
-                Accessible.name: qsTr("메모리 사용량순 정렬")
-                onClicked: root.host.sortProcesses("memory")
-            }
-            MallowButton {
-                objectName: "sortCpu"
-                theme: root.theme
-                Layout.fillWidth: true
-                text: root.host.order === "cpu" ? qsTr("CPU순 ✓") : qsTr("CPU순")
-                Accessible.name: qsTr("CPU 사용량순 정렬")
-                onClicked: root.host.sortProcesses("cpu")
+            // Keep the existing full-size touch buttons; reflow on narrow or
+            // enlarged-text windows instead of compressing the four choices.
+            columns: width >= Math.max(480, root.theme.body * 28) ? 4 : 2
+            columnSpacing: 6
+            rowSpacing: 6
+            Repeater {
+                model: [
+                    {order: "memory", key: "sortMemory", label: qsTr("메모리순"), spoken: qsTr("메모리 사용량순 정렬")},
+                    {order: "cpu", key: "sortCpu", label: qsTr("CPU순"), spoken: qsTr("CPU 사용량순 정렬")},
+                    {order: "name", key: "sortName", label: qsTr("이름순"), spoken: qsTr("프로세스 이름순 정렬")},
+                    {order: "pid", key: "sortPid", label: qsTr("PID순"), spoken: qsTr("프로세스 번호순 정렬")}
+                ]
+                MallowButton {
+                    required property var modelData
+                    objectName: modelData.key
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    enabled: !root.host.stopPending
+                    text: modelData.label + (root.host.order === modelData.order ? " ✓" : "")
+                    Accessible.name: modelData.spoken
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    Accessible.checked: root.host.order === modelData.order
+                    Accessible.onToggleAction: if (enabled) root.host.sortProcesses(modelData.order)
+                    onClicked: root.host.sortProcesses(modelData.order)
+                }
             }
         }
         RowLayout {
