@@ -1,0 +1,60 @@
+# 출처 기록 · Provenance
+
+`compositor/`는 GPL-3.0-or-later입니다([LICENSE](LICENSE)). 이 파일은 다른 프로젝트에서 가져오거나 고친 모든 코드 조각을 기록합니다. 규칙은 [docs/COMPOSITOR.ko.md](../docs/COMPOSITOR.ko.md#라이선스와-이식-규칙)에 있습니다. 새 조각을 들여올 때는 원본 파일의 SPDX/라이선스 머리말을 먼저 확인하고 아래 표에 한 줄씩 추가합니다. GPL-2.0-only(예: labwc)나 라이선스가 불분명한 코드는 복사하지 않고 클린룸으로만 구현합니다.
+
+## 가져와 고친 코드
+
+모두 Smithay 저장소 [`v0.7.0`](https://github.com/Smithay/smithay/tree/v0.7.0) 태그, 커밋 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`에서 가져왔습니다. 라이선스는 MIT, 저작권 고지는 `Copyright (c) 2017 Victor Berger and Victoria Brekenfeld`이며 원문은 아래에 그대로 보존합니다. MIT 조각은 이 GPL 크레이트 안에서 GPL-3.0-or-later로 함께 배포되고, 원래 MIT 고지는 유지됩니다.
+
+| 이 저장소 | 원본 파일 | 가져온 것 | 바꾼 것 |
+| --- | --- | --- | --- |
+| `src/state.rs` | `smallvil/src/state.rs`, `anvil/src/state.rs` (`AnvilState::init`) | 소켓·디스플레이 이벤트 소스 등록, 전역 생성 순서, `ClientState`/보안 컨텍스트 클라이언트 데이터 | 백엔드 제네릭 제거(열거형 백엔드), 특권 전역에 `is_trusted` 필터, `unwrap`/`expect` 제거, 키보드 xkb 설정을 설정 파일에서 읽음 |
+| `src/handlers/mod.rs` | `smallvil/src/handlers/mod.rs`, `anvil/src/state.rs` | Seat·데이터 장치·기본 선택·데이터 제어·입력기·키보드 단축키 억제·보안 컨텍스트 핸들러 구성 | 포커스를 `WlSurface` 하나로 단순화, 커서 상태를 백엔드에 전달, 유휴 억제·외부 창 목록·벨·아이콘·태그 핸들러 추가 |
+| `src/handlers/compositor.rs` | `smallvil/src/handlers/compositor.rs`, `anvil/src/shell/mod.rs` (`new_surface`, `commit`) | 커밋 처리 순서, dmabuf 준비 전 커밋을 막는 pre-commit 훅 | syncobj 경로 제거, 알 수 없는 클라이언트 데이터에 `panic!` 대신 대체값, 커밋 분기를 창·레이어·크기 조절 처리기로 분리 |
+| `src/handlers/xdg.rs` | `smallvil/src/handlers/xdg_shell.rs`, `anvil/src/shell/xdg.rs` (`grab`, `unconstrain_popup`), `anvil/src/state.rs` (활성화·장식) | 팝업 grab 절차, 팝업 위치 제한, 활성화 토큰 유효성 검사, 장식 모드 처리 | 첫 버퍼 커밋 시 매핑(스택·배치 규칙), 최대화·전체화면·최소화 요청을 `shell.rs`로 위임, 레이어 팝업도 같은 제한, 장식은 항상 클라이언트 측 |
+| `src/handlers/layer.rs` | `anvil/src/shell/mod.rs` (레이어 커밋), `anvil/src/state.rs` | 커밋 시 `arrange` 후 최초 configure | 사용 가능 영역 변경 감지와 포커스 재계산을 연결 |
+| `src/grabs.rs` | `smallvil/src/grabs/move_grab.rs`, `smallvil/src/grabs/resize_grab.rs` | 이동·크기 조절 포인터 grab, 위·왼쪽 모서리 크기 조절 뒤 원점 보정 상태 | 계산을 `wm::geometry`로 옮기고 음수 크기를 만들지 않게 함, 이동 시 제목줄이 사용 영역 밖으로 나가지 않게 제한, 최대화된 창을 끌면 복원, `unwrap` 제거, 반복 메서드는 매크로로 |
+| `src/input.rs` | `smallvil/src/input.rs`, `anvil/src/input_handler.rs` | 키 입력 필터와 눌림 억제, 스크롤 프레임 구성, 포인터 처리 | 설정 기반 키 바인딩, 잠금·단축키 억제 중 동작 제한, Super+끌기, 터치 처리, 레이어·잠금 화면 적중 시험 |
+| `src/backend/winit.rs` | `smallvil/src/winit.rs`, `anvil/src/winit.rs` (`run_winit`, `DmabufHandler`) | winit 창·출력 생성, dmabuf 전역과 기본 피드백, 이벤트 처리 | 호스트 배율을 출력 배율로 사용, 버퍼 나이 조회 제거(항상 전체 다시 그림), 손상 기반 렌더와 `request_redraw` 일정 |
+| `src/render.rs` | `anvil/src/state.rs` (`post_repaint`, `update_primary_scanout_output`, `take_presentation_feedback`) | 프레임 콜백·주 출력·presentation 피드백 수집 | fifo/syncobj·dmabuf 피드백 선택 제거, 잠금 화면 장면, 렌더러 제네릭 장면 구성과 PNG 캡처는 새로 작성 |
+
+## 새로 작성한 코드 (명세 기반)
+
+다음은 다른 프로젝트의 코드를 보지 않고 프로토콜 XML과 Smithay API 문서만으로 작성했습니다.
+
+| 이 저장소 | 근거 |
+| --- | --- |
+| `src/wm/focus.rs` | wlr-layer-shell-unstable-v1 XML의 `keyboard_interactivity` 설명(top·overlay의 exclusive, on_demand), ext-session-lock-v1 XML |
+| `src/wm/stack.rs`, `src/wm/geometry.rs` | 마시멜로의 떠 있는 창 규칙(이 문서와 docs/COMPOSITOR.ko.md) |
+| `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
+| `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
+
+## 클린룸 구현
+
+아직 없습니다. GPL-2.0-only이거나 라이선스가 불분명한 프로젝트의 동작이 필요해지면 그 소스를 열지 않고 명세·문서·실행 관찰만으로 `docs/`에 평문 동작 명세를 쓴 뒤 그 명세로 구현하고, 여기에 "clean-room"과 근거 문서를 기록합니다. 이 작업 중 labwc 소스는 읽지 않았습니다.
+
+## Smithay MIT License
+
+```
+MIT License
+
+Copyright (c) 2017 Victor Berger and Victoria Brekenfeld
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
