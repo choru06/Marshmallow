@@ -14,6 +14,7 @@ use smithay::{
     wayland::{
         compositor::with_states,
         foreign_toplevel_list::ForeignToplevelHandle,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
         seat::WaylandFocus,
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer},
@@ -263,7 +264,8 @@ impl State {
             return;
         }
         let Some(workspace) = self.stack.workspace_of(window) else { return; };
-        if workspace != self.stack.active_workspace() {
+        let switched = workspace != self.stack.active_workspace();
+        if switched {
             // Only existing activation-policy-approved requests reach here.
             if !self.switch_workspace(workspace) {
                 return;
@@ -271,12 +273,14 @@ impl State {
         }
         if self.stack.is_minimized(window) {
             self.restore(window);
+            if switched { self.refresh_workspace_pointer(); }
             return;
         }
         if self.stack.raise(window) {
             self.requested_layer = None;
             self.sync_space();
             self.update_focus();
+            if switched { self.refresh_workspace_pointer(); }
         }
     }
 
@@ -289,7 +293,7 @@ impl State {
     }
 
     pub fn switch_workspace(&mut self, workspace: u8) -> bool {
-        if !self.can_toggle_desktop() {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
             return false;
         }
         let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
@@ -316,7 +320,7 @@ impl State {
     }
 
     pub fn move_focused_to_workspace(&mut self, workspace: u8) {
-        if !self.can_toggle_desktop() {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
             return;
         }
         let Some(window) = self.focused_window() else { return; };

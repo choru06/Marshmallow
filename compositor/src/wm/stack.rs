@@ -319,6 +319,23 @@ mod tests {
     }
 
     #[test]
+    fn background_minimize_restore_and_close_do_not_leak_into_active_workspace() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.switch_workspace(2);
+        stack.push(3);
+        assert!(stack.minimize(&1));
+        assert_eq!(stack.last_minimized(), None);
+        assert!(stack.restore(&1));
+        assert!(!stack.is_visible(&1));
+        assert_eq!(visible(&stack), vec![3]);
+        assert!(stack.minimize(&2));
+        assert!(stack.remove(&2));
+        stack.switch_workspace(1);
+        assert_eq!(visible(&stack), vec![1]);
+        assert_eq!(stack.last_minimized(), None);
+    }
+
+    #[test]
     fn invalid_workspace_and_closed_hidden_windows_do_not_change_state() {
         let mut stack = stack_of(&[1, 2]);
         assert!(!stack.switch_workspace(0));
