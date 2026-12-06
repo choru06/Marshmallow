@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 from apps.native.notes_store import MAX_BODY, NotesError, NotesStore
 from apps.native.notes_documents import export_document, import_document
+from apps.native.notes_backup import export_notes, import_notes
 
 
 class NotesDocumentTests(unittest.TestCase):
@@ -98,3 +100,76 @@ class NotesDocumentTests(unittest.TestCase):
         target = self.root / "empty.md"
         export_document(self.store, target, empty["id"], 1)
         self.assertEqual(target.read_bytes(), b"")
+
+
+@contextmanager
+def change_during_read(change):
+    # Read a real prefix, mutate the real file through another descriptor,
+    # then read the rest. No timing races or fabricated stat results.
+    fdopen = os.fdopen
+
+    @contextmanager
+    def wrapped(fd, mode):
+        with fdopen(fd, mode) as source:
+            original = source.read
+
+            def read(limit):
+                prefix = original(1)
+                change()
+                return prefix + original(limit - len(prefix))
+
+            with patch.object(source, "read", side_effect=read):
+                yield source
+
+    with patch("apps.native.notes_files.os.fdopen", side_effect=wrapped):
+        yield
+
+
+class NotesFileReadTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = NotesStore(self.root / "notes.sqlite3")
+        self.addCleanup(self.store.close)
+
+    def test_changed_document_leaves_database_untouched(self):
+        existing = self.store.save("", 0, "existing", "keep")
+        path = self.root / "memo.md"
+        for replacement in (b"other", b"shorter or longer", b""):
+            with self.subTest(replacement=replacement):
+                path.write_bytes(b"first")
+                before = path.stat()
+
+                def change():
+                    path.write_bytes(replacement)
+                    # Even an editor preserving mtime must not hide a write.
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+                with change_during_read(change), self.assertRaisesRegex(NotesError, "invalid-document"):
+                    import_document(self.store, path)
+                self.assertEqual([row["id"] for row in self.store.list()], [existing["id"]])
+                self.assertEqual(self.store.get(existing["id"]), existing)
+                self.assertEqual(path.read_bytes(), replacement)
+        path.write_text("complete", encoding="utf-8")
+        self.assertEqual(import_document(self.store, path)["body"], "complete")
+
+    def test_changed_backup_is_not_restored_and_stable_retry_works(self):
+        note = self.store.save("", 0, "source", "original")
+        path = self.root / "backup.json"
+        export_notes(self.store, path)
+        original = path.read_bytes()
+        other = NotesStore(self.root / "other.sqlite3")
+        self.addCleanup(other.close)
+        existing = other.save("", 0, "existing", "keep")
+        replacement = original.replace(b"original", b"modified")
+        self.assertNotEqual(original, replacement)
+        self.assertEqual(len(original), len(replacement))
+        with change_during_read(lambda: path.write_bytes(replacement)), \
+                self.assertRaisesRegex(NotesError, "invalid-backup"):
+            import_notes(other, path)
+        self.assertEqual([row["id"] for row in other.list()], [existing["id"]])
+        self.assertEqual(other.get(existing["id"]), existing)
+        self.assertEqual(path.read_bytes(), replacement)
+        self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0})
+        self.assertEqual(other.get(note["id"])["body"], "modified")
