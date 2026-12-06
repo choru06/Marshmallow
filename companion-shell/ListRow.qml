@@ -57,6 +57,7 @@ Button {
     background: Item {
         Rectangle {
             id: rowBackground
+            objectName: "listRowFace"
             anchors.fill: parent
             anchors.margins: 4
             transform: Translate { x: pull.offset.x; y: pull.offset.y }

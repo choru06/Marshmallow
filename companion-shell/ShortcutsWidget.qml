@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "app-icons" as Artwork
 import "ListSync.js" as ListSync
+import "ShortcutsNavigation.js" as ShortcutsNavigation
 
 ColumnLayout {
     id: widget
@@ -59,6 +60,22 @@ ColumnLayout {
             else if (openApps.visible) openApps.forceActiveFocus(Qt.TabFocusReason);
         }
     }
+    // Arrow keys, Home and End move between pins, turning the page at its edges.
+    function handleNavigationKey(event, entry) {
+        if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier) return;
+        const move = ({[Qt.Key_Left]: "left", [Qt.Key_Right]: "right", [Qt.Key_Up]: "up",
+            [Qt.Key_Down]: "down", [Qt.Key_Home]: "home", [Qt.Key_End]: "end"})[event.key];
+        if (!move) return;
+        const next = ShortcutsNavigation.target(move, allEntries.indexOf(entry), allEntries.length,
+            pageSize, shortcutGrid.columns);
+        if (next < 0) return;
+        event.accepted = true;
+        requestedPage = Math.floor(next / pageSize);
+        for (let i = 0; i < apps.count; i++) {
+            const button = apps.itemAt(i);
+            if (button && button.modelData === allEntries[next]) button.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
     onEntriesChanged: if (rowsReady) syncEntries()
     onPageCountChanged: requestedPage = Math.max(0, Math.min(requestedPage, pageCount - 1))
     Component.onCompleted: {
@@ -94,6 +111,7 @@ ColumnLayout {
                 label: modelData ? modelData.name : ""
                 enabled: !!modelData
                 onClicked: widget.launchEntry(modelData, app)
+                Keys.onPressed: event => widget.handleNavigationKey(event, app.modelData)
                 contentItem: Item {
                     transform: Translate { x: app.background.contentOffsetX; y: app.background.contentOffset }
                     ShellGlyph {
@@ -150,6 +168,21 @@ ColumnLayout {
             ToolTip.delay: 450
         }
     }
+    Text {
+        id: emptyHint
+        objectName: "widgetShortcutsEmptyHint"
+        visible: widget.entries.length === 0
+        Layout.fillWidth: true
+        text: "자주 여는 앱을 고정하면 여기서 바로 열 수 있어요."
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: widget.theme.fontFamily
+        font.variableAxes: widget.theme.fontAxes(Font.Normal)
+        font.pixelSize: widget.theme.typeScale.caption
+        color: widget.theme.secondary
+        // The button below reads this out as its description.
+        Accessible.ignored: true
+    }
     TouchButton {
         id: openApps
         objectName: "widgetShortcutsOpenApps"
@@ -159,6 +192,7 @@ ColumnLayout {
         baseHeight: 48
         plain: true
         text: "앱을 고정해 보세요"
+        Accessible.description: emptyHint.text
         onClicked: widget.appsRequested()
     }
 }

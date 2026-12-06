@@ -114,7 +114,10 @@ fn brightness_percent(current: u32, max: u32) -> Option<u32> {
     Some(((u64::from(current.min(max)) * 100 + u64::from(max) / 2) / u64::from(max)) as u32)
 }
 fn brightness_raw(percent: u32, max: u32) -> u32 {
-    ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32
+    let raw = ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32;
+    // Rounding must not turn a non-zero request into 0 (panel off) on coarse
+    // backlights such as max_brightness=10.
+    if percent > 0 && max > 0 { raw.max(1) } else { raw }
 }
 fn read_backlight(root: &Path) -> Option<Backlight> {
     let mut candidates = Vec::new();
@@ -273,6 +276,24 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
               "pairingControl":adapters==1 && agent_manager}))
 }
 
+// UPower Device.State: only publish a state consistent with the observed
+// system power source. Zero/negative time means unknown; estimates are optional.
+fn battery_details(plugged: bool, state: u32, seconds: Option<i64>) -> Option<(&'static str, Option<i64>)> {
+    let label = match (plugged, state) {
+        (true, 1) => "charging",
+        (false, 2) => "discharging",
+        (false, 3) => "empty",
+        (true, 4) => "full",
+        (true, 5) => "pending-charge",
+        (false, 6) => "pending-discharge",
+        _ => return None,
+    };
+    let estimate = if state == 1 || state == 2 {
+        seconds.filter(|value| (1..=604_800).contains(value))
+    } else { None };
+    Some((label, estimate))
+}
+
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let up = Proxy::new(conn, owner, POWER_PATH, POWER).await?;
     let path: OwnedObjectPath = up.call("GetDisplayDevice",&()).await?;
@@ -282,7 +303,23 @@ async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let kind: u32 = dev.get_property("Type").await?;
     let percentage: f64 = dev.get_property("Percentage").await?;
     let battery = if present && kind == 2 && percentage.is_finite() && (0.0..=100.0).contains(&percentage) {
-        json!({"present":true,"plugged":!on_battery,"percent":percentage.round() as u32})
+        let plugged = !on_battery;
+        let mut value = json!({"present":true,"plugged":plugged,"percent":percentage.round() as u32});
+        // Optional telemetry must not invalidate the required percentage. Keep
+        // its own short deadline inside the existing service read deadline.
+        if let Ok(Some((state, seconds))) = tokio::time::timeout(Duration::from_millis(500), async {
+            let state: u32 = dev.get_property("State").await.ok()?;
+            let seconds: Option<i64> = match (plugged, state) {
+                (true, 1) => dev.get_property("TimeToFull").await.ok(),
+                (false, 2) => dev.get_property("TimeToEmpty").await.ok(),
+                _ => None,
+            };
+            battery_details(plugged, state, seconds)
+        }).await {
+            value["state"] = json!(state);
+            if let Some(seconds) = seconds { value["remainingSeconds"] = json!(seconds); }
+        }
+        value
     } else { Value::Null };
     Ok(json!({"battery":battery}))
 }
@@ -700,7 +737,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
         (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
-        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type"],
+        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type","State","TimeToEmpty","TimeToFull"],
         (PPD,PPD) => &["ActiveProfile","Profiles"],
         _ => &[],
     };
@@ -869,6 +906,39 @@ mod wifi_join_tests;
 mod tests {
     use super::*;
     #[test]
+    fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
+        assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
+        assert_eq!(battery_details(false, 2, Some(1)), Some(("discharging", Some(1))));
+        assert_eq!(battery_details(false, 2, Some(604_800)), Some(("discharging", Some(604_800))));
+        for seconds in [None, Some(0), Some(-1), Some(604_801), Some(i64::MAX)] {
+            assert_eq!(battery_details(true, 1, seconds), Some(("charging", None)));
+        }
+        for (plugged, state, name) in [(true,4,"full"),(true,5,"pending-charge"),(false,3,"empty"),(false,6,"pending-discharge")] {
+            assert_eq!(battery_details(plugged, state, Some(60)), Some((name,None)));
+        }
+        for (plugged,state) in [(true,2),(false,1),(false,4),(true,3),(false,5),(true,6),(true,0),(false,99)] {
+            assert_eq!(battery_details(plugged,state,Some(60)),None);
+        }
+    }
+
+    #[test]
+    fn battery_estimate_signals_trigger_power_refresh_only() {
+        for property in ["State", "TimeToEmpty", "TimeToFull", "Energy"] {
+            for invalidated in [true,false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.to_string(), OwnedValue::from(1i64))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/freedesktop/UPower/devices/DisplayDevice",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.freedesktop.UPower.Device",changed,invalid)).unwrap();
+                assert_eq!(relevant(POWER,&message),property != "Energy");
+                assert!(!relevant(NM,&message));
+            }
+        }
+    }
+
+    #[test]
     fn bluetooth_battery_reads_only_connected_valid_byte_percentages() {
         assert_eq!(bluetooth_battery(None, true), None);
         for percent in [0u8, 1, 75, 100, 101, 255] {
@@ -905,6 +975,12 @@ mod tests {
         assert_eq!(brightness_percent(1, 0), None);
         assert_eq!(brightness_raw(150, 200), 200);
         assert_eq!(brightness_raw(50, 255), 128);
+        assert_eq!(brightness_raw(0, 10), 0, "an explicit zero still turns the panel off");
+        // A coarse panel (max 10) must not go dark for a small non-zero request.
+        assert_eq!(brightness_raw(1, 10), 1);
+        assert_eq!(brightness_raw(4, 10), 1);
+        assert_eq!(brightness_raw(1, 7), 1);
+        assert_eq!(brightness_raw(1, 0), 0);
         let root = std::env::temp_dir().join(format!("marshmallow-backlight-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("device")).unwrap();

@@ -427,5 +427,162 @@ class ReachabilityTests(unittest.TestCase):
         connect.assert_called_once_with(("pc.local", 3389), timeout=5)
         connect.return_value.close.assert_called_once_with()
 
+
+class RemoteCredentialTests(unittest.TestCase):
+    def setUp(self):
+        self.items = {}
+        self.calls = []
+
+        def run(command, **kwargs):
+            self.calls.append((command, kwargs))
+            start = command.index("app")
+            attrs = dict(zip(command[start::2], command[start + 1::2]))
+            key = attrs["app"], attrs["field"]
+            if command[1] == "lookup":
+                return subprocess.CompletedProcess(command, 0 if key in self.items else 1,
+                                                   self.items.get(key, ""), "")
+            if command[1] == "store":
+                self.items[key] = kwargs["input"]
+            if command[1] == "clear":
+                self.items.pop(key, None)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        for mock in (
+            patch.object(remote.shutil, "which", return_value="/fake/tool"),
+            patch.object(remote.subprocess, "run", side_effect=run),
+            patch.object(remote, "detect_monitors", return_value=[]),
+            patch.object(remote, "load_profiles", return_value=[{"server": "pc.local", "username": "bob"}]),
+            patch.object(remote, "require_reachable", side_effect=RuntimeError("network reached")),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def connect(self, username, password=""):
+        body = {"profile": {"server": "pc.local", "username": username}, "password": password}
+        with patch.object(remote, "read_stdin_json", return_value=body):
+            return remote.cmd_connect()
+
+    def test_other_username_never_uses_saved_password(self):
+        self.items.update({("marshmallow-rdp", "user"): "alice", ("marshmallow-rdp", "pass"): "old"})
+        profile = remote.cmd_probe()["profiles"][0]
+        self.assertFalse(profile["hasSecret"])
+        self.assertTrue(profile["hasStoredSecret"])
+        with self.assertRaises(remote.RemoteError) as error:
+            self.connect("bob")
+        self.assertEqual(error.exception.code, "missing-credentials")
+
+    def test_mixed_namespace_never_creates_a_pair(self):
+        self.items.update({("marshmallow-rdp", "user"): "bob", ("win-rdp", "pass"): "old"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
+
+    def test_matching_legacy_and_explicit_password_still_work(self):
+        self.items.update({("win-rdp", "user"): "bob", ("win-rdp", "pass"): "pw"})
+        self.assertTrue(remote.cmd_probe()["profiles"][0]["hasSecret"])
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("bob")
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("alice", "explicit")
+
+    def test_new_pair_is_one_store_and_overrides_legacy(self):
+        self.items.update({("win-rdp", "user"): "bob", ("win-rdp", "pass"): "legacy"})
+        remote.secret_store("pc.local", "alice", "new")
+        stores = [command for command, _ in self.calls if command[1] == "store"]
+        self.assertEqual(len(stores), 1)
+        self.assertEqual(json.loads(self.items["marshmallow-rdp", "credentials-v2"]),
+                         {"username": "alice", "password": "new"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("alice")
+        remote.secret_clear("pc.local")
+        self.assertEqual(self.items, {})
+
+    def test_malformed_new_record_does_not_fall_back(self):
+        self.items.update({("marshmallow-rdp", "credentials-v2"): "{bad",
+                           ("win-rdp", "user"): "bob", ("win-rdp", "pass"): "legacy"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
+
+class RemoteDeletionTests(unittest.TestCase):
+    def setUp(self):
+        self.target = {"id": "rdp-a", "server": "pc.local"}
+        self.other = {"id": "rdp-b", "server": "other.local"}
+        self.profiles = [self.target, self.other]
+        self.events = []
+        self.items = {("marshmallow-rdp", "credentials-v2"), ("win-rdp", "pass")}
+        self.fail_field = None
+
+        def write(profiles):
+            self.events.append("write")
+            self.profiles = profiles
+
+        def clear(command, **kwargs):
+            self.events.append("clear")
+            key = command[3], command[-1]
+            if key[1] == self.fail_field:
+                raise subprocess.TimeoutExpired(command, 3)
+            existed = key in self.items
+            self.items.discard(key)
+            return subprocess.CompletedProcess(command, 0 if existed else 1, b"", b"")
+
+        for mock in (
+            patch.object(remote, "load_profiles", side_effect=lambda: self.profiles[:]),
+            patch.object(remote, "write_profiles", side_effect=write),
+            patch.object(remote, "cmd_probe", side_effect=lambda: {"profiles": self.profiles[:]}),
+            patch.object(remote.shutil, "which", return_value="/fake/secret-tool"),
+            patch.object(remote.subprocess, "run", side_effect=clear),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_last_profile_clears_credentials_before_removing_profile(self):
+        result = remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(self.items, set())
+        self.assertEqual(result["profiles"], [self.other])
+        self.assertEqual(self.events, ["clear"] * 5 + ["write"])
+
+    def test_keyring_timeout_preserves_profile_for_retry(self):
+        self.fail_field = "credentials-v2"
+        with self.assertRaises(remote.RemoteError) as error:
+            remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "keyring-clear-failed")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertNotIn("write", self.events)
+        self.fail_field = None
+        self.assertEqual(remote.cmd_delete_profile("rdp-a")["profiles"], [self.other])
+        self.assertEqual(self.items, set())
+
+    def test_missing_keyring_preserves_last_profile(self):
+        with patch.object(remote.shutil, "which", return_value=None):
+            with self.assertRaises(remote.RemoteError) as error:
+                remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "no-keyring")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertEqual(self.events, [])
+
+    def test_shared_server_preserves_credentials_even_without_keyring(self):
+        self.other["server"] = self.target["server"]
+        with patch.object(remote.shutil, "which", return_value=None):
+            result = remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(result["profiles"], [self.other])
+        self.assertEqual(len(self.items), 2)
+        self.assertEqual(self.events, ["write"])
+
+    def test_missing_profile_is_not_reported_as_deleted(self):
+        with self.assertRaises(remote.RemoteError) as error:
+            remote.cmd_delete_profile("rdp-missing")
+        self.assertEqual(error.exception.code, "invalid-profile")
+        self.assertEqual(self.events, [])
+
+    def test_profile_write_failure_after_clear_reports_partial_result(self):
+        with patch.object(remote, "write_profiles", side_effect=OSError("disk full")):
+            with self.assertRaises(remote.RemoteError) as error:
+                remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "profile-delete-failed")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertEqual(self.items, set())
+
+
 if __name__ == "__main__":
     unittest.main()

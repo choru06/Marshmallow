@@ -37,7 +37,8 @@ impl ShellBus {
 
 pub fn run(path: &str) -> io::Result<u8> {
     let path = PathBuf::from(path);
-    if path.file_name().is_none_or(|name| name != "shell.qml") || !path.is_file() {
+    // Option::is_none_or needs Rust 1.82; keep to the declared rust-version.
+    if path.file_name() != Some(std::ffi::OsStr::new("shell.qml")) || !path.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected an existing shell.qml file"));
     }
     let path = path.canonicalize()?;
@@ -66,5 +67,15 @@ mod tests {
         }
         assert!(ipc_args(Path::new("shell.qml"), "toggleApps").is_none());
         assert!(ipc_args(Path::new("shell.qml"), "Shutdown").is_none());
+    }
+    #[test]
+    fn run_refuses_anything_but_an_existing_shell_qml_before_touching_the_bus() {
+        let dir = std::env::temp_dir().join(format!("mm-shell-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("other.qml"), "").unwrap();
+        for path in [dir.join("other.qml"), dir.join("shell.qml"), dir.clone(), PathBuf::from("/")] {
+            assert_eq!(run(path.to_str().unwrap()).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

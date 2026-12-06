@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "SessionExtrasLogic.js" as Logic
+import "ListSync.js" as ListSync
 import "templates" as Templates
 
 // Clipboard history, the input candidate window and live window previews.
@@ -36,6 +37,14 @@ Group {
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     readonly property var visibleHistory: extras.recording
         ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
+    // A JS array model recreates every delegate on history/filter changes.
+    // Keep the existing record buttons alive for surviving clipboard values.
+    ListModel { id: recordModel }
+    function syncRecords() {
+        ListSync.syncKeyed(recordModel, "entryText", visibleHistory);
+    }
+    onVisibleHistoryChanged: syncRecords()
+    Component.onCompleted: syncRecords()
     function focusEntry(value, action) {
         Qt.callLater(() => {
             const index = card.visibleHistory.indexOf(value);
@@ -196,6 +205,7 @@ Group {
                     text: "고정 외 지우기"
                     label: "고정하지 않은 모든 기록 지우기"
                     enabled: card.extras.recordingReady && card.extras.clipboardHistory.recent.length > 0
+                    disabledReason: card.extras.recordingReady ? "고정하지 않은 기록이 없습니다." : "기록을 준비하는 중입니다."
                     onClicked: card.askClear(true, clearRecent)
                 }
                 TouchButton {
@@ -206,6 +216,7 @@ Group {
                     Layout.preferredWidth: 1
                     text: "모든 기록 지우기"
                     enabled: card.extras.recordingReady && card.extras.history.length > 0
+                    disabledReason: card.extras.recordingReady ? "지울 기록이 없습니다." : "기록을 준비하는 중입니다."
                     onClicked: card.askClear(false, clearAll)
                 }
             }
@@ -258,13 +269,13 @@ Group {
         }
         Repeater {
             id: records
-            model: card.visibleHistory
+            model: recordModel
             ColumnLayout {
                 id: record
                 objectName: "clipboardRecord"
-                required property string modelData
-                readonly property string preview: modelData.replace(/\s+/g, " ").slice(0, 100)
-                readonly property bool pinned: card.extras.pinnedHistory.includes(modelData)
+                required property string entryText
+                readonly property string preview: entryText.replace(/\s+/g, " ").slice(0, 100)
+                readonly property bool pinned: card.extras.pinnedHistory.includes(entryText)
                 property alias pinButton: pin
                 property alias copyButton: copyEntry
                 Layout.fillWidth: true
@@ -276,7 +287,7 @@ Group {
                     Layout.fillWidth: true
                     text: record.preview
                     label: "클립보드 항목 복사: " + text
-                    onClicked: card.extras.copy(record.modelData)
+                    onClicked: card.extras.copy(record.entryText)
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -293,10 +304,11 @@ Group {
                         label: text + ": " + record.preview
                         accent: record.pinned
                         enabled: record.pinned || card.extras.pinnedHistory.length < card.extras.pinLimit
+                        disabledReason: "고정은 " + card.extras.pinLimit + "개까지 할 수 있습니다. 다른 기록의 고정을 먼저 해제하세요."
                         Accessible.role: Accessible.CheckBox
                         Accessible.checkable: true
                         Accessible.checked: record.pinned
-                        onClicked: card.togglePin(record.modelData, visualFocus)
+                        onClicked: card.togglePin(record.entryText, visualFocus)
                     }
                     TouchButton {
                         objectName: "clipboardPasteEntry"
@@ -306,7 +318,7 @@ Group {
                         visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
                         text: "붙여넣기"
                         label: "이전 창에 붙여넣기"
-                        onClicked: card.stateModel.pastePrevious(record.modelData)
+                        onClicked: card.stateModel.pastePrevious(record.entryText)
                     }
                     TouchButton {
                         objectName: "clipboardDeleteEntry"
@@ -315,7 +327,7 @@ Group {
                         Layout.preferredWidth: 1
                         symbol: "window-close"
                         label: "이 기록만 지우기: " + record.preview
-                        onClicked: card.removeEntry(record.modelData, visualFocus)
+                        onClicked: card.removeEntry(record.entryText, visualFocus)
                     }
                 }
             }

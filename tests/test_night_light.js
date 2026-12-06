@@ -81,6 +81,19 @@ test("a window within one day and an empty window", () => {
     assert.equal(empty.reason, "empty-window");
 });
 
+test("an edge inside the previous ramp eases from the level reached, not the full one", () => {
+    // A one-minute window with a three-minute ramp: the filter only got a
+    // third of the way warm, so easing back must not start from 3000 K.
+    const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 21 * 60, nightLightEndMinute: 21 * 60 + 1, nightLightTemperature: 3000});
+    const reached = logic.evaluate(s, local(2026, 1, 10, 21, 1) - 1, null, 3).temperature;
+    const leaving = logic.evaluate(s, local(2026, 1, 10, 21, 1), null, 3);
+    assert.equal(leaving.wanted, false);
+    assert.equal(leaving.ramping, true);
+    assert.equal(leaving.temperature, reached, "no jump at the edge");
+    assert.ok(logic.evaluate(s, local(2026, 1, 10, 21, 1) + 1.5 * minutes, null, 3).temperature > reached);
+    assert.equal(logic.evaluate(s, local(2026, 1, 10, 21, 4), null, 3).temperature, 6500);
+});
+
 test("the ramp eases in after the start edge and out after the end edge", () => {
     const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 21 * 60, nightLightEndMinute: 7 * 60, nightLightTemperature: 3000});
     const begin = logic.evaluate(s, local(2026, 1, 10, 21), null, 3);
@@ -118,6 +131,38 @@ test("custom times keep their wall-clock meaning across daylight-saving changes"
     const after = logic.evaluate(skipped, local(2026, 3, 8, 3, 45));
     assert.equal(after.wanted, true);
     assert.equal(new Date(after.since).getHours(), 3);
+});
+
+test("spring-forward cannot turn an inverted or collapsed window into an all-day filter", () => {
+    // The nonexistent 02:45 is normalised to 03:45. With a 03:30 or
+    // 03:45 end the intended interval is empty on the transition day.
+    for (const end of [210, 225]) {
+        const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 165, nightLightEndMinute: end});
+        for (const hour of [0, 3, 4, 12, 23]) {
+            const now = local(2026, 3, 8, hour, 50);
+            const plan = logic.evaluate(s, now, null, 0);
+            assert.equal(plan.wanted, false);
+            assert.equal(plan.temperature, 6500);
+            assert.equal(plan.next, local(2026, 3, 9, 2, 45));
+        }
+        const tomorrow = logic.evaluate(s, local(2026, 3, 9, 3), null, 0);
+        assert.equal(tomorrow.wanted, true, "the normal schedule resumes the next day");
+    }
+});
+
+test("overlapping overnight windows across spring-forward have no false off edge", () => {
+    // 03:15 starts the next window before the previous one's 02:45
+    // (normalised to 03:45) end. Their union stays on.
+    const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 195, nightLightEndMinute: 165});
+    const now = local(2026, 3, 8, 3, 50);
+    const plan = logic.evaluate(s, now);
+    assert.equal(plan.wanted, true);
+    assert.equal(plan.ramping, false);
+    assert.equal(plan.temperature, 3500);
+    assert.equal(plan.since, local(2026, 3, 7, 3, 15));
+    assert.equal(plan.next, local(2026, 3, 9, 2, 45));
+    assert.equal(logic.toggleAction(s, plan, now).override.until, plan.next);
+    assert.equal(logic.evaluate(s, plan.next, null, 0).wanted, false);
 });
 
 test("sunrise and sunset are computed locally", () => {
