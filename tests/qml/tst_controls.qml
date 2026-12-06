@@ -1289,6 +1289,51 @@ Item {
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
         }
+        function test_local_input_check_is_explicit_focus_bounded_and_cleared_on_close() {
+            controls.width=260;
+            activate("deviceInfoToggle");
+            activate("inputCheckToggle");
+            const card=findChild(controls,"inputCheckCard");
+            const pad=findChild(controls,"inputCheckPad");
+            verify(!card.testing && !pad.visible);
+            const before=scene.actions.length;
+            activate("inputCheckStart");
+            tryVerify(()=>card.testing && pad.activeFocus && pad.width>=48 && pad.height>=48);
+            keyPress(Qt.Key_A);
+            compare(card.observation.held,["a"]);
+            compare(card.observation.seen,["a"]);
+            keyRelease(Qt.Key_A);
+            compare(card.observation.held,[]);
+            keyClick(Qt.Key_B);
+            compare(card.observation.seen,["a"]);
+            keyPress(Qt.Key_Left);
+            compare(card.observation.held,["left"]);
+            const start=button("inputCheckStart");
+            start.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>card.observation.held.length===0);
+            keyRelease(Qt.Key_Left);
+            keyClick(Qt.Key_A);
+            compare(card.observation.seen,["a","left"]);
+            pad.forceActiveFocus(Qt.TabFocusReason);
+            controls.revealItem(pad);
+            waitForRendering(controls);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.RightButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
+            mouseWheel(pad,pad.width/2,pad.height/2,0,120);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            activate("inputCheckReset");
+            tryVerify(()=>pad.activeFocus);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            keyClick(Qt.Key_A);
+            controls.infoExpanded=false;
+            tryCompare(card,"testing",false);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            verify(!controls.inputCheckExpanded);
+            compare(scene.actions.length,before,"test never dispatches device actions");
+        }
         function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
             scene.standaloneMode = true;
             scene.modules = ["kcm_kscreen"];
