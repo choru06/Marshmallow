@@ -156,3 +156,11 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - NVIDIA DRM/드라이버 확인 후 명시적 상세 1회 조회에서만 시스템 /usr/bin/nvidia-smi 실행. root 소유·group/other 쓰기 불가 정규 파일, 고정 argv·환경·no shell, 1.5초 읽기 기한과 8192B 상한. PCI BDF 결합, 중복/범위 오류/MIG 미지원/N/A 거절, VRAM MiB→bytes. 일반 갱신은 실행하지 않으며 직전 NVIDIA 수치를 유지하지 않음. GPU 절전 해제 가능성 안내; 커널의 중단 불가 I/O까지 시간 상한을 보장하지는 않음. Intel i915/xe는 GT0 실제 클럭만 별도 표시. 사용률·VRAM으로 환산하지 않는다.
 - 참고: https://docs.nvidia.com/deploy/nvidia-smi/ 및 https://docs.kernel.org/gpu/xe/xe_gt_freq.html ; i915 gt_act_freq_mhz/rps_act_freq_mhz는 kernel sysfs. Intel 엔진 PMU 및 VRAM adapter는 후속, 실제 드라이버 및 다중 GPU 실기 검증 필요.
 - 검증: 일반 사용자 프로세스 suite 41/41 통과, 신규 7개(PCI 정규화, 중복/N/A, 명시 호출, Intel 실제 클럭, 바이너리 부재, 검색 중 펼침, identity 변경). Qt 가지 버튼 회귀 추가, 로컬 Qt 미설치로 미실행.
+
+## 12. OS-09 후속: 런처 등록 및 신규 독립 프로필 단축키
+
+- 목표: 명령어를 매번 입력하지 않고 시스템 앱 검색이나 Ctrl+Shift+Esc로 작업 관리자에 진입. 앱 자체 설치/의존성 배포와 구분한다.
+- 등록: 명시적 register/status/remove CLI, XDG_DATA_HOME/applications의 org.marshmallow.processes.desktop, 고정 Python -E -s -B -m apps.native processes, Path=소스 체크아웃, TryExec/한국어 이름/키워드/기존 표준 아이콘. 안정된 절대 ASCII 경로 요구. venv의 실행 경로 보존, 설치 중 자동 등록 없음. 사용자 데이터/MIME/기본 앱 변경 없음.
+- 소유권: 사용자 소유 applications 디렉터리, no-follow, dirfd, flock, 원자적 no-replace hardlink 게시, 내용·파일 identity 검증. 수정 파일/다른 체크아웃/심볼릭 링크는 보존. 동일 UID 외부 수정과의 완전한 원자적 unlink는 보장하지 않음. root CLI 거절. 제거 후 사용자 데이터는 그대로.
+- 단축키: 신규 프로필에만 --task-manager-python 명시 시 고정 Ctrl+Shift+Escape. 기존 SAFE_PATH 검증 및 task-manager.sh 생성, 5개 설정 형식(4개 backend) 및 KWin 거절. #159의 Super/Super+Ctrl 사용자 키맵과 별개이며 병합 시 재검토. 기존 프로필 변경, 런타임 키 입력 감청, 자동 실행 없음.
+- 검증: 일반 사용자 launcher 테스트 7/7, 기존 프로세스 suite 41/41 통과. desktop entry 및 파일 lifecycle/충돌/symlink/XDG 테스트. 프로필 생성 5개 형식·기본 미등록·KWin/실행 파일 누락 사전 거절 테스트 추가, 전체 저장소 및 실제 런처 인덱싱/Qt/컴포지터 검증은 미완료. 현재 배포 번들에는 native 앱이 없어 소스+venv 필요. 별도의 패키징/실기 검증 후 출시.

@@ -39,8 +39,10 @@ def safe_path(path):
     return value
 
 
-def configs(backend, profile, shell, gesture, hypr_format):
+def configs(backend, profile, shell, gesture, hypr_format, *, task_manager=None):
     if backend == "kwin":
+        if task_manager is not None:
+            raise ValueError("Task manager shortcut is not supported by KWin profiles")
         # The running KWin process starts the session application. Keep KWin
         # config separate; access to restricted Wayland globals remains policy.
         return {}
@@ -53,6 +55,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
     apps = " ".join([*ipc, "toggleApps"])
     region = " ".join([*capture, "region"])
     full = " ".join([*capture, "full"])
+    if task_manager is not None:
+        task_manager = safe_path(Path(task_manager))
     if backend == "wayfire":
         lines = ["[core]", "plugins = ipc ipc-rules autostart command move resize place grid wm-actions decoration animate session-lock input-method-v1 xdg-activation shortcuts-inhibit",
                  "close_top_view = <alt> KEY_F4", "", "[autostart]",
@@ -69,6 +73,9 @@ def configs(backend, profile, shell, gesture, hypr_format):
             lines += ["binding_mm_" + name + " = " + chord, "command_mm_" + name + " = " + switch[name]]
         lines += ["binding_mm_region = <super> <shift> KEY_S", "command_mm_region = " + region,
                   "binding_mm_full = KEY_SYSRQ", "command_mm_full = " + full]
+        if task_manager:
+            lines += ["binding_mm_task_manager = <ctrl> <shift> KEY_ESC",
+                      "command_mm_task_manager = " + task_manager]
         # Enable an explicit, documented touchscreen experiment by editing
         # this disposable file; no system gesture binding is installed.
         lines += ["# binding_mm_apps = swipe 3 up", "# binding_mm_controls = swipe 3 down", ""]
@@ -81,6 +88,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
         bindings += [("W-" + key.lower(), " ".join(argv)) for key, _, argv in keys]
         bindings += [(("W-" if modifier == "super" else "A-") + ("S-" if back else "") + "Tab", switch[name])
                      for name, modifier, back in SWITCHERS]
+        if task_manager:
+            bindings.append(("C-S-Escape", task_manager))
         for key, command in [*bindings, ("W-S-s", region), ("Print", full)]:
             bind = ET.SubElement(keyboard, "keybind", {"key": key})
             cmd = ET.SubElement(bind, "action", {"name": "Execute"})
@@ -102,6 +111,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
             lines.append('hl.bind("SUPER + Super_L", hl.dsp.exec_cmd(' + json.dumps(apps) + '), { release = true })')
             for key, command in [*chords, ("SUPER + SHIFT + S", region), ("Print", full)]:
                 lines.append('hl.bind("' + key + '", hl.dsp.exec_cmd(' + json.dumps(command) + '))')
+            if task_manager:
+                lines.append('hl.bind("CTRL + SHIFT + Escape", hl.dsp.exec_cmd(' + json.dumps(task_manager) + '))')
             lines += ['-- Optional touchpad experiment (not touchscreen):', '-- hl.gesture({ fingers = 4, direction = "up", action = function() hl.exec_cmd(' + json.dumps(gesture + " apps") + ') end })']
             return {"hyprland.lua": "\n".join(lines) + "\n"}
         lines = ["monitor = , preferred, auto, 1", "exec-once = " + shell]
@@ -110,6 +121,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
         lines += ["bindr = SUPER, Super_L, exec, " + apps]
         lines += ["bind = " + chord.rsplit(" + ", 1)[0].replace(" + ", " ") + ", Tab, exec, " + command for chord, command in chords]
         lines += ["bind = SUPER SHIFT, S, exec, " + region, "bind = , Print, exec, " + full]
+        if task_manager:
+            lines.append("bind = CTRL SHIFT, Escape, exec, " + task_manager)
         lines += ["# Optional touchpad gesture, Hyprland 0.51-0.54:", "# gesture = 4, up, dispatcher, exec, " + gesture + " apps"]
         return {"hyprland.conf": "\n".join(lines) + "\n"}
     spawn = lambda argv: "spawn " + " ".join(json.dumps(arg) for arg in argv) + ";"
@@ -122,6 +135,8 @@ def configs(backend, profile, shell, gesture, hypr_format):
     for name, modifier, back in SWITCHERS:
         chord = ("Super" if modifier == "super" else "Alt") + ("+Shift" if back else "") + "+Tab"
         lines.append("    " + chord + " { " + spawn(switch_args[name]) + " }")
+    if task_manager:
+        lines.append("    Ctrl+Shift+Escape { " + spawn([task_manager]) + " }")
     lines += ["    Mod+Shift+Escape { quit; }", "}", ""]
     return {"niri.kdl": "\n".join(lines)}
 
@@ -164,7 +179,8 @@ def write_new(path, content, executable=False):
     path.chmod(0o700 if executable else 0o600)
 
 
-def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False):
+def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False,
+             task_manager_python=None):
     if backend not in BACKENDS or hypr_format not in ("lua", "conf"):
         raise ValueError("Unsupported backend or Hyprland config format")
     if session_bus not in ("inherit", "private"):
@@ -186,6 +202,15 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
         raise ValueError("Incomplete Marshmallow source directory")
     if sleep_guard and not (repo / "companion-shell/sleep_guard.py").is_file():
         raise ValueError("Missing experimental sleep guard")
+    task_manager = None
+    if task_manager_python is not None:
+        if backend == "kwin":
+            raise ValueError("Task manager shortcut is not supported by KWin profiles")
+        python = safe_path(Path(task_manager_python))
+        if (not Path(python).is_file() or not os.access(python, os.X_OK)
+                or not (repo / "apps/native/qml/Processes.qml").is_file()):
+            raise ValueError("Missing task manager or executable Python interpreter")
+        task_manager = root + "/task-manager.sh"
     # Existing directories (even empty ones), symlinks and files are refused.
     # Restrict creation to one new private leaf in an existing parent.
     if dest.parent.resolve(strict=True) != dest.parent:
@@ -250,7 +275,10 @@ export MARSHMALLOW_DAEMON="$daemon"
     write_new(dest / "login.sh", login, True)
     (dest / "config").mkdir(mode=0o700)
     write_new(dest / "config/xdg-desktop-portal/portals.conf", portal_preferences(backend))
-    for name, content in configs(backend, root, child, gesture, hypr_format).items():
+    if task_manager:
+        write_new(dest / "task-manager.sh", "#!/bin/sh\nset -eu\ncd " + shlex.quote(str(repo))
+                  + "\nexec " + shlex.quote(python) + " -E -s -B -m apps.native processes\n", True)
+    for name, content in configs(backend, root, child, gesture, hypr_format, task_manager=task_manager).items():
         write_new(dest / name, content)
     # Display manager installation is a separate, explicit admin operation.
     entry = ("[Desktop Entry]\nType=Application\nName=Marshmallow (" + backend + " experimental)\n"
@@ -259,7 +287,8 @@ export MARSHMALLOW_DAEMON="$daemon"
     write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
     write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
               "command": cmd, "configuration": root + "/config", "sessionBus": session_bus, "sleepGuard": bool(sleep_guard),
-              "hyprlandFormat": hypr_format if backend == "hyprland" else None}, indent=2) + "\n")
+              "hyprlandFormat": hypr_format if backend == "hyprland" else None,
+              **({"taskManagerShortcut": "Ctrl+Shift+Escape"} if task_manager else {})}, indent=2) + "\n")
     return dest
 
 
@@ -272,10 +301,13 @@ def main(argv=None):
                         help="reuse the login bus or start an experimental private session bus")
     parser.add_argument("--sleep-guard", action="store_true",
                         help="experimental swayidle before-sleep lock in non-KWin managed sessions")
+    parser.add_argument("--task-manager-python", type=Path,
+                        help="opt-in Ctrl+Shift+Escape; absolute Python with PySide6 installed")
     args = parser.parse_args(argv)
     try:
         directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format,
-                             session_bus=args.session_bus, sleep_guard=args.sleep_guard)
+                             session_bus=args.session_bus, sleep_guard=args.sleep_guard,
+                             task_manager_python=args.task_manager_python)
     except (OSError, ValueError) as error:
         print("profile generation failed: " + str(error), file=sys.stderr)
         return 1

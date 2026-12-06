@@ -93,3 +93,19 @@ python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
 ### 트리 접기/펼치기 및 GPU 추가 백엔드
 
 트리에서 가지의 +/− 버튼으로 접고 펼치며 '모두 펼치기'로 초기화합니다. 접힘 상태는 UID/PID/시작 tick/디렉터리 device·inode/이름이 동일한 관측에서만 유지하며 검색 중에는 일치 항목을 숨기지 않도록 임시로 펼칩니다. 디스크 저장, 그룹 종료 없음. NVIDIA 상세 1회 조회는 NVIDIA DRM 장치가 있을 때 명시적 버튼으로만 실행합니다. 시스템 /usr/bin/nvidia-smi의 읽기 전용 CSV를 PCI BDF로 결합하며 timeout 1.5초/8192바이트 상한, 권한 상승 및 PATH 탐색 없음. 다음 일반 갱신에서 NVIDIA 값은 미확인으로 돌아갑니다. 장치가 깨어날 수 있으며 미지원 드라이버/명령/권한/MIG 등에서 미확인입니다. Intel i915/xe의 GT0 실제 클럭(MHz)은 사용률과 별개로 표시하며 Intel 전체 GPU 사용률/VRAM은 아직 미구현입니다.
+
+### 작업 관리자 런처 등록 및 전역 단축키 (선택)
+
+소스 체크아웃을 이동하지 않을 위치에 두고 PySide6-Essentials가 설치된 Python 가상환경을 사용하세요. 경로는 절대 ASCII 경로(공백·특수문자 없음)여야 합니다. 기존 셸 번들 설치에는 native 앱이 포함되지 않으므로 이 경로는 별도의 실험적 사용자 등록입니다.
+
+```sh
+python -c 'import PySide6.QtQuick'
+python -m apps.native.task_launcher register
+python -m apps.native.task_launcher status
+# 같은 체크아웃과 Python에서 등록 제거
+python -m apps.native.task_launcher remove
+```
+
+등록은 XDG_DATA_HOME/applications/org.marshmallow.processes.desktop(기본 ~/.local/share/applications)에만 적용합니다. 마시멜로 앱 보관함 및 일반 데스크톱 앱 메뉴의 표준 desktop entry 검색 대상입니다. 원본/가상환경 이동 시 기존 등록을 먼저 제거하세요. 사용자 수정 및 다른 등록은 덮어쓰거나 삭제하지 않습니다. 등록 여부는 파일 일치만 확인하며 실제 Qt 실행/런처 인덱싱 성공을 보장하지 않습니다. 설치 시 자동 등록, MIME 변경, 앱 고정, root 사용 없음. 동일 사용자 외부 프로그램과의 모든 삭제 경합을 원자적으로 차단하지는 않습니다.
+
+새 독립 프로필 생성 시 --task-manager-python /absolute/venv/bin/python 옵션을 지정하면 Ctrl+Shift+Esc를 Wayfire, Labwc, Hyprland Lua/conf, Niri에 연결합니다. KWin 미지원, 기존 프로필 변경 없음. #159의 Super 기반 사용자 지정 단축키와 별도 고정 조합이며 실제 컴포지터 키 충돌 검증은 별도입니다.
