@@ -18,7 +18,7 @@ MallowWindow {
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
     onActiveChanged: if (!active) host.cancelStop()
-    onVisibilityChanged: if (!visible || visibility === Window.Minimized) host.cancelStop()
+    onVisibilityChanged: if (!root.visible || root.visibility === Window.Minimized) root.host.cancelStop()
     onClosing: {
         liveRefresh = false
         host.closeMonitor()
