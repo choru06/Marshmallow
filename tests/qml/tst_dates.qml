@@ -140,6 +140,21 @@ Item {
             compare(widget.difference, 0);
             verify(child("dateCopyDifference").enabled);
         }
+        function test_date_invalid_fields_are_marked_and_announced() {
+            create(dateComponent);
+            replaceText(child("dateStart"), "2025-02-29");
+            verify(child("dateStart").invalid, "an impossible date marks its own field");
+            compare(child("dateStart").background.border.width, 2);
+            compare(child("dateStart").background.border.color, widget.theme.berry);
+            compare(child("dateStartError").Accessible.role, Accessible.AlertMessage);
+            verify(!child("dateEnd").invalid);
+            replaceText(child("dateStart"), "2024-02-29");
+            verify(!child("dateStart").invalid);
+            replaceText(child("dateOffset"), "1.5");
+            verify(child("dateOffset").invalid);
+            compare(child("dateOffsetError").Accessible.role, Accessible.AlertMessage);
+            compare(child("dateEndError").Accessible.role, Accessible.AlertMessage);
+        }
         function test_date_add_subtract_and_range_error() {
             create(dateComponent);
             replaceText(child("dateStart"), "2024-02-28");
@@ -260,6 +275,55 @@ Item {
             compare(copied.count, 1);
             compare(copied.signalArguments[0][0], "2026-12-09");
             verify(first.width >= 48 && first.height >= 48);
+        }
+        function test_inclusive_calendar_period_copy_and_mode_roundtrip() {
+            create(dateComponent, {width: 300, height: 240});
+            replaceText(child("dateStart"), "2024-02-28");
+            replaceText(child("dateEnd"), "2024-03-01");
+            replaceText(child("dateOffset"), "1");
+            const unit = child("dateOffsetUnit");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(unit.currentValue, "week");
+            compare(widget.periodCount, 2);
+            const mode = child("dateCountingMode");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            compare(widget.weekdaysOnly, true);
+            keyClick(Qt.Key_Down);
+            compare(mode.currentValue, "inclusive");
+            verify(widget.inclusivePeriod && !widget.weekdaysOnly);
+            compare(widget.periodCount, 3);
+            compare(child("dateDifferenceResult").text, "기간 3일");
+            verify(child("dateInclusiveNotice").visible);
+            verify(!child("dateWeekdayNotice").visible);
+            verify(unit.visible);
+            compare(unit.currentValue, "week");
+            compare(CivilDate.formatIso(widget.shiftedDate), "2024-03-06");
+            const copy = child("dateCopyDifference");
+            clickVisible(copy);
+            compare(copied.signalArguments[0][0], "3");
+            clickVisible(child("dateSwap"));
+            compare(widget.periodCount, -3);
+            compare(child("dateDifferenceResult").text, "기간 3일 · 역순");
+            clickVisible(copy);
+            compare(copied.signalArguments[1][0], "-3");
+            replaceText(child("dateEnd"), "2024-03-01");
+            compare(widget.periodCount, 1);
+            compare(child("dateDifferenceResult").text, "기간 1일");
+            replaceText(child("dateEnd"), "2025-02-29");
+            compare(widget.periodCount, null);
+            verify(!copy.enabled);
+            replaceText(child("dateEnd"), "2024-02-28");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Up);
+            compare(mode.currentValue, "calendar");
+            compare(widget.periodCount, -2);
+            verify(!child("dateInclusiveNotice").visible);
+            compare(child("dateStart").text, "2024-03-01");
+            compare(child("dateOffset").text, "1");
+            compare(unit.currentValue, "week");
         }
         function test_weekday_period_includes_endpoints_and_mode_preserves_inputs() {
             create(dateComponent);

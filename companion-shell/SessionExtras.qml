@@ -38,10 +38,7 @@ Scope {
         running: extras.awakeRequested || extras.recording
         onTriggered: {
             extras.now = Date.now();
-            if (extras.recording && extras.recordingDeadline > 0 && extras.now >= extras.recordingDeadline) {
-                extras.setRecording(false);
-                extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
-            }
+            if (extras.recording) extras.recordingUsable(extras.now);
             if (extras.awakeDeadline > 0 && extras.now >= extras.awakeDeadline) {
                 extras.setAwake(false);
                 extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
@@ -147,20 +144,41 @@ Scope {
             clipboardStart.restart();
         }
     }
+    // A resumed event loop may deliver input or watcher output before the
+    // periodic timer or the helper's CLOCK_BOOTTIME expiry message.
+    function recordingUsable(at = Date.now()) {
+        if (!recording) return false;
+        if (recordingDeadline > 0 && at >= recordingDeadline) {
+            setRecording(false);
+            clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+            return false;
+        }
+        return true;
+    }
     function clearHistory() { clipboardHistory = {pinned: [], recent: []}; }
+    function clearConfirmedHistory(expected, keepPinned) {
+        if (!recordingUsable() || !recordingReady) return false;
+        const next = Logic.clearRecorded(clipboardHistory, expected, keepPinned);
+        if (next === clipboardHistory) return false;
+        clipboardHistory = next;
+        clipboardMessage = keepPinned ? "고정한 기록을 제외하고 지웠습니다." : "모든 기록을 지웠습니다.";
+        return true;
+    }
     function togglePin(value) {
-        if (recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
+        if (recordingUsable() && recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
     }
     function forgetText(value) {
+        if (!recordingUsable()) return;
         clipboardHistory = {
             pinned: clipboardHistory.pinned.filter(item => item !== value),
             recent: clipboardHistory.recent.filter(item => item !== value)
         };
     }
     function copy(value) {
-        if (!recording || !history.includes(value)) return;
+        if (!recordingUsable() || !recordingReady || !history.includes(value)) return false;
         Quickshell.clipboardText = value;
         clipboardMessage = "복사했습니다. 원래 앱에서 붙여넣으세요.";
+        return true;
     }
     Process {
         id: clipboardWatcher
@@ -168,7 +186,7 @@ Scope {
         command: ["python3", "-B", extras.helper, "clipboard-watch", "30"]
         stdout: SplitParser {
             onRead: line => {
-                if (!extras.recording) return;
+                if (!extras.recordingUsable()) return;
                 const value = extras.parse(line);
                 if (value && value.ready === true) {
                     extras.recordingReady = true;

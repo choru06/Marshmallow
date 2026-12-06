@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
+
+// The Marshmallow lock's decisions with doubles for WlSessionLock and
+// PamContext. No compositor lock, no PAM and no real password is involved.
+TestCase {
+    id: test
+    name: "LockScreen"
+    when: windowShown
+    width: 900
+    height: 700
+    visible: true
+
+    Shell.Config { id: config }
+    readonly property var store: findChild(config, "settingsStore")
+
+    Component {
+        id: sessionLockDouble
+        // WlSessionLock: `locked` is the request, `secure` the compositor's answer.
+        QtObject {
+            property bool locked: false
+            property bool secure: false
+            property bool refuse: false
+            // A synchronous refusal (no ext-session-lock-v1) and the end of a
+            // lock both leave `secure` false, as Quickshell reports them.
+            onLockedChanged: {
+                if (locked && refuse) locked = false;
+                if (!locked) secure = false;
+            }
+        }
+    }
+    Component {
+        id: pamDouble
+        QtObject {
+            property bool active: false
+            property bool responseRequired: false
+            property string message: ""
+            property bool messageIsError: false
+            property int starts: 0
+            property int aborts: 0
+            property int responses: 0
+            property string lastResponse: ""
+            property bool failStart: false
+            property bool throwStart: false
+            function start() {
+                if (throwStart) throw new Error("pam module crashed");
+                starts += 1;
+                if (failStart) return false;
+                active = true;
+                return true;
+            }
+            function respond(text) { responses += 1; lastResponse = text; responseRequired = false; }
+            function abort() { aborts += 1; active = false; }
+            // PAM asks for the password, as pam_unix's conversation does.
+            function ask(prompt) { message = prompt; messageIsError = false; responseRequired = true; }
+            function finish() { active = false; }
+        }
+    }
+    Component {
+        id: controllerComponent
+        Standalone.LockScreenController {}
+    }
+    Component {
+        id: surfaceComponent
+        Standalone.LockSurface { width: 900; height: 700; theme: config }
+    }
+    Component {
+        id: nativeLockDouble
+        QtObject {
+            property bool available: true
+            property string unavailableReason: ""
+            property QtObject controller: null
+            property int locks: 0
+            function lock() { locks += 1; return controller.lock(); }
+            function sessionUnlockRequested() { return controller.sessionUnlockRequested(); }
+        }
+    }
+    Component {
+        id: routerComponent
+        Standalone.LockRouter { theme: config; helper: "/fixture/bridge.py"; suspendTimeoutMs: 200 }
+    }
+
+    property var lock: null
+    property var pam: null
+    property var control: null
+    property var surface: null
+
+    function init() {
+        failOnWarning(/.*/);
+        config.pendingOptions = null;
+        config.queuedOptions = null;
+        config.settingsWritable = true;
+        config.applyOptions(config.normalized({}));
+        lock = createTemporaryObject(sessionLockDouble, test);
+        pam = createTemporaryObject(pamDouble, test);
+        control = createTemporaryObject(controllerComponent, test, {sessionLock: lock, pam: pam});
+        surface = createTemporaryObject(surfaceComponent, test, {controller: control});
+        verify(surface);
+    }
+
+    // Type into the surface the way a user does, then press Enter.
+    function typeText(text) {
+        for (const character of text) keyClick(character);
+    }
+    function typeAndSubmit(text) {
+        surface.field.forceActiveFocus();
+        typeText(text);
+        compare(surface.field.text, text);
+        keyClick(Qt.Key_Return);
+    }
+    // The password must never stay in any string property after a submit.
+    function verifyNoCopy(object, secret) {
+        for (const key in object) {
+            const value = object[key];
+            if (typeof value === "string") verify(value.indexOf(secret) < 0, key + " keeps the password");
+        }
+    }
+
+    function test_lock_is_reported_only_after_compositor_confirms() {
+        compare(control.state, "unlocked");
+        verify(control.lock());
+        verify(lock.locked);
+        compare(control.state, "pending", "a request is not a lock");
+        lock.secure = true;
+        compare(control.state, "secure");
+    }
+
+    function test_wrong_password_stays_locked_and_clears_field() {
+        control.lock();
+        lock.secure = true;
+        typeAndSubmit("wrong-guess");
+        compare(pam.starts, 1);
+        verify(control.authenticating);
+        verify(surface.field.readOnly, "no edits while PAM checks");
+        pam.ask("Password: ");
+        control.pamMessage();
+        compare(pam.responses, 1);
+        compare(pam.lastResponse, "wrong-guess");
+        compare(surface.field.text, "", "cleared as soon as PAM has it");
+        verifyNoCopy(control, "wrong-guess");
+        verifyNoCopy(surface, "wrong-guess");
+        pam.finish();
+        control.pamCompleted("failed");
+        verify(lock.locked);
+        compare(control.state, "secure");
+        compare(control.failures, 1);
+        verify(control.messageIsError);
+        compare(surface.field.text, "");
+        verify(!control.authenticating);
+        verify(!surface.field.readOnly);
+        tryCompare(surface.field, "activeFocus", true);
+    }
+
+    function test_success_unlocks() {
+        control.lock();
+        lock.secure = true;
+        typeAndSubmit("correct");
+        pam.ask("Password: ");
+        control.pamMessage();
+        compare(surface.field.text, "");
+        lock.secure = false; // the compositor ends the lock only after unlock
+        control.pamCompleted("success");
+        verify(!lock.locked);
+        compare(control.state, "unlocked");
+        compare(control.failures, 0);
+    }
+
+    function test_errors_during_authentication_stay_locked() {
+        control.lock();
+        lock.secure = true;
+        for (const result of ["error", "maxTries", "unexpected", undefined]) {
+            typeAndSubmit("secret");
+            pam.ask("Password: ");
+            control.pamMessage();
+            pam.finish();
+            control.pamCompleted(result);
+            verify(lock.locked, "result " + result);
+            compare(surface.field.text, "");
+            control.retrySeconds = 0;
+        }
+        for (const error of ["startFailed", "tryAuthFailed", "internal"]) {
+            typeAndSubmit("secret");
+            control.pamError(error);
+            verify(lock.locked, "error " + error);
+            verify(control.messageIsError);
+            compare(surface.field.text, "");
+        }
+        // A start failure, even an exception from the module, never unlocks.
+        pam.failStart = true;
+        typeAndSubmit("secret");
+        verify(lock.locked);
+        verify(!control.authenticating);
+        pam.failStart = false;
+        pam.throwStart = true;
+        typeAndSubmit("secret");
+        verify(lock.locked);
+        verify(!control.authenticating);
+        compare(surface.field.text, "");
+    }
+
+    function test_repeated_failures_wait_before_retry() {
+        control.lock();
+        lock.secure = true;
+        for (let i = 0; i < 3; ++i) {
+            typeAndSubmit("guess" + i);
+            pam.ask("Password: ");
+            control.pamMessage();
+            pam.finish();
+            control.pamCompleted("failed");
+        }
+        compare(control.failures, 3);
+        verify(control.waiting);
+        verify(!control.canSubmit);
+        verify(surface.messageIsError);
+        verify(surface.message.indexOf("초") > 0);
+        surface.field.forceActiveFocus();
+        typeText("x");
+        compare(surface.field.text, "", "input waits for the delay");
+        const starts = pam.starts;
+        keyClick(Qt.Key_Return);
+        compare(pam.starts, starts);
+    }
+
+    function test_secondary_prompt_is_shown_and_answered() {
+        control.lock();
+        lock.secure = true;
+        typeAndSubmit("password");
+        pam.ask("Password: ");
+        control.pamMessage();
+        pam.ask("인증 코드:");
+        control.pamMessage();
+        verify(control.secondaryPrompt);
+        compare(surface.message, "인증 코드:");
+        verify(!surface.field.readOnly);
+        typeAndSubmit("123456");
+        compare(pam.responses, 2);
+        compare(pam.lastResponse, "123456");
+        compare(surface.field.text, "");
+        pam.message = "확인 중";
+        pam.messageIsError = false;
+        control.pamMessage();
+        compare(surface.message, "확인 중");
+    }
+
+    function test_keyboard_first_typing_escape_and_empty_submit() {
+        control.lock();
+        lock.secure = true;
+        // Typing anywhere goes to the field.
+        surface.forceActiveFocus();
+        surface.field.focus = false;
+        verify(!surface.field.activeFocus);
+        keyClick(Qt.Key_A);
+        verify(surface.field.activeFocus);
+        compare(surface.field.text, "a");
+        keyClick(Qt.Key_Escape);
+        compare(surface.field.text, "");
+        keyClick(Qt.Key_Return);
+        compare(pam.starts, 0, "an empty field never starts PAM");
+        verify(control.message !== "");
+        // Caps Lock is inferred from an unshifted capital letter.
+        keyClick("B");
+        verify(surface.capsLockLikely);
+        keyClick("b");
+        verify(!surface.capsLockLikely);
+    }
+
+    function test_logind_unlock_request_and_compositor_refusal() {
+        compare(control.sessionUnlockRequested(), false, "nothing to unlock");
+        control.lock();
+        lock.secure = true;
+        typeAndSubmit("half-typed");
+        verify(control.sessionUnlockRequested());
+        verify(!lock.locked);
+        compare(pam.aborts > 0, true);
+        compare(control.state, "unlocked");
+        // A compositor that refuses at once: lock() reports failure.
+        lock.refuse = true;
+        verify(!control.lock());
+        compare(control.state, "unlocked");
+        // A later refusal (ext_session_lock_v1.finished) is reported, never
+        // treated as locked, and never as an unlock by the user.
+        lock.refuse = false;
+        const failed = createTemporaryObject(signalSpy, test, {target: control, signalName: "lockFailed"});
+        const ended = createTemporaryObject(signalSpy, test, {target: control, signalName: "lockEnded"});
+        verify(control.lock());
+        lock.locked = false;
+        compare(failed.count, 1);
+        compare(control.state, "unlocked");
+        // A confirmed lock that the compositor ends is reported separately.
+        verify(control.lock());
+        lock.secure = true;
+        lock.locked = false;
+        compare(ended.count, 1);
+    }
+    Component { id: signalSpy; SignalSpy {} }
+
+    function test_preview_never_authenticates() {
+        const preview = createTemporaryObject(surfaceComponent, test, {controller: null, preview: true});
+        preview.field.forceActiveFocus();
+        typeText("not-checked");
+        keyClick(Qt.Key_Return);
+        compare(preview.field.text, "");
+        verify(preview.message.indexOf("미리 보기") === 0);
+        compare(pam.starts, 0);
+        verify(findChild(preview, "lockClock").text !== "");
+        verify(findChild(preview, "lockDate").text.indexOf("년") > 0);
+    }
+
+    // ---- provider routing ------------------------------------------------
+    function makeRouter(available) {
+        const nativeLock = createTemporaryObject(nativeLockDouble, test, {controller: control, available: available});
+        return createTemporaryObject(routerComponent, test, {nativeLock: nativeLock});
+    }
+
+    function test_swaylock_is_default_and_unavailable_native_falls_back() {
+        const router = makeRouter(true);
+        compare(config.lockProvider, "swaylock");
+        compare(router.effective, "swaylock");
+        verify(!router.handles("lock"), "default keeps the swaylock bridge path");
+        compare(router.lockForSleep(), "unavailable");
+        verify(!lock.locked);
+        config.applyOptions({lockProvider: "native"});
+        compare(router.effective, "native");
+        // PAM or the session lock protocol missing: swaylock path unchanged.
+        router.nativeLock.available = false;
+        compare(router.effective, "swaylock");
+        verify(!router.handles("lock"));
+        verify(!router.handles("suspend"));
+        router.nativeLock = null;
+        compare(router.lockState, "unavailable");
+        verify(!router.handles("lock"));
+    }
+
+    function test_native_lock_request_and_compositor_refusal_fallback() {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        verify(router.handles("lock"));
+        verify(router.request("lock"));
+        verify(lock.locked);
+        compare(router.lockState, "pending");
+        lock.secure = true;
+        compare(router.lockState, "secure");
+        compare(router.pending, "");
+        compare(router.lastRequest, [], "no swaylock while the native lock holds");
+        // A refused lock falls back to the unchanged swaylock bridge request.
+        control.sessionUnlockRequested();
+        lock.secure = false;
+        lock.refuse = true;
+        verify(router.request("lock"));
+        compare(router.lastRequest, ["session", "lock"]);
+    }
+
+    function test_suspend_waits_for_secure_lock() {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        verify(router.request("suspend"));
+        verify(lock.locked);
+        compare(router.pending, "suspend");
+        compare(router.lastRequest, [], "never suspend before the compositor confirms");
+        lock.secure = true;
+        compare(router.lastRequest, ["session", "suspend-locked"]);
+        compare(router.pending, "");
+    }
+
+    function test_unconfirmed_suspend_is_dropped_and_stays_locked() {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        const notices = createTemporaryObject(signalSpy, test, {target: router, signalName: "notice"});
+        verify(router.request("suspend"));
+        tryCompare(router, "pending", "", 2000);
+        compare(router.lastRequest, []);
+        verify(lock.locked, "an unconfirmed lock is kept, never undone");
+        compare(notices.count, 1);
+        lock.secure = true;
+        compare(router.lastRequest, [], "a late confirmation does not suspend");
+    }
+
+    Component {
+        id: settingsComponent
+        Standalone.LockScreenSettings { width: 640; theme: config }
+    }
+    function test_settings_opt_in_needs_an_available_native_lock() {
+        const router = makeRouter(false);
+        router.nativeLock.unavailableReason = "PAM 설정 없음";
+        const page = createTemporaryObject(settingsComponent, test, {lockRouter: router});
+        compare(page.provider, "swaylock");
+        verify(findChild(page, "lockPreviewSurface").preview, "the card is a preview, not a lock");
+        verify(!page.choose("native"));
+        verify(page.statusText.indexOf("PAM 설정 없음") >= 0);
+        compare(config.lockProvider, "swaylock");
+        router.nativeLock.available = true;
+        verify(page.choose("native"));
+        compare(config.editingOptions.lockProvider, "native");
+        store.finishSave();
+        compare(config.lockProvider, "native");
+        compare(page.provider, "native");
+        compare(lock.locked, false, "choosing the provider never locks");
+        mouseClick(findChild(page, "lockOpenPreview"));
+        verify(router.previewOpen);
+        compare(lock.locked, false, "the preview never locks");
+        verify(page.choose("swaylock"));
+        store.finishSave();
+        compare(config.lockProvider, "swaylock");
+    }
+
+    function test_sleep_guard_ipc_and_logind_requests() {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        compare(router.lockForSleep(), "pending");
+        compare(router.lockState, "pending");
+        lock.secure = true;
+        compare(router.lockForSleep(), "secure");
+        verify(router.sessionRequest("unlock"));
+        verify(!lock.locked);
+        compare(router.lockState, "unlocked");
+        verify(router.sessionRequest("lock"));
+        verify(lock.locked);
+        verify(!router.sessionRequest("bogus"));
+    }
+}

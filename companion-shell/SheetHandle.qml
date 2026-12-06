@@ -18,10 +18,20 @@ Button {
     implicitHeight: 48
     padding: 0
     focusPolicy: Qt.StrongFocus
+    Accessible.role: Accessible.Button
     Accessible.name: direction > 0 ? "아래로 밀어 닫기" : "위로 밀어 닫기"
     Accessible.description: "누르거나 Enter 키를 눌러도 닫을 수 있습니다."
     onClicked: if (!pointerMoved) dismissed()
-    Keys.onPressed: event => { pointerMoved = false; event.accepted = false; }
+    // Qt's Button answers only Space here; Return and keypad Enter close too,
+    // as the description says. A held key closes once.
+    Keys.onPressed: event => {
+        pointerMoved = false;
+        event.accepted = false;
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return;
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
+        event.accepted = true;
+        if (!event.isAutoRepeat && enabled) dismissed();
+    }
     Accessible.onPressAction: dismissed()
     background: Rectangle {
         radius: height / 2

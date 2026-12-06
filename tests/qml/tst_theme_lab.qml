@@ -229,6 +229,43 @@ Item {
             config.toggleFavoriteTheme("custard-pudding"); flush();
             compare(control("themeRecipe_custard-pudding"), original);
         }
+        function test_recipe_search_composes_with_filters_and_preserves_settings() {
+            const field = control("themeRecipeSearch");
+            activate("moreThemes");
+            compare(studio.displayedRecipes.length, 16);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "푸딩";
+            compare(studio.galleryLimit, 8);
+            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
+            compare(control("themeGalleryCount").text, "검색 결과 2개");
+            field.text = "하트 푸딩";
+            compare(studio.filteredRecipes.map(entry => entry.id), ["strawberry-pudding"]);
+            compare(config.activeThemeRecipe, "");
+            compare(store.writeCount, 0, "search does not change settings");
+            studio.recipeFilter = "cozy";
+            compare(studio.filteredRecipes.length, 0);
+            verify(control("themeGalleryEmpty").text.includes("검색한 테마가 없습니다"));
+            studio.recipeFilter = "all";
+            activate("favoriteTheme_strawberry-pudding");
+            flush();
+            studio.recipeFilter = "favorites";
+            compare(studio.filteredRecipes.map(entry => entry.id), ["strawberry-pudding"]);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text, "");
+            verify(field.activeFocus);
+            compare(studio.filteredRecipes.length, 1);
+            field.text = "없는 테마";
+            const clear = control("themeRecipeSearchClear");
+            verify(clear.visible);
+            activate("themeRecipeSearchClear");
+            compare(field.text, "");
+            verify(field.activeFocus);
+            compare(studio.filteredRecipes.length, 1);
+            studio.recipeFilter = "all";
+            compare(studio.displayedRecipes.length, 8);
+            compare(config.activeThemeRecipe, "");
+        }
         function test_gallery_filters_and_more_keep_the_gallery_bounded() {
             compare(studio.filteredRecipes.length, 24);
             compare(studio.displayedRecipes.length, 8);

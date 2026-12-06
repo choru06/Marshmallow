@@ -109,6 +109,25 @@ var recipes = [
         settings: look("Strawberry", "jelly", "cherries", 38, 86, 58, 36, 66, "#AB4978", "#F1B8D8", ["sugar", "bubbles"], 52)}
 ];
 
+// Search the current gallery subset, preserving its order and identity when empty.
+function searchRecipes(entries, query) {
+    var normalize = function (value) { return String(value || "").normalize("NFKC").toLowerCase(); };
+    var terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+    if (!terms.length) return entries;
+    function label(catalogue, id) {
+        var entry = catalogue.find(function (item) { return item.id === id; });
+        return entry ? entry.id + " " + entry.name : id || "";
+    }
+    return entries.filter(function (entry) {
+        var settings = entry.settings;
+        var haystack = normalize([entry.id, entry.name, entry.note,
+            label(categories, entry.category), settings.flavour,
+            label(materials, settings.material), label(decorations, settings.decoration)]
+            .concat((settings.effectLayers || []).map(function (id) { return label(effects, id); })).join(" "));
+        return terms.every(function (term) { return haystack.includes(term); });
+    });
+}
+
 function copy(value) {
     if (Array.isArray(value)) return value.map(copy);
     if (value !== null && typeof value === "object") {

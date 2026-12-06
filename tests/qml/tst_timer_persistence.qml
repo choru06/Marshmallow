@@ -29,11 +29,14 @@ TestCase {
         countdown.clearRetryState();
     }
     function finishBothWrites() {
+        const previousWrites = store.writeCount;
         store.finishSave();
         // A queued snapshot whose text equals the saved file is acknowledged
         // by Config itself: native FileView never signals an identical write.
-        tryVerify(() => store.writeCount === 2 || !config.optionsSaving);
+        // The helper can also run after earlier start/pause/resume writes.
+        tryVerify(() => store.writeCount > previousWrites || !config.optionsSaving);
         if (config.pendingOptions) store.finishSave();
+        tryVerify(() => !config.optionsSaving);
     }
     function test_custom_seconds_persist_pause_restore_and_complete() {
         for (const bad of [0, -1, 10801, 1.5, "30", null])
@@ -70,6 +73,54 @@ TestCase {
         countdown.cancel();
         verify(countdown.startSeconds(1));
         compare(countdown.total, 1);
+    }
+    function test_repeat_completed_plain_timer_keeps_duration_and_queued_session() {
+        verify(!countdown.repeatCompleted());
+        verify(countdown.startSeconds(30));
+        store.finishSave();
+        verify(!countdown.repeatCompleted());
+        countdown.add(1);
+        store.finishSave();
+        compare(countdown.total, 90);
+        countdown.pause();
+        store.finishSave();
+        verify(!countdown.repeatCompleted());
+        countdown.resume();
+        store.finishSave();
+        countdown.tick(countdown.endsAt);
+        verify(countdown.canRepeat);
+        verify(!countdown.startSeconds(1));
+        // Do not acknowledge the pending completion write first. Repeating
+        // must leave the new session in the newest queued snapshot.
+        verify(countdown.repeatCompleted());
+        verify(!countdown.repeatCompleted());
+        verify(countdown.running && !countdown.finished);
+        compare(countdown.total, 90);
+        compare(countdown.remaining, 90);
+        compare(config.currentOptions().timerSession.total, 90);
+        verify(!config.currentOptions().timerSession.focus);
+        verify(!config.currentOptions().timerSession.rest);
+        verify(!config.currentOptions().doNotDisturb);
+        finishBothWrites();
+        compare(config.timerSession.total, 90);
+        verify(!config.doNotDisturb);
+        countdown.cancel();
+        store.finishSave();
+        verify(!countdown.canRepeat);
+    }
+    function test_repeat_is_not_available_for_focus_or_break_completion() {
+        for (const asFocus of [true, false]) {
+            if (asFocus) countdown.startFocus(5);
+            else countdown.startBreak(5);
+            store.finishSave();
+            countdown.tick(countdown.endsAt);
+            verify(countdown.finished);
+            verify(!countdown.canRepeat);
+            verify(!countdown.repeatCompleted());
+            store.finishSave();
+            compare(config.timerSession, null);
+            verify(!config.doNotDisturb);
+        }
     }
     function test_immediate_cancel_restores_a_quiet_write_still_in_flight() {
         countdown.startFocus();
@@ -130,6 +181,99 @@ TestCase {
         countdown.cancel();
         finishBothWrites();
         compare(config.doNotDisturb, false);
+    }
+    function test_manual_quiet_off_on_revokes_focus_ownership_in_one_snapshot() {
+        countdown.startFocus();
+        verify(countdown.quietOwned);
+        verify(config.setOption("doNotDisturb", false));
+        verify(!countdown.quietOwned);
+        verify(config.setOption("doNotDisturb", true));
+        verify(!config.currentOptions().timerSession.quietOwned);
+        countdown.pause();
+        verify(!config.currentOptions().timerSession.quietOwned);
+        finishBothWrites();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession.quietOwned, false);
+        countdown.resume();
+        store.finishSave();
+        countdown.tick(countdown.endsAt);
+        store.finishSave();
+        compare(config.timerSession, null);
+        compare(config.doNotDisturb, true);
+    }
+    function test_manual_quiet_choice_survives_restart_and_cancel() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        store.finishSave();
+        config.setOption("doNotDisturb", true);
+        store.finishSave();
+        compare(config.timerSession.quietOwned, false);
+        countdown.endsAt = 0;
+        countdown.restored = false;
+        countdown.restore();
+        verify(countdown.running);
+        verify(!countdown.quietOwned);
+        countdown.cancel();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession, null);
+    }
+    function test_restore_after_clock_moved_back_does_not_freeze_the_countdown() {
+        verify(countdown.startFocus(25));
+        store.finishSave();
+        // The clock was set back an hour while the shell was away: the saved
+        // end now lies further ahead than the whole focus lasts.
+        const saved = JSON.parse(JSON.stringify(config.timerSession));
+        saved.endsAt = Date.now() + 25 * 60 * 1000 + 60 * 60 * 1000;
+        config.applyOptions(config.normalized({shellNotifications: true, doNotDisturb: true, timerSession: saved}));
+        countdown.endsAt = 0;
+        countdown.restored = false;
+        countdown.restore();
+        verify(countdown.running);
+        // At most the full focus remains, and it keeps counting down.
+        verify(countdown.endsAt <= Date.now() + 25 * 60 * 1000);
+        countdown.tick(Date.now() + 60 * 1000);
+        verify(countdown.remaining < 25 * 60, "remaining " + countdown.remaining);
+    }
+    function test_failed_manual_quiet_write_does_not_lose_persisted_claim() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        verify(!countdown.quietOwned);
+        store.failSave();
+        tryVerify(() => !config.recoveringStore);
+        verify(countdown.quietOwned);
+        countdown.cancel();
+        store.finishSave();
+        compare(config.doNotDisturb, false);
+        compare(config.timerSession, null);
+    }
+    function test_failed_manual_choice_and_queued_clear_retry_original_claim() {
+        countdown.startFocus();
+        store.finishSave();
+        config.setOption("doNotDisturb", false);
+        countdown.cancel();
+        verify(!config.currentOptions().doNotDisturb);
+        failClearAndRecover();
+        countdown.retryClear();
+        compare(config.currentOptions().doNotDisturb, false);
+        store.finishSave();
+        compare(config.doNotDisturb, false);
+        compare(config.timerSession, null);
+    }
+    function test_manual_choice_after_failed_clear_is_not_overwritten_by_retry() {
+        countdown.startFocus();
+        store.finishSave();
+        countdown.cancel();
+        failClearAndRecover();
+        config.setOption("doNotDisturb", true);
+        store.finishSave();
+        compare(config.timerSession.quietOwned, false);
+        countdown.retryClear();
+        store.finishSave();
+        compare(config.doNotDisturb, true);
+        compare(config.timerSession, null);
     }
     function test_restart_before_saves_finish_keeps_the_new_focus_quiet() {
         countdown.startFocus();
