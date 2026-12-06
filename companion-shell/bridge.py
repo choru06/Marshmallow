@@ -27,7 +27,10 @@ UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
 WINDOW_ID = re.compile(rf"0_(?:\{{{UUID}\}}|{UUID})")
 MAC_ADDRESS = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
 NMCLI_ESCAPE = re.compile(r"\\([\\:])")
-WIFI_PROFILE = re.compile(r"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)")
+WIFI_PROFILE = re.compile(r"((?:\\[\\:]|[^\\:\r\n])+):802-11-wireless:(yes|no)(?::([^:\r\n]*):([^:\r\n]*))?")
+WIFI_ACTIVE_PREFIX = "/org/freedesktop/NetworkManager/ActiveConnection/"
+WIFI_ACTIVE_NUMBER = r"[1-9][0-9]{0,19}"
+WIFI_DISCONNECT_ID = re.compile(rf"({UUID})@({WIFI_ACTIVE_NUMBER})", re.ASCII)
 WORKSPACE_SHORTCUTS = ("Switch to Previous Desktop", "Switch to Next Desktop")
 SHORTCUTS = ("Overview", "Grid View", "Edit Tiles") + WORKSPACE_SHORTCUTS
 SHELL_DIR = Path(__file__).resolve().parent
@@ -340,12 +343,15 @@ def valid_wifi_name(name):
 
 def wifi_list():
     profiles = {}
-    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE", "connection", "show"]).split("\n"):
+    active_ids = {}
+    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"]).split("\n"):
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             if valid_wifi_name(name):
                 profiles[name] = profiles.get(name, False) or match[2] == "yes"
+                if match[2] == "yes":
+                    active_ids.setdefault(name, []).append(wifi_disconnect_id(match[3], match[4]))
     signals = {}
     try:
         visible = output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
@@ -357,10 +363,19 @@ def wifi_list():
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
-    return [{"name": name, "active": active} for name, active in
-            sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
-                                                       -signals.get(row[0], 0) if not row[1] else 0,
-                                                       row[0].casefold(), row[0]))]
+    rows = []
+    for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
+                                                                  -signals.get(row[0], 0) if not row[1] else 0,
+                                                                  row[0].casefold(), row[0])):
+        row = {"name": name, "active": active}
+        ids = active_ids.get(name, [])
+        # Names are not identities. An ambiguous or incomplete observation
+        # remains usable for display, but cannot authorize a disconnect.
+        if (len(ids) == 1 and ids[0]
+                and sum(candidate == ids[0] for values in active_ids.values() for candidate in values) == 1):
+            row["disconnectId"] = ids[0]
+        rows.append(row)
+    return rows
 
 
 def connect_wifi(name):
@@ -380,6 +395,53 @@ def connect_wifi(name):
             and not any(profile["name"] == name and profile["active"] for profile in profiles)):
         raise BridgeError("wifi-connect-failed", "Wi-Fi 연결을 확인하지 못했습니다.", value={"wifi": current, "wifiList": profiles})
     return {"wifi": current, "wifiList": profiles}
+
+
+def wifi_disconnect_id(uuid, path):
+    if not isinstance(uuid, str) or not isinstance(path, str) or not path.startswith(WIFI_ACTIVE_PREFIX):
+        return None
+    token = uuid.lower() + "@" + path[len(WIFI_ACTIVE_PREFIX):]
+    return token if WIFI_DISCONNECT_ID.fullmatch(token) else None
+
+
+def active_wifi_ids():
+    """Read a fresh, unambiguous active connection snapshot; never mask errors."""
+    try:
+        reply = output(["nmcli", "-t", "-f", "UUID,TYPE,ACTIVE-PATH", "connection", "show", "--active"])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 상태를 확인하지 못했습니다. 다시 시도하세요.") from error
+    result = set()
+    seen = set()
+    for line in reply.splitlines():
+        fields = line.split(":")
+        if len(fields) != 3:
+            raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 상태를 확인하지 못했습니다. 다시 시도하세요.")
+        uuid, kind, path = fields
+        token = wifi_disconnect_id(uuid, path)
+        if not token or not kind or path in seen:
+            raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 상태를 확인하지 못했습니다. 다시 시도하세요.")
+        seen.add(path)
+        if kind == "802-11-wireless":
+            result.add(token)
+    return result
+
+
+def disconnect_wifi(identifier):
+    if not isinstance(identifier, str) or not WIFI_DISCONNECT_ID.fullmatch(identifier):
+        raise BridgeError("wifi-invalid-id", "Wi-Fi 연결을 확인하세요.")
+    identifier = identifier.lower()
+    uuid, number = identifier.split("@")
+    before = active_wifi_ids()
+    if identifier not in before or sum(token.startswith(uuid + "@") for token in before) != 1:
+        raise BridgeError("wifi-disconnect-stale", "선택한 Wi-Fi 연결이 변경되었습니다. 목록을 다시 확인하세요.")
+    try:
+        # Select this activation, not a new activation of the same profile.
+        output(["nmcli", "--wait", "8", "connection", "down", "apath", WIFI_ACTIVE_PREFIX + number], timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.") from error
+    if any(token.startswith(uuid + "@") for token in active_wifi_ids()):
+        raise BridgeError("wifi-disconnect-unconfirmed", "Wi-Fi 연결 해제를 확인하지 못했습니다. 연결 상태를 확인하세요.")
+    return {"wifi": wifi(), "wifiList": wifi_list()}
 
 
 def bluetooth():
@@ -1396,6 +1458,90 @@ def suspend_after_native_lock():
         raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지됩니다.") from error
 
 
+# timedatectl exposes stable properties and the installed zone catalog. The
+# service owns the system settings; never edit /etc or bypass its authorization.
+TIME_ZONE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_+.-]*){0,7}\Z")
+TIME_FIELDS = ("Timezone", "CanNTP", "NTP", "NTPSynchronized")
+
+
+def valid_time_zone(value):
+    return isinstance(value, str) and len(value) <= 128 and TIME_ZONE.fullmatch(value) is not None
+
+
+def time_snapshot():
+    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
+    fields = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in TIME_FIELDS or key in fields:
+            raise ValueError("invalid timedate property")
+        fields[key] = value
+    if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
+        raise ValueError("invalid timedate state")
+    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
+    if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
+        raise ValueError("invalid zone list")
+    return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",
+            "synchronized": fields["NTPSynchronized"] == "yes", "zones": sorted(set(zones))}
+
+
+def time_settings(kind=None, target=None, expected=None):
+    if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
+        raise BridgeError("time-unavailable", "독립 세션에서만 이 시간 설정을 사용할 수 있습니다.")
+    try:
+        if kind is None:
+            return time_snapshot()
+        if kind == "zone":
+            if not valid_time_zone(target) or not valid_time_zone(expected):
+                raise BridgeError("time-choice", "시간대를 다시 선택하세요.")
+        elif kind == "ntp":
+            if target not in ("on", "off") or expected not in ("on", "off"):
+                raise BridgeError("time-choice", "자동 시간 동기화 상태를 다시 확인하세요.")
+        else:
+            raise BridgeError("time-choice", "지원하지 않는 시간 설정입니다.")
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        if not runtime.is_absolute():
+            raise ValueError("missing runtime directory")
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("invalid runtime directory")
+        fd = os.open(runtime / "marshmallow-time-settings.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("invalid lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = time_snapshot()
+            actual = before["zone"] if kind == "zone" else ("on" if before["ntp"] else "off")
+            if actual != expected:
+                raise BridgeError("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.", value=before)
+            if (kind == "zone" and target not in before["zones"]) or (kind == "ntp" and not before["canNtp"]):
+                raise BridgeError("time-choice", "이 시간 설정을 사용할 수 없습니다.", value=before)
+            if target == expected:
+                return before
+            command = ["set-timezone", target] if kind == "zone" else ["set-ntp", "true" if target == "on" else "false"]
+            try:
+                output(["timedatectl", "--no-ask-password", *command], timeout=8)
+            except (OSError, subprocess.SubprocessError) as error:
+                try:
+                    observed = time_snapshot()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    observed = None
+                raise BridgeError("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.", value=observed) from error
+            after = time_snapshot()
+            actual = after["zone"] if kind == "zone" else ("on" if after["ntp"] else "off")
+            if actual != target:
+                raise BridgeError("time-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.", value=after)
+            return after
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.") from error
+
+
 def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
@@ -1790,6 +1936,10 @@ def main(args):
         return file_folder(args[1])
     if args == ["capabilities"]:
         return capabilities()
+    if args == ["time-settings"]:
+        return time_settings()
+    if len(args) == 4 and args[0] == "time-settings":
+        return time_settings(args[1], args[2], args[3])
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
@@ -1943,6 +2093,8 @@ def main(args):
         return set_wifi(args[1])
     if len(args) == 2 and args[0] == "wifi-connect":
         return connect_wifi(args[1])
+    if len(args) == 2 and args[0] == "wifi-disconnect":
+        return disconnect_wifi(args[1])
     if len(args) == 2 and args[0] in ("bt-connect", "bt-disconnect"):
         return change_bt_connection(args[0].removeprefix("bt-"), args[1])
     if len(args) == 2 and args[0] == "set-sink" and re.fullmatch(r"[1-9][0-9]{0,9}", args[1]):

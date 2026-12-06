@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'auto-power':'autoPowerModeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-power':'autoPowerModeToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -509,6 +509,17 @@ test('automatic power mode search only navigates when the setting can be used', 
         assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
         assert.equal(row.run, undefined);
         assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
+    }
+});
+
+test('system time search only navigates to the standalone setting', () => {
+    for (const word of ['날짜와 시간','시간대','자동 시간 동기화','date and time','timezone','ntp']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'system-time'), false);
+        const row = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'system-time');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'systemTimeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'system-time'), word);
     }
 });
 

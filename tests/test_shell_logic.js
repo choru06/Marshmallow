@@ -47,6 +47,14 @@ test('consecutive slider updates coalesce without reordering mute or other actio
     assert.deepEqual(plain(pending), [['volume', '80'], ['sound', 'mute'], ['volume', '25']]);
 });
 
+test('a selected Wi-Fi activation cannot be queued or replayed', () => {
+    const id = '11111111-1111-1111-1111-111111111111@7';
+    const pending = [['brightness', '20']];
+    assert.equal(queue.append(pending, 'wifi-disconnect', id, 8), null);
+    assert.equal(queue.append([], 'wifi-disconnect', id, 8), null);
+    assert.deepEqual(pending, [['brightness', '20']]);
+});
+
 test('a full queue still accepts the latest level but rejects unrelated extra work', () => {
     const pending = [['home', ''], ['brightness', '20']];
     assert.equal(queue.append(pending, 'wifi', 'on', 2), null);
