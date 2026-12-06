@@ -152,6 +152,38 @@ class BridgeHelperTests(unittest.TestCase):
         reply, _ = self.bridge({}, "file-place", "downloads")
         self.assertEqual(reply["error"], "place-unavailable")
 
+
+    def test_literal_folder_path_is_confined_to_home_and_read_only(self):
+        spec = importlib.util.spec_from_file_location("bridge_folder", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            home.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            target = home / "Work" / "블렌더 #1 %20"
+            target.mkdir(parents=True)
+            (home / "file").write_text("untouched")
+            (home / "escape").symlink_to(outside, target_is_directory=True)
+            (home / "alias").symlink_to(target, target_is_directory=True)
+            with patch.object(bridge.Path, "home", return_value=home):
+                for value in ("~/Work/블렌더 #1 %20", str(target), "~/alias"):
+                    self.assertEqual(bridge.main(["file-folder", value]), {"url": target.as_uri()})
+                self.assertEqual(bridge.main(["file-folder", "~/"]), {"url": home.as_uri()})
+                for value in ("~/missing", "~/file", "~/escape", str(outside), str(home)+"-other",
+                              "~/work/블렌더 #1 %20", "~/Work/%2e%2e"):
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["file-folder", value])
+                for value in ("../outside", "~/../outside", "~/Work/../file", "file:///tmp", "~other/a",
+                              "//etc", "~/a//b", "~/a\\b", "~/a\nb", "~/a\u202eb", "~/a\0b"):
+                    with self.assertRaises(bridge.BridgeError) as failed:
+                        bridge.main(["file-folder", value])
+                    self.assertEqual(failed.exception.code, "place-invalid")
+            self.assertFalse((home / "missing").exists())
+            self.assertEqual((home / "file").read_text(), "untouched")
+
     def test_external_storage_only_reads_visible_external_filesystems(self):
         spec = importlib.util.spec_from_file_location("bridge_external_storage", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
