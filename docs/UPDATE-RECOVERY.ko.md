@@ -42,3 +42,12 @@ PREVIEW_TOKEN은 첫 명령의 JSON token으로 바꾼다. 설치된 번들 자�
 - 체크포인트는 한 슬롯으로 제거/롤백 이후에도 유지; 새 보관 전 기존 폴더를 다른 안전한 위치에 수동 보관한다. 충분한 디스크 공간이 필요하다. 설치 버전 경로가 다르거나 현재 번들이 drift 상태면 수동 복구 안내.
 - 검증: 로컬 일반 사용자 테스트 RED(모듈 없음) 후 신규 8/8 PASS. 실제 임시 파일 및 installer API 대역(실제 transact는 실행하지 않음). 기존 standalone lifecycle suite에 실제 CLI 및 rollback transaction 실패 주입 3건 추가, CI 등록. 로컬 checkout DNS 및 Qt 부재로 전체 installer suite/실기 미실행. 실제 install→checkpoint→update→rollback, 원본/선택 항목 보존, 실패 중 현재 설치 복원 및 journal 정리 검증이 병합 전 release gate.
 - 다음: #300 그래픽 스냅샷 병합 이후 복구 창의 읽기 전용 진단/확인 안내 연결, 외부 배포본으로의 안전한 복구 전환, 자동 체크포인트 정책 및 OS-03 시스템 업데이트는 별도 기획.
+
+## 6단계 후속: 그래픽 복구 센터의 읽기 전용 업데이트 진단
+
+#300의 복구 창에서 선택적으로 로드하는 RecoveryUpdateStatus.qml / UpdateRecoveryController를 제공한다. 두 PR이 모두 설치되어야 통합 패널이 나타난다. CLI는 단독 사용 가능하다. 정상 셸 및 사용자 테마에 의존하지 않고 기존 고정 복구 팔레트와 48px 조작 영역을 사용한다.
+
+- 명시적 조회만 실행. 고정 argv의 현재 배포본 touch_session.py recovery-status --standalone을 QProcess로 호출하며 shell/임의 경로/--apply/토큰 실행 슬롯을 제공하지 않는다. 기존 XDG 환경 사용, 30초 watchdog, 16KiB 표시 데이터 한도, 직접 읽기 전용 자식만 종료. 커널 I/O hard deadline은 보장하지 않는다.
+- JSON schemaVersion/enum/optional count/상태 간 일관성을 검사한 뒤 한국어 상태와 미리보기 명령을 표시한다. 중단 journal 최우선, 손상/불일치에는 명령 표시 금지, 예전 결과는 새 조회 시작 시 폐기. 조회 시점 정보이며 실제 복구 가능성을 보장하지 않는다.
+- 외부 배포 폴더에서 읽기 전용 recover/checkpoint/rollback 미리보기 명령만 안내한다. 실행 중인 설치된 복구 창은 공유 잠금을 보유할 수 있으므로 실제 복구는 모든 셸·복구 창·네이티브 앱을 닫고 동일 XDG 경로에서 CLI로 명시 수행한다. 자동 롤백, 권한 상승, GUI 직접 적용 없음.
+- 모델 RED import 실패 후 일반 사용자 신규 6/6 PASS. 기존 rollback 8/8, snapshot/UI/guard/launcher 29/29 재실행 통과. Qt offscreen 정상/실패/timeout 2건 추가, 로컬 Qt 부재로 미실행. #300의 통합 hook과 실제 Wayland/설치 라이프사이클 CI는 별도 검증.
