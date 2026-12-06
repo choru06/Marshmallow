@@ -70,3 +70,65 @@ test('unit text handles bounds, NaN and negative values', () => {
     assert.equal(W.resolveScene('auto', {code: 95}), 'storm');
     assert.equal(W.resolveScene('auto', null), 'clear');
 });
+
+// Display helpers for the widget; loaded separately so the list above stays as is.
+const D = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
+    + '\n({widgetState, updatedAgoText, spokenTemperature, spokenSummary, detailLine})');
+
+test('widgetState separates no location, weather off, loading, offline and ready', () => {
+    assert.equal(D.widgetState(true, false, false, false, ''), 'unset');
+    assert.equal(D.widgetState(false, false, false, false, ''), 'unset');
+    assert.equal(D.widgetState(false, true, false, false, ''), 'off');
+    assert.equal(D.widgetState(true, true, false, true, ''), 'loading');
+    assert.equal(D.widgetState(true, true, false, false, '날씨를 가져오지 못했습니다.'), 'offline');
+    assert.equal(D.widgetState(true, true, false, false, ''), 'waiting');
+    // An old reading stays on screen while refreshing or after a failure.
+    assert.equal(D.widgetState(true, true, true, true, ''), 'ready');
+    assert.equal(D.widgetState(true, true, true, false, '실패'), 'ready');
+});
+
+test('updatedAgoText counts whole minutes, hours and days', () => {
+    const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+    assert.equal(D.updatedAgoText(now, now), '방금 갱신');
+    assert.equal(D.updatedAgoText(now - 59 * 1000, now), '방금 갱신');
+    assert.equal(D.updatedAgoText(now - 60 * 1000, now), '1분 전 갱신');
+    assert.equal(D.updatedAgoText(now - 10 * 60 * 1000 - 30 * 1000, now), '10분 전 갱신');
+    assert.equal(D.updatedAgoText(now - 59 * 60 * 1000, now), '59분 전 갱신');
+    assert.equal(D.updatedAgoText(now - 60 * 60 * 1000, now), '1시간 전 갱신');
+    assert.equal(D.updatedAgoText(now - 25 * 60 * 60 * 1000, now), '1일 전 갱신');
+    // Slight clock skew reads as now; a clock that moved back says nothing.
+    assert.equal(D.updatedAgoText(now + 30 * 1000, now), '방금 갱신');
+    assert.equal(D.updatedAgoText(now + 2 * 60 * 60 * 1000, now), '');
+    for (const bad of [null, undefined, NaN, '1', -1, Infinity])
+        assert.equal(D.updatedAgoText(bad, now), '');
+    assert.equal(D.updatedAgoText(now, NaN), '');
+    assert.equal(D.updatedAgoText(now, undefined), '');
+});
+
+test('spokenTemperature reads below zero as 영하 and names Fahrenheit', () => {
+    assert.equal(D.spokenTemperature(3.2, 'celsius'), '3도');
+    assert.equal(D.spokenTemperature(-1, 'celsius'), '영하 1도');
+    assert.equal(D.spokenTemperature(-0.4, 'celsius'), '0도');
+    assert.equal(D.spokenTemperature(0, 'fahrenheit'), '화씨 32도');
+    assert.equal(D.spokenTemperature(-30, 'fahrenheit'), '화씨 영하 22도');
+    assert.equal(D.spokenTemperature(null, 'celsius'), '');
+});
+
+test('spokenSummary is one sentence with place, condition, temperature and feels-like', () => {
+    const reading = {code: 0, temperature: 3, apparent: -1, wind: 12, precipitation: 0, snowfall: 0};
+    assert.equal(D.spokenSummary('서울', reading, 'celsius'), '서울, 맑음, 3도, 체감 영하 1도');
+    assert.equal(D.spokenSummary('서울 · 서울특별시 · 대한민국', reading, 'celsius'),
+        '서울, 서울특별시, 대한민국, 맑음, 3도, 체감 영하 1도');
+    assert.equal(D.spokenSummary('', Object.assign({}, reading, {apparent: null}), 'celsius'), '맑음, 3도');
+    assert.equal(D.spokenSummary('서울', null, 'celsius'), '');
+});
+
+test('detailLine shows feels-like and wind, and rain or snow only when falling', () => {
+    const dry = {code: 0, temperature: 3, apparent: -1, wind: 12, precipitation: 0, snowfall: 0};
+    assert.equal(D.detailLine(dry, 'celsius'), '체감 -1°C · 바람 12 km/h');
+    assert.equal(D.detailLine(Object.assign({}, dry, {precipitation: 0.3, snowfall: 1.2}), 'celsius'),
+        '체감 -1°C · 바람 12 km/h · 강수 0.3 mm · 눈 1.2 cm');
+    assert.equal(D.detailLine(Object.assign({}, dry, {wind: 16.09344}), 'fahrenheit'), '체감 30°F · 바람 10 mph');
+    assert.equal(D.detailLine({code: 0, temperature: 3, apparent: null, wind: null, precipitation: null, snowfall: null}, 'celsius'), '');
+    assert.equal(D.detailLine(null, 'celsius'), '');
+});

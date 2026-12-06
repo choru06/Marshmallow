@@ -653,9 +653,18 @@ ColumnLayout {
     }
     // Keeps the typed words when some setting matches them, else lists them all.
     function findInSettings() {
-        const words = search.text.trim();
+        const words = Logic.settingQuery(search.text) ?? search.text.trim();
         settingsMode = true;
         replaceSearch(Logic.settingMatches(words, settingFeatures).length > 0 ? words : "");
+    }
+    function leaveSettings() {
+        const words = settingQuery ?? "";
+        settingsMode = false;
+        replaceSearch(words);
+    }
+    function clearSearch() {
+        if (settingsSearching) settingsMode = true;
+        replaceSearch(recentSearching ? "최근 파일: " : fileSearching ? "파일:" : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -987,10 +996,10 @@ ColumnLayout {
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: library.settingsMode ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
+            placeholderText: library.settingsSearching ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
             maximumLength: 120
-            Accessible.name: library.recentSearching ? "최근 파일 검색" : library.settingsMode ? "설정 검색" : "앱 검색"
-            Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
+            Accessible.name: library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
+            Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
                     ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
@@ -1044,7 +1053,10 @@ ColumnLayout {
                 if (inputMethodComposing) { event.accepted = true; return; }
                 if (text.length === 0 && !library.settingsMode) { event.accepted = false; return; }
                 if (text.length === 0) library.settingsMode = false;
-                else clear();
+                else {
+                    if (library.settingsSearching) library.settingsMode = true;
+                    clear();
+                }
                 forceActiveFocus(Qt.OtherFocusReason);
                 event.accepted = true;
             }
@@ -1054,7 +1066,7 @@ ColumnLayout {
             visible: search.text.length > 0
             text: "지우기"
             label: "검색어 지우기"
-            onClicked: { search.clear(); search.forceActiveFocus(Qt.OtherFocusReason); }
+            onClicked: library.clearSearch()
         }
         TouchButton {
             theme: library.theme
@@ -1097,7 +1109,7 @@ ColumnLayout {
     }
     RowLayout {
         objectName: "settingsModeHeader"
-        visible: library.settingsMode
+        visible: library.settingsSearching
         Layout.fillWidth: true
         spacing: 8
         TouchButton {
@@ -1107,11 +1119,13 @@ ColumnLayout {
             curve: height / 2
             text: "설정 ×"
             label: "설정 검색 끝내기"
-            onClicked: { library.settingsMode = false; search.forceActiveFocus(Qt.OtherFocusReason); }
+            onClicked: library.leaveSettings()
         }
         Text {
             Layout.fillWidth: true
-            text: "설정에서 찾는 중"
+            objectName: "settingsResultCount"
+            text: qsTr("설정 %1개").arg(library.actions.length)
+            Accessible.role: Accessible.StaticText
             elide: Text.ElideRight
             color: library.theme.secondary
             font.family: library.theme.fontFamily
@@ -1122,7 +1136,7 @@ ColumnLayout {
     Flickable {
         id: filterStrip
         objectName: "categoryStrip"
-        visible: !library.fileSearching && !library.recentSearching
+        visible: !library.navigationSearching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -1138,6 +1152,17 @@ ColumnLayout {
             id: filters
             y: 2
             spacing: 4
+            TouchButton {
+                objectName: "settingsSearchEntry"
+                theme: library.theme
+                text: qsTr("설정 검색")
+                label: qsTr("시스템 설정에서 찾기")
+                symbol: "search"
+                plain: true
+                curve: height / 2
+                onActiveFocusChanged: if (activeFocus) filterStrip.contentX = 0
+                onClicked: library.findInSettings()
+            }
             Repeater {
                 id: categoryButtons
                 model: library.categories
@@ -1731,7 +1756,7 @@ ColumnLayout {
                 visible: library.noResults
                 text: library.recentSearching ? "일치하는 최근 파일이 없습니다."
                     : library.fileSearching ? "맞는 파일 위치가 없습니다."
-                    : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
+                    : library.settingsSearching ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: library.theme.secondary
@@ -1758,7 +1783,7 @@ ColumnLayout {
                 objectName: "noResultsClear"
                 theme: library.theme
                 text: "검색어 지우기"
-                onClicked: library.replaceSearch(library.recentSearching ? "최근 파일: " : library.fileSearching ? "파일:" : "")
+                onClicked: library.clearSearch()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
             }
@@ -1767,7 +1792,7 @@ ColumnLayout {
                 objectName: "noResultsSettings"
                 theme: library.theme
                 text: "설정에서 찾기"
-                visible: !library.settingsMode && !library.fileSearching && !library.recentSearching
+                visible: !library.navigationSearching
                 onClicked: library.findInSettings()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)

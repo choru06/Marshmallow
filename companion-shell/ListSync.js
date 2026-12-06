@@ -8,24 +8,59 @@
 // row whose key stays so views keep its delegate, scroll position and timers.
 function keyedPatch(current, next) {
     const rows = Array.from(current);
-    const wanted = [];
-    for (const key of next) if (!wanted.includes(key)) wanted.push(key);
+    const wanted = Array.from(new Set(next));
+    const wantedKeys = new Set(wanted);
     const steps = [];
     for (let index = rows.length - 1; index >= 0; --index) {
-        if (!wanted.includes(rows[index])) {
+        if (!wantedKeys.has(rows[index])) {
             steps.push({op: "remove", index: index});
             rows.splice(index, 1);
         }
     }
+    if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
+        return steps;
+
+    // With unique keys, a longest increasing subsequence of old positions
+    // is a longest common subsequence of the surviving rows. Leave those
+    // rows in place: each other survivor needs at most one single-row move.
+    const positions = new Map(rows.map((key, index) => [key, index]));
+    const tails = [];
+    const previous = [];
     for (let index = 0; index < wanted.length; ++index) {
-        if (rows[index] === wanted[index]) continue;
-        const from = rows.indexOf(wanted[index]);
-        if (from > index) {
-            steps.push({op: "move", from: from, to: index});
-            rows.splice(index, 0, rows.splice(from, 1)[0]);
+        if (!positions.has(wanted[index])) continue;
+        const position = positions.get(wanted[index]);
+        let low = 0;
+        let high = tails.length;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (positions.get(wanted[tails[mid]]) < position) low = mid + 1;
+            else high = mid;
+        }
+        previous[index] = low > 0 ? tails[low - 1] : -1;
+        tails[low] = index;
+    }
+    const stationary = new Set();
+    for (let at = tails.length ? tails[tails.length - 1] : -1; at >= 0; at = previous[at])
+        stationary.add(wanted[at]);
+
+    // Work backwards, placing new/moved rows before the next target key.
+    // Qt ListModel.move uses the final index, after removing the source row.
+    for (let index = wanted.length - 1; index >= 0; --index) {
+        const key = wanted[index];
+        // Stationary rows already exist. Only locate the next target row
+        // when an actual edit needs its index, not once per stationary row.
+        if (stationary.has(key)) continue;
+        const anchor = index + 1 === wanted.length ? rows.length : rows.indexOf(wanted[index + 1]);
+        if (!positions.has(key)) {
+            steps.push({op: "insert", index: anchor, key: key});
+            rows.splice(anchor, 0, key);
         } else {
-            steps.push({op: "insert", index: index, key: wanted[index]});
-            rows.splice(index, 0, wanted[index]);
+            const from = rows.indexOf(key);
+            const to = anchor - (from < anchor ? 1 : 0);
+            if (from !== to) {
+                steps.push({op: "move", from: from, to: to});
+                rows.splice(to, 0, rows.splice(from, 1)[0]);
+            }
         }
     }
     return steps;
