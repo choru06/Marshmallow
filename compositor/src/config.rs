@@ -24,6 +24,7 @@ use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
 pub enum Action {
     CloseWindow,
     Screenshot,
+    ConfirmRecording,
     Quit,
     Spawn(Vec<String>),
     Minimize,
@@ -214,6 +215,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
     let action = match raw.action.as_str() {
         "close" => Action::CloseWindow,
         "screenshot" => Action::Screenshot,
+        "confirm-recording" => Action::ConfirmRecording,
         "quit" => Action::Quit,
         "minimize" => Action::Minimize,
         "restore-minimized" => Action::RestoreMinimized,
@@ -306,9 +308,10 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 20] = [
+    let table: [(&str, Action); 21] = [
         ("Super+Q", Action::CloseWindow),
         ("Print", Action::Screenshot),
+        ("Super+Alt+R", Action::ConfirmRecording),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
         ("Super+M", Action::Minimize),
@@ -364,6 +367,14 @@ mod tests {
         assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
         assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
         assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn native_recording_approval_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Alt+R"), Some(Action::ConfirmRecording));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+R\"\naction = \"confirm-recording\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+R"), Some(Action::ConfirmRecording));
+        assert_eq!(action_for(&custom, "Super+Alt+R"), None);
     }
 
     #[test]

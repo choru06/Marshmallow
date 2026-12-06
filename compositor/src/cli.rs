@@ -18,6 +18,7 @@ usage: marshmallow-compositor [options]
   --screenshot-after SECONDS when to take the screenshot (default 3)
   --record PATH              experimental native WebM capture to a new file
   --record-for SECONDS       required recording duration (integer 1–60)
+  --record-control           opt in to local recording requests (keyboard approval)
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -41,6 +42,7 @@ pub struct Options {
     pub screenshot_after: Duration,
     pub record: Option<PathBuf>,
     pub record_for: Option<u32>,
+    pub record_control: bool,
 }
 
 impl Default for Options {
@@ -57,6 +59,7 @@ impl Default for Options {
             screenshot_after: Duration::from_secs(3),
             record: None,
             record_for: None,
+            record_control: false,
         }
     }
 }
@@ -135,6 +138,7 @@ where
             "--screenshot" => options.screenshot = Some(PathBuf::from(value(&arg)?)),
             "--screenshot-after" => options.screenshot_after = seconds(&value(&arg)?)?,
             "--record" => options.record = Some(PathBuf::from(value(&arg)?)),
+            "--record-control" => options.record_control = true,
             "--record-for" => {
                 let duration = value(&arg)?.parse::<u32>().ok()
                     .filter(|seconds| (1..=crate::recording::MAX_SECONDS).contains(seconds))
@@ -149,6 +153,9 @@ where
     }
     if options.record.is_some() && options.screenshot.is_some() {
         return Err("--record cannot be combined with --screenshot".into());
+    }
+    if options.record_control && (options.record.is_some() || options.screenshot.is_some()) {
+        return Err("--record-control cannot be combined with startup capture".into());
     }
     Ok(Command::Run(options))
 }
@@ -167,6 +174,14 @@ mod tests {
     #[test]
     fn no_arguments_give_defaults() {
         assert_eq!(run(&[]), Ok(Options::default()));
+    }
+
+    #[test]
+    fn recording_control_is_opt_in_and_excludes_startup_capture() {
+        assert!(!Options::default().record_control);
+        assert!(run(&["--record-control"]).unwrap().record_control);
+        assert!(run(&["--record-control", "--record", "a.webm", "--record-for", "1"]).is_err());
+        assert!(run(&["--record-control", "--screenshot", "a.png"]).is_err());
     }
 
     #[test]
