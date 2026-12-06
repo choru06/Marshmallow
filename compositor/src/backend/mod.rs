@@ -30,6 +30,13 @@ use crate::{
     state::{LockState, State},
 };
 
+/// Session-local recording buffers; only the active backend populates one.
+#[derive(Default)]
+pub struct RecordingCapture {
+    winit: Option<render::CaptureTarget<GlesRenderbuffer>>,
+    headless: Option<render::CaptureTarget<Image<'static, 'static>>>,
+}
+
 pub enum Backend {
     Winit(winit::WinitBackend),
     Headless(headless::HeadlessBackend),
@@ -178,6 +185,25 @@ impl State {
         }
     }
 
+    fn capture_recording_frame(&mut self) -> Result<Option<render::CapturedFrame>, render::ScreenshotError> {
+        if self.lock.is_locked() {
+            self.clear_recording_capture();
+            return Err(render::ScreenshotError::Render("capture is disabled while locking or locked".into()));
+        }
+        let fullscreen = self.top_fullscreen_window();
+        let scene = scene!(self, fullscreen.as_ref(), None);
+        match &mut self.backend {
+            Backend::Winit(backend) => render::capture_rgba_cached(
+                backend.renderer(), &scene, &mut self.recording_capture.winit),
+            Backend::Headless(backend) => render::capture_rgba_cached(
+                backend.renderer(), &scene, &mut self.recording_capture.headless),
+        }
+    }
+
+    pub fn clear_recording_capture(&mut self) {
+        self.recording_capture = RecordingCapture::default();
+    }
+
     /// Explicit startup screenshot used by headless tests and development.
     pub fn take_screenshot(&mut self, path: &Path) {
         match self.capture_frame(true).and_then(|frame| {
@@ -204,6 +230,7 @@ impl State {
         }
         let geometry = self.recording_geometry()
             .ok_or_else(|| std::io::Error::other("output mode unavailable"))?;
+        self.clear_recording_capture();
         self.recording = Some(crate::recording::Recording::start(path, geometry, seconds, lease)?);
         Ok(())
     }
@@ -216,20 +243,25 @@ impl State {
             recording.abort();
         }
         if let Some(slot) = recording.next_slot(std::time::Instant::now(), self.recording_geometry()) {
-            match self.capture_frame(false) {
-                Ok(frame) => recording.submit(slot, frame),
+            match self.capture_recording_frame() {
+                Ok(Some(frame)) => recording.submit(slot, frame),
+                Ok(None) => recording.submit_unchanged(slot),
                 Err(err) => {
                     warn!(%err, "recording capture failed");
                     recording.abort();
                 }
             }
         }
+        if !recording.active() || recording.stopping() {
+            self.clear_recording_capture();
+        }
         if recording.completion_ready() && !before_publish() {
             recording.abort();
         }
         if let Some(result) = recording.complete() {
+            self.clear_recording_capture();
             match &result {
-                Ok(path) => info!(path = %path.display(), captured = recording.captured, "recording saved"),
+                Ok(path) => info!(path = %path.display(), captured = recording.captured, unchanged = recording.unchanged, "recording saved"),
                 Err(err) => warn!(%err, "recording discarded"),
             }
             Some(result)

@@ -391,48 +391,79 @@ pub fn capture_id() -> String {
     format!("{}-{:09}-{}-{sequence}", timestamp.as_secs(), timestamp.subsec_nanos(), std::process::id())
 }
 
-/// Renders an unlocked scene into an offscreen RGBA buffer.
+/// A recording owns exactly one offscreen target and its damage history.
+pub struct CaptureTarget<T> {
+    target: T,
+    tracker: OutputDamageTracker,
+    size: Size<i32, Physical>,
+    scale: f64,
+}
+
+/// One-shot captures never share pixels or damage history with a recording.
 pub fn capture_rgba<R, T>(renderer: &mut R, scene: &Scene<'_>) -> Result<CapturedFrame, ScreenshotError>
 where
     R: Renderer + ImportAll + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + 'static,
 {
+    capture_rgba_cached::<R, T>(renderer, scene, &mut None)?
+        .ok_or_else(|| ScreenshotError::Render("initial capture had no pixels".into()))
+}
+
+/// Return None only if the retained target has no new visible damage.
+/// Any failure invalidates the target and its associated damage history.
+pub fn capture_rgba_cached<R, T>(
+    renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>,
+) -> Result<Option<CapturedFrame>, ScreenshotError>
+where
+    R: Renderer + ImportAll + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + 'static,
+{
+    let previous = cache.take();
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     if scene.lock.is_some() {
         return Err(ScreenshotError::Render("capture is disabled while locking or locked".into()));
     }
     let output = scene.output;
-    let mode = output
-        .current_mode()
+    let mode = output.current_mode()
         .ok_or_else(|| ScreenshotError::Render("output has no mode".into()))?;
     let size = mode.size;
-    // Refuse oversized targets before allocating GPU or CPU storage.
     let byte_len = rgba_byte_len(size.w, size.h)?;
     let scale = output.current_scale().fractional_scale();
-
-    let elements = scene_elements(renderer, scene);
-    let mut target = renderer
-        .create_buffer(Fourcc::Abgr8888, size.to_logical(1).to_buffer(1, Transform::Normal))
-        .map_err(|err| render_err(&err))?;
-    let mapping = {
-        let mut framebuffer = renderer.bind(&mut target).map_err(|err| render_err(&err))?;
-        let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
-        tracker
-            .render_output(renderer, &mut framebuffer, 0, &elements, scene.clear_color())
-            .map_err(|err| render_err(&format!("{err:?}")))?;
-        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
-        renderer
-            .copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
-            .map_err(|err| render_err(&err))?
+    let (mut target, age) = match previous {
+        Some(target) if target.size == size && target.scale == scale => (target, 1),
+        _ => {
+            let target = renderer
+                .create_buffer(Fourcc::Abgr8888, size.to_logical(1).to_buffer(1, Transform::Normal))
+                .map_err(|err| render_err(&err))?;
+            (CaptureTarget { target, tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+                             size, scale }, 0)
+        }
     };
-    // Offscreen targets are rendered top-down by Smithay's damage tracker, so
-    // the read-back rows are already in image order (GLES mappings report
-    // `flipped()` for the raw GL convention, which does not apply here).
-    let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
-
-    let pixels = pixels.get(..byte_len)
-        .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
-    Ok(CapturedFrame { size, rgba: pixels.to_vec() })
+    let elements = scene_elements(renderer, scene);
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target.target).map_err(|err| render_err(&err))?;
+        let changed = target.tracker
+            .render_output(renderer, &mut framebuffer, age, &elements, scene.clear_color())
+            .map_err(|err| render_err(&format!("{err:?}")))?.damage.is_some();
+        if age == 1 && !changed {
+            None
+        } else {
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            Some(renderer.copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
+                .map_err(|err| render_err(&err))?)
+        }
+    };
+    let frame = if let Some(mapping) = mapping {
+        // Keep the established top-down RGBA readback convention.
+        let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
+        let pixels = pixels.get(..byte_len)
+            .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
+        Some(CapturedFrame { size, rgba: pixels.to_vec() })
+    } else {
+        None
+    };
+    *cache = Some(target);
+    Ok(frame)
 }
 
 impl CapturedFrame {

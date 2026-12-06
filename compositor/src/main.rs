@@ -169,6 +169,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             state.backend.schedule_redraw();
         }
     })?;
+    state.clear_recording_capture();
     // Drop an unfinished lease before compositor exit; it cannot publish.
     if let Some(mut recording) = state.recording.take() {
         // Kill the child and give the worker a bounded cleanup window.

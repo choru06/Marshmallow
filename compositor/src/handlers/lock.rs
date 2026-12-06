@@ -26,6 +26,7 @@ impl SessionLockHandler for State {
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
         self.lock = LockState::Pending(confirmation);
+        self.clear_recording_capture();
         // Revoke immediately, even if the session unlocks before the next
         // recording timer tick. No previous lease may be resumed.
         if let Some(recording) = self.recording.as_mut() {

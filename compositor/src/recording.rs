@@ -141,7 +141,8 @@ impl Drop for Stage {
 }
 
 type SharedChild = Arc<Mutex<Child>>;
-type Sample = (u32, CapturedFrame);
+// None means the retained frame is unchanged; no pixel buffer is queued.
+type Sample = (u32, Option<CapturedFrame>);
 
 fn kill(child: &SharedChild) {
     if let Ok(mut child) = child.lock() {
@@ -201,13 +202,17 @@ fn write_samples(
         if slot >= total.load(Ordering::Acquire) || slot < written {
             return Err(error("invalid frame order"));
         }
+        let current = frame.as_ref().or(previous.as_ref())
+            .ok_or_else(|| error("unchanged sample before first frame"))?;
         while written < slot {
-            write(output, previous.as_ref().unwrap_or(&frame))?;
+            write(output, previous.as_ref().unwrap_or(current))?;
             written += 1;
         }
-        write(output, &frame)?;
+        write(output, current)?;
         written += 1;
-        previous = Some(frame);
+        if let Some(frame) = frame {
+            previous = Some(frame);
+        }
         ready.store(true, Ordering::Release);
     }
     if !finished.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
@@ -239,6 +244,7 @@ pub struct Recording {
     finalizing: Option<Instant>,
     in_flight_since: Option<Instant>,
     pub captured: u32,
+    pub unchanged: u32,
 }
 
 impl Recording {
@@ -294,7 +300,7 @@ impl Recording {
         };
         Ok(Self {
             _lease: lease, geometry, schedule: Schedule::new(Instant::now(), seconds), sender: Some(sender),
-            child, worker: Some(worker), ready, cancelled, finished, total, finalizing: None, in_flight_since: None, captured: 0,
+            child, worker: Some(worker), ready, cancelled, finished, total, finalizing: None, in_flight_since: None, captured: 0, unchanged: 0,
         })
     }
 
@@ -387,8 +393,20 @@ impl Recording {
             self.abort();
             return;
         }
-        if self.sender.as_ref().is_some_and(|sender| sender.try_send((slot, frame)).is_ok()) {
+        if self.sender.as_ref().is_some_and(|sender| sender.try_send((slot, Some(frame))).is_ok()) {
             self.captured += 1;
+        } else {
+            self.abort();
+        }
+    }
+
+    pub fn submit_unchanged(&mut self, slot: u32) {
+        if !self.active() || self.captured == 0 {
+            self.abort();
+            return;
+        }
+        if self.sender.as_ref().is_some_and(|sender| sender.try_send((slot, None)).is_ok()) {
+            self.unchanged += 1;
         } else {
             self.abort();
         }
@@ -457,8 +475,8 @@ mod tests {
     fn encoder_repeats_missing_frames_without_shortening_timeline() {
         let (tx, rx) = mpsc::channel();
         let frame = |value| CapturedFrame { size: (2, 2).into(), rgba: vec![value; 16] };
-        tx.send((1, frame(1))).unwrap();
-        tx.send((4, frame(2))).unwrap();
+        tx.send((1, Some(frame(1)))).unwrap();
+        tx.send((4, Some(frame(2)))).unwrap();
         drop(tx);
         let mut output = Vec::new();
         write_samples(&mut output, rx, &AtomicU32::new(6), &AtomicBool::new(false),
@@ -516,7 +534,7 @@ mod tests {
     #[test]
     fn shortened_recording_does_not_pad_to_original_duration() {
         let (tx, rx) = mpsc::channel();
-        tx.send((0, CapturedFrame { size: (2, 2).into(), rgba: vec![7; 16] })).unwrap();
+        tx.send((0, Some(CapturedFrame { size: (2, 2).into(), rgba: vec![7; 16] }))).unwrap();
         drop(tx);
         let total = AtomicU32::new(900);
         total.store(3, Ordering::Release);
@@ -529,7 +547,7 @@ mod tests {
     #[test]
     fn cancelled_session_never_pads_or_publishes() {
         let (tx, rx) = mpsc::channel();
-        tx.send((0, CapturedFrame { size: (2, 2).into(), rgba: vec![1; 16] })).unwrap();
+        tx.send((0, Some(CapturedFrame { size: (2, 2).into(), rgba: vec![1; 16] }))).unwrap();
         drop(tx);
         let mut output = Vec::new();
         assert!(write_samples(&mut output, rx, &AtomicU32::new(15), &AtomicBool::new(false),
