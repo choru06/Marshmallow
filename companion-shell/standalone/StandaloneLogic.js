@@ -592,6 +592,36 @@ function workspaceUndoReady(record,snapshot) {
         && workspaceUndoObserve(record,snapshot) !== null;
 }
 
+// Resolve an output to its observed active workspace. Never create a
+// workspace, guess from geometry, or fall back to a different screen.
+function outputMoveChoices(row,workspaces,screens,caps,epoch) {
+    if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
+            || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
+            || !caps.includes("window-move-workspace-ref")) return [];
+    const names=screens.map(screen=>screen.name).filter(name=>typeof name==="string" && name);
+    if (new Set(names).size!==names.length) return [];
+    const ids=workspaces.map(ws=>ws.id);
+    if (new Set(ids).size!==ids.length) return [];
+    const source=workspaces.find(ws=>ws.id===row.workspaceRef);
+    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
+    const backend=source.id.startsWith("niri:")?"niri":"hyprland";
+    if (!validWorkspaceRef(source.id,backend)) return [];
+    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
+    if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
+    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
+        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+        .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
+            id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
+            workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))
+        }));
+}
+function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
+    if (!choice) return false;
+    const fields=["id","appId","from","fromOutput","output","workspaceRef","sessionEpoch"];
+    return outputMoveChoices(row,workspaces,screens,caps,epoch)
+        .some(candidate=>fields.every(key=>candidate[key]===choice[key]));
+}
+
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
 // BlueZ state; these helpers only validate its records and word them.
 const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;

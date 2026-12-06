@@ -500,6 +500,30 @@ test("workspace undo retires stale sessions, absent workspaces and changed windo
     assert.equal(context.workspaceUndoObserve(start,{...snap,windows:[{...a,workspaceRef:"hyprland:3"}]}),null);
 });
 
+const moveCaps=["workspace-list","window-move-workspace-ref"];
+const moveScreens=[{name:"DP-1"},{name:"HDMI-A-1"},{name:"DP-3"}];
+const moveSpaces=[{id:"niri:1",output:"DP-1",active:true,name:"Work",index:1},{id:"niri:18446744073709551615",output:"HDMI-A-1",active:true,name:"Reference",index:2},{id:"niri:3",output:"HDMI-A-1",active:false,name:"Other",index:3},{id:"niri:4",output:"DP-3",active:false,name:"Inactive",index:4}];
+const moveRow={id:"niri:50",appId:"blender",output:"DP-1",workspaceRef:"niri:1"};
+const movePlain=x=>JSON.parse(JSON.stringify(x));
+test("display move targets only the active workspace of a different connected output",()=>{
+    const choices=context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7);
+    assert.deepEqual(movePlain(choices),[{id:"niri:50",appId:"blender",from:"niri:1",fromOutput:"DP-1",output:"HDMI-A-1",workspaceRef:"niri:18446744073709551615",sessionEpoch:7,label:"HDMI-A-1 · Reference"}]);
+    assert.equal(context.validOutputMove(moveRow,choices[0],moveSpaces,moveScreens,moveCaps,7),true);
+});
+test("display move fails closed on missing capability, unknown source or ambiguous topology",()=>{
+    for(const args of [[moveRow,moveSpaces,moveScreens,[],7],[moveRow,moveSpaces,moveScreens,moveCaps,0],[{...moveRow,output:"DP-3"},moveSpaces,moveScreens,moveCaps,7],[{...moveRow,workspaceRef:"unknown"},moveSpaces,moveScreens,moveCaps,7],[moveRow,moveSpaces,[{name:"HDMI-A-1"}],moveCaps,7],[moveRow,[...moveSpaces,{...moveSpaces[2],active:true}],moveScreens,moveCaps,7],[moveRow,moveSpaces,[...moveScreens,{name:"HDMI-A-1"}],moveCaps,7]]) assert.equal(context.outputMoveChoices(...args).length,0);
+});
+test("display move never silently retargets an unplugged output or changed active workspace",()=>{
+    const choice=context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7)[0];
+    const changed=moveSpaces.map(s=>s.output==="HDMI-A-1"?{...s,active:!s.active}:s);
+    assert.equal(context.validOutputMove(moveRow,choice,changed,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove(moveRow,choice,moveSpaces,[moveScreens[0]],moveCaps,7),false);
+    assert.equal(context.validOutputMove({...moveRow,appId:"other"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove({...moveRow,id:"niri:51"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove(moveRow,choice,moveSpaces,moveScreens,moveCaps,8),false);
+    assert.equal(context.validOutputMove({...moveRow,workspaceRef:"niri:3",output:"HDMI-A-1"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+});
+
 test("power profile failures describe power rather than radio connectivity", () => {
     const value={powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true};
     for (const error of ["target-unavailable","rejected","unavailable","expired","unconfirmed","other"]) {

@@ -108,18 +108,22 @@ function localParts(cityId, utcMs) {
 
 // Instant of a wall-clock time in a city. Times skipped by a spring-forward
 // change resolve one hour later and report `shifted`; repeated autumn times
-// use the earlier (summer-time) instant.
-function toUtc(cityId, year, month, day, minutes) {
+// use the earlier (summer-time) instant by default, or the later one when
+// explicitly selected.
+function toUtc(cityId, year, month, day, minutes, preferLater) {
     const c = city(cityId);
     if (!c) return null;
     const wall = Date.UTC(year, month - 1, day, 0, minutes);
     if (!isFinite(wall)) return null;
     const candidates = [wall - c.base * MINUTE];
     if (c.dst) candidates.unshift(wall - (c.base + 60) * MINUTE);
-    for (let i = 0; i < candidates.length; i++) {
-        if (offsetAt(cityId, candidates[i]) * MINUTE === wall - candidates[i])
-            return {utcMs: candidates[i], shifted: false};
-    }
+    const matches = candidates.filter(candidate =>
+        offsetAt(cityId, candidate) * MINUTE === wall - candidate);
+    if (matches.length === 1) return {utcMs: matches[0], shifted: false};
+    if (matches.length === 2) return {
+        utcMs: matches[preferLater === true ? 1 : 0], shifted: false,
+        repeated: true, earlierUtcMs: matches[0], laterUtcMs: matches[1]
+    };
     // Nonexistent local time: read it with the offset in force just before.
     const before = candidates[candidates.length - 1];
     return {utcMs: before, shifted: true};

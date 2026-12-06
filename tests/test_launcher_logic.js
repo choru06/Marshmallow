@@ -499,3 +499,29 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+test('explicit window search shares the window finder and preserves distinct documents', () => {
+    const rows = [
+        {id:'1', title:'Scene.blend — Blender', appId:'blender'},
+        {id:'2', title:'Other.blend — Blender', appId:'blender'},
+        {id:'3', title:'시스템 설정', appId:'settings'},
+        {id:'4', title:'Firefox', appId:'firefox'},
+        {id:'2', title:'duplicate', appId:'blender'},
+        {id:'', title:'invalid'}, null
+    ];
+    assert.equal(logic.windowQuery('창:'), '');
+    assert.equal(logic.windowQuery('WINDOW： Blender'), 'blender');
+    assert.equal(logic.windowQuery('창원'), null);
+    assert.equal(logic.windowQuery('windows'), null);
+    assert.equal(logic.windowQuery('설정: 창'), null);
+    assert.deepEqual(ids(logic.windowMatches(rows, '')), ['1','2','3','4']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'blender scene')), ['1']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'ㅅㅅㅌ ㅅㅈ')), ['3']);
+    assert.deepEqual(ids(logic.windowMatches(rows, '략ㄷ랱')), ['4']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'no such title')), []);
+    assert.equal(logic.windowMatches(rows, 'blender')[0], rows[0]);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], output:'DP-2'}), true);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], title:'changed'}), false);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], appId:'other'}), false);
+    assert.equal(logic.sameWindowTarget(rows[0], null), false);
+});
