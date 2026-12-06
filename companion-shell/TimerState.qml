@@ -33,6 +33,7 @@ QtObject {
     readonly property bool quietOwned: effectiveQuietOwnership()
     readonly property bool running: endsAt > 0
     readonly property bool active: running || paused
+    readonly property bool canSubtractMinute: active && remaining > 60 && total > 60
     readonly property bool canRepeat: finished && !active && !lastWasFocus && !lastWasRest
         && Format.validTimerSeconds(total)
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
@@ -230,6 +231,25 @@ QtObject {
             tick();
         }
         if (active) persist();
+    }
+    // Shorten the same session without restarting it or releasing focus's
+    // quiet-mode ownership. A delayed input cannot subtract past expiry.
+    function subtractMinute() {
+        const at = Date.now();
+        if (running) tick(at);
+        if (!canSubtractMinute) return false;
+        const left = paused ? pausedMilliseconds : endsAt - at;
+        if (left <= 60000) return false;
+        total -= 60;
+        if (paused) {
+            pausedMilliseconds -= 60000;
+            remaining = Math.ceil(pausedMilliseconds / 1000);
+        } else {
+            endsAt -= 60000;
+            tick(at);
+        }
+        if (active) persist();
+        return true;
     }
     function cancel() {
         endsAt = 0;

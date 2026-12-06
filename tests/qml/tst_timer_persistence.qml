@@ -74,6 +74,38 @@ TestCase {
         verify(countdown.startSeconds(1));
         compare(countdown.total, 1);
     }
+    function test_subtract_minute_keeps_focus_and_persisted_paused_session() {
+        countdown.startFocus(5);
+        store.finishSave();
+        const deadline = countdown.endsAt;
+        verify(countdown.subtractMinute());
+        compare(countdown.endsAt, deadline - 60000);
+        compare(countdown.total, 240);
+        verify(countdown.quietOwned);
+        store.finishSave();
+        compare(config.timerSession.total, 240);
+        compare(config.timerSession.endsAt, deadline - 60000);
+        verify(config.doNotDisturb);
+        countdown.pause();
+        store.finishSave();
+        const left = countdown.pausedMilliseconds;
+        verify(countdown.subtractMinute());
+        compare(countdown.pausedMilliseconds, left - 60000);
+        compare(countdown.total, 180);
+        store.finishSave();
+        compare(config.timerSession.pausedMilliseconds, left - 60000);
+        verify(config.timerSession.quietOwned);
+        countdown.pausedMilliseconds = 60000;
+        countdown.remaining = 60;
+        verify(!countdown.canSubtractMinute);
+        verify(!countdown.subtractMinute());
+        compare(countdown.total, 180);
+        verify(countdown.paused && !countdown.finished);
+        countdown.cancel();
+        store.finishSave();
+        verify(!config.doNotDisturb);
+        verify(!countdown.subtractMinute());
+    }
     function test_repeat_completed_plain_timer_keeps_duration_and_queued_session() {
         verify(!countdown.repeatCompleted());
         verify(countdown.startSeconds(30));

@@ -2911,7 +2911,19 @@ Item {
                             onClicked: timerCard.timer.togglePause()
                         }
                         TimerChip {
+                            objectName: "timerSubtractMinute"
                             visible: timerCard.counting
+                            enabled: visible && timerCard.timer.canSubtractMinute === true
+                            plain: true
+                            text: "−1분"
+                            label: "타이머 1분 빼기"
+                            disabledReason: "남은 시간이 1분 이하면 줄일 수 없습니다."
+                            onClicked: timerCard.timer.subtractMinute()
+                        }
+                        TimerChip {
+                            objectName: "timerAddMinute"
+                            visible: timerCard.counting
+                            enabled: visible && timerCard.timer.total < 180 * 60
                             plain: true
                             accent: true
                             text: "+1분"

@@ -60,7 +60,14 @@ Item {
         }
         property int remaining: 300
         property real progress: 0.5
-        function add(minutes) { remaining += minutes * 60; }
+        readonly property bool canSubtractMinute: (running || paused) && remaining > 60 && total > 60
+        function subtractMinute() {
+            if (!canSubtractMinute) return false;
+            total -= 60;
+            remaining -= 60;
+            return true;
+        }
+        function add(minutes) { remaining += minutes * 60; total += minutes * 60; }
         function togglePause() {
             if (paused) { running = true; paused = false; }
             else { paused = true; running = false; }
@@ -536,6 +543,25 @@ Item {
             mouseClick(cancel);
             compare(island.active, false);
             compare(island.expanded, false);
+        }
+        function test_island_timer_subtract_minute_and_keyboard() {
+            openTimer();
+            const less = findChild(island,"islandSubtractMinute");
+            tryVerify(() => less.visible && less.enabled && less.width >= 48 && less.height >= 48);
+            less.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.remaining,240);
+            compare(countdown.total,240);
+            mouseClick(findChild(island,"islandTimerPause"));
+            verify(countdown.paused);
+            mouseClick(less);
+            compare(countdown.remaining,180);
+            countdown.remaining = 60;
+            verify(!less.enabled);
+            verify(!countdown.finished);
+            mouseClick(findChild(island,"islandAddMinute"));
+            compare(countdown.remaining,120);
+            verify(less.enabled);
         }
         function test_completed_plain_timer_repeats_in_island_and_restores_focus() {
             openTimer();

@@ -616,8 +616,21 @@ FocusScope {
                     onClicked: board.timer.togglePause()
                 }
                 TouchButton {
+                    objectName: "widgetTimerSubtractMinute"
                     theme: board.theme
-                    Layout.preferredWidth: 66
+                    Layout.preferredWidth: 56
+                    baseHeight: 48
+                    plain: true
+                    text: "−1분"
+                    label: "타이머 1분 빼기"
+                    disabledReason: "남은 시간이 1분 이하면 줄일 수 없습니다."
+                    enabled: board.timer.canSubtractMinute === true
+                    onClicked: board.timer.subtractMinute()
+                }
+                TouchButton {
+                    objectName: "widgetTimerAddMinute"
+                    theme: board.theme
+                    Layout.preferredWidth: 56
                     baseHeight: 48
                     plain: true
                     text: "+1분"

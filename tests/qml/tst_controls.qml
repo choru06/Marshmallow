@@ -386,6 +386,21 @@ Item {
             verify(button("timerStartToggle").activeFocus);
             verify(!countdown.active && !countdown.finished);
         }
+        function test_timer_subtract_minute_keyboard_and_boundary() {
+            countdown.start(3);
+            countdown.pause();
+            const less = button("timerSubtractMinute");
+            tryVerify(() => less.visible && less.enabled && less.width >= 48 && less.height >= 48);
+            activate("timerSubtractMinute");
+            compare(countdown.total, 120);
+            activate("timerSubtractMinute");
+            compare(countdown.total, 60);
+            verify(!less.enabled);
+            verify(countdown.paused && !countdown.finished);
+            activate("timerAddMinute");
+            compare(countdown.total, 120);
+            verify(less.enabled);
+        }
         function test_custom_timer_seconds_and_invalid_input() {
             activate("timerStartToggle");
             const mins = button("timerCustomMinutes");
