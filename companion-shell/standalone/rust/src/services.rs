@@ -522,7 +522,7 @@ impl Recovery {
 }
 
 fn record(service: &str, value: Option<Value>) -> Value {
-    json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value})
+    json!({"version":1,"kind":"device","service":label(service),"ok":value.is_some(),"value":value,"parallelActions":true})
 }
 
 // Typed device requests; paths and methods are resolved from current service state.
@@ -859,7 +859,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 // Like diagnostics, keep the read in flight without blocking
                 // other device signals, metrics or incoming control requests.
                 backlight_read = Some(Box::pin(probe_backlight(Path::new(BACKLIGHT_ROOT), async {
-                    matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))))
+                    matches!(tokio::time::timeout(DEADLINE, unique_owner(conn, LOGIN)).await, Ok(Ok(Some(_))))
                 })));
                 continue;
             }
@@ -904,6 +904,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 match actions.submit(service, req, |req,invalidated| execute_action(conn,req,invalidated)) {
                     Ok(()) => {
                         reads.cancel(service);
+                        // Never publish a read started before a brightness write.
                         if service == BACKLIGHT { backlight_read = None; }
                     }
                     Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
@@ -1777,7 +1778,7 @@ mod tests {
         assert!(valid_mac("00:11:22:AA:bb:cc"));
         assert!(!valid_mac("00:11:22:33:44"));
         assert!(!valid_mac("--help"));
-        assert_eq!(record(NM,None),json!({"version":1,"kind":"device","service":"network","ok":false,"value":null}));
+        assert_eq!(record(NM,None),json!({"version":1,"kind":"device","service":"network","ok":false,"value":null,"parallelActions":true}));
         assert_eq!(record(BLUEZ,Some(json!({"bluetooth":null,"btDevices":[]})))["ok"],true);
     }
 }

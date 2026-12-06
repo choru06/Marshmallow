@@ -126,6 +126,14 @@ def run_suite(command, suite, env):
                                     text=True, timeout=120)
         except subprocess.TimeoutExpired as error:
             print(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
+            # TimeoutExpired captures bytes even in text mode. Retain the
+            # last test/warning lines so a hang can be diagnosed without
+            # raising the time limit or discarding the failure.
+            output = error.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            if output:
+                print(output[-16000:].rstrip())
             return False
         # Preserve warning/test order to locate the specific failing action.
         output = result.stdout
