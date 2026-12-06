@@ -464,6 +464,23 @@ mod tests {
     }
 
     #[test]
+    fn vertical_snap_bindings_are_distinct_configurable_and_keep_restore() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Alt+Up"), Some(Action::Snap(SnapSide::Top)));
+        assert_eq!(action_for(&config, "Super+Alt+Down"), Some(Action::Snap(SnapSide::Bottom)));
+        assert_eq!(action_for(&config, "Super+Up"), Some(Action::ToggleMaximize));
+        assert_eq!(action_for(&config, "Super+Down"), Some(Action::RestoreFloating));
+        for (action, side) in [("snap-top", SnapSide::Top), ("snap-bottom", SnapSide::Bottom)] {
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::Snap(side)));
+            assert_eq!(action_for(&custom, "Super+Alt+Up"), None);
+            assert_eq!(action_for(&custom, "Super+Alt+Down"), None);
+        }
+        let config = parse("drag_snap = false").unwrap();
+        assert_eq!(action_for(&config, "Super+Alt+Up"), Some(Action::Snap(SnapSide::Top)));
+    }
+
+    #[test]
     fn corner_snap_bindings_are_distinct_and_configurable() {
         let config = Config::default();
         for (keys, side) in [

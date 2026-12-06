@@ -469,6 +469,64 @@ mod tests {
     }
 
     #[test]
+    fn vertical_halves_cover_portrait_usable_area_without_overlap() {
+        let area = rect(-20, 48, 801, 1201);
+        let limits = SizeLimits::default();
+        assert_eq!(snap_rect(area, SnapSide::Top, limits), Some(rect(-20, 48, 801, 600)));
+        assert_eq!(snap_rect(area, SnapSide::Bottom, limits), Some(rect(-20, 648, 801, 601)));
+        assert_eq!(snap_rect(rect(0, 0, 1, 2), SnapSide::Top, limits), Some(rect(0, 0, 1, 1)));
+        assert_eq!(snap_rect(rect(0, 0, 800, 1), SnapSide::Bottom, limits), None);
+        assert_eq!(snap_rect(rect(0, 0, 0, 800), SnapSide::Top, limits), None);
+    }
+
+    #[test]
+    fn vertical_halves_respect_width_and_height_hints_and_resize() {
+        let area = rect(0, 48, 800, 1201);
+        let min_height = SizeLimits { min: (0, 601).into(), max: (0, 0).into() };
+        assert_eq!(snap_rect(area, SnapSide::Top, min_height), None);
+        assert_eq!(snap_rect(area, SnapSide::Bottom, min_height), Some(rect(0, 648, 800, 601)));
+        let max_width = SizeLimits { min: (0, 0).into(), max: (799, 0).into() };
+        assert_eq!(snap_rect(area, SnapSide::Bottom, max_width), None);
+        assert_eq!(snap_rect(rect(10, 32, 900, 1400), SnapSide::Bottom, SizeLimits::default()),
+                   Some(rect(10, 732, 900, 700)));
+    }
+
+    #[test]
+    fn portrait_edge_drop_previews_vertical_halves_but_preserves_corners() {
+        let output = rect(-100, 20, 800, 1200);
+        let usable = rect(-100, 68, 800, 1101);
+        let start = (300.0, 620.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_snap_target(output, usable, start, (300.0, 20.0).into(), limits),
+                   Some((SnapSide::Top, rect(-100, 68, 800, 550))));
+        assert_eq!(drag_snap_target(output, usable, start, (300.0, 1220.0).into(), limits),
+                   Some((SnapSide::Bottom, rect(-100, 618, 800, 551))));
+        assert_eq!(drag_snap_side(output, start, (-95.0, 25.0).into()), Some(SnapSide::TopLeft));
+        assert_eq!(drag_snap_side(output, start, (695.0, 1215.0).into()), Some(SnapSide::BottomRight));
+        assert_eq!(drag_snap_side(output, start, (-95.0, 620.0).into()), Some(SnapSide::Left));
+        assert_eq!(drag_snap_side(output, start, (300.0, 45.0).into()), None);
+        assert_eq!(drag_snap_side(output, (300.0, 22.0).into(), (300.0, 20.0).into()), None);
+        assert_eq!(drag_snap_side(rect(0, 0, 800, 800), (400.0, 400.0).into(), (400.0, 0.0).into()), None);
+        let incompatible = SizeLimits { min: (0, 551).into(), max: (0, 0).into() };
+        assert_eq!(drag_snap_target(output, usable, start, (300.0, 20.0).into(), incompatible), None);
+    }
+
+    #[test]
+    fn vertical_snap_keeps_original_geometry_through_other_placements() {
+        let original = rect(100, 120, 300, 400);
+        let area = rect(0, 48, 800, 1200);
+        let mut memory = PlacementMemory::default();
+        let mut current = original;
+        for side in [SnapSide::Top, SnapSide::Bottom, SnapSide::Left, SnapSide::BottomRight] {
+            memory.enter(Some(current), Some(side));
+            current = snap_rect(area, side, SizeLimits::default()).unwrap();
+            assert_eq!(memory.original(), Some(original));
+        }
+        assert_eq!(memory.restore(), Some(original));
+        assert_eq!(memory.side(), None);
+    }
+
+    #[test]
     fn snap_halves_cover_odd_width_and_respect_exclusive_zones() {
         let area = rect(24, 40, 1001, 700);
         let limits = SizeLimits::default();
