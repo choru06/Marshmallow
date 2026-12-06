@@ -101,6 +101,61 @@ class SessionExtrasTests(unittest.TestCase):
                     self.assertLess(min(abs(actual_hue - hue), 360 - abs(actual_hue - hue)), 5)
                 self.assertLessEqual(chroma, 51)
 
+    def test_palette_downsamples_before_orientation_and_preserves_color(self):
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            self.skipTest("optional Pillow image decoder unavailable")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "photo.jpg"
+            with Image.new("RGB", (1600, 1200), (220, 35, 65)) as source:
+                exif = source.getexif()
+                exif[274] = 6  # rotate 90 degrees clockwise
+                source.save(path, exif=exif, quality=95)
+            original = ImageOps.exif_transpose
+            sizes = []
+            oriented_sizes = []
+
+            def observe(image, *args, **kwargs):
+                sizes.append(image.size)
+                oriented = original(image, *args, **kwargs)
+                oriented_sizes.append(oriented.size)
+                return oriented
+
+            with patch.object(ImageOps, "exif_transpose", side_effect=observe), \
+                    patch.object(extras, "palette_from_pixels", wraps=extras.palette_from_pixels) as palette:
+                result = extras.image_palette(path)
+                self.assertEqual(sizes, [(64, 48)])
+                self.assertEqual(oriented_sizes, [(48, 64)])
+                pixels = list(palette.call_args.args[0])
+                self.assertEqual(len(pixels), 64 * 48)
+                self.assertEqual(result, extras.palette_from_pixels(pixels))
+                self.assertGreater(int(result["accent"][1:3], 16), int(result["accent"][5:7], 16))
+
+    def test_palette_small_transparent_png_and_original_size_limit(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow image decoder unavailable")
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sample.png"
+            pixels = [(0, 0, 255, 0)] * 12 + [(220, 35, 65, 255)] * 4
+            with Image.new("RGBA", (4, 4)) as source:
+                source.putdata(pixels)
+                source.save(path)
+            self.assertEqual(extras.image_palette(path), extras.palette_from_pixels(pixels))
+            # The original dimensions are checked before any downsampling.
+            with patch.object(Image, "open") as open_image:
+                oversized = open_image.return_value.__enter__.return_value
+                oversized.width, oversized.height = 5000, 4001
+                with self.assertRaises(ValueError):
+                    extras.image_palette(path)
+                oversized.thumbnail.assert_not_called()
+
     def test_palette_ignores_transparent_pixels(self):
         result = extras.palette_from_pixels([(0, 0, 255, 0)] * 100 + [(220, 35, 65, 255)] * 20)
         self.assertRegex(result["accent"], r"^#[0-9A-F]{6}$")
