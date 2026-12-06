@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -38,4 +38,24 @@ test('filtering never changes IDs, file permissions or original names', () => {
     assert.equal(selected[0], rows[1]);
     assert.equal(selected[0].canOpen, false);
     assert.equal(visibleRows(rows, 'café', '', 'name')[0].name, 'Cafe\u0301.blend');
+});
+
+test('copies original filename or absolute path without URL encoding or normalization', () => {
+    const row = {name: '한글 # 100% Cafe\u0301.blend', folder: '/home/user/작업', canOpen: true};
+    assert.equal(copyValue(row, 'name'), row.name);
+    assert.equal(copyValue(row, 'path'), row.folder + '/' + row.name);
+    assert.equal(copyValue({name: 'script.sh', folder: '/', canOpen: false}, 'path'), '/script.sh');
+    assert.equal(copyValue({name: 'script.sh', folder: '/', canOpen: false}, 'name'), 'script.sh');
+});
+
+test('rejects malformed paths, unsafe display characters and unknown copy kinds', () => {
+    for (const name of ['', '.', '..', 'a/b', 'a\0b', 'a\nb', 'a\u202eb']) {
+        assert.equal(copyValue({name, folder: '/tmp'}, 'path'), null);
+    }
+    for (const folder of ['', 'relative', '//tmp', '/tmp/', '/tmp/../x', '/tmp/./x', '/tmp//x', '/tmp/\u200f']) {
+        assert.equal(copyValue({name: 'a.txt', folder}, 'path'), null);
+    }
+    assert.equal(copyValue(null, 'path'), null);
+    assert.equal(copyValue({name: 'a.txt', folder: '/tmp'}, 'url'), null);
+    assert.equal(copyValue({name: 42, folder: '/tmp'}, 'name'), null);
 });
