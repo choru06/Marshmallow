@@ -189,3 +189,10 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - DRM_IOCTL_I915_QUERY MEMORY_REGIONS 및 DRM_IOCTL_XE_DEVICE_QUERY MEM_REGIONS, 크기/개수/region 중복 검증, 로컬 전용 VRAM 용량 및 비영 사용량. i915 unallocated==total 또는 Xe used==0은 권한 masking과 실제 유휴를 구분할 수 없어 사용량 미확인. 통합 GPU의 공유 RAM 제외. 실제 권한으로 조회하며 권한 변경 없음.
 - 검증: 신규 9개 fixture/mock 테스트 및 이전 62개, 총 71/71 일반 사용자 통과. 로컬 C DRM 헤더 ABI ioctl/크기 일치 확인(64-bit x86). Qt 회귀 추가 미실행. 실기 및 커널별 PMU/DRM 권한 검증 후 정식 지원 판단.
 - 참고: https://docs.kernel.org/gpu/driver-uapi.html ; https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/c7decec2f2d2ab0366567f9e30c0e1418cece43f/drivers/gpu/drm/xe/xe_pmu.c ; https://lore-kernel.gnuweeb.org/intel-xe/174041400920.1650351.15152944628977682911@b555e5b46a47/t/ .
+
+## 16. OS-09 후속: 독립 설치 번들 및 런처 수명주기
+
+- 독립 번들의 Python/QML/JS/qmldir/README 및 source/design.json을 기존 설치 manifest에 추가, 필수 작업 관리자 모듈 확인, 일반 파일·디렉터리만 선택하고 QML 심볼릭 링크 거절, 테스트/캐시 제외. Plasma payload 기존 유지. 설치/업데이트 전 native source 누락 사전 확인.
+- 선택 --standalone --task-manager로 XDG applications의 기존 desktop ID를 별도 receipt unit으로 관리. 고정 /usr/bin/python3 및 설치 번들 Path, 관리 마커로 수동 등록과 구별. 기존 설치 트랜잭션·복구·drift 보존 경로 재사용. 수동/수정 파일 자동 덮어쓰기·삭제 없음. 기본 설치는 메뉴 변경 없음. 시스템 Qt 의존성은 배포판별 별도 준비(자동 pip/권한 상승 없음), 기존 ASCII path 제한. 이전 프로필 단축키 자동 이관 없음.
+- 설치 번들 밖 안정된 base directory의 비차단 flock으로 실행 중인 네이티브 앱(shared)과 설치 적용(exclusive)을 상호 배제. 일반 소스 실행은 영향 없음. 모든 프로세스의 강제 종료·외부 실행 경로의 임의 제어는 하지 않음. 협력 잠금이며 외부 수동 파일 변경까지 차단하지 않는다.
+- 검증: 로컬 일반 사용자 신규 7개 fixture 테스트 실행 통과(선택/누락/symlink/등록 문자열/잠금). 기존 설치 lifecycle에 기본 설치, opt-in, 업데이트, 삭제, drift 및 충돌, 앱 잠금, 누락 사전 거절 회귀 4건 추가; 전체 저장소 checkout/Qt 불가로 로컬 통합 실행 미완료. 실제 배포판 PySide6 설치·앱 보관함/Wayland 테스트 및 CI 확인이 release gate.

@@ -1,0 +1,91 @@
+"""Select standalone native app runtime files without tests or build caches."""
+import fcntl
+import os
+import stat
+from contextlib import contextmanager
+from pathlib import Path
+
+from .task_launcher import desktop_entry
+
+REQUIRED = frozenset({
+    'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
+    'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
+    'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
+    'apps/native/process_resources.py', 'apps/native/process_tree.py', 'apps/native/process_gpu.py',
+    'apps/native/process_intel.py', 'apps/native/process_nvidia.py', 'apps/native/process_drm.py',
+    'apps/native/intents.py', 'apps/native/qml/Processes.qml', 'apps/native/qml/ResourceDialog.qml',
+    'apps/native/qml/ResourceGraph.qml',
+    'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',
+})
+
+
+def _directory(path):
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise ValueError(f'not a native source directory: {path}')
+
+
+def _regular(path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f'not a regular native source file: {path}')
+
+
+def native_sources(root):
+    root = Path(root)
+    native = root / 'apps/native'
+    qml = native / 'qml'
+    for folder in (root/'apps', native, qml, root/'source'):
+        _directory(folder)
+    files = {}
+
+    def add(path):
+        _regular(path)
+        files[path.relative_to(root).as_posix()] = path
+
+    for child in sorted(native.iterdir()):
+        if child.suffix == '.py' or child.name == 'README.ko.md':
+            add(child)
+    pending = [qml]
+    while pending:
+        folder = pending.pop()
+        _directory(folder)
+        for child in sorted(folder.iterdir()):
+            if child.name == '__pycache__':
+                continue
+            mode = child.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                raise ValueError(f'symlink in native QML tree: {child}')
+            if stat.S_ISDIR(mode):
+                pending.append(child)
+            elif child.suffix in ('.qml', '.js') or child.name == 'qmldir':
+                add(child)
+    add(root/'source/design.json')
+    missing = REQUIRED - files.keys()
+    if missing:
+        raise ValueError('missing native runtime files: ' + ', '.join(sorted(missing)))
+    return files
+
+
+def managed_entry(bundle):
+    # Distinguish receipt-owned entries from manual task_launcher registrations.
+    return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
+
+
+@contextmanager
+def bundle_lock(base, *, exclusive):
+    """Stable directory lock shared by installed apps and installer mutations."""
+    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def installed_bundle_guard(root):
+    root = Path(root)
+    if root.parent.name == 'marshmallow-standalone':
+        with bundle_lock(root.parent, exclusive=False):
+            yield
+    else:
+        yield

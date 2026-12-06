@@ -49,10 +49,10 @@ JOURNAL = f".{VERSION}.touch-transaction.json"
 # killed before its journal was published: they hold copies only.
 INTENT = f".{VERSION}.touch-intent-"
 KEPT_INTENT = f".{VERSION}.touch-kept-"
-OPTIONS = {"autostart", "desktop-font", "gtk3"}
-UNIT_LABELS = {"bundle": "터치 셸", "autostart": "자동 시작", "desktop-font": "사용자 글꼴",
+OPTIONS = {"autostart", "desktop-font", "gtk3", "task-manager"}
+UNIT_LABELS = {"task-manager": "작업 관리자 런처", "bundle": "터치 셸", "autostart": "자동 시작", "desktop-font": "사용자 글꼴",
                **{"gtk3-" + flavour: "GTK 3 · " + flavour for flavour in FLAVOURS}}
-UNIT_OPTIONS = {"autostart": "--autostart", "desktop-font": "--desktop-font",
+UNIT_OPTIONS = {"task-manager": "--standalone --task-manager", "autostart": "--autostart", "desktop-font": "--desktop-font",
                 **{"gtk3-" + flavour: "--gtk3" for flavour in FLAVOURS}}
 
 
@@ -109,7 +109,8 @@ class Layout:
         self.receipt = self.base / RECEIPT
         self.journal = self.base / JOURNAL
         self.start = self.bundle / "companion-shell/start.sh"
-        self.targets = {"bundle": self.bundle, "receipt": self.receipt}
+        self.task_manager = data / "applications/org.marshmallow.processes.desktop"
+        self.targets = {"bundle": self.bundle, "task-manager": self.task_manager, "receipt": self.receipt}
         if not standalone:
             # Preserve the legacy target order for existing receipts and removal.
             self.targets = {"bundle": self.bundle, "desktop-font": self.fonts,
@@ -388,8 +389,10 @@ def standalone_shell_sources(shell):
 
 
 def sources(layout, requested):
-    if layout.standalone and requested:
+    if layout.standalone and requested - {"task-manager"}:
         raise ValueError("독립 셸 설치는 공유 데스크톱 옵션을 지원하지 않습니다.")
+    if not layout.standalone and "task-manager" in requested:
+        raise ValueError("작업 관리자 런처는 독립 셸 설치 옵션입니다.")
     names = BUNDLE_FILES
     if layout.standalone:
         # The companion weather sources are already in companion-shell.
@@ -401,6 +404,10 @@ def sources(layout, requested):
         del result["bundle"]["companion-shell"]
         del result["bundle"]["native-notifications"]
         result["bundle"].update(standalone_shell_sources(SOURCE / "companion-shell"))
+        from apps.native.native_package import native_sources, managed_entry
+        result["bundle"].update(native_sources(SOURCE))
+        if "task-manager" in requested:
+            result["task-manager"] = managed_entry(layout.bundle)
     if daemon and daemon != SOURCE / "companion-shell/bin/marshmallow-daemon":
         result["bundle"]["companion-shell/bin/marshmallow-daemon"] = daemon
     if "desktop-font" in requested:
@@ -478,7 +485,7 @@ def plan(layout, action, flags):
             return {}, [], units, old_receipt
         # The receipt is authoritative: update exactly the installed units, even
         # when an older receipt has only part of the optional GTK theme set.
-        installed_options = {key for key in ("autostart", "desktop-font") if key in units}
+        installed_options = {key for key in ("autostart", "desktop-font", "task-manager") if key in units}
         if any(key.startswith("gtk3-") for key in units):
             installed_options.add("gtk3")
         changed = {}
@@ -809,7 +816,7 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
 
 
 @contextmanager
-def locks(layout, apply):
+def locks(layout, apply, *, create_native_base=False):
     with ExitStack() as stack:
         # These existing XDG roots coordinate separate invocations, even when data/config coincide.
         roots = {layout.data, layout.config}
@@ -818,6 +825,16 @@ def locks(layout, apply):
                 fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
                 stack.callback(os.close, fd)
                 fcntl.flock(fd, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
+        if layout.standalone and apply:
+            from apps.native.native_package import bundle_lock
+            check_parent(layout.receipt)
+            if create_native_base:
+                layout.base.mkdir(parents=True, exist_ok=True)
+            if present(layout.base):
+                try:
+                    stack.enter_context(bundle_lock(layout.base, exclusive=True))
+                except BlockingIOError:
+                    raise ValueError("설치된 네이티브 앱이 실행 중입니다. 앱을 닫은 뒤 다시 실행하세요.") from None
         yield
 
 
@@ -997,6 +1014,7 @@ def run():
     parser.add_argument("--autostart", action="store_true", help="KDE 로그인 자동 시작 설치")
     parser.add_argument("--desktop-font", action="store_true", help="나눔스퀘어라운드 사용자 글꼴 설치")
     parser.add_argument("--gtk3", action="store_true", help="GTK 3 사용자 테마 네 가지 설치")
+    parser.add_argument("--task-manager", action="store_true", help="독립 셸의 작업 관리자 앱 메뉴 등록")
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
     parser.add_argument("--data-home", type=Path, default=xdg_home("XDG_DATA_HOME", ".local/share"))
@@ -1026,13 +1044,19 @@ def run():
     # Plasma bundle when the caller omits the mode flag.
     standalone = args.standalone or SOURCE == data / STANDALONE_PRODUCT / VERSION
     layout = Layout(data, args.config_home.resolve(), standalone=standalone)
-    if standalone and flags:
+    if standalone and flags - {"task-manager"}:
         parser.error("--standalone은 --autostart, --desktop-font, --gtk3와 함께 사용하지 않습니다.")
+    if not standalone and args.task_manager:
+        parser.error("--task-manager는 --standalone 설치에서만 사용합니다.")
     if standalone and args.restart:
         parser.error("독립 셸은 기존 compositor에서 직접 종료하고 업데이트 후 다시 실행하세요.")
     if standalone and args.action in ("install", "update"):
         require_distribution(layout)
         standalone_daemon()  # Preflight before any XDG directories or recovery writes.
+        from apps.native.native_package import native_sources, managed_entry
+        native_sources(SOURCE)
+        if args.task_manager:
+            managed_entry(layout.bundle)
     if args.action == "update":
         # Reject a self-update before even recovering a pending transaction.
         require_distribution(layout)
@@ -1040,7 +1064,7 @@ def run():
         layout.data.mkdir(parents=True, exist_ok=True)
         if args.autostart:
             layout.config.mkdir(parents=True, exist_ok=True)
-    with recovery_guidance(layout), locks(layout, args.apply):
+    with recovery_guidance(layout), locks(layout, args.apply, create_native_base=args.action == "install"):
         restart_shell = False
         check_parent(layout.receipt)
         if args.action == "recover":

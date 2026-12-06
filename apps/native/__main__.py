@@ -2,7 +2,8 @@
 import argparse
 import sys
 
-from .core import FLAVOURS, shell_preferences
+from .core import FLAVOURS, ROOT, shell_preferences
+from .native_package import installed_bundle_guard
 
 
 def main(argv=None):
@@ -16,7 +17,15 @@ def main(argv=None):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     options = parser.parse_args(argv)
+    try:
+        with installed_bundle_guard(ROOT):
+            return _run(options)
+    except BlockingIOError:
+        print("설치 또는 업데이트 중입니다. 완료 후 다시 실행하세요.", file=sys.stderr)
+        return 1
 
+
+def _run(options):
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtCore import Qt
     from PySide6.QtQuickControls2 import QQuickStyle
