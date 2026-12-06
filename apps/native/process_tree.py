@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from .processes import MAX_ROWS, select_processes
 
 
-def tree_rows(rows, identities, query, order, limit=MAX_ROWS):
+def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     if not 1 <= limit <= MAX_ROWS:
         raise ValueError('invalid tree limit')
     counts = Counter(r['pid'] for r in rows)
@@ -58,11 +58,27 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS):
             parent = parents.get(pid)
             children[parent if parent in shown else None].append(pid)
 
+    collapsed = set(collapsed) if not query.strip() else set()
     output = []
     stack = [(pid, 0) for pid in reversed(children[None])]
     while stack and len(output) < limit:
         pid, depth = stack.pop()
         output.append(dict(by_pid[pid], treeDepth=depth,
-                           treeChildren=len(children[pid]), contextOnly=pid not in matches))
-        stack.extend((child, depth+1) for child in reversed(children[pid]))
+                           treeChildren=len(children[pid]), contextOnly=pid not in matches,
+                           treeCollapsed=pid in collapsed and bool(children[pid])))
+        if pid not in collapsed:
+            stack.extend((child, depth+1) for child in reversed(children[pid]))
     return output
+
+
+def identity_key(identity):
+    if not identity:
+        return None
+    fields = ('pid', 'uid', 'startTicks', 'device', 'inode', 'name')
+    if any(key not in identity for key in fields):
+        return None
+    return tuple(identity[key] for key in fields)
+
+
+def current_collapses(saved, identities):
+    return {key for row in identities.values() if (key := identity_key(row)) in saved}

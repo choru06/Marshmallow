@@ -1,6 +1,7 @@
 """Read-only host resource counters and optional AMDGPU sysfs metrics."""
 import os
 import re
+from .process_gpu import pci_key, query_nvidia
 from pathlib import Path
 
 MAX_GPUS = 16
@@ -76,7 +77,7 @@ def _hex(path):
     return text if re.fullmatch(r'0x[0-9a-f]{4}', text) else ''
 
 
-def read_gpus(root=Path('/sys/class/drm')):
+def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False):
     try:
         cards = []
         with os.scandir(root) as entries:
@@ -88,6 +89,7 @@ def read_gpus(root=Path('/sys/class/drm')):
     except OSError:
         return {'status': 'unavailable', 'devices': []}
     devices = []
+    nvidia_rows = None
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
         device = root/card/'device'
         vendor, product = _hex(device/'vendor'), _hex(device/'device')
@@ -95,23 +97,38 @@ def read_gpus(root=Path('/sys/class/drm')):
             driver = Path(os.readlink(device/'driver')).name
         except OSError:
             driver = ''
-        busy = used = total = None
+        busy = used = total = clock = None
         if vendor == '0x1002' and driver == 'amdgpu':
             busy = _number(device/'gpu_busy_percent', 100)
             used = _number(device/'mem_info_vram_used', MAX_VALUE)
             total = _number(device/'mem_info_vram_total', MAX_VALUE)
             if total is None or total == 0 or used is None or used > total:
                 used = total = None
+        elif vendor == '0x10de' and driver == 'nvidia' and nvidia:
+            if nvidia_rows is None:
+                nvidia_rows = query_nvidia()
+            try:
+                key = pci_key(device.resolve(strict=True).name)
+            except (OSError, RuntimeError):
+                key = None
+            busy, used, total = nvidia_rows.get(key, (None, None, None))
+        elif vendor == '0x8086' and driver == 'i915':
+            clock = _number(root/card/'gt'/'gt0'/'rps_act_freq_mhz', 10000)
+            if clock is None:
+                clock = _number(root/card/'gt_act_freq_mhz', 10000)
+        elif vendor == '0x8086' and driver == 'xe':
+            clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
         devices.append({'card': card, 'vendor': vendor, 'device': product,
+                        'clockMHz': clock,
                         'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total})
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 
 
-def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm')):
+def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False):
     return {'cpuPercent': cpu_usage(before, read_cpu(proc_root)),
             'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
-            'gpu': read_gpus(drm_root)}
+            'gpu': read_gpus(drm_root, nvidia=nvidia)}
 
 
 def append_history(history, resources, stamp):

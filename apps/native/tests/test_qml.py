@@ -190,6 +190,11 @@ class QmlTests(unittest.TestCase):
         self.click("toggleProcessTree")
         self.assertTrue(self.host.treeMode)
         self.assertEqual([(r["pid"], r["treeDepth"]) for r in self.host.rows], [(42, 0), (43, 1)])
+        self.click("branchToggle42")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42])
+        self.assertTrue(self.host.rows[0]["treeCollapsed"])
+        self.click("expandAllBranches")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42, 43])
         with patch("apps.native.process_host.StopRequest.prepare") as prepare:
             self.assertFalse(self.host.prepareStop(43, token))
             self.host.searchProcesses("Blender")

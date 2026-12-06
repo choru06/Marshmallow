@@ -149,3 +149,10 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 비재귀 순회, 부모 먼저·동일 부모의 자식 및 루트는 CPU/RAM 순. 검색 일치 항목 우선, 여유 표시 한도 내 가까운 조상 문맥을 보존. 최대 512행, 깊은 검색에서도 일치 항목 우선. 문맥 항목은 명시적으로 구분하고 UI와 host 양쪽에서 종료 금지. 보기 전환은 selection generation 갱신; 단일 PID의 기존 pidfd 확인만 허용, 그룹 종료 없음.
 - MallowKit 토글 및 기존 ListView 사용. 320px 화면 대응 위해 들여쓰기 4단계 제한, 실제 깊이/자식 수/문맥은 접근성 이름에 포함. 전체 트리 표시(접기/펼치기는 후속). 트리의 자식 수는 관측 및 필터 범위 기준이며 512행 한도에 의해 일부 자식이 표시되지 않을 수 있다.
 - 테스트: 정렬·검색 문맥·누락/다른 UID/시간 역전·순환·중복 PID·2000단계 트리 및 표시 제한. 기존 26개와 신규 8개를 일반 사용자로 실행해 34/34 통과, skip 0. Qt 보기 전환·이전 토큰/문맥 종료 거부 테스트 추가, 로컬 Qt 미설치로 미실행. 실기기 Wayland 검증 및 전체 CI 별도.
+
+## 11. OS-09/OS-35 후속: 트리 접기·펼치기와 GPU 백엔드
+
+- 가지별 접기·펼치기와 모두 펼치기. 접힘은 UID/PID/start tick/device/inode/name이 동일한 identity에만 유지, 새 스냅샷에서 폐기된 identity 제거. 검색 중에는 접힘을 무시하며 검색 문맥 종료 금지 유지. 가지 변경은 selection generation 갱신, 화면에 없는 프로세스 종료 거부. 영구 저장·그룹 신호 없음.
+- NVIDIA DRM/드라이버 확인 후 명시적 상세 1회 조회에서만 시스템 /usr/bin/nvidia-smi 실행. root 소유·group/other 쓰기 불가 정규 파일, 고정 argv·환경·no shell, 1.5초 읽기 기한과 8192B 상한. PCI BDF 결합, 중복/범위 오류/MIG 미지원/N/A 거절, VRAM MiB→bytes. 일반 갱신은 실행하지 않으며 직전 NVIDIA 수치를 유지하지 않음. GPU 절전 해제 가능성 안내; 커널의 중단 불가 I/O까지 시간 상한을 보장하지는 않음. Intel i915/xe는 GT0 실제 클럭만 별도 표시. 사용률·VRAM으로 환산하지 않는다.
+- 참고: https://docs.nvidia.com/deploy/nvidia-smi/ 및 https://docs.kernel.org/gpu/xe/xe_gt_freq.html ; i915 gt_act_freq_mhz/rps_act_freq_mhz는 kernel sysfs. Intel 엔진 PMU 및 VRAM adapter는 후속, 실제 드라이버 및 다중 GPU 실기 검증 필요.
+- 검증: 일반 사용자 프로세스 suite 41/41 통과, 신규 7개(PCI 정규화, 중복/N/A, 명시 호출, Intel 실제 클럭, 바이너리 부재, 검색 중 펼침, identity 변경). Qt 가지 버튼 회귀 추가, 로컬 Qt 미설치로 미실행.

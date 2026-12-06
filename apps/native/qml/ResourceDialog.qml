@@ -99,6 +99,16 @@ Dialog {
                     : panel.gpu.status === "limited" ? qsTr("일부 장치만 확인했습니다.")
                     : qsTr("GPU 정보를 조회할 수 없습니다.")
             }
+            MallowButton {
+                objectName: "refreshNvidia"
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: (panel.gpu.devices || []).some(row => row.vendor === "0x10de")
+                enabled: !panel.host.busy && !panel.host.stopPending
+                text: qsTr("NVIDIA 상세 1회 조회")
+                Accessible.description: qsTr("드라이버가 절전 중인 GPU를 깨울 수 있습니다.")
+                onClicked: panel.host.refreshNvidia()
+            }
             Repeater {
                 model: panel.gpu.devices || []
                 delegate: MallowCard {
@@ -126,6 +136,13 @@ Dialog {
                         MallowLabel {
                             theme: panel.theme
                             Layout.fillWidth: true
+                            visible: deviceCard.modelData.vendor === "0x8086"
+                            text: qsTr("GT0 클럭 %1").arg(typeof deviceCard.modelData.clockMHz === "number"
+                                ? deviceCard.modelData.clockMHz + " MHz" : qsTr("미확인"))
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
                             text: qsTr("VRAM %1 / %2").arg(panel.memorySize(deviceCard.modelData.vramUsedBytes))
                                 .arg(panel.memorySize(deviceCard.modelData.vramTotalBytes))
                         }
@@ -135,7 +152,7 @@ Dialog {
             MallowLabel {
                 theme: panel.theme
                 Layout.fillWidth: true
-                text: qsTr("GPU 수치는 AMDGPU 지원 장치만 조회합니다. 호스트 RAM은 컨테이너 제한과 다를 수 있습니다.")
+                text: qsTr("AMDGPU와 NVIDIA 상세 1회 조회는 GPU/VRAM 수치를 제공합니다. 일반 갱신 시 NVIDIA 수치는 초기화됩니다. Intel GT0 클럭은 사용률이 아닙니다. 호스트 RAM은 컨테이너 제한과 다를 수 있습니다.")
             }
         }
     }

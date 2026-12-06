@@ -72,3 +72,21 @@ class TreeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CollapseTests(unittest.TestCase):
+    def test_collapsed_branch_and_search_override(self):
+        rows = [row(1), row(2, 1), row(3, 2, 'target'), row(4)]
+        ids = identities(rows)
+        got = tree_rows(rows, ids, '', 'memory', collapsed={1})
+        self.assertEqual([r['pid'] for r in got], [1,4])
+        self.assertTrue(got[0]['treeCollapsed'])
+        self.assertEqual([r['pid'] for r in tree_rows(rows, ids, 'target', 'memory', collapsed={1})], [1,2,3])
+
+    def test_identity_change_drops_collapse(self):
+        from apps.native.process_tree import identity_key, current_collapses
+        before = dict(pid=1, uid=1000, startTicks=1, device=2, inode=3, name='test')
+        key = identity_key(before)
+        self.assertEqual(current_collapses({key}, {1:before}), {key})
+        self.assertEqual(current_collapses({key}, {1:dict(before, startTicks=2)}), set())
+        self.assertEqual(current_collapses({key}, {}), set())

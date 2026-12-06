@@ -9,14 +9,14 @@ from .host import AppHost
 from .processes import sample_processes, select_processes, MAX_ROWS
 from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
 from .process_resources import read_cpu, read_resources, append_history
-from .process_tree import tree_rows
+from .process_tree import tree_rows, identity_key, current_collapses
 
 
-def _sample_with_resources():
+def _sample_with_resources(*, nvidia=False):
     before = read_cpu()
     started = time.monotonic()
     result = sample_processes(include_details=True)
-    result["resources"] = read_resources(before)
+    result["resources"] = read_resources(before, nvidia=nvidia)
     stamp = time.monotonic()
     if stamp - started > 5:
         result["resources"]["cpuPercent"] = None
@@ -53,6 +53,7 @@ class ProcessHost(AppHost):
         self._query = ""
         self._order = "memory"
         self._tree_mode = False
+        self._collapsed = set()
         self._status = "아직 조회하지 않았습니다."
         self._failed = False
         self._poll = QTimer(self)
@@ -80,8 +81,34 @@ class ProcessHost(AppHost):
 
     def _view_rows(self):
         if self._tree_mode:
-            return tree_rows(self._rows, self._identities, self._query, self._order)
+            return tree_rows(self._rows, self._identities, self._query, self._order,
+                             collapsed={key[0] for key in self._collapsed})
         return select_processes(self._rows, self._query, self._order)
+
+    @Slot(int, str)
+    def toggleBranch(self, pid, token):
+        if (self._closed or self.busy or self._stop is not None or not self._tree_mode
+                or self._query.strip() or token != str(self._generation)):
+            return
+        if not any(row["pid"] == pid and row["treeChildren"] > 0 for row in self._view_rows()):
+            return
+        key = identity_key(self._identities.get(pid))
+        if key is None:
+            return
+        if key in self._collapsed:
+            self._collapsed.remove(key)
+        else:
+            self._collapsed.add(key)
+        self._generation += 1
+        self.snapshotChanged.emit()
+
+    @Slot()
+    def expandAllBranches(self):
+        if self._closed or self._stop is not None or not self._collapsed:
+            return
+        self._collapsed.clear()
+        self._generation += 1
+        self.snapshotChanged.emit()
 
     @Property("QVariantList", notify=snapshotChanged)
     def rows(self):
@@ -197,7 +224,19 @@ class ProcessHost(AppHost):
     def refreshProcesses(self):
         if self._closed or self._future is not None or self._stop is not None:
             return
-        self._future = self._pool.submit(self._reader)
+        self._start_refresh(self._reader)
+
+    @Slot()
+    def refreshNvidia(self):
+        if self._closed or self.busy or self._stop is not None:
+            return
+        if not any(row.get("vendor") == "0x10de" for row in self._resources.get("gpu", {}).get("devices", [])):
+            return
+        self._start_refresh((lambda: _sample_with_resources(nvidia=True))
+                            if self._reader is _sample_with_resources else self._reader)
+
+    def _start_refresh(self, reader):
+        self._future = self._pool.submit(reader)
         self.busyChanged.emit()
         self._poll.start()
 
@@ -213,6 +252,7 @@ class ProcessHost(AppHost):
                                                     result.get("resourceStamp", time.monotonic()))
             self.resourcesChanged.emit()
             self._identities = result.get("identities", {})
+            self._collapsed = current_collapses(self._collapsed, self._identities)
             self._failed = False
             self._status = f"조회 {len(self._rows)}개 · 건너뜀 {result['skipped']}개"
             if result["limited"] or len(self._rows) > MAX_ROWS:
@@ -223,6 +263,7 @@ class ProcessHost(AppHost):
             self._resource_history = append_history(self._resource_history, {}, time.monotonic())
             self.resourcesChanged.emit()
             self._identities = {}
+            self._collapsed.clear()
             self._failed = True
             self._status = "프로세스를 조회하지 못했습니다. 다시 시도하세요."
         finally:

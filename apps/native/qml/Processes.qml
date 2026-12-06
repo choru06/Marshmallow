@@ -153,6 +153,18 @@ MallowWindow {
                 onClicked: root.host.sortProcesses("cpu")
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.host.treeMode && search.text.trim().length === 0
+            MallowButton {
+                objectName: "expandAllBranches"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("모두 펼치기")
+                enabled: !root.host.stopPending
+                onClicked: root.host.expandAllBranches()
+            }
+        }
         MallowButton {
             objectName: "liveRefresh"
             theme: root.theme
@@ -220,12 +232,27 @@ MallowWindow {
                 contentItem: ColumnLayout {
                     id: details
                     spacing: 3
-                    MallowLabel {
-                        theme: root.theme
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: (item.depth > 0 ? "↳ " : "") + (item.modelData.name || qsTr("이름 없음"))
-                        elide: Text.ElideRight
-                        wrapMode: Text.NoWrap
+                        MallowButton {
+                            objectName: "branchToggle" + item.modelData.pid
+                            theme: root.theme
+                            visible: root.host.treeMode && search.text.trim().length === 0 && item.modelData.treeChildren > 0
+                            enabled: !root.host.busy && !root.host.stopPending
+                            text: item.modelData.treeCollapsed ? "+" : "−"
+                            Accessible.name: (item.modelData.treeCollapsed ? qsTr("가지 펼치기: ") : qsTr("가지 접기: ")) + item.modelData.name
+                            onClicked: {
+                                processes.forceActiveFocus()
+                                root.host.toggleBranch(item.modelData.pid, item.modelData.selectionToken)
+                            }
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: (item.depth > 0 ? "↳ " : "") + (item.modelData.name || qsTr("이름 없음"))
+                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                        }
                     }
                     MallowLabel {
                         theme: root.theme
