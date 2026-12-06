@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const { test } = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SplitMath.js"), "utf8");
 const split = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, "")
-    + "\n({parseWon, parsePeople, parseRate, formatWon, formatRate, splitBill, discountFromRate, rateFromPrices,"
+    + "\n({parseWon, parsePeople, parseRate, formatWon, formatRate, splitBill, exactBill, discountFromRate, rateFromPrices,"
     + " divFloor, divCeil, divRound, MAX_WON, MAX_PEOPLE})");
 
 test("won input accepts plain digits, thousand commas and a trailing 원", () => {
@@ -139,4 +139,29 @@ test("integer division helpers stay exact at the largest supported products", ()
     assert.equal(split.divRound(15, 10), 2);
     assert.equal(split.divRound(14, 10), 1);
     assert.equal(split.divCeil(split.MAX_WON, split.MAX_PEOPLE * 1000) * split.MAX_PEOPLE * 1000 >= split.MAX_WON, true);
+});
+
+test("exact allocation covers the total without collecting surplus", () => {
+    for (const [total, people, groups] of [
+        ["10000","3",[[1,3334],[2,3333]]],
+        ["10001","3",[[2,3334],[1,3333]]],
+        ["50000","4",[[4,12500]]],
+        ["1","999",[[1,1],[998,0]]],
+        ["100000000000","999",[[100,100100101],[899,100100100]]],
+        ["999","1",[[1,999]]]
+    ]) {
+        const r = split.exactBill(total, people);
+        assert.equal(r.ok,true);
+        assert.deepEqual(r.groups.map(g=>[g.people,g.share]),groups);
+        assert.equal(r.groups.reduce((n,g)=>n+g.people,0),Number(people));
+        assert.equal(r.groups.reduce((n,g)=>n+g.people*g.share,0),Number(total));
+        assert.ok(r.groups[0].share-r.groups[r.groups.length-1].share<=1);
+    }
+    const result=split.exactBill("10,000","3");
+    assert.equal(result.text,"3,334원 / 3,333원");
+    assert.equal(result.detail,"1명 × 3,334원 + 2명 × 3,333원 = 10,000원 · 남는 돈 없음");
+    assert.equal(result.copyValue,result.detail);
+    assert.equal(split.exactBill("50000","4").text,"1인당 12,500원");
+    for (const [total,people] of [["","3"],["0","3"],["100","0"],["100","1000"]])
+        assert.deepEqual({...split.exactBill(total,people)},{...split.splitBill(total,people,1)});
 });
