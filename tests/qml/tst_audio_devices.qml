@@ -339,6 +339,65 @@ Item {
             compare(findChild(panel, "appVolume_60"), null);
         }
 
+
+        function test_recycled_device_id_does_not_confirm_or_accept_old_selection() {
+            live();
+            verify(state.select(true, root.hdmi));
+            const replacement = root.node({id: root.hdmi.id, name: "replacement"});
+            Pipewire.nodes = {values: root.everything.map(node => node === root.hdmi ? replacement : node)};
+            Pipewire.defaultAudioSink = replacement;
+            compare(state.outputRequest, null);
+            verify(state.outputMessage.includes("분리"));
+            Pipewire.preferredDefaultAudioSink = null;
+            verify(!state.select(true, root.hdmi));
+            compare(Pipewire.preferredDefaultAudioSink, null);
+        }
+
+        function test_removed_stream_or_previous_microphone_cannot_be_edited() {
+            live();
+            Pipewire.defaultAudioSource = root.headset;
+            verify(!state.setNodeVolume(root.mic, 90));
+            verify(!state.toggleNodeMute(root.mic));
+            compare(micAudio.volume, 0.4);
+            verify(micAudio.muted);
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.player)};
+            verify(!state.setNodeVolume(root.player, 10));
+            verify(!state.toggleNodeMute(root.player));
+            compare(playerAudio.volume, 0.8);
+            verify(!playerAudio.muted);
+            verify(!state.toggleNodeMute(root.recorder));
+        }
+
+        function test_microphone_change_cancels_unfinished_volume_and_mute_input() {
+            live();
+            headsetAudio.volume = 0.5;
+            headsetAudio.muted = false;
+            const panel = createTemporaryObject(panelComponent, root);
+            verify(panel !== null);
+            waitForRendering(panel);
+            const level = findChild(panel, "selectedMicrophoneLevel");
+            const mute = findChild(panel, "selectedMicrophoneMute");
+            verify(!!level && !!mute);
+            mousePress(level, level.width * 0.85, level.height - 8);
+            tryCompare(level, "held", true);
+            Pipewire.defaultAudioSource = root.headset;
+            tryCompare(level, "held", false);
+            mouseRelease(level, level.width * 0.85, level.height - 8);
+            tryCompare(headsetAudio, "volume", 0.5);
+            compare(micAudio.volume, 0.4);
+
+            Pipewire.defaultAudioSource = root.mic;
+            mousePress(mute);
+            tryCompare(mute, "pressed", true);
+            Pipewire.defaultAudioSource = root.headset;
+            mouseRelease(mute);
+            tryCompare(headsetAudio, "muted", false);
+            verify(micAudio.muted);
+            mouseClick(mute);
+            tryCompare(headsetAudio, "muted", true);
+            headsetAudio.muted = false;
+        }
+
         function test_portrait_and_landscape_widths() {
             live();
             for (const width of [300, 760]) {

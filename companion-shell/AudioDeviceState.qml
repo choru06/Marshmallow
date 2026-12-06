@@ -45,12 +45,12 @@ QtObject {
     function select(sink, node) {
         if (!ready || !node || !Number.isInteger(node.id)) return false;
         const list = sink ? outputs : inputs;
-        if (!list.some(device => device.id === node.id)) return false;
-        const current = sink ? defaultSinkId : defaultSourceId;
+        if (!Logic.liveNode(list, node)) return false;
+        const current = sink ? defaultSink : defaultSource;
         const pending = pendingFor(sink);
-        if (current === node.id || (pending && pending.id === node.id)) return false;
+        if (current === node || (pending && pending.node === node)) return false;
         setMessage(sink, "");
-        const request = {id: node.id, label: Logic.deviceLabel(node)};
+        const request = {id: node.id, node: node, label: Logic.deviceLabel(node)};
         setPending(sink, request);
         timerFor(sink).restart();
         try {
@@ -78,11 +78,13 @@ QtObject {
             fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
             return;
         }
-        const current = sink ? defaultSinkId : defaultSourceId;
-        if (current === pending.id) { clear(sink); return; }
         const list = sink ? outputs : inputs;
-        if (!list.some(device => device.id === pending.id))
+        if (!Logic.liveNode(list, pending.node)) {
             fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
+            return;
+        }
+        const current = sink ? defaultSink : defaultSource;
+        if (current === pending.node) clear(sink);
     }
     function expired(sink) {
         const pending = pendingFor(sink);
@@ -90,8 +92,8 @@ QtObject {
         fail(sink, (sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
              + pending.label + ". 장치가 응답하지 않습니다.");
     }
-    onDefaultSinkIdChanged: check(true)
-    onDefaultSourceIdChanged: check(false)
+    onDefaultSinkChanged: check(true)
+    onDefaultSourceChanged: check(false)
     onOutputsChanged: check(true)
     onInputsChanged: check(false)
     onReadyChanged: if (!ready) { check(true); check(false); }
@@ -107,13 +109,16 @@ QtObject {
 
     // App streams and the chosen microphone. A node must be bound before its
     // volume can be read or set; volumes above 100% are left alone until moved.
+    function canAdjustNode(node) {
+        return Logic.adjustableNode(ready, nodes, defaultSource, node);
+    }
     function setNodeVolume(node, level) {
-        if (!node || node.ready !== true || !node.audio || !Number.isFinite(level)) return false;
+        if (!canAdjustNode(node) || !Number.isFinite(level)) return false;
         node.audio.volume = Math.max(0, Math.min(100, Math.round(level))) / 100;
         return true;
     }
     function toggleNodeMute(node) {
-        if (!node || node.ready !== true || !node.audio) return false;
+        if (!canAdjustNode(node)) return false;
         node.audio.muted = node.audio.muted !== true;
         return true;
     }
