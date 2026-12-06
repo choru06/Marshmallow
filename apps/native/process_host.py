@@ -248,8 +248,8 @@ class ProcessHost(AppHost):
     def sortProcesses(self, order):
         if order in ("memory", "cpu") and order != self._order:
             self._order = order
-            self._clear_selection()
             self._generation += 1
+            self._renew_selection()
             self.snapshotChanged.emit()
 
     @Property(str, notify=snapshotChanged)
