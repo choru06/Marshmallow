@@ -258,6 +258,7 @@ ShellRoot {
         outputName: root.activeOutput
     }
     RemoteState { id: sharedRemote }
+    SpectrumState { id: spectrumMonitor }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
@@ -488,6 +489,7 @@ ShellRoot {
             captureTool: sharedCapture
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
+            sharedSpectrum: spectrumMonitor
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             privacyState: audioPrivacy.item

@@ -371,6 +371,7 @@ Scope {
     // One player choice for every output (shell.qml), so "다른 플레이어" on one
     // output changes the island and widgets on the others too. This output's
     // own MediaState is only a fallback when none is shared.
+    property var sharedSpectrum: null
     property var sharedMedia: null
     Loader { id: mediaState; active: scene.sharedMedia === null; source: Qt.resolvedUrl("MediaState.qml") }
     readonly property var shellMedia: sharedMedia || mediaState.item
@@ -2113,6 +2114,7 @@ Scope {
             gesturesEnabled: scene.gesturesEnabled
             timer: scene.shellTimer
             media: scene.shellMedia
+            sharedSpectrum: scene.sharedSpectrum
             level: scene.shownLevel
             levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice

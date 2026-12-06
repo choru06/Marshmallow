@@ -251,3 +251,23 @@ GPU 드로우 콜, 텍스처 업로드, 프레임 타임, RSS의 수치 개선�
 ```sh
 python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite settings --suite weather_scene
 ```
+
+## 다중 출력 오디오 스펙트럼 공유
+
+기존 각 Island의 --audio-spectrum 프로세스와 parec/pw-record 하위 녹음기가
+동일한 시스템 출력 모니터를 각각 분석했다. ShellRoot의 SpectrumState 하나로
+통합하고 각 Island는 접힌 미디어 막대가 실제 표시되는 동안만 구독한다.
+마지막 구독이 없어지면 분석기 실행 요청을 끄고 막대 값을 초기화한다.
+동일한 양자화 프레임은 QML 상태를 다시 할당하지 않는다. 기존 6개 주파수 대역,
+입력 검증, 감쇠 애니메이션, 정적 막대, 축소 모션 설정을 유지한다.
+
+활성 출력 N개에서 분석기와 recorder 실행 수는 각각 N→1이다. 4개 출력에서는
+중복 실행 수가 75% 감소한다. CPU 시간이나 전력 절감률을 의미하지 않는다.
+독립 Island 테스트 및 기존 사용자 정의 컴포넌트에는 로컬 fallback을 유지한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite spectrum_state --suite island --suite ambient_motion
+```
+
+실기기에서 다중 출력, 출력 제거, 재생 정지, 창 가림과 reduced motion 상태의
+분석기/recorder 종료 및 CPU 사용량을 검증한다.

@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
-import Quickshell.Io
 import "motion.js" as Motion
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -21,6 +20,9 @@ FocusScope {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property bool keyboardFocused: expanded && presentationVisible && Window.active
     property var media: null
+    // The shell supplies one shared analyzer; isolated components/previews
+    // retain the original local behavior for compatibility and tests.
+    property var sharedSpectrum: null
     property var spectrumCommand: Quickshell.env("MARSHMALLOW_DAEMON")
         ? [Quickshell.env("MARSHMALLOW_DAEMON"), "--audio-spectrum"]
         : ["sh", "-c", 'for daemon do if [ -x "$daemon" ]; then exec "$daemon" --audio-spectrum; fi; done; exec marshmallow-daemon --audio-spectrum',
@@ -28,23 +30,24 @@ FocusScope {
            Quickshell.shellPath("../build/standalone-rust/release/marshmallow-daemon")]
     readonly property bool spectrumActive: presentationVisible && active && !expanded && primaryKind === "media"
         && mediaPlaying && theme.animationsEnabled !== false && !theme.reducedMotion && islandMotion.ambient
-    property var spectrumLevels: []
-    onSpectrumActiveChanged: if (!spectrumActive) spectrumLevels = []
-    Process {
-        id: spectrum
-        objectName: "islandSpectrum"
-        command: island.spectrumCommand
-        running: island.spectrumActive
-        onExited: island.spectrumLevels = []
-        stdout: SplitParser {
-            onRead: line => {
-                if (!island.spectrumActive) return;
-                try {
-                    const frame = JSON.parse(line).bars;
-                    if (Array.isArray(frame) && frame.length === 6 && frame.every(Number.isFinite))
-                        island.spectrumLevels = frame.map(value => Math.max(0, Math.min(1, value)));
-                } catch (error) { /* Discard an incomplete frame. */ }
-            }
+    property var registeredSpectrum: null
+    readonly property var spectrumSource: sharedSpectrum || localSpectrum.item
+    readonly property var spectrumLevels: spectrumActive && spectrumSource ? spectrumSource.levels : []
+    function syncSpectrum() {
+        if (registeredSpectrum && registeredSpectrum !== sharedSpectrum)
+            registeredSpectrum.watch(island, false);
+        registeredSpectrum = sharedSpectrum;
+        if (registeredSpectrum) registeredSpectrum.watch(island, spectrumActive);
+    }
+    onSharedSpectrumChanged: syncSpectrum()
+    onSpectrumActiveChanged: syncSpectrum()
+    Component.onDestruction: if (registeredSpectrum) registeredSpectrum.watch(island, false)
+    Loader {
+        id: localSpectrum
+        active: island.sharedSpectrum === null
+        sourceComponent: SpectrumState {
+            command: island.spectrumCommand
+            directRequested: island.spectrumActive
         }
     }
     property string notice: ""
@@ -511,7 +514,7 @@ FocusScope {
             present();
         } else finishMotion();
     }
-    Component.onCompleted: { motionReady = true; syncPresentation(); }
+    Component.onCompleted: { motionReady = true; syncPresentation(); syncSpectrum(); }
     // Showing the window is itself driven by displayOpacity, so prepare the
     // entry pose after that change settles instead of from inside it.
     onPresentationVisibleChanged: if (presentationVisible) Qt.callLater(syncPresentation)

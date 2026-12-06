@@ -106,6 +106,7 @@ Item {
     Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
     Shell.MediaState { id: media }
+    Component { id: sharedSpectrumFactory; Shell.SpectrumState {} }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
     SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
     // The owner's native window is sized from the island's own width and height.
@@ -595,6 +596,35 @@ Item {
             countdown.finished = true;
             countdown.running = false;
             verify(!repeat.visible && cancel.solid);
+        }
+        function test_shared_spectrum_switch_and_output_removal() {
+            const shared = createTemporaryObject(sharedSpectrumFactory, root);
+            verify(shared !== null);
+            try {
+                theme.motionEnabled = true;
+                theme.travel = 12;
+                Mpris.players.values = [first];
+                island.sharedSpectrum = shared;
+                tryCompare(shared, "wanted", true);
+                compare(shared.viewers.length, 1);
+                verify(findChild(island, "islandSpectrum") === null);
+                const process = findChild(shared, "islandSpectrum");
+                process.stdout.read('{"bars":[1,0.8,0.6,0.4,0.2,0]}');
+                tryCompare(findChild(island, "islandMediaBar-0"), "height", 16);
+                island.presentationActive = false;
+                compare(shared.viewers.length, 0);
+                compare(process.running, false);
+                compare(island.spectrumLevels, []);
+                island.presentationActive = true;
+                tryCompare(shared, "wanted", true);
+                island.sharedSpectrum = null;
+                compare(shared.viewers.length, 0);
+                compare(process.running, false);
+                tryVerify(() => findChild(island, "islandSpectrum") !== null);
+            } finally {
+                island.sharedSpectrum = null;
+                island.presentationActive = true;
+            }
         }
         function test_folded_media_artwork_and_spectrum() {
             theme.motionEnabled = true;
