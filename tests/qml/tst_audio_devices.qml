@@ -16,8 +16,21 @@ Item {
         property real volume: 0.5
         property bool muted: false
     }
-    // PwNode's `id` cannot be declared on a QML object, so nodes are plain
-    // objects; their audio objects notify like PwNodeAudio.
+    // Use QObjects so delegates observe the same identity as the live graph.
+    Component {
+        id: nodeFixture
+        QtObject {
+            property int id: 0
+            property string name: ""
+            property string description: ""
+            property string nickname: ""
+            property bool isSink: true
+            property bool isStream: false
+            property bool ready: true
+            property var properties: ({})
+            property var audio: speakerAudio
+        }
+    }
     Audio { id: speakerAudio }
     Audio { id: hdmiAudio }
     Audio { id: budsAudio }
@@ -26,8 +39,7 @@ Item {
     Audio { id: playerAudio; volume: 0.8 }
     Audio { id: mpvAudio; volume: 0.3 }
     function node(fields) {
-        return Object.assign({id: 0, name: "", description: "", nickname: "", isSink: true, isStream: false,
-                              ready: true, properties: {}, audio: speakerAudio}, fields);
+        return nodeFixture.createObject(root, fields);
     }
     readonly property var speaker: node({id: 40, name: "alsa_output.pci-0000_00_1f.3.analog-stereo", description: "내장 오디오 아날로그 스테레오",
         properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci"}})
@@ -309,6 +321,11 @@ Item {
             verify(firefox !== null);
             compare(firefox.label, "Firefox");
             compare(firefox.value, 80);
+            playerAudio.volume = 1.30;
+            compare(firefox.value, 100, "writes stay within the slider range");
+            compare(firefox.Accessible.description, "130%");
+            compare(playerAudio.volume, 1.30, "showing the stream never changes its gain");
+            playerAudio.volume = 0.8;
             firefox.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Left);
             fuzzyCompare(playerAudio.volume, 0.75, 0.001);

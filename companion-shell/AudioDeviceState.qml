@@ -110,7 +110,10 @@ QtObject {
     // App streams and the chosen microphone. A node must be bound before its
     // volume can be read or set; volumes above 100% are left alone until moved.
     function canAdjustNode(node) {
-        return Logic.adjustableNode(ready, nodes, defaultSource, node);
+        const liveNodes = Pipewire.ready && Pipewire.nodes ? Pipewire.nodes.values : [];
+        const source = Pipewire.defaultAudioSource;
+        return !(inputRequest && node === source)
+            && Logic.adjustableNode(Pipewire.ready, liveNodes, source, node);
     }
     function setNodeVolume(node, level) {
         if (!canAdjustNode(node) || !Number.isFinite(level)) return false;

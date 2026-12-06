@@ -347,7 +347,7 @@ ColumnLayout {
                 targetKey: stream.modelData
                 label: stream.name
                 symbol: ""
-                level: Math.max(0, Math.min(100, stream.percent))
+                level: Math.max(0, stream.percent)
                 Accessible.name: stream.name + " 음량"
                 onSettled: amount => audio.setNodeVolume(stream.modelData, amount)
             }
