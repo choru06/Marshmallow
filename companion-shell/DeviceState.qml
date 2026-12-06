@@ -38,7 +38,18 @@ Scope {
             delete merged.powerCapabilities;
         return merged;
     }
-    readonly property var liveRadios: ["wifi", "bluetooth", "sound"].filter(key => Object.keys(eventFields).includes(key))
+    // Device metrics and volume change more often than provider availability.
+    // Only rebuild the skip-list when ownership of a relevant field changes.
+    readonly property bool liveWifi: Object.prototype.hasOwnProperty.call(eventFields, "wifi")
+    readonly property bool liveBluetooth: Object.prototype.hasOwnProperty.call(eventFields, "bluetooth")
+    readonly property bool liveSound: Object.prototype.hasOwnProperty.call(eventFields, "sound")
+    readonly property var liveRadios: {
+        const result = [];
+        if (liveWifi) result.push("wifi");
+        if (liveBluetooth) result.push("bluetooth");
+        if (liveSound) result.push("sound");
+        return result;
+    }
     property var previousLiveRadios: []
     onLiveRadiosChanged: {
         const lost = previousLiveRadios.some(key => !liveRadios.includes(key));
@@ -69,8 +80,11 @@ Scope {
     function watch(owner, visible) {
         const at = viewers.indexOf(owner);
         if (visible && at < 0) {
+            const alreadyDetailed = detailed;
             viewers = viewers.concat([owner]);
-            refresh(true);
+            // A second output shares the already active detailed feed.
+            // Reopening after the last viewer leaves still requests fresh data.
+            if (!alreadyDetailed || stale || value === null) refresh(true);
         } else if (!visible && at >= 0) {
             viewers = viewers.filter(viewer => viewer !== owner);
         }
@@ -185,7 +199,7 @@ Scope {
     function refresh(full) {
         const needFull = full === true || value === null || stale;
         // Native notification and Wi-Fi events already own idle glance fields.
-        if (standaloneMode && !needFull && liveRadios.includes("wifi") && !pending && !activeRead && !mutationBusy) return;
+        if (standaloneMode && !needFull && liveWifi && !pending && !activeRead && !mutationBusy) return;
         // A current full read also satisfies another screen opening its controls.
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy

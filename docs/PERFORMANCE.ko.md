@@ -210,3 +210,25 @@ python3 -B tests/shell_components.py --require-runtime --suite glyph_cache --sui
 합성 V8 테스트에서 4,096개 색상 요청의 URL 결과가 일치했다.
 256개 캐시 히트 300,000회 비교에서는 481→119ms(약 4.04배)를 기록했다.
 실제 QML, GPU 및 디스크 콜드 스타트 시간은 별도 검증한다.
+
+## 도크 실행 앱 인덱싱 및 장치 폴링 공유
+
+도크 목록 구성은 실행 중인 ID 및 별칭의 최초 위치를 Map으로 한 번
+인덱싱하고, 중복 앱은 Set으로 제거한다. 고정 순서, 첫 실행 ID, 별칭
+충돌 및 동일 엔트리 객체를 보존한다. 도크 ListModel 동기화도 기존 버전과
+키를 한 번 읽으므로 행마다 전체 모델을 순회하지 않는다.
+실행 앱 1,500개/고정 앱 500개 합성 데이터에서 목록 구성 100회는
+6,836→102ms(약 67배), 1,000개 결정적 입력에서 기존 출력과 일치했다.
+이는 극단적인 합성 CPU 연산 사례로 일반 도크/셸 로딩 개선율이 아니다.
+
+장치 상태는 Wi-Fi/블루투스/소리의 값과 공급자 존재 여부를 분리하여
+실시간 상태 변화마다 skip-list가 새로 생성되지 않도록 한다.
+추가 상세 뷰어가 연결될 때 이미 상세 조회를 사용 중이면 새 프로세스를
+실행하지 않는다. 첫 뷰어, 실패 상태, 아직 스냅샷이 없는 경우는
+기존 갱신을 유지하고 공급자 상실 시 기존 전체 fallback 조회를 유지한다.
+
+```sh
+node --test tests/test_dock_entries.js
+python3 -B tests/test_device_state.py
+python3 -B tests/shell_components.py --require-runtime --suite dock
+```

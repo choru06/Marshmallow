@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
 import "ListSync.js" as ListSync
+import "DockEntries.js" as DockEntries
 import "FavoriteFolderLogic.js" as Folders
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -519,19 +520,7 @@ Scope {
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
-    readonly property var pinnedEntries: {
-        const rows = [];
-        const add = (id, pinned) => {
-            const entry = Artwork.AppIcons.entries[String(id).toLowerCase()];
-            if (!entry || rows.some(row => row.entry === entry)) return;
-            const own = String(entry.id).toLowerCase();
-            const live = runningIds.find(open => open === own || Artwork.AppIcons.entries[open] === entry);
-            if (pinned || live) rows.push({entry: entry, pinned: pinned, running: live || ""});
-        };
-        for (const id of theme.pinnedApps || []) add(id, true);
-        for (const id of runningIds) add(id, false);
-        return rows;
-    }
+    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -2613,7 +2602,7 @@ Scope {
         // settings save, updates only the rows it changes, so the other icons
         // keep their press, keyboard focus and long-press menu.
         ListModel { id: pinnedRows }
-        readonly property var entryByKey: ({})
+        readonly property var entryByKey: Object.create(null)
         property int entryVersion: 0
         property bool pinnedReady: false
         readonly property bool canPresentIconOrder: scene.dockShown && dockMotion.spatial
@@ -2653,11 +2642,19 @@ Scope {
         }
         function syncPinned() {
             const keys = [];
-            const values = {};
+            const accepted = new Set();
+            const values = Object.create(null);
+            const oldKeys = [];
+            const versions = new Map();
+            for (let i = 0; i < pinnedRows.count; ++i) {
+                const row = pinnedRows.get(i);
+                oldKeys.push(row.appKey);
+                versions.set(row.appKey, row.entryVersion);
+            }
             let overflow = 0;
             for (const row of scene.pinnedEntries) {
                 const key = String(row.entry.id).toLowerCase();
-                if (keys.includes(key)) continue;
+                if (accepted.has(key)) continue;
                 if (row.pinned !== true && keys.length >= iconCap) {
                     overflow += 1;
                     continue;
@@ -2670,11 +2667,10 @@ Scope {
                     values[key] = {entryVersion: entryVersion};
                 }
                 keys.push(key);
-                values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
+                accepted.add(key);
+                values[key] = Object.assign({entryVersion: versions.get(key) || 0}, values[key] || {},
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
-            const oldKeys = [];
-            for (let i = 0; i < pinnedRows.count; ++i) oldKeys.push(pinnedRows.get(i).appKey);
             const changed = oldKeys.length !== keys.length || oldKeys.some((key, i) => key !== keys[i]);
             const poses = changed ? snapshotIconOrder() : null;
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
@@ -2686,19 +2682,12 @@ Scope {
             } else if (changed) settleIconOrder();
             pinnedReady = true;
             overflowCount = overflow;
-            for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
+            for (const key of Object.keys(entryByKey)) if (!accepted.has(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
                 else hideBubble();
             }
-        }
-        function pinnedVersion(key) {
-            for (let index = 0; index < pinnedRows.count; ++index) {
-                const row = pinnedRows.get(index);
-                if (row.appKey === key) return row.entryVersion;
-            }
-            return 0;
         }
         Connections {
             target: scene
