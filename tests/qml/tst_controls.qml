@@ -126,6 +126,48 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
+            tryCompare(config,"settingsLoaded",true);
+            const store = findChild(config,"settingsStore");
+            controls.favoriteFoldersExpanded = false;
+            controls.recentFilesExpanded = true;
+            const read = findChild(controls,"recentFilesRequest");
+            const readWorker = findChild(read,"bridgeWorker");
+            tryVerify(() => read.running);
+            const key = "a".repeat(64);
+            const path = "/home/user/프로젝트";
+            readWorker.stdout.text = JSON.stringify({ok:true,value:{rows:[
+                {id:key,name:"model.blend",folder:path,canOpen:true}
+            ]}});
+            readWorker.stdout.streamFinished();
+            readWorker.running = false;
+            readWorker.exited(0,0);
+            tryVerify(() => !read.running);
+            const add = findChild(controls,"recentFavoriteFolder_" + key);
+            verify(!!add);
+            tryVerify(() => add.visible && add.enabled && add.width >= 48 && add.height >= 48);
+            verify(controls.focusControl(add.objectName));
+            keyClick(Qt.Key_Return);
+            verify(controls.favoriteFoldersExpanded);
+            verify(controls.recentFilesExpanded);
+            const request = findChild(controls,"favoriteFoldersRequest");
+            const worker = findChild(request,"bridgeWorker");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-2),["validate",path]);
+            worker.stdout.text = JSON.stringify({ok:true,value:{path:path}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => config.pendingOptions !== null);
+            compare(config.favoriteFolders,[]);
+            store.finishSave();
+            tryCompare(config,"favoriteFolders",[path]);
+            tryCompare(add,"text","등록됨");
+            verify(!add.enabled);
+            verify(findChild(controls,"favoriteFoldersMessage").text.includes("추가했습니다"));
+            controls.recentFilesExpanded = false;
+            controls.favoriteFoldersExpanded = false;
+        }
         function test_audio_input_indicator_is_not_a_mute_indicator() {
             const label = findChild(controls, "audioInputPrivacyStatus");
             verify(label !== null);

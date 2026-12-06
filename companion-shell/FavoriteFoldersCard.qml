@@ -14,33 +14,41 @@ Group {
     property int generation: 0
     property var pendingFolders: null
     property bool pendingAdd: false
+    property var pendingInput: null
     readonly property var folders: settings && Array.isArray(settings.favoriteFolders) ? settings.favoriteFolders : []
     readonly property bool busy: request.running || pendingFolders !== null || (!!settings && settings.savingSettings === true)
-    readonly property bool canEdit: requested && !!settings && settings.settingsLoaded === true
+    readonly property bool canAccept: !!settings && settings.settingsLoaded === true
         && settings.settingsWritable === true && !busy
+    readonly property bool canEdit: requested && canAccept
 
-    function start(kind, path) {
+    function start(kind, path, inputText = null) {
         if (!requested || busy || !path) return false;
         request.generation = generation;
         request.kind = kind;
         request.path = path;
+        request.inputText = inputText;
         message = "";
         if (request.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"), kind, path])) return true;
         message = qsTr("폴더 확인을 시작하지 못했습니다.");
         return false;
     }
     function add() {
-        if (!canEdit) return;
-        const path = Folders.folderPath(pathField.text);
+        return addPath(pathField.text, pathField.text);
+    }
+    // External callers explicitly select a displayed folder; do not replace
+    // or clear the manual entry's draft when their request completes.
+    function addPath(value, inputText = null) {
+        if (!canEdit) return false;
+        const path = Folders.folderPath(value);
         if (!path) {
             message = qsTr("로컬 폴더의 절대 경로를 입력하세요.");
-            return;
+            return false;
         }
         if (folders.length >= Folders.limit || folders.includes(path)) {
             message = qsTr("이미 등록된 폴더이거나 즐겨찾기 한도에 도달했습니다.");
-            return;
+            return false;
         }
-        start("validate", path);
+        return start("validate", path, inputText);
     }
     function select(path) {
         if (folders.includes(path)) start("resolve", path);
@@ -50,17 +58,19 @@ Group {
         const next = Folders.removeFolder(folders, path);
         if (next !== null) save(next, false);
     }
-    function save(next, adding) {
+    function save(next, adding, inputText = null) {
         if (!canEdit) {
             message = qsTr("설정 저장을 마친 뒤 다시 시도하세요.");
             return;
         }
         pendingFolders = next;
         pendingAdd = adding;
+        pendingInput = inputText;
         message = qsTr("즐겨찾기 저장 중…");
         if (!settings.setOptions({favoriteFolders: next})) {
             pendingFolders = null;
             pendingAdd = false;
+            pendingInput = null;
             message = qsTr("즐겨찾기를 저장하지 못했습니다. 다시 시도하세요.");
         }
     }
@@ -73,6 +83,7 @@ Group {
         message = "";
         pendingFolders = null;
         pendingAdd = false;
+        pendingInput = null;
         if (!requested && pathField) pathField.clear();
     }
     Connections {
@@ -81,15 +92,18 @@ Group {
         function onOptionsSaved(snapshot) {
             if (!card.requested || card.pendingFolders === null) return;
             if (JSON.stringify(snapshot.favoriteFolders) !== JSON.stringify(card.pendingFolders)) return;
-            if (card.pendingAdd) pathField.clear();
+            if (card.pendingAdd && card.pendingInput !== null && pathField.text === card.pendingInput)
+                pathField.clear();
             card.message = card.pendingAdd ? qsTr("폴더를 즐겨찾기에 추가했습니다.") : qsTr("즐겨찾기를 해제했습니다.");
             card.pendingFolders = null;
             card.pendingAdd = false;
+            card.pendingInput = null;
         }
         function onOptionsSaveFailed() {
             if (!card.requested || card.pendingFolders === null) return;
             card.pendingFolders = null;
             card.pendingAdd = false;
+            card.pendingInput = null;
             card.message = qsTr("저장하지 못했습니다. 이전 즐겨찾기를 유지합니다.");
         }
     }
@@ -100,6 +114,7 @@ Group {
         property int generation: -1
         property string kind: ""
         property string path: ""
+        property var inputText: null
         onFinished: result => {
             if (!card.requested || generation !== card.generation) return;
             if (!result.ok || !result.value) {
@@ -112,7 +127,7 @@ Group {
                     card.message = qsTr("이미 등록된 폴더이거나 경로를 저장할 수 없습니다.");
                     return;
                 }
-                card.save(next, true);
+                card.save(next, true, inputText);
             } else if (kind === "resolve") {
                 if (!card.folders.includes(path) || !card.acceptedUri(result.value.uri, path) || !card.openUri(result.value.uri)) {
                     card.message = qsTr("폴더를 열지 못했습니다. 다시 확인하세요.");
