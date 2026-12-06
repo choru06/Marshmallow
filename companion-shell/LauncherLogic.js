@@ -318,6 +318,7 @@ function calculate(text) {
 // a preference, run an arbitrary command or invoke a system module by name.
 var settingPages = [
     // Brightness needs a controllable backlight; the other display settings do not.
+    {id:"startup-apps", name:"자동 시작 앱", keywords:["자동 시작","시작 프로그램","로그인 앱","로그인 시 실행","startup apps","autostart","login items"], page:"controls", hint:"제어 센터 · 기기 정보 · 자동 시작 앱", feature:"startupApps", focusTarget:"startupAppsToggle"},
     {id:"brightness", name:"화면 밝기", keywords:["밝기","백라이트","brightness","backlight"], page:"controls", hint:"제어 센터 · 화면 밝기", feature:"brightness", focusTarget:"brightnessSlider"},
     {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
     {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리", focusTarget:"volumeSlider"},
@@ -438,7 +439,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "systemTimeToggle",
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
@@ -470,6 +471,21 @@ function filePlaceMatches(query) {
     // Only names/keywords can be searched. No paths, URLs or command syntax.
     if (/[\/\\:]/.test(wanted)) return [];
     return wanted ? ranked(filePlaceIndex,wanted,"",false).map(result=>result.entry) : filePlaces.slice();
+}
+
+// Unlike keyword search, filesystem paths are literal and case-sensitive.
+// Only normalize the namespace, never the path that follows it.
+function folderQuery(text) {
+    if (typeof text !== "string") return null;
+    const match = /^(?:폴더|folder)[ \t]*[:：][ \t]*([\s\S]*)$/i.exec(text);
+    return match ? match[1] : null;
+}
+function validFolderPath(path) {
+    return typeof path === "string" && path.length > 0 && path.length <= 4096
+        && (path.startsWith("~/") || path.startsWith("/"))
+        && !path.includes("//") && !path.includes("\\")
+        && !path.split("/").includes("..")
+        && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
 }
 
 // Trash is a navigation command, never a deletion or empty-trash command.

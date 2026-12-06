@@ -222,6 +222,7 @@ Item {
                 theme: page.theme
                 center: page.center
                 note: page.noteFor(noteKey)
+                historyCopyEnabled: true
                 when: page.center.age(note, page.stateModel.clock.date)
                 onCloseRequested: historyCard.note.dismiss()
                 onSwiped: historyCard.note.dismiss()

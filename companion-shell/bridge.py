@@ -6,6 +6,7 @@ import fcntl
 import gettext
 import configparser
 import importlib.util
+import hashlib
 import json
 import os
 import pwd
@@ -589,15 +590,61 @@ def file_place(place):
         raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
 
 
+
+def file_folder(value):
+    """Resolve an explicitly entered literal directory confined to HOME.
+
+    No scan, creation, file opening, command interpolation or URI decoding.
+    """
+    if (not isinstance(value, str) or not 0 < len(value) <= 4096
+            or not value.startswith(("~/", "/")) or "//" in value or "\\" in value
+            or ".." in value.split("/")
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159
+                   or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+                   for c in value)):
+        raise BridgeError("place-invalid", "홈 안의 폴더 경로를 입력하세요.")
+    try:
+        home = Path.home().resolve(strict=True)
+        target = home / value[2:] if value.startswith("~/") else Path(value)
+        folder = target.resolve(strict=True)
+        if (not home.is_dir() or not folder.is_relative_to(home)
+                or not folder.is_dir() or not os.access(folder, os.R_OK | os.X_OK)):
+            raise ValueError("not an accessible home directory")
+        return {"url": folder.as_uri()}
+    except (OSError, RuntimeError, ValueError, UnicodeError) as error:
+        raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
+
+
 UDISKS = "org.freedesktop.UDisks2"
+STORAGE_PREFIX = "/org/freedesktop/UDisks2/block_devices/"
+
+
+def storage_digest(parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def storage_identity(path, block, drive_path, drive):
+    """Optional identity evidence; never export raw UUIDs or drive identifiers."""
+    def value(fields, key, signature):
+        item = fields.get(key)
+        return item.get("data") if isinstance(item, dict) and item.get("type") == signature else None
+    block_id = value(block, "Id", "s")
+    fs_uuid = value(block, "IdUUID", "s")
+    drive_id = value(drive, "Id", "s")
+    number = value(block, "DeviceNumber", "t")
+    if not all(isinstance(item, str) and 0 < len(item) <= 1024 for item in (block_id, fs_uuid, drive_id)):
+        return None
+    if type(number) is not int or not 0 < number < 2**64:
+        return None
+    return storage_digest([path, drive_path, block_id, fs_uuid, drive_id, number])
 
 
 def external_storage_rows(objects, username):
-    """Translate a UDisks snapshot into user-facing, read-only filesystem rows."""
+    """Translate a UDisks snapshot into bounded filesystem rows and optional action evidence."""
     if not isinstance(objects, dict) or len(objects) > 4096:
         raise ValueError("Invalid storage snapshot")
     rows = []
-    prefix = "/org/freedesktop/UDisks2/block_devices/"
+    prefix = STORAGE_PREFIX
     roots = (Path("/run/media") / username, Path("/media") / username)
 
     def prop(fields, key, signature):
@@ -649,7 +696,14 @@ def external_storage_rows(objects, username):
             safe = not any(unicodedata.category(ch)[0] == "C" for ch in str(folder))
             if not url and safe and any(root in folder.parents for root in roots):
                 url = folder.as_uri()
-        rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
+        row = {"device": device, "label": label, "mounted": bool(points), "url": url}
+        identity = storage_identity(path, block, drive_path, drive)
+        if identity is not None:
+            row["storageIdentity"] = identity
+            # Never unmount a multi-mount filesystem or another user's path.
+            if len(points) == 1 and url:
+                row["unmountToken"] = storage_digest([identity, url])
+        rows.append(row)
     rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
     return {"rows": rows[:32], "truncated": len(rows) > 32}
 
@@ -715,6 +769,33 @@ def open_external_storage(device):
         raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
     return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
                                ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def unmount_external_storage(device, token):
+    """Request one ordinary UDisks filesystem unmount, never force or power off."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    if not row or row.get("unmountToken") != token or not row.get("storageIdentity"):
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    # A single current user's automount was verified by external_storage_rows.
+    # UDisks/Polkit remain responsible for authorization and busy filesystems.
+    # No force option, no privileged fallback, no retry after a timeout.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "--allow-interactive-authorization=no",
+                "call", UDISKS, STORAGE_PREFIX + device, UDISKS + ".Filesystem",
+                "Unmount", "a{sv}", "1", "auth.no_user_interaction", "b", "true"], timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-unmount-failed", "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 장치 상태를 다시 확인하세요.") from error
+    # A method reply alone is not proof that this filesystem is unmounted.
+    try:
+        listing = external_storage()
+    except BridgeError as error:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.") from error
+    observed = next((item for item in listing["rows"] if item["device"] == device), None)
+    if not observed or observed.get("storageIdentity") != row["storageIdentity"] or observed["mounted"]:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.")
+    return listing
 
 
 def open_file_manager():
@@ -1315,6 +1396,90 @@ def suspend_after_native_lock():
         raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지됩니다.") from error
 
 
+# timedatectl exposes stable properties and the installed zone catalog. The
+# service owns the system settings; never edit /etc or bypass its authorization.
+TIME_ZONE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_+.-]*){0,7}\Z")
+TIME_FIELDS = ("Timezone", "CanNTP", "NTP", "NTPSynchronized")
+
+
+def valid_time_zone(value):
+    return isinstance(value, str) and len(value) <= 128 and TIME_ZONE.fullmatch(value) is not None
+
+
+def time_snapshot():
+    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
+    fields = {}
+    for line in raw.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in TIME_FIELDS or key in fields:
+            raise ValueError("invalid timedate property")
+        fields[key] = value
+    if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
+        raise ValueError("invalid timedate state")
+    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
+    if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
+        raise ValueError("invalid zone list")
+    return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",
+            "synchronized": fields["NTPSynchronized"] == "yes", "zones": sorted(set(zones))}
+
+
+def time_settings(kind=None, target=None, expected=None):
+    if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
+        raise BridgeError("time-unavailable", "독립 세션에서만 이 시간 설정을 사용할 수 있습니다.")
+    try:
+        if kind is None:
+            return time_snapshot()
+        if kind == "zone":
+            if not valid_time_zone(target) or not valid_time_zone(expected):
+                raise BridgeError("time-choice", "시간대를 다시 선택하세요.")
+        elif kind == "ntp":
+            if target not in ("on", "off") or expected not in ("on", "off"):
+                raise BridgeError("time-choice", "자동 시간 동기화 상태를 다시 확인하세요.")
+        else:
+            raise BridgeError("time-choice", "지원하지 않는 시간 설정입니다.")
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        if not runtime.is_absolute():
+            raise ValueError("missing runtime directory")
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("invalid runtime directory")
+        fd = os.open(runtime / "marshmallow-time-settings.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("invalid lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = time_snapshot()
+            actual = before["zone"] if kind == "zone" else ("on" if before["ntp"] else "off")
+            if actual != expected:
+                raise BridgeError("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.", value=before)
+            if (kind == "zone" and target not in before["zones"]) or (kind == "ntp" and not before["canNtp"]):
+                raise BridgeError("time-choice", "이 시간 설정을 사용할 수 없습니다.", value=before)
+            if target == expected:
+                return before
+            command = ["set-timezone", target] if kind == "zone" else ["set-ntp", "true" if target == "on" else "false"]
+            try:
+                output(["timedatectl", "--no-ask-password", *command], timeout=8)
+            except (OSError, subprocess.SubprocessError) as error:
+                try:
+                    observed = time_snapshot()
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    observed = None
+                raise BridgeError("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.", value=observed) from error
+            after = time_snapshot()
+            actual = after["zone"] if kind == "zone" else ("on" if after["ntp"] else "off")
+            if actual != target:
+                raise BridgeError("time-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.", value=after)
+            return after
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.") from error
+
+
 def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
@@ -1431,88 +1596,167 @@ def default_app_request(mime, choice=None, expected=None):
         raise BridgeError("association-write", "기본 앱 변경 결과를 확인하지 못했습니다. 새로 고침하세요.") from error
 
 
-# timedatectl exposes stable properties and the installed zone catalog. The
-# service owns the system settings; never edit /etc or bypass its authorization.
-TIME_ZONE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_+.-]*){0,7}\Z")
-TIME_FIELDS = ("Timezone", "CanNTP", "NTP", "NTPSynchronized")
+# Profile-local startup selections. Never execute arbitrary commands or scan
+# the desktop's own XDG autostart directories (which may have another runner).
+STARTUP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop\Z")
+STARTUP_LIMIT = 20
 
 
-def valid_time_zone(value):
-    return isinstance(value, str) and len(value) <= 128 and TIME_ZONE.fullmatch(value) is not None
+def startup_context():
+    if (os.environ.get("MARSHMALLOW_STANDALONE") != "1"
+            or os.environ.get("MARSHMALLOW_STARTUP_APPS") != "1"
+            or not managed_session_request("probe")):
+        raise BridgeError("startup-unavailable", "자동 시작을 지원하는 관리형 로그인 프로필이 필요합니다.")
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config.is_absolute() or config.resolve() != config:
+        raise BridgeError("startup-config", "프로필 설정 경로를 확인할 수 없습니다.")
+    info = config.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise BridgeError("startup-config", "개인 프로필 설정 경로가 필요합니다.")
+    return config
 
 
-def time_snapshot():
-    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
-    fields = {}
-    for line in raw.splitlines():
-        key, sep, value = line.partition("=")
-        if not sep or key not in TIME_FIELDS or key in fields:
-            raise ValueError("invalid timedate property")
-        fields[key] = value
-    if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
-        raise ValueError("invalid timedate state")
-    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
-    if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
-        raise ValueError("invalid zone list")
-    return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",
-            "synchronized": fields["NTPSynchronized"] == "yes", "zones": sorted(set(zones))}
-
-
-def time_settings(kind=None, target=None, expected=None):
-    if os.environ.get("MARSHMALLOW_STANDALONE") != "1":
-        raise BridgeError("time-unavailable", "독립 세션에서만 이 시간 설정을 사용할 수 있습니다.")
+def startup_api():
     try:
-        if kind is None:
-            return time_snapshot()
-        if kind == "zone":
-            if not valid_time_zone(target) or not valid_time_zone(expected):
-                raise BridgeError("time-choice", "시간대를 다시 선택하세요.")
-        elif kind == "ntp":
-            if target not in ("on", "off") or expected not in ("on", "off"):
-                raise BridgeError("time-choice", "자동 시간 동기화 상태를 다시 확인하세요.")
-        else:
-            raise BridgeError("time-choice", "지원하지 않는 시간 설정입니다.")
-        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
-        if not runtime.is_absolute():
-            raise ValueError("missing runtime directory")
-        info = runtime.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("invalid runtime directory")
-        fd = os.open(runtime / "marshmallow-time-settings.lock",
+        from gi.repository import Gio
+        return Gio
+    except (ImportError, ValueError) as error:
+        raise BridgeError("startup-unavailable", "자동 시작 앱에는 GIO와 Python GObject가 필요합니다.") from error
+
+
+def startup_valid_id(key):
+    return isinstance(key, str) and STARTUP_ID.fullmatch(key) is not None
+
+
+def startup_read(config):
+    try:
+        fd = os.open(config / "marshmallow-startup-apps.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise BridgeError("startup-config", "자동 시작 목록의 권한을 확인하세요.")
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise BridgeError("startup-config", "자동 시작 목록이 너무 큽니다.")
+    ids = json.loads(raw)
+    if (not isinstance(ids, list) or len(ids) > STARTUP_LIMIT
+            or not all(startup_valid_id(key) for key in ids) or len(set(ids)) != len(ids)):
+        raise BridgeError("startup-config", "자동 시작 목록 형식을 확인하세요.")
+    return ids
+
+
+def startup_catalog(api):
+    apps = {}
+    for app in api.AppInfo.get_all():
+        key = app.get_id()
+        if startup_valid_id(key) and app.should_show() and key not in apps:
+            desktop = api.DesktopAppInfo.new(key)
+            if desktop is not None and desktop.should_show() and desktop.get_executable():
+                apps[key] = desktop
+    return apps
+
+
+def startup_label(app, key):
+    if app is None:
+        return key
+    name = app.get_display_name() or key
+    return "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf", "Cs")).strip()[:160] or key
+
+
+def startup_snapshot(ids, apps):
+    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
+    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
+            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+
+
+def startup_save(config, ids):
+    # Atomic replacement in the same private profile, retaining unrelated files.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config, prefix=".startup-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(ids, stream, ensure_ascii=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, config / "marshmallow-startup-apps.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def startup_request(action, key="", expected=""):
+    try:
+        config = startup_context()
+        api = startup_api()
+        if action == "list":
+            return startup_snapshot(startup_read(config), startup_catalog(api))
+        if action not in ("add", "remove") or not startup_valid_id(key) or len(expected) > 16384:
+            raise BridgeError("startup-id", "자동 시작 앱을 다시 선택하세요.")
+        # Do not accept edits until the login's launch snapshot has been read.
+        # Even a fast edit just after the shell appears applies next login only.
+        ready = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"]).parent / "startup-apps.ready"
+        if not ready.is_file():
+            raise BridgeError("startup-not-ready", "로그인 준비 중입니다. 새로 고침한 뒤 다시 시도하세요.")
+        fd = os.open(config / "marshmallow-startup-apps.lock",
                      os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
-                raise ValueError("invalid lock")
+                raise BridgeError("startup-config", "자동 시작 목록의 잠금을 확인하세요.")
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            before = time_snapshot()
-            actual = before["zone"] if kind == "zone" else ("on" if before["ntp"] else "off")
-            if actual != expected:
-                raise BridgeError("time-changed", "시간 설정이 바뀌었습니다. 다시 선택하세요.", value=before)
-            if (kind == "zone" and target not in before["zones"]) or (kind == "ntp" and not before["canNtp"]):
-                raise BridgeError("time-choice", "이 시간 설정을 사용할 수 없습니다.", value=before)
-            if target == expected:
-                return before
-            command = ["set-timezone", target] if kind == "zone" else ["set-ntp", "true" if target == "on" else "false"]
-            try:
-                output(["timedatectl", "--no-ask-password", *command], timeout=8)
-            except (OSError, subprocess.SubprocessError) as error:
-                try:
-                    observed = time_snapshot()
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    observed = None
-                raise BridgeError("time-write", "시간 설정을 변경하지 못했습니다. 시스템 권한과 서비스 상태를 확인하세요.", value=observed) from error
-            after = time_snapshot()
-            actual = after["zone"] if kind == "zone" else ("on" if after["ntp"] else "off")
-            if actual != target:
-                raise BridgeError("time-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.", value=after)
-            return after
+            ids = startup_read(config)
+            if json.loads(expected) != ids:
+                raise BridgeError("startup-changed", "자동 시작 목록이 바뀌었습니다. 새로 고침하세요.")
+            apps = startup_catalog(api)
+            if action == "add":
+                if key in ids or key not in apps or len(ids) >= STARTUP_LIMIT:
+                    raise BridgeError("startup-id", "앱을 추가할 수 없습니다. 목록을 확인하세요.")
+                ids = ids + [key]
+            else:
+                if key not in ids:
+                    raise BridgeError("startup-id", "앱이 목록에 없습니다.")
+                ids = [item for item in ids if item != key]
+            startup_save(config, ids)
+            return startup_snapshot(ids, apps)
         finally:
             os.close(fd)
     except BridgeError:
         raise
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise BridgeError("time-unavailable", "시간 설정을 확인하지 못했습니다. 시스템 서비스와 권한을 확인한 뒤 새로 고침하세요.") from error
+    except Exception as error:
+        raise BridgeError("startup-error", "자동 시작 목록을 확인하거나 저장하지 못했습니다. 새로 고침하세요.") from error
+
+
+def startup_run():
+    # Supervisor owns a new private runtime directory per login.
+    # Claim before launching anything: a shell restart must not replay apps.
+    config = startup_context()
+    marker = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"]).parent / "startup-apps.started"
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        return {"alreadyStarted": True, "failed": []}
+    os.close(fd)
+    ids = startup_read(config)
+    # The snapshot above is immutable for this login even if the settings UI
+    # saves a different selection while applications are being launched.
+    ready = marker.with_name("startup-apps.ready")
+    fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.close(fd)
+    if not ids:
+        return {"alreadyStarted": False, "failed": []}
+    apps = startup_catalog(startup_api())
+    failed = []
+    for index, key in enumerate(ids):
+        if not managed_session_request("probe"):
+            failed.extend(ids[index:])
+            break
+        try:
+            if key not in apps or not apps[key].launch([], None):
+                failed.append(key)
+        except Exception:
+            failed.append(key)
+    return {"alreadyStarted": False, "failed": failed}
 
 
 def settings_modules():
@@ -1626,8 +1870,14 @@ def main(args):
         return desktop_shortcut(args[1])
     if len(args) == 2 and args[0] == "file-place":
         return file_place(args[1])
+    if len(args) == 2 and args[0] == "file-folder":
+        return file_folder(args[1])
     if args == ["capabilities"]:
         return capabilities()
+    if args == ["time-settings"]:
+        return time_settings()
+    if len(args) == 4 and args[0] == "time-settings":
+        return time_settings(args[1], args[2], args[3])
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
@@ -1635,10 +1885,12 @@ def main(args):
         return default_app_request(args[1])
     if len(args) == 4 and args[0] == "set-default-app":
         return default_app_request(args[1], args[2], args[3])
-    if args == ["time-settings"]:
-        return time_settings()
-    if len(args) == 4 and args[0] == "time-settings":
-        return time_settings(args[1], args[2], args[3])
+    if args == ["startup-apps"]:
+        return startup_request("list")
+    if len(args) == 4 and args[0] == "startup-apps" and args[1] in ("add", "remove"):
+        return startup_request(args[1], args[2], args[3])
+    if args == ["startup-apps-run"]:
+        return startup_run()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
@@ -1649,6 +1901,8 @@ def main(args):
         return open_trash()
     if len(args) == 2 and args[0] == "open-external-storage":
         return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "unmount-external-storage":
+        return unmount_external_storage(args[1], args[2])
     if args == ["open-file-manager"]:
         return open_file_manager()
     if args == ["status"]:

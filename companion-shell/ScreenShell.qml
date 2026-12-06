@@ -95,7 +95,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -237,11 +237,15 @@ Scope {
         filePlaceMessage = "";
     }
     function openFilePlace(id) {
-        if (page !== "apps" || filePlaceBusy ||
-            !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
+        if (page !== "apps" || filePlaceBusy || typeof id !== "string") return false;
+        const folder = id.startsWith("folder:") ? id.slice(7) : null;
+        // The bridge independently resolves and confines the literal path.
+        if (folder !== null ? !folder || folder.length > 4096
+                : !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
         filePlacePending = true;
         filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"file-place",id])) {
+        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
+                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id])) {
             filePlacePending = false;
             filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
             return false;
@@ -256,7 +260,7 @@ Scope {
             if (!scene.filePlacePending || scene.page !== "apps") return;
             scene.filePlacePending = false;
             const url = result.ok && result.value && result.value.url;
-            if (typeof url !== "string" || !url.startsWith("file:///")) {
+            if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
                 scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
                 return;
             }
@@ -485,11 +489,15 @@ Scope {
         for (const id of runningIds) add(id, false);
         return rows;
     }
-    // One launcher for the whole output: the library page uses it too, so a
-    // launch still being prepared outlives the sheet it was started from.
+    // One feedback endpoint for this output and its library. The root owns
+    // the execution queue, so neither closing a sheet nor removing an output
+    // interrupts an already accepted request. Isolated scenes use a local queue.
+    property var sharedAppLauncher: null
     property alias appLauncher: pinnedLauncher
     AppLaunch.AppLauncher {
         id: pinnedLauncher
+        sharedLauncher: scene.sharedAppLauncher
+        visibleAppIds: scene.runningIds
         dark: scene.theme.isDark === true
         onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
@@ -532,8 +540,8 @@ Scope {
                 : !!windowState.item && windowState.item.activateApp(row.running);
             if (shown) return;
         }
-        scene.trackFirstLaunch(row,source);
         const entry = row.entry;
+        if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
         scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
@@ -545,6 +553,8 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    readonly property bool powerProfileBusy: action.running || action.mutationToken !== 0 || actionQueue.length > 0
+        || deviceActionBlocked("power-profile") || (!!sessionExtras && sessionExtras.powerBusy === true)
     signal wifiOpenJoinFinished(bool ok, string message)
     // A secured join's outcome goes to the Wi-Fi list that asked for it; the
     // error code ("wrong-password", …) lets it keep the password form open.
@@ -565,6 +575,8 @@ Scope {
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
     property bool standaloneMode: false
+    readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
+        && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
@@ -663,6 +675,13 @@ Scope {
     function trackLaunch(appId, name, retry) {
         const id = String(appId || "").toLowerCase();
         if (!id || appIsRunning(id)) return false;
+        if (pinnedLauncher.hasPendingProfile(appId)) {
+            // A second output may ask for the same launch; do not create a
+            // second window observation, retry action or animation anchor.
+            if (!pendingLaunch) showNotice(quotedAppName(name || appId)
+                + (pinnedLauncher.profileWindowWaitRemaining(appId) > 0 ? " 창을 기다리는 중…" : " 실행 준비 중…"));
+            return false;
+        }
         const label = String(name || appId);
         pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
@@ -695,11 +714,20 @@ Scope {
         else
             showNotice(detail);
     }
+    function handleLaunchUnknown(appId, appName) {
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        if (pendingLaunch && pendingLaunch.desktopId === desktopId) cancelLaunchFeedback();
+        // A lost reply is not proof that the application failed to start.
+        if (!appIsRunning(desktopId))
+            showNotice(quotedAppName(appName || desktopId) + ": 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+    }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
     }
     function retryLaunch(request) {
-        if (!request || appIsRunning(request.id)) return;
+        if (!request || appIsRunning(request.id) || pinnedLauncher.hasPendingProfile(request.desktopId || request.id)) return;
         if (typeof request.retry === "function") {
             request.retry();
             return;
@@ -716,13 +744,27 @@ Scope {
         repeat: false
         onTriggered: {
             const request = scene.pendingLaunch;
-            scene.pendingLaunch = null;
             if (!request) return;
+            if (!scene.appIsRunning(request.id) && pinnedLauncher.hasPendingProfile(request.desktopId)) {
+                // The helper is still preparing the app; absence of a window
+                // is not a failed launch. The transport owns its deadline.
+                // Avoid another full ten-second interval if the timer fires
+                // slightly before the shared observation reservation expires.
+                launchFeedback.interval = 1000;
+                launchFeedback.restart();
+                if (!scene.islandNotice || scene.islandNotice === request.notice)
+                    scene.showNotice(request.notice);
+                return;
+            }
+            scene.pendingLaunch = null;
             if (scene.appIsRunning(request.id)) {
                 if (scene.islandNotice === request.notice) scene.islandNotice = "";
                 return;
             }
-            scene.showNotice(scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다",
+            const message = request.accepted
+                ? scene.quotedAppName(request.name) + " 창을 확인하지 못했습니다. 열린 창을 확인해 주세요."
+                : scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다";
+            scene.showNotice(message,
                              {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
         }
     }
@@ -730,6 +772,20 @@ Scope {
         target: scene
         ignoreUnknownSignals: true
         function onRunningIdsChanged() { scene.settleLaunch(); }
+    }
+    Connections {
+        target: pinnedLauncher
+        function onLaunchOutcomeUnknown(appId, appName) { scene.handleLaunchUnknown(appId, appName); }
+        function onProfileLaunchAccepted(appId) {
+            if (scene.pendingLaunch && scene.pendingLaunch.desktopId === appId) {
+                const request = scene.pendingLaunch;
+                const notice = scene.quotedAppName(request.name) + " 창을 기다리는 중…";
+                scene.pendingLaunch = Object.assign({}, request, {accepted: true, notice: notice});
+                if (scene.islandNotice === request.notice) scene.showNotice(notice);
+                launchFeedback.interval = Math.max(1000, scene.launchFeedbackTimeout);
+                launchFeedback.restart(); // Give the new window its full observation interval.
+            }
+        }
     }
     // Moves a pinned app one place toward the start (-1) or the end (+1).
     function movePinned(entry, step) {
@@ -744,6 +800,7 @@ Scope {
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property var standaloneWorkspacePreset: standaloneMonitor && typeof taskMonitor.workspacePreset !== "undefined" ? taskMonitor.workspacePreset : null
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
@@ -1243,6 +1300,12 @@ Scope {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
+        if (action.verb === "power-profile") {
+            // The daemon validates the observed active profile against the
+            // requested ID. Transport failures may still carry radio wording.
+            deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
+        }
         Qt.callLater(nextAction);
     }
     // Not a runAction verb: an action can wait in actionQueue, and a password
@@ -1306,6 +1369,26 @@ Scope {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // A power mode choice belongs to the displayed capability and current
+        // gesture, not a delayed queue that could outlive a provider switch.
+        if (verb === "power-profile") {
+            if (action.running || action.mutationToken || actionQueue.length > 0
+                    || deviceActionBlocked(verb) || (!!sessionExtras && sessionExtras.powerBusy === true)) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            const fields = nativeRadio(verb) ? taskMonitor.deviceFields : null;
+            if (!fields || !Array.isArray(fields.powerProfiles) || !fields.powerProfiles.includes(arg)) {
+                actionMessage = "전원 모드를 사용할 수 없습니다. 다시 선택하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            if (fields.powerProfile === arg) return false;
+            deviceState.powerProfileMessage = "";
+            startAction(verb, arg);
+            return true;
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.

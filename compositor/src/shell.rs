@@ -236,6 +236,18 @@ impl State {
         }
     }
 
+    /// Switch immediately among visible windows. Never take focus away from
+    /// a lock or layer surface, and do not implicitly restore minimized apps.
+    pub fn cycle_windows(&mut self, reverse: bool) {
+        if self.lock.is_locked() || self.focused_window().is_none() {
+            return;
+        }
+        if self.stack.cycle_visible(reverse) {
+            self.sync_space();
+            self.update_focus();
+        }
+    }
+
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
         let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)

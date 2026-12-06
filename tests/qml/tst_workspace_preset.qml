@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell/standalone" as Standalone
+
+Item {
+    id: root
+    width: 320
+    height: 480
+    QtObject {
+        id: fixture
+        property var snapshot: null
+        property bool actionBusy: false
+        property var requests: []
+        property var owner: null
+        signal actionFinished(var owner,string verb,bool ok,string message)
+        function moveToWorkspace(id,ref,requestOwner) {
+            if (actionBusy) return false;
+            requests=requests.concat([{id:id,ref:ref}]);
+            owner=requestOwner;
+            actionBusy=true;
+            return true;
+        }
+        function ack(ok) {
+            actionBusy=false;
+            actionFinished(owner,"move-workspace-ref",ok,ok ? "" : "실패");
+        }
+    }
+    Standalone.WorkspacePresetState { id: preset; backend: fixture }
+    function snapshot(first,second) {
+        return {backend:"niri",sessionEpoch:1,capabilities:["workspace-list","window-move-workspace-ref"],
+            workspaces:[{id:"niri:1",output:"DP-1"},{id:"niri:2",output:"DP-2"}],
+            windows:[{id:"niri:11",appId:"blender",workspaceRef:first},{id:"niri:12",appId:"krita",workspaceRef:second}]};
+    }
+    TestCase {
+        name: "WorkspacePreset"
+        when: windowShown
+        function init() {
+            fixture.snapshot=null;
+            fixture.actionBusy=false;
+            fixture.requests=[];
+            fixture.owner=null;
+            preset.observationDeadline.interval=5000;
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            verify(preset.save());
+            fixture.snapshot=root.snapshot("niri:2","niri:1");
+        }
+        function cleanup() { preset.stop(); fixture.snapshot=null; }
+        function test_waits_for_observed_workspace_and_checks_final_state() {
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+            fixture.ack(true);
+            wait(20);
+            compare(fixture.requests.length,1);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            tryVerify(()=>fixture.requests.length===2);
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            verify(preset.busy);
+            fixture.ack(true);
+            tryCompare(preset,"busy",false);
+            verify(preset.message.includes("확인"));
+            compare(preset.confirmed,2);
+        }
+        function test_cancel_and_late_ack_do_not_send_next_window() {
+            verify(preset.restore());
+            preset.stop();
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            wait(20);
+            compare(fixture.requests.length,1);
+            verify(!preset.busy);
+        }
+        function test_disconnect_discards_checkpoint_and_never_replays() {
+            verify(preset.restore());
+            fixture.snapshot=null;
+            verify(!preset.busy);
+            compare(preset.savedCount,0);
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            wait(20);
+            compare(fixture.requests.length,1);
+            verify(!preset.canRestore);
+        }
+        function test_ack_without_observation_times_out() {
+            preset.observationDeadline.interval=30;
+            verify(preset.restore());
+            fixture.ack(true);
+            tryCompare(preset,"busy",false);
+            verify(preset.message.includes("확인하지 못"));
+            compare(fixture.requests.length,1);
+        }
+    }
+}
