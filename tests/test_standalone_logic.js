@@ -144,6 +144,42 @@ test("saved connection requests validate targets and observed state",()=>{
  assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
 });
 
+test("secured Wi-Fi passwords follow WPA passphrase rules",()=>{
+ for (const [password, problem] of [["", "empty"], ["1234567", "short"], ["12345678", ""], ["x".repeat(63), ""],
+        ["x".repeat(64), "long"], ["0123456789abcdef".repeat(4), ""], ["tab\there!", "invalid"], ["줄\u0085바꿈문자", "invalid"],
+        ["가나", "short"], ["비밀번호", ""], ["비밀번호여덟", ""], ["가".repeat(21), ""], ["가".repeat(22), "long"], [null, "empty"]])
+  assert.equal(context.wifiPasswordProblem(password), problem, JSON.stringify(password));
+ assert.equal(context.validWifiPassword("12345678"), true);
+ assert.equal(context.validWifiPassword("1234567"), false);
+});
+
+test("secured Wi-Fi joins name a scanned network and never carry the password back",()=>{
+ assert.deepEqual(JSON.parse(JSON.stringify(context.wifiJoinSetting({name:"Home",bssid:"aa:bb:cc:dd:ee:0f",signal:70}))), {name:"Home",bssid:"AA:BB:CC:DD:EE:0F"});
+ for (const row of [null, {name:"",bssid:"AA:BB:CC:DD:EE:0F"}, {name:"Home",bssid:"--help"}, {name:"bad\nname",bssid:"AA:BB:CC:DD:EE:0F"},
+        {name:"가".repeat(11),bssid:"AA:BB:CC:DD:EE:0F"}])
+  assert.equal(context.wifiJoinSetting(row), null);
+ const setting = {name:"Home",bssid:"AA:BB:CC:DD:EE:0F"};
+ assert.equal(context.validDeviceSetting("wifi-join-secure", setting), true);
+ assert.equal(context.validDeviceSetting("wifi-join-secure", {...setting, password:"12345678"}), false, "the pending setting holds no password");
+ assert.equal(context.validDeviceSetting("wifi-join-secure", {...setting, bssid:"aa:bb:cc:dd:ee:0f"}), false);
+ assert.equal(context.radioService("wifi-join-secure"), "network");
+ const joined = {version:1,kind:"device-action",service:"network",ok:true,error:"",value:{wifi:{enabled:true,name:"Home"},joinControl:true}};
+ assert.equal(context.radioResult(joined,"wifi-join-secure",setting).ok,true);
+ assert.equal(context.radioResult({...joined,value:{wifi:{enabled:true,name:"Other"}}},"wifi-join-secure",setting),null, "success needs the joined name");
+ const failed = {...joined, ok:false, value:{wifi:{enabled:true,name:""}}};
+ for (const [error, text] of [["wrong-password","암호가 맞지 않습니다"],["unsupported-security","아직 지원하지 않습니다"],
+        ["timeout","시간이 초과"],["cleanup-failed","지우지 못했습니다"],["profile-exists","이미 저장된"],["target-unavailable","다시 검색"]]) {
+  const result = context.radioResult({...failed,error:error},"wifi-join-secure",setting);
+  assert.equal(result.ok,false);
+  assert.equal(result.error,error);
+  assert.ok(result.message.includes(text), result.message);
+ }
+ const unknown = context.radioResult({...failed,error:"surprise"},"wifi-join-secure",setting);
+ assert.equal(unknown.error,"failed");
+ assert.equal(unknown.message,"Wi-Fi에 연결하지 못했습니다.");
+ assert.equal(context.radioResult({...failed,error:"target-unavailable"},"wifi-connect","Home").message,"저장된 연결 대상을 찾을 수 없습니다.", "saved-profile wording is unchanged");
+});
+
 test("power profiles use advertised supported values",()=>{
  const r={version:1,kind:"device-action",service:"power-profiles",ok:true,value:{powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true}};
  assert.equal(context.radioResult(r,"power-profile","balanced").ok,true);
@@ -180,6 +216,22 @@ test("malformed known device records clear only that service", () => {
     assert.equal(context.decodeDevice(duplicate),null);
 });
 
+
+test("optional Bluetooth battery readings never invalidate a paired device or show a disconnected reading", () => {
+    const cases = [{"connected":true,"level":0,"expected":0},{"connected":true,"level":100,"expected":100},{"connected":true,"level":61,"expected":61},{"connected":false,"level":61,"expected":null},{"connected":true,"level":101,"expected":null},{"connected":true,"level":-1,"expected":null},{"connected":true,"level":1.5,"expected":null},{"connected":true,"level":"61","expected":null},{"connected":true,"level":null,"expected":null},{"connected":true,"expected":null}];
+    for (const entry of cases) {
+        const row = {address: "AA:BB:CC:DD:EE:FF", name: "headset", connected: entry.connected};
+        if ("level" in entry) row.batteryPercent = entry.level;
+        const record = {version:1,kind:"device",service:"bluetooth",ok:true,
+            value:{bluetooth:{enabled:true},btDevices:[row]}};
+        const result = context.decodeDevice(record).value.btDevices[0];
+        assert.equal(result.address, row.address);
+        assert.equal(result.connected, row.connected);
+        assert.equal(context.bluetoothBatteryPercent(row), entry.expected);
+        assert.equal(result.batteryPercent ?? null, entry.expected);
+        if (entry.expected === null) assert.equal("batteryPercent" in result, false);
+    }
+});
 
 test("connection epochs are bounded integers and preserved in decoded snapshots", () => {
     assert.equal(decode({...base,windows:[row],sessionEpoch:1}).sessionEpoch,1);
@@ -315,6 +367,10 @@ test("diagnostics only renders known observation fields and never service identi
     assert.equal(context.diagnosticRows({...v,services:{...v.services,portal:{toString:null}}}),null);
     assert.equal(context.diagnosticRows({...v,portalVersions:{...v.portalVersions,ScreenCast:"5"}}),null);
     assert.equal(context.diagnosticRows({...v,imeEnvironment:{...v.imeEnvironment,QT_IM_MODULE:"secret"}}),null);
+    const night=context.diagnosticRows({...v,tools:{...v.tools,hyprsunset:true,gammastep:false}});
+    assert.equal(night.length,20);
+    assert.deepEqual(JSON.parse(JSON.stringify(night.slice(-2))),[{label:"야간 모드 · hyprsunset",value:"설치됨"},{label:"야간 모드 · gammastep",value:"없음"}]);
+    assert.equal(context.diagnosticRows({...v,tools:{...v.tools,wlsunset:"yes"}}),null);
 });
 
 
@@ -396,4 +452,137 @@ test("power profile failures describe power rather than radio connectivity", () 
         assert.equal(result.message.includes("무선"),false);
         assert.equal(result.value.powerProfile,"balanced");
     }
+});
+
+const btRecord = extra => ({version: 1, kind: "bt-pairing", discovering: true, nearby: [], pairing: null, result: null, ...extra});
+const btRow = {address: "aa:bb:cc:00:00:01", name: "키보드", kind: "keyboard", signal: 3};
+test("bluetooth pairing records are validated and normalized", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({nearby: [btRow, {...btRow, address: "AA:BB:CC:00:00:02", signal: null}]}))).nearby,
+        [{...btRow, address: "AA:BB:CC:00:00:01"}, {...btRow, address: "AA:BB:CC:00:00:02", signal: null}]);
+    const confirm = {address: "AA:BB:CC:00:00:01", name: "키보드", phase: "confirm", passkey: "012345"};
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({pairing: confirm}))).pairing, confirm);
+    assert.equal(context.decodeBtPairing(btRecord({pairing: {...confirm, phase: "display", passkey: "0000"}})).pairing.passkey, "0000");
+    const ok = {address: "AA:BB:CC:00:00:01", name: "키보드", ok: true, error: "", connected: true};
+    assert.deepEqual(plain(context.decodeBtPairing(btRecord({result: ok}))).result, ok);
+    for (const bad of [
+        btRecord({version: 2}), btRecord({kind: "bt-pairing-action"}), btRecord({discovering: "yes"}),
+        btRecord({nearby: [btRow, {...btRow, address: "AA:BB:CC:00:00:01"}]}),
+        btRecord({nearby: [{...btRow, name: ""}]}), btRecord({nearby: [{...btRow, name: "a\nb"}]}),
+        btRecord({nearby: [{...btRow, name: "가".repeat(65)}]}), btRecord({nearby: [{...btRow, kind: "toaster"}]}),
+        btRecord({nearby: [{...btRow, signal: 4}]}), btRecord({nearby: [{...btRow, address: "AA:BB"}]}),
+        btRecord({nearby: Array.from({length: 25}, (_, i) => ({...btRow, address: "AA:BB:CC:00:00:" + String(i).padStart(2, "0")}))}),
+        btRecord({pairing: {...confirm, passkey: "12345"}}), btRecord({pairing: {...confirm, phase: "pairing"}}),
+        btRecord({pairing: {...confirm, phase: "connected"}}), btRecord({result: {...ok, ok: false}}),
+        btRecord({result: {...ok, ok: false, error: "rejected"}}), btRecord({result: {...ok, error: "rejected"}}),
+        btRecord({pairing: undefined}), null
+    ]) assert.equal(context.decodeBtPairing(bad), null, JSON.stringify(bad));
+});
+test("bluetooth pairing requests are typed and replies must agree with themselves", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.btPairingRequest(4, "discover-start")), {version: 1, kind: "bt-pairing-action", requestId: 4, verb: "discover-start"});
+    assert.deepEqual(plain(context.btPairingRequest(5, "pair", "aa:bb:cc:00:00:01")).address, "AA:BB:CC:00:00:01");
+    assert.equal(context.btPairingRequest(6, "confirm", true).accept, true);
+    for (const [id, verb, arg] of [[0, "cancel"], [7, "cancel", "x"], [7, "pair", "AA:BB"], [7, "remove"], [7, "confirm", "yes"],
+                                   [7, "power-on"], [7, "pair", ["AA:BB:CC:00:00:01"]]])
+        assert.equal(context.btPairingRequest(id, verb, arg), null, verb);
+    assert.deepEqual(plain(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: 3, verb: "pair", ok: false, error: "busy"})),
+        {requestId: 3, ok: false, error: "busy"});
+    assert.equal(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: 3, ok: true, error: "busy"}), null);
+    assert.equal(context.btPairingReply({version: 1, kind: "bt-pairing-action", requestId: null, ok: false, error: "invalid-action"}), null);
+    assert.equal(context.btPairingReplyMessage("powered-off"), "블루투스가 꺼져 있습니다.");
+    assert.equal(context.btPairingReplyMessage("__proto__"), "블루투스 요청을 완료하지 못했습니다.");
+});
+test("bluetooth pairing steps and results are worded for people", () => {
+    const step = (phase, passkey = "") => context.btPairingMessage({pairing: {address: "AA:BB:CC:00:00:01", name: "키보드", phase, passkey}, result: null});
+    assert.equal(step("pairing"), "‘키보드’ 기기와 페어링하는 중…");
+    assert.equal(step("confirm", "123456"), "두 기기에 같은 숫자가 보이나요?");
+    assert.equal(step("display", "654321"), "‘키보드’ 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.");
+    assert.equal(step("connecting"), "‘키보드’ 기기에 연결하는 중…");
+    const result = extra => context.btPairingMessage({pairing: null, result: {address: "AA:BB:CC:00:00:01", name: "", ok: false, error: "", connected: false, ...extra}});
+    assert.equal(result({ok: true, connected: true}), "‘AA:BB:CC:00:00:01’ 기기를 페어링하고 연결했습니다.");
+    assert.match(result({ok: true}), /연결하지 못했습니다/);
+    assert.equal(result({error: "rejected"}), "페어링이 거절되었습니다.");
+    assert.match(result({error: "timeout"}), /제때 응답하지/);
+    assert.equal(result({error: "already-exists"}), "이미 페어링된 기기입니다. 목록에서 연결하세요.");
+    assert.equal(result({error: "cancelled"}), "페어링을 취소했습니다.");
+    assert.equal(result({error: "constructor"}), "페어링하지 못했습니다.");
+    assert.equal(context.btPairingMessage(null), "");
+    assert.equal(context.btNearbyStatus({kind: "audio", signal: 2}), "오디오 · 신호 보통");
+    assert.equal(context.btNearbyStatus({kind: "other", signal: null}), "기기");
+    assert.equal(context.btKindSymbol("keyboard"), "keyboard");
+    assert.equal(context.btKindSymbol("toString"), "bluetooth");
+});
+
+test("lock provider: swaylock unless the native lock is chosen and verified", () => {
+    assert.equal(context.lockProviderPlan("swaylock", true), "swaylock");
+    assert.equal(context.lockProviderPlan("native", true), "native");
+    for (const available of [false, undefined, null, 1, "true"])
+        assert.equal(context.lockProviderPlan("native", available), "swaylock", String(available));
+    for (const setting of ["auto", "", null, undefined, "Native"])
+        assert.equal(context.lockProviderPlan(setting, true), "swaylock", String(setting));
+});
+test("lock PAM service comes only from the fixed system list", () => {
+    assert.equal(context.lockPamService(["login", "swaylock"]), "swaylock");
+    assert.equal(context.lockPamService(["login"]), "login");
+    for (const found of [[], ["sudo"], ["../etc/shadow"], null, "login"])
+        assert.equal(context.lockPamService(found), "");
+});
+test("lock adds session actions only for the native provider", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    assert.deepEqual(plain(context.lockSessionActions(["logout"], false, true)), ["logout"]);
+    assert.deepEqual(plain(context.lockSessionActions(["logout"], true, false)), ["logout", "lock"]);
+    assert.deepEqual(plain(context.lockSessionActions(["lock", "logout"], true, true)), ["lock", "logout", "suspend"]);
+    assert.deepEqual(plain(context.lockSessionActions(null, true, true)), ["lock", "suspend"]);
+});
+test("lock retry delay grows after repeated failures and stays short", () => {
+    assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 20].map(n => context.lockRetryDelayMs(n)), [0, 0, 0, 2000, 4000, 8000, 16000, 30000]);
+    assert.equal(context.lockRetryDelayMs(-1), 0);
+    assert.equal(context.lockRetryDelayMs("9"), 0);
+});
+test("only PAM success unlocks", () => {
+    assert.equal(context.lockAuthOutcome("success").unlock, true);
+    for (const result of ["failed", "maxTries", "error", "", undefined, null, 0, "Success"]) {
+        const outcome = context.lockAuthOutcome(result);
+        assert.equal(outcome.unlock, false, String(result));
+        assert.ok(outcome.message.length > 0);
+    }
+    assert.equal(context.lockAuthOutcome("failed").failure, true);
+    assert.equal(context.lockAuthOutcome("error").failure, false);
+    assert.match(context.lockPamErrorMessage("anything"), /잠긴 상태/);
+});
+test("lock state is secure only with the compositor's confirmation", () => {
+    assert.equal(context.lockStateName(true, true), "secure");
+    assert.equal(context.lockStateName(true, false), "pending");
+    assert.equal(context.lockStateName(false, false), "unlocked");
+    assert.equal(context.lockStateName(true, "true"), "pending");
+});
+test("lock clock and weather lines", () => {
+    assert.equal(context.lockClockFormat("12h"), "AP h:mm");
+    assert.equal(context.lockClockFormat("24h"), "HH:mm");
+    assert.equal(context.lockWeatherSummary(null, "맑음", "3°C"), "");
+    assert.equal(context.lockWeatherSummary({}, "맑음", "3°C"), "맑음 · 3°C");
+    assert.equal(context.lockWeatherSummary({}, "맑음", "—"), "맑음");
+});
+
+
+test("selected window minimize and restore require observed state and capability", () => {
+ const a={...row,minimized:false,minimizable:true};
+ const caps=["window-minimize"];
+ const verbs=r=>Array.from(context.layoutActions(r,caps),x=>x[0]);
+ assert.deepEqual(verbs(a),["minimize"]);
+ assert.deepEqual(verbs({...a,minimized:true}),["restore"]);
+ assert.deepEqual(verbs({...a,minimizable:false}),[]);
+ assert.deepEqual(verbs({...a,minimized:undefined}),[]);
+ assert.deepEqual(Array.from(context.layoutActions(a,[])),[]);
+ const target=context.layoutTarget(a,"minimize",caps);
+ assert.equal(context.layoutTargetMatches(target,a,caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,title:"edited"},caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,id:"0xdef"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,appId:"other"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,minimized:true},caps),false);
+ assert.equal(context.layoutTargetMatches(target,a,[]),false);
+ assert.equal(context.layoutTargetMatches(target,null,caps),false);
+ assert.equal(context.layoutTarget(a,"restore",caps),null);
+ assert.equal(context.layoutTarget(a,"close",["window-close"]),null);
 });

@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "CaptureHistory.js" as History
+import "Format.js" as Format
 
 // Share one instance between screens. Closing a panel never destroys a capture.
 Scope {
@@ -83,14 +84,14 @@ Scope {
         return startForOutput(selectedMode, seconds, pointer, outputName);
     }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
-        if (busy || opening) return false;
+        if (busy || opening || opener.running) return false;
         if (!available) {
             errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
                 : standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
         if (!supportedModes.includes(selectedMode)
-                || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
+                || !Format.validCaptureDelay(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
         }
@@ -262,8 +263,9 @@ Scope {
         if (busy || opening || opener.running) return false;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";
+        opener.timedOut = false;
         opening = true;
-        if (copyingImage) statusText = "이미지를 복사하고 있습니다.";
+        statusText = copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
         opener.ticket++;
         opener.reply = "";
         opener.outputDone = false;
@@ -292,15 +294,17 @@ Scope {
     }
     function finishOpen(exitCode, exitStatus) {
         if (!opening) return;
-        openLaunchCheck.stop(); openDeadline.stop();
-        const result = decode(opener.reply, exitCode, exitStatus);
+        openLaunchCheck.stop(); openDeadline.stop(); openResultDrain.stop();
+        const result = opener.timedOut
+            ? {ok: false, message: "결과 작업 시간이 초과되었습니다. 다시 시도하세요."}
+            : decode(opener.reply, exitCode, exitStatus);
         const copied = copyingImage;
-        opening = false;
         if (result.ok) statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
         else {
-            if (copied) statusText = "";
+            statusText = "";
             errorMessage = result.message || (copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
         }
+        opening = false;
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
@@ -385,6 +389,7 @@ Scope {
     Process {
         id: opener; objectName: "captureOpener"
         property bool copyImage: false
+        property bool timedOut: false
         property int ticket: 0
         property string reply: ""
         property bool outputDone: false
@@ -393,19 +398,28 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!capture.opening) return;
                 opener.reply = text;
                 opener.outputDone = true;
                 if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
             }
         }
         onExited: (exitCode, exitStatus) => {
+            if (!capture.opening) return;
             opener.exitCode = exitCode;
             opener.exitStatus = exitStatus;
             opener.exitDone = true;
-            openLaunchCheck.stop();
+            openLaunchCheck.stop(); openDeadline.stop();
             const done = ticket;
+            // Exit can arrive before the final JSON. Give it a separate,
+            // bounded drain, not the original process deadline.
+            if (!opener.outputDone && !opener.timedOut) {
+                openResultDrain.ticket = done;
+                openResultDrain.restart();
+            }
             Qt.callLater(() => {
-                if (opener.ticket === done && opener.outputDone) capture.finishOpen(exitCode, exitStatus);
+                if (opener.ticket === done && (opener.outputDone || opener.timedOut))
+                    capture.finishOpen(exitCode, exitStatus);
             });
         }
     }
@@ -414,9 +428,24 @@ Scope {
         onTriggered: if (capture.opening && !opener.running && !opener.exitDone) capture.finishOpen(-1, 0)
     }
     Timer {
+        id: openResultDrain; objectName: "captureOpenResultDrain"; interval: 2000
+        property int ticket: 0
+        onTriggered: {
+            if (capture.opening && opener.ticket === ticket && opener.exitDone)
+                capture.finishOpen(opener.exitCode, opener.exitStatus);
+        }
+    }
+    Timer {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
         onTriggered: {
-            if (opener.running) opener.signal(9);
+            if (!capture.opening) return;
+            if (opener.running) {
+                opener.timedOut = true;
+                capture.statusText = "시간 초과 · 결과 작업을 종료하고 있습니다.";
+                // Keep the shared action lease until the process exits.
+                opener.signal(9);
+                return;
+            }
             capture.finishOpen(-1, 0);
         }
     }

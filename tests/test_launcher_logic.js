@@ -164,8 +164,12 @@ test('settings namespace is explicit and never exposes executable actions', () =
     assert.equal(logic.settingMatches('backup', {})[0].section, 'profiles');
     assert.equal(logic.settingMatches('capture', {}).length, 0);
     assert.equal(logic.settingMatches('capture', {captureReady:true})[0].id, 'capture');
+    // Night light exists only where the standalone session can apply it.
+    assert.equal(logic.settingMatches('야간 모드', {}).length, 0);
+    assert.equal(logic.settingMatches('야간 모드', {nightLight:true})[0].page, 'nightlight');
+    assert.equal(logic.settingMatches('blue light', {nightLight:true})[0].id, 'night-light');
     assert.equal(logic.settingMatches('globalThis.process.exit()', {}).length, 0);
-    assert.equal(logic.settingMatches('', {}).length, 10);
+    assert.equal(logic.settingMatches('', {}).length, logic.settingPages.filter(entry => logic.settingAllowed(entry, {})).length);
     for (const entry of logic.settingPages) {
         assert.equal(typeof entry.page, 'string');
         assert.equal(entry.command, undefined);
@@ -200,7 +204,9 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
+        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -350,6 +356,30 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),false);
 });
 
+
+test('recent file search is explicit, separate from places, and preserves literal queries', () => {
+    assert.equal(logic.recentFileQuery('최근 파일: 한글 Ｂｌｅｎｄｅｒ'), '한글 Blender');
+    assert.equal(logic.recentFileQuery('ＲＥＣＥＮＴ ＦＩＬＥＳ： a[1].blend'), 'a[1].blend');
+    assert.equal(logic.recentFileQuery('최근 파일:'), '');
+    for (const input of ['파일: 문서', 'recent files', '설정: 최근 파일', 'blender', ''])
+        assert.equal(logic.recentFileQuery(input), null);
+    assert.equal(logic.fileQuery('최근 파일: model'), null);
+});
+
+test('recent results reject malformed or duplicate rows and nonlocal or unsafe URIs', () => {
+    const row = {id: 'a'.repeat(64), name: '한글.blend', folder: '/home/user', canOpen: true};
+    assert.equal(logic.validRecentRows([row]), true);
+    assert.equal(logic.validRecentRows([]), true);
+    for (const rows of [null, [row, row], [{...row, id: '--help'}], [{...row, canOpen: 'true'}],
+        [{...row, folder: 'relative'}], [{...row, name: ''}]])
+        assert.equal(logic.validRecentRows(rows), false);
+    for (const uri of ['file:///home/user/a%20%23.blend', 'file:///home/user'])
+        assert.equal(logic.validRecentUri(uri), true);
+    for (const uri of ['https://example.org/a', 'file://remote/a', 'file:////remote/a', 'file:///a/../b',
+        'file:///a/%2e%2e/b', 'file:///a%00', 'file:///a%ZZ', 'file:///a?x', 'file:///a#x'])
+        assert.equal(logic.validRecentUri(uri), false);
+});
+
 test('default app search only navigates to the independent session control', () => {
     for (const word of ['기본 앱','연결 프로그램','파일 연결','default apps','file associations','default browser']) {
         assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'default-apps'), false);
@@ -361,3 +391,85 @@ test('default app search only navigates to the independent session control', () 
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
     }
 });
+
+test('explicit settings browse returns the entire available closed catalog', () => {
+    const features={standalone:true,brightness:true,nightLight:true,captureReady:true,modules:[]};
+    const all=logic.settingMatches('',features);
+    assert.equal(all.length,logic.settingPages.filter(e=>logic.settingAllowed(e,features)).length);
+    assert.ok(all.length>25);
+    assert.equal(new Set(all.map(e=>e.id)).size,all.length);
+    assert.ok(all.some(e=>e.id==='default-apps'));
+    assert.ok(all.some(e=>e.id==='night-light'));
+    assert.equal(all.some(e=>e.module),false);
+    assert.equal(logic.settingMatches(null,features).length,0);
+    assert.ok(logic.settingSuggestions('저장 공간',features).length<=2);
+});
+test('device settings navigate to fixed existing controls and respect availability', () => {
+    for(const [query,id,target] of [
+        ['저장 공간','home-storage','homeStorageRefresh'],
+        ['disk space','home-storage','homeStorageRefresh'],
+        ['외부 저장 장치','external-storage','externalStorageRefresh'],
+        ['usb drive','external-storage','externalStorageRefresh'],
+        ['최근 파일','recent-files','recentFilesToggle'],
+        ['기기 정보','device-info','deviceInfoToggle'],
+        ['연결 상태 점검','session-diagnostics','standaloneDiagnosticsToggle']
+    ]) {
+        const found=logic.settingMatches(query,{standalone:true}).find(e=>e.id===id);
+        assert.ok(found,query);
+        assert.equal(found.page,'controls');
+        assert.equal(logic.settingFocusTarget(found),target);
+        assert.equal(found.run,undefined);
+    }
+    assert.equal(logic.settingMatches('연결 상태 점검',{}).some(e=>e.id==='session-diagnostics'),false);
+    assert.equal(logic.settingFocusTarget({focusTarget:'externalStorageManager'}),'');
+});
+
+
+// Name-form recovery is deliberately separate from direct text, settings and
+// shell commands. A recovered result never changes the strong-app tier.
+{
+    const index = logic.buildIndex([
+        {id:'sys',name:'시스템 설정',categories:['Settings']},
+        {id:'chat',name:'카카오톡',categories:['Network']},
+        {id:'editor',name:'Visual Studio Code',categories:['Development']},
+        {id:'other',name:'Aardvark',keywords:['visual','studio']},
+        {id:'hidden',name:'Visual Studio Creator',noDisplay:true},
+        {id:'metadata',name:'Unrelated',keywords:['카카오톡','Alpha Beta Gamma']}
+    ]);
+    const ids = results => Array.from(results, result => result.entry.id);
+    test('app names recover omitted separators and mixed Hangul syllables and initials', () => {
+        for (const [query,id] of [['시스템설정','sys'],['시스템설','sys'],['시스템-설정','sys'],
+            ['카ㅋㅇㅌ','chat'],['카ㅋㅇ','chat'],['카오ㅌ','chat'],
+            ['visualstudiocode','editor'],['visual-studio-code','editor']]) {
+            const results = logic.ranked(index,query,'');
+            assert.equal(results[0]?.entry.id,id,query);
+            assert.ok(results[0].tier > 1,query);
+        }
+        for (const query of ['카ㅋㅌ','카/ㅋㅇ','visual/studio','alphabeta','abg'])
+            assert.deepEqual(ids(logic.ranked(index,query,'')),[],query);
+    });
+    test('three-or-more word app acronyms recover exact initials, not arbitrary subsequences', () => {
+        assert.deepEqual(ids(logic.ranked(index,'VSC','')),['editor']);
+        assert.deepEqual(ids(logic.ranked(index,'vs','')),[]);
+        assert.deepEqual(ids(logic.ranked(index,'vscx','')),[]);
+        assert.deepEqual(ids(logic.ranked(index,'vsc','Network')),[]);
+        const direct = logic.buildIndex([{id:'exact',name:'VSC'}, {id:'editor',name:'Visual Studio Code'}]);
+        assert.deepEqual(ids(logic.ranked(direct,'vsc','')),['exact']);
+    });
+    test('all search words in the displayed name outrank metadata-only matches within the same tier', () => {
+        const results = logic.ranked(index,'studio visual','');
+        assert.deepEqual(ids(results),['editor','other']);
+        assert.deepEqual(Array.from(results, result => result.tier),[3,3]);
+        assert.deepEqual(ids(logic.ranked(index,'studio visual','',false)),['other','editor']);
+    });
+    test('name-form fallback is opt-out, category-aware, bounded and stable', () => {
+        for (const query of ['시스템설정','카ㅋㅇㅌ','visualstudiocode','vsc'])
+            assert.deepEqual(ids(logic.ranked(index,query,'',false)),[],query);
+        assert.deepEqual(ids(logic.ranked(index,'시스템설정','Network')),[]);
+        const more = logic.buildIndex(Array.from({length:8},(_,i) =>
+            ({id:'app'+i,name:'Visual Studio Tool '+(7-i),categories:['Development']})));
+        const result = logic.ranked(more,'visualstudio','Development');
+        assert.deepEqual(ids(result),['app7','app6','app5','app4','app3']);
+        assert.equal(new Set(ids(result)).size,5);
+    });
+}

@@ -1,6 +1,6 @@
 # 터치 셸 사용자 설치
 
-Plasma Wayland 세션에서 사용할 터치 셸을 현재 계정의 데이터 폴더에 설치합니다. 설치가 끝나면 압축을 푼 배포 폴더를 옮겨도 됩니다. 기본 검사와 셸 실행에는 Quickshell의 `qs`, Python 3.9 이상, `busctl`이 필요합니다.
+현재 계정의 데이터 폴더에 터치 셸을 설치합니다. 개발 기준은 아래 [독립 셸 설치](#독립-셸-설치-실험)이며, Plasma Wayland 세션용 기본 설치는 아직 동작하지만 곧 제거할 예정입니다. 설치가 끝나면 압축을 푼 배포 폴더를 옮겨도 됩니다. 기본 검사와 셸 실행에는 Quickshell의 `qs`, Python 3.9 이상, `busctl`이 필요합니다.
 
 ## 독립 셸 설치 (실험)
 
@@ -128,4 +128,4 @@ python3 touch_session.py recover --apply
 
 ## 독립 번들의 Plasma 전용 모듈 제외
 
-`python3 touch_session.py install --standalone --apply` 및 독립 번들 업데이트에서는 Plasma 알림 센터 어댑터와 `native-notifications`, KDE TaskManager/KWin 창 상태 어댑터만 제외합니다. 일반 Plasma 설치의 구성은 변경하지 않습니다. 독립 모드의 공용 실행기 및 doctor는 해당 파일을 요구하지 않으며, 공통 `WindowStateLogic.js`, 네이티브 알림 센터, KWin 창 페어링과 공통 날씨 자원은 계속 포함합니다. 제외된 소스만 변경된 경우 독립 번들의 업데이트 대상이 되지 않습니다. 기존 독립 번들은 새 배포본에서 `update --standalone --apply`로 전환하며 설치 기록에 따라 일반 트랜잭션으로 교체됩니다. 기존 설치 파일의 사용자 수정본을 덮어쓰지 않습니다. 독립 KWin 지원은 유지되며, 이 변경은 Qt/Quickshell·공통 자원이나 Rust KWin 어댑터 전체를 제거하지 않습니다.
+`python3 touch_session.py install --standalone --apply` 및 독립 번들 업데이트에서는 Plasma 알림 센터 어댑터와 `native-notifications`, KDE TaskManager/KWin 창 상태 어댑터, Plasma 배경화면용 날씨 복제본을 제외합니다. 일반 Plasma 설치의 구성은 변경하지 않습니다. 독립 모드의 공용 실행기 및 doctor는 해당 파일을 요구하지 않으며, 공통 `WindowStateLogic.js`, 네이티브 알림 센터, KWin 창 페어링과 `companion-shell/weather/`의 공통 날씨 원본은 계속 포함합니다. 독립 설치 원본에 `data/plasma/`가 없어도 설치·갱신할 수 있습니다. 제외된 소스만 변경된 경우 독립 번들의 업데이트 대상이 되지 않습니다. 기존 독립 번들은 새 배포본에서 `update --standalone --apply`로 전환하며 설치 기록에 따라 일반 트랜잭션으로 교체됩니다. 기존 설치 파일의 사용자 수정본을 덮어쓰지 않습니다. 독립 KWin 지원은 유지되며, 이 변경은 Qt/Quickshell·공통 자원이나 Rust KWin 어댑터 전체를 제거하지 않습니다.

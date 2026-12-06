@@ -1,5 +1,6 @@
 import QtQml
 import Quickshell.Services.Mpris
+import "MediaQueueLogic.js" as Queue
 
 // Which player the island and control center show, in this order:
 // 1. preferredPlayer: picked explicitly (the swap button, selectPlayer). It stays
@@ -75,6 +76,17 @@ QtObject {
     readonly property bool canPrevious: !!player && player.canGoPrevious
     readonly property bool canSeek: !!player && player.canSeek === true
     readonly property bool canRaise: !!player && player.canRaise === true
+    readonly property var loopModes: ({none: MprisLoopState.None, playlist: MprisLoopState.Playlist, track: MprisLoopState.Track})
+    readonly property var shuffleValue: Queue.shuffleValue(player)
+    readonly property var loopMode: Queue.loopMode(player, loopModes)
+    function changeShuffle(expectedRevision, observed) {
+        if (expectedRevision !== playerRevision) return false;
+        return Queue.changeShuffle(player, player, observed);
+    }
+    function changeLoop(expectedRevision, observed) {
+        if (expectedRevision !== playerRevision) return false;
+        return Queue.changeLoop(player, player, observed, loopModes);
+    }
     readonly property bool positionSupported: !!player && player.positionSupported
     readonly property real duration: !!player && player.lengthSupported && Number.isFinite(player.length)
         ? Math.max(0, player.length) : 0

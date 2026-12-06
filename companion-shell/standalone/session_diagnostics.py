@@ -201,7 +201,9 @@ def collect():
     states = {name: "running" if isinstance(owner, str) else "not-running" if owner is False else "unknown"
               for name, owner in owners.items()}
     tools = {name: shutil.which(name) is not None for name in
-             ("fcitx5", "fcitx5-remote", "pipewire", "wireplumber", "grim", "slurp", "swaylock", "spectacle")}
+             ("fcitx5", "fcitx5-remote", "pipewire", "wireplumber", "grim", "slurp", "swaylock", "spectacle",
+              # Night light helpers (standalone/NightLightState.qml).
+              "hyprsunset", "gammastep", "wlsunset")}
     known_ime = {"fcitx", "fcitx5", "ibus", "xim", "wayland", "none"}
     ime = {name: (os.environ[name] if os.environ[name] in known_ime else "other") if os.environ.get(name) else "unset"
            for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS")}

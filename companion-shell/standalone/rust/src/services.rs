@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! One system-bus connection, event-driven device state and typed radio controls.
-//! No network scan, pairing, secret retrieval, arbitrary method calls or privilege elevation.
+//! No network scan, secret retrieval, arbitrary method calls or privilege elevation; Bluetooth
+//! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
+//! The only secret handled is a Wi-Fi passphrase passed through to NetworkManager
+//! once (see wifi_join.rs); it never appears in a published record.
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
@@ -28,6 +31,9 @@ const SESSION_SERVICES: [(&str, &str); 4] = [
     ("fcitx5", "org.fcitx.Fcitx5"),
 ];
 const DEADLINE: Duration = Duration::from_secs(4);
+
+#[path = "wifi_join.rs"]
+mod wifi_join;
 
 const BACKLIGHT: &str = "backlight";
 const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
@@ -108,7 +114,10 @@ fn brightness_percent(current: u32, max: u32) -> Option<u32> {
     Some(((u64::from(current.min(max)) * 100 + u64::from(max) / 2) / u64::from(max)) as u32)
 }
 fn brightness_raw(percent: u32, max: u32) -> u32 {
-    ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32
+    let raw = ((u64::from(percent.min(100)) * u64::from(max) + 50) / 100) as u32;
+    // Rounding must not turn a non-zero request into 0 (panel off) on coarse
+    // backlights such as max_brightness=10.
+    if percent > 0 && max > 0 { raw.max(1) } else { raw }
 }
 fn read_backlight(root: &Path) -> Option<Backlight> {
     let mut candidates = Vec::new();
@@ -155,7 +164,7 @@ fn label(service: &str) -> &str {
     match service { NM => "network", BLUEZ => "bluetooth", POWER => "power", PPD => "power-profiles", BACKLIGHT => "backlight", _ => "unknown" }
 }
 
-async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
+pub(crate) async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
     let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
     if !present {return Ok(None);}
@@ -200,7 +209,7 @@ async fn network(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     }
     let state = wifi_state(hardware, &states);
     let connection = if state == "connected" { nm.get_property::<u32>("Connectivity").await.ok() } else { None };
-    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"radioSetting":enabled}))
+    Ok(json!({"wifi": if present {json!({"enabled":enabled && hardware,"name":name,"blocked":!hardware,"state":state,"connectivity":connectivity(connection)})} else {Value::Null},"radioControl":present,"connectionControl":present,"joinControl":present,"radioSetting":enabled}))
 }
 
 type Properties = HashMap<String, OwnedValue>;
@@ -213,9 +222,16 @@ fn string<'a>(props: &'a Properties, key: &str) -> Option<&'a str> {
     props.get(key).and_then(|v| <&str>::try_from(v).ok())
 }
 
-fn valid_mac(value: &str) -> bool {
+pub(crate) fn valid_mac(value: &str) -> bool {
     value.len() == 17 && value.split(':').count() == 6 &&
         value.split(':').all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+// BlueZ's device-level Battery1 Percentage is a byte; absent/invalid is
+// unknown. Component batteries (left/right/case) are not a device aggregate.
+fn bluetooth_battery(properties: Option<&Properties>, connected: bool) -> Option<u8> {
+    if !connected { return None; }
+    properties?.get("Percentage").and_then(|v| u8::try_from(v).ok()).filter(|value| *value <= 100)
 }
 
 async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -223,6 +239,7 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let objects: zbus::fdo::ManagedObjects = proxy.call("GetManagedObjects", &()).await?;
     let mut adapters = 0;
     let mut powered = false;
+    let mut agent_manager = false;
     let mut paired = BTreeMap::new();
     for interfaces in objects.values() {
         for (interface, properties) in interfaces {
@@ -231,19 +248,50 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
                     adapters += 1;
                     powered |= boolean(properties, "Powered").unwrap_or(false);
                 }
+                "org.bluez.AgentManager1" => agent_manager = true,
                 "org.bluez.Device1" if boolean(properties,"Paired") == Some(true) => {
                     let Some(address) = string(properties,"Address").filter(|s| valid_mac(s)) else {continue};
                     let address = address.to_ascii_uppercase();
                     let name = string(properties,"Alias").filter(|s| !s.is_empty()).unwrap_or(&address);
-                    paired.insert(address.clone(), json!({"address":address,"name":name,
-                        "connected":boolean(properties,"Connected").unwrap_or(false)}));
+                    let connected = boolean(properties,"Connected").unwrap_or(false);
+                    let mut row = json!({"address":address,"name":name,"connected":connected});
+                    // Only the Battery1 interface of this exact Device1 object
+                    // is authoritative. An address shared by two adapters is
+                    // ambiguous, so do not attach a battery to that row.
+                    if !paired.contains_key(&address) {
+                        let battery = interfaces.iter().find(|(i,_)| i.as_str() == "org.bluez.Battery1").map(|(_,p)| p);
+                        if let Some(percent) = bluetooth_battery(battery, connected) {
+                            row["batteryPercent"] = json!(percent);
+                        }
+                    }
+                    paired.insert(address, row);
                 }
                 _ => (),
             }
         }
     }
     Ok(json!({"bluetooth":if adapters == 0 {Value::Null} else {json!({"enabled":powered})},
-              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1,"connectionControl":adapters>0}))
+              "btDevices":paired.into_values().collect::<Vec<_>>(),"radioControl":adapters==1,"connectionControl":adapters>0,
+              // Discovery and pairing (bt_pairing.rs) need one adapter and an agent manager.
+              "pairingControl":adapters==1 && agent_manager}))
+}
+
+// UPower Device.State: only publish a state consistent with the observed
+// system power source. Zero/negative time means unknown; estimates are optional.
+fn battery_details(plugged: bool, state: u32, seconds: Option<i64>) -> Option<(&'static str, Option<i64>)> {
+    let label = match (plugged, state) {
+        (true, 1) => "charging",
+        (false, 2) => "discharging",
+        (false, 3) => "empty",
+        (true, 4) => "full",
+        (true, 5) => "pending-charge",
+        (false, 6) => "pending-discharge",
+        _ => return None,
+    };
+    let estimate = if state == 1 || state == 2 {
+        seconds.filter(|value| (1..=604_800).contains(value))
+    } else { None };
+    Some((label, estimate))
 }
 
 async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
@@ -255,7 +303,23 @@ async fn power(conn: &Connection, owner: &str) -> zbus::Result<Value> {
     let kind: u32 = dev.get_property("Type").await?;
     let percentage: f64 = dev.get_property("Percentage").await?;
     let battery = if present && kind == 2 && percentage.is_finite() && (0.0..=100.0).contains(&percentage) {
-        json!({"present":true,"plugged":!on_battery,"percent":percentage.round() as u32})
+        let plugged = !on_battery;
+        let mut value = json!({"present":true,"plugged":plugged,"percent":percentage.round() as u32});
+        // Optional telemetry must not invalidate the required percentage. Keep
+        // its own short deadline inside the existing service read deadline.
+        if let Ok(Some((state, seconds))) = tokio::time::timeout(Duration::from_millis(500), async {
+            let state: u32 = dev.get_property("State").await.ok()?;
+            let seconds: Option<i64> = match (plugged, state) {
+                (true, 1) => dev.get_property("TimeToFull").await.ok(),
+                (false, 2) => dev.get_property("TimeToEmpty").await.ok(),
+                _ => None,
+            };
+            battery_details(plugged, state, seconds)
+        }).await {
+            value["state"] = json!(state);
+            if let Some(seconds) = seconds { value["remainingSeconds"] = json!(seconds); }
+        }
+        value
     } else { Value::Null };
     Ok(json!({"battery":battery}))
 }
@@ -422,7 +486,8 @@ fn record(service: &str, value: Option<Value>) -> Value {
 }
 
 // Typed device requests; paths and methods are resolved from current service state.
-#[derive(Clone,Debug)]
+// Not Clone: a join request owns a passphrase that must exist only once.
+#[derive(Debug)]
 pub struct RadioRequest {
     id: u64,
     service: &'static str,
@@ -430,6 +495,7 @@ pub struct RadioRequest {
     target: Option<String>,
     expires: Instant,
     level: Option<u32>,
+    join: Option<wifi_join::JoinTarget>,
 }
 
 impl RadioRequest {
@@ -438,7 +504,12 @@ impl RadioRequest {
         let id=v["requestId"].as_u64().filter(|n|(1..=2_147_483_647).contains(n))?;
         if v["verb"] == "brightness" {
             let level = v["setting"].as_u64().filter(|n| *n <= 100)? as u32;
-            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level)});
+            return Some(Self{id,service:BACKLIGHT,enabled:true,target:None,expires:Instant::now()+Duration::from_secs(8),level:Some(level),join:None});
+        }
+        if v["verb"] == "wifi-join-secure" {
+            let join = wifi_join::JoinTarget::parse(&v["setting"])?;
+            return Some(Self{id,service:NM,enabled:true,target:Some(join.name.clone()),
+                expires:Instant::now()+wifi_join::JOIN_TIMEOUT,level:None,join:Some(join)});
         }
         let setting=v["setting"].as_str()?;
         let (service,enabled,target)=match v["verb"].as_str()?{
@@ -449,7 +520,7 @@ impl RadioRequest {
             _=>return None
         };
         let timeout=if target.is_some(){25}else{8};
-        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None})
+        Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None,join:None})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
         json!({"version":1,"kind":"device-action","requestId":self.id,
@@ -459,7 +530,7 @@ impl RadioRequest {
 
 pub fn invalid_radio(v:&Value)->Value{
     json!({"version":1,"kind":"device-action","requestId":v["requestId"].as_u64(),
-           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
+           "service":match v["verb"].as_str(){Some("wifi"|"wifi-connect"|"wifi-join-secure")=>"network",Some("bluetooth"|"bt-connect"|"bt-disconnect")=>"bluetooth",Some("power-profile")=>"power-profiles",Some("brightness")=>"backlight",_=>"unknown"},
            "ok":false,"error":"invalid-action","value":null})
 }
 
@@ -619,6 +690,37 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
     match result {Ok(Ok(v))=>v,Ok(Err(e))=>(None,e),Err(_)=>(None,"unconfirmed")}
 }
 
+// Join a scanned network, then report the refreshed state. Unlike
+// radio_action, the join keeps its own deadline so that a failed profile is
+// always deleted before the request expires.
+async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    let Some(target)=req.join.as_ref() else {return (None,"invalid-action");};
+    if req.expires<=Instant::now(){return (None,"expired");}
+    let owner=match tokio::time::timeout(DEADLINE,unique_owner(conn,NM)).await{
+        Ok(Ok(Some(owner)))=>owner,
+        _=>return (None,"unavailable"),
+    };
+    let deadline=req.expires.checked_sub(wifi_join::CLEANUP_RESERVE).unwrap_or_else(Instant::now);
+    let joined=wifi_join::join(conn,&owner,target,deadline).await;
+    let refreshed=tokio::time::timeout(DEADLINE,async{
+        let mut value=None;
+        for attempt in 0..4{
+            if unique_owner(conn,NM).await.ok().flatten().as_deref()!=Some(owner.as_str()){return Err("unavailable");}
+            value=network(conn,&owner).await.ok();
+            if joined.is_err()||value.as_ref().is_some_and(|v|matches_request(req,v))||attempt==3{break;}
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        Ok(value)
+    }).await;
+    let value=match refreshed{Ok(Ok(value))=>value,Ok(Err(e))=>return (None,e),Err(_)=>None};
+    let error=match joined{
+        Err(e)=>e,
+        Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
+        Ok(())=>"unconfirmed",
+    };
+    (value,error)
+}
+
 fn relevant(service: &str, message: &Message) -> bool {
     let header = message.header();
     let member = header.member().map(|m| m.as_str()).unwrap_or("");
@@ -633,8 +735,9 @@ fn relevant(service: &str, message: &Message) -> bool {
         (NM,"org.freedesktop.NetworkManager.Connection.Active") => &["Id","State"],
         (BLUEZ,"org.bluez.Adapter1") => &["Powered"],
         (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
+        (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
-        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type"],
+        (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type","State","TimeToEmpty","TimeToFull"],
         (PPD,PPD) => &["ActiveProfile","Profiles"],
         _ => &[],
     };
@@ -710,7 +813,9 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             }
             req = requests.recv() => {
                 let req=req?;
-                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await } else { radio_action(&conn,&req).await };
+                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await }
+                    else if req.join.is_some() { join_action(&conn,&req).await }
+                    else { radio_action(&conn,&req).await };
                 let v=record(req.service,value.clone());
                 if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
                 let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
@@ -794,8 +899,75 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 }
 
 #[cfg(test)]
+#[path = "wifi_join_tests.rs"]
+mod wifi_join_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
+        assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
+        assert_eq!(battery_details(false, 2, Some(1)), Some(("discharging", Some(1))));
+        assert_eq!(battery_details(false, 2, Some(604_800)), Some(("discharging", Some(604_800))));
+        for seconds in [None, Some(0), Some(-1), Some(604_801), Some(i64::MAX)] {
+            assert_eq!(battery_details(true, 1, seconds), Some(("charging", None)));
+        }
+        for (plugged, state, name) in [(true,4,"full"),(true,5,"pending-charge"),(false,3,"empty"),(false,6,"pending-discharge")] {
+            assert_eq!(battery_details(plugged, state, Some(60)), Some((name,None)));
+        }
+        for (plugged,state) in [(true,2),(false,1),(false,4),(true,3),(false,5),(true,6),(true,0),(false,99)] {
+            assert_eq!(battery_details(plugged,state,Some(60)),None);
+        }
+    }
+
+    #[test]
+    fn battery_estimate_signals_trigger_power_refresh_only() {
+        for property in ["State", "TimeToEmpty", "TimeToFull", "Energy"] {
+            for invalidated in [true,false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.to_string(), OwnedValue::from(1i64))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/freedesktop/UPower/devices/DisplayDevice",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.freedesktop.UPower.Device",changed,invalid)).unwrap();
+                assert_eq!(relevant(POWER,&message),property != "Energy");
+                assert!(!relevant(NM,&message));
+            }
+        }
+    }
+
+    #[test]
+    fn bluetooth_battery_reads_only_connected_valid_byte_percentages() {
+        assert_eq!(bluetooth_battery(None, true), None);
+        for percent in [0u8, 1, 75, 100, 101, 255] {
+            let props = HashMap::from([("Percentage".into(), OwnedValue::from(percent))]);
+            assert_eq!(bluetooth_battery(Some(&props), true), if percent <= 100 { Some(percent) } else { None });
+            assert_eq!(bluetooth_battery(Some(&props), false), None);
+        }
+        let wrong_type = HashMap::from([("Percentage".into(), OwnedValue::from(60u32))]);
+        assert_eq!(bluetooth_battery(Some(&wrong_type), true), None);
+        assert_eq!(bluetooth_battery(Some(&HashMap::new()), true), None);
+    }
+
+    #[test]
+    fn bluetooth_battery_signals_include_changes_and_invalidations() {
+        for (property, expected) in [("Percentage", true), ("Source", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.into(), OwnedValue::from(75u8))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/bluez/hci0/dev_00_11_22_33_44_55",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.bluez.Battery1", changed, invalid)).unwrap();
+                assert_eq!(relevant(BLUEZ, &message), expected);
+                assert!(!relevant(NM, &message));
+            }
+        }
+    }
+
     #[test]
     fn backlight_math_and_missing_files() {
         assert_eq!(brightness_percent(50, 200), Some(25));
@@ -803,6 +975,12 @@ mod tests {
         assert_eq!(brightness_percent(1, 0), None);
         assert_eq!(brightness_raw(150, 200), 200);
         assert_eq!(brightness_raw(50, 255), 128);
+        assert_eq!(brightness_raw(0, 10), 0, "an explicit zero still turns the panel off");
+        // A coarse panel (max 10) must not go dark for a small non-zero request.
+        assert_eq!(brightness_raw(1, 10), 1);
+        assert_eq!(brightness_raw(4, 10), 1);
+        assert_eq!(brightness_raw(1, 7), 1);
+        assert_eq!(brightness_raw(1, 0), 0);
         let root = std::env::temp_dir().join(format!("marshmallow-backlight-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("device")).unwrap();
@@ -818,15 +996,15 @@ mod tests {
     }
     // Use a newly spawned private D-Bus server, not the user's session or
     // system bus. All writes target synthetic interfaces and memory only.
-    struct PrivateBus {
+    pub(super) struct PrivateBus {
         child: std::process::Child,
-        address: String,
+        pub(super) address: String,
     }
     impl Drop for PrivateBus {
         fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}
     }
     impl PrivateBus {
-        fn start()->Self{
+        pub(super) fn start()->Self{
             use std::{io::{BufRead,BufReader},process::{Command,Stdio}};
             let child=Command::new("dbus-daemon")
                 .args(["--session","--nofork","--nopidfile","--address=unix:tmpdir=/tmp","--print-address=1"])
@@ -839,7 +1017,7 @@ mod tests {
             assert!(bus.address.starts_with("unix:"),"private bus did not start");
             bus
         }
-        async fn client(&self)->Connection{
+        pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
         }
     }
@@ -1078,12 +1256,12 @@ mod tests {
         drop(server);
     }
 
-    const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
-    const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
+    pub(super) const FAKE_WIFI:&str="/org/freedesktop/NetworkManager/Devices/1";
+    pub(super) const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
     const FAKE_DUPLICATE:&str="/org/freedesktop/NetworkManager/Settings/2";
     const FAKE_ACTIVE:&str="/org/freedesktop/NetworkManager/ActiveConnection/1";
-    fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
-    fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
+    pub(super) fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
+    pub(super) fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
     #[derive(Clone)]
     struct FakeActivation{active:Arc<AtomicBool>,writes:Arc<AtomicUsize>}
     #[zbus::interface(name="org.freedesktop.NetworkManager")]
@@ -1183,6 +1361,8 @@ mod tests {
                 ("Address".into(),text("00:11:22:33:44:55")),("Alias".into(),text("Fixture headset")),
                 ("Paired".into(),OwnedValue::from(self.0.paired.load(Ordering::SeqCst))),
                 ("Connected".into(),OwnedValue::from(self.0.connected.load(Ordering::SeqCst)))
+            ])), ("org.bluez.Battery1".try_into().unwrap(),HashMap::from([
+                ("Percentage".into(), OwnedValue::from(64u8))
             ]))]));
             result
         }
@@ -1201,9 +1381,15 @@ mod tests {
         assert_eq!(state.writes.load(Ordering::SeqCst),0);
         state.paired.store(true,Ordering::SeqCst);
         let (value,error)=radio_action(&client,&request("bt-connect",address)).await;
-        assert_eq!(error,"");assert_eq!(value.unwrap()["btDevices"][0]["connected"],true);
+        assert_eq!(error,"");
+        let value = value.unwrap();
+        assert_eq!(value["btDevices"][0]["connected"],true);
+        assert_eq!(value["btDevices"][0]["batteryPercent"],64);
+        assert_eq!(value["pairingControl"],false,"no AgentManager1, no pairing UI");
         assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
-        assert_eq!(radio_action(&client,&request("bt-disconnect",address)).await.1,"");
+        let (value,error) = radio_action(&client,&request("bt-disconnect",address)).await;
+        assert_eq!(error,"");
+        assert!(value.unwrap()["btDevices"][0].get("batteryPercent").is_none());
         assert_eq!(state.writes.load(Ordering::SeqCst),2);
     }
 

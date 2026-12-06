@@ -18,6 +18,16 @@ Scope {
         const merged = Object.assign({}, value || {}, eventFields);
         if (systemMetrics !== null || Object.prototype.hasOwnProperty.call(merged, "systemMetrics"))
             merged.systemMetrics = systemMetrics;
+        // Battery readings belong to the live BlueZ device record, not to a
+        // cached list returned by an earlier connect/disconnect action.
+        if (!Object.prototype.hasOwnProperty.call(eventFields, "btDevices") && Array.isArray(merged.btDevices)) {
+            merged.btDevices = merged.btDevices.map(row => {
+                if (!object(row) || !Object.prototype.hasOwnProperty.call(row, "batteryPercent")) return row;
+                const copy = Object.assign({}, row);
+                delete copy.batteryPercent;
+                return copy;
+            });
+        }
         // Power profile support is live-only; a completed write cannot keep
         // controls visible after the daemon or profile service disappears.
         if (!Object.prototype.hasOwnProperty.call(eventFields, "powerProfiles")) {

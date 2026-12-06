@@ -1,11 +1,37 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "SettingsSchema.js" as SettingsSchema
 
 ColumnLayout {
     id: settings
     required property var theme
     readonly property var options: theme.editingOptions
+    // What this page sets, at the values a fresh settings file starts with.
+    readonly property var islandKeys: ["islandEnabled", "islandSize", "islandTopMargin", "islandShowTimer",
+        "islandShowMedia", "islandShowVolume", "islandShowNotices", "islandWidth", "islandAutoCollapseSeconds",
+        "mediaArtworkMode", "mediaSeekStep"]
+    readonly property var islandDefaults: {
+        const fresh = SettingsSchema.normalize({});
+        const values = {};
+        islandKeys.forEach(key => values[key] = fresh[key]);
+        return values;
+    }
+    readonly property bool atDefaults: islandKeys.every(key => SettingsSchema.sameValue(options[key], islandDefaults[key]))
+    // There is no undo here, so the reset asks for a second tap. Any other
+    // change or leaving the page withdraws the question.
+    property bool confirmReset: false
+    onOptionsChanged: confirmReset = false
+    onVisibleChanged: confirmReset = false
+    function resetIsland() {
+        if (atDefaults) return false;
+        if (!confirmReset) {
+            confirmReset = true;
+            return false;
+        }
+        confirmReset = false;
+        return theme.setOptions(islandDefaults);
+    }
     spacing: 16
     Group {
         theme: settings.theme
@@ -26,14 +52,23 @@ ColumnLayout {
             { key: "islandSize", title: "크기", choices: [["compact", "작게"], ["standard", "보통"], ["large", "크게"]] },
             { key: "islandTopMargin", title: "상단 여백", choices: [["tight", "바짝"], ["standard", "보통"], ["relaxed", "여유"]] }
         ]
-        RowLayout {
+        // Narrow or portrait, the label sits above its choices so neither is squeezed.
+        GridLayout {
             required property var modelData
             id: settingRow
+            objectName: modelData.key + "Row"
             Layout.fillWidth: true
+            columns: width < 360 ? 1 : 2
+            columnSpacing: 8
+            rowSpacing: 6
             enabled: settings.options.islandEnabled
             Text {
-                Layout.preferredWidth: 80
+                objectName: settingRow.modelData.key + "Label"
+                Layout.preferredWidth: settingRow.columns > 1 ? 80 : -1
+                Layout.fillWidth: settingRow.columns === 1
                 text: settingRow.modelData.title
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
                 color: settings.theme.ink
                 font.family: settings.theme.fontFamily
                 font.pixelSize: settings.theme.typeScale.control
@@ -167,5 +202,18 @@ ColumnLayout {
                 onSettled: amount => settings.theme.setOption("mediaSeekStep", amount)
             }
         }
+    }
+    TouchButton {
+        objectName: "resetIslandSettings"
+        theme: settings.theme
+        Layout.fillWidth: true
+        plain: !settings.confirmReset
+        strong: settings.confirmReset
+        text: settings.confirmReset ? "기본값으로 되돌리기 확인" : "기본값으로 되돌리기"
+        label: settings.confirmReset ? "진행 중인 일과 음악 설정을 기본값으로 되돌리기 확인"
+            : "진행 중인 일과 음악 설정을 기본값으로 되돌리기"
+        Accessible.description: "크기, 여백, 표시할 항목, 너비, 자동 접기와 음악 표지·건너뛰기를 처음 값으로 바꿉니다."
+        enabled: !settings.atDefaults
+        onClicked: settings.resetIsland()
     }
 }

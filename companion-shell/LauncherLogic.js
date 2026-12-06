@@ -71,9 +71,14 @@ function buildIndex(applications) {
         const name = normalized(entry.name || entry.id);
         const search = normalized([entry.name, entry.genericName, entry.id]
             .concat(Array.from(entry.keywords || [])).join(" "));
+        const nameWords = name.split(/[\s\-_.·]+/).filter(Boolean);
         records.push({
             entry: entry,
             name: name,
+            compactName: nameWords.join(""),
+            acronym: nameWords.length >= 3 && nameWords.length <= 8
+                && nameWords.every(word => /^[a-z][a-z0-9]*$/.test(word))
+                ? nameWords.map(word => word[0]).join("") : "",
             // Word starts: "visual studio code" is found by "code", "kde-connect" by "connect".
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
@@ -92,7 +97,8 @@ function buildIndex(applications) {
 // of the name starts with the query, 3 substring of the name or keywords,
 // 4 초성 (leading consonants) of the name, 5 초성 of its keywords, and 6–9 the
 // same four text tiers for Latin typed with the Korean input method left on.
-// Each tier keeps the index's stable alphabetical order.
+// Each tier keeps the index's stable alphabetical order, except application
+// name-only matches precede metadata-only matches within the substring tiers.
 function textTier(record, query, words) {
     if (record.name === query) return 0;
     if (record.name.startsWith(query)) return 1;
@@ -162,6 +168,43 @@ function recoverApps(index, query, category) {
     return (layoutMatches.length ? layoutMatches : [].concat.apply([], typos)).slice(0, 5);
 }
 
+// Match a contiguous Korean name fragment with complete syllables and leading
+// consonants mixed together. A consonant stands for exactly one syllable.
+function mixedNameTier(name, query) {
+    for (let start = 0; start <= name.length - query.length; start++) {
+        let at = 0;
+        for (; at < query.length; at++) {
+            const character = query[at];
+            const initial = character >= "\u1100" && character <= "\u1112";
+            if (initial ? initials(name[start + at]) !== character : name[start + at] !== character) break;
+        }
+        if (at === query.length)
+            return start === 0 ? (name.length === query.length ? 0 : 1) : 2;
+    }
+    return -1;
+}
+
+// Recover only from displayed app names, never keywords, IDs, arbitrary paths
+// or commands. Keep exact compact names above prefixes and other name forms.
+function recoverNameForms(index, query, category) {
+    const compact = query.replace(/[\s\-_.·]+/g, "");
+    if (compact.length < 3 || compact.length > 64
+            || !/^[a-z0-9가-힣\u1100-\u1112]+$/.test(compact) || !/[a-z가-힣]/.test(compact))
+        return [];
+    const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
+    const groups = [[], [], []];
+    for (const record of index) {
+        if (category && !record.categories.includes(category)) continue;
+        let tier = -1;
+        if (mixed) tier = mixedNameTier(record.compactName, compact);
+        else if (record.compactName === compact) tier = 0;
+        else if (record.compactName.startsWith(compact)) tier = 1;
+        else if (/^[a-z]{3,8}$/.test(query) && record.acronym === query) tier = 2;
+        if (tier >= 0) groups[tier].push({entry: record.entry, tier: 15 + tier});
+    }
+    return [].concat.apply([], groups).slice(0, 5);
+}
+
 // [{entry, tier}] for every match, best tier first. The optional recovery is
 // for application names only, not settings suggestions or shell commands.
 function ranked(index, text, category, recover = true) {
@@ -171,13 +214,24 @@ function ranked(index, text, category, recover = true) {
     const keys = query && !initialsQuery ? keyboardText(text) : "";
     const keyWords = keys.split(/\s+/).filter(Boolean);
     const groups = Array.from({length: 10}, () => []);
+    const directNames = [], keyboardNames = [];
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
         const tier = tierOf(record, query, words, initialsQuery, keys, keyWords);
-        if (tier >= 0) groups[tier].push({entry: record.entry, tier: tier});
+        if (tier < 0) continue;
+        const result = {entry: record.entry, tier: tier};
+        if (recover && query && tier === 3 && words.every(word => record.name.includes(word)))
+            directNames.push(result);
+        else if (recover && tier === 9 && keyWords.every(word => record.name.includes(word)))
+            keyboardNames.push(result);
+        else groups[tier].push(result);
     }
+    groups[3] = directNames.concat(groups[3]);
+    groups[9] = keyboardNames.concat(groups[9]);
     const found = [].concat.apply([], groups);
-    return found.length || !recover ? found : recoverApps(index, query, category);
+    if (found.length || !recover) return found;
+    const forms = recoverNameForms(index, query, category);
+    return forms.length ? forms : recoverApps(index, query, category);
 }
 
 function matches(index, text, category) {
@@ -287,8 +341,14 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
+    {id:"home-storage", name:"저장 공간", keywords:["저장 용량","디스크 공간","남은 용량","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
+    {id:"external-storage", name:"외부 저장 장치", keywords:["usb","외장 하드","이동식 디스크","usb drive","removable drive","external storage"], page:"controls", hint:"제어 센터 · 기기 정보 · 외부 저장 장치", focusTarget:"externalStorageRefresh"},
+    {id:"recent-files", name:"최근 파일", keywords:["최근 문서","최근 사용한 파일","recent files","recent documents"], page:"controls", hint:"제어 센터 · 최근 파일", focusTarget:"recentFilesToggle"},
+    {id:"device-info", name:"기기 정보와 문제 해결", keywords:["기기 정보","시스템 정보","문제 해결","device information","system information","troubleshooting"], page:"controls", hint:"제어 센터 · 기기 정보", focusTarget:"deviceInfoToggle"},
+    {id:"session-diagnostics", name:"연결 상태 점검", keywords:["시스템 진단","세션 진단","diagnostics","session diagnostics"], page:"controls", hint:"제어 센터 · 기기 정보 · 연결 상태 점검", feature:"standalone", focusTarget:"standaloneDiagnosticsToggle"},
     {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
-    {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"}
+    {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
+    {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
 ];
 // System pages are navigation targets, never executable search actions.
 var inputSettingModules = ["kcm_keys", "kcm_keyboard", "kcm_mouse", "kcm_touchpad"];
@@ -325,7 +385,9 @@ function settingMatches(query, features) {
     if (query === null || typeof query !== "string") return [];
     const wanted = normalized(query).slice(0, 120);
     const found = wanted ? ranked(settingIndex, wanted, "", false).map(result => result.entry) : settingPages;
-    return found.filter(entry => settingAllowed(entry, features)).slice(0, 10);
+    // This is a finite, trusted catalog, not an unbounded desktop/file index.
+    // Explicit navigation mode must make even the last entry discoverable.
+    return found.filter(entry => settingAllowed(entry, features));
 }
 
 // Settings offered beside ordinary app search. Stricter than the namespace, so
@@ -375,7 +437,8 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle"];
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle",
+    "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
         return entry.focusTarget;
@@ -411,4 +474,30 @@ function filePlaceMatches(query) {
 // Trash is a navigation command, never a deletion or empty-trash command.
 function isTrashQuery(text) {
     return ["휴지통","삭제한 파일","trash","recycle bin"].includes(normalized(text));
+}
+
+// Explicit local recent-history search, separate from the fixed folder shortcuts.
+// Preserve the query's original case; the provider normalizes and casefolds it.
+function recentFileQuery(text) {
+    const value = String(text || "").normalize("NFKC").trim();
+    const match = /^(?:최근\s*파일|recent\s+files?)\s*:\s*(.*)$/i.exec(value);
+    return match ? match[1].trim() : null;
+}
+
+function validRecentRows(rows) {
+    return Array.isArray(rows) && rows.length <= 20
+        && rows.every(row => row && typeof row.id === "string" && /^[0-9a-f]{64}$/.test(row.id)
+            && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 4096
+            && typeof row.folder === "string" && row.folder.startsWith("/") && row.folder.length <= 8192
+            && typeof row.canOpen === "boolean")
+        && new Set(rows.map(row => row.id)).size === rows.length;
+}
+
+function validRecentUri(uri) {
+    if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
+    try {
+        const path = decodeURIComponent(uri.slice(7));
+        return path.startsWith("/") && !path.startsWith("//") && !path.split("/").includes("..")
+            && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
+    } catch (_) { return false; }
 }
