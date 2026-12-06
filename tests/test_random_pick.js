@@ -115,6 +115,37 @@ test('parseItems splits on lines and commas and drops blank entries', () => {
     assert.deepEqual(plain(pick.parseItems('').items), []);
 });
 
+test('parseItems preserves the nonempty item limit and truncation notice', () => {
+    const entries = Array.from({length: pick.MAX_ITEMS}, (_, i) => '항목 ' + (i % 17));
+    const prefix = entries.join('， \r\n、');
+    const blanks = ', \t\n\u3000、\ufeff';
+    assert.deepEqual(plain(pick.parseItems(prefix + blanks)), {items: entries, truncated: false});
+    const longer = prefix + blanks + ', 추가, 무시';
+    assert.deepEqual(plain(pick.parseItems(longer)), {items: entries, truncated: true});
+    for (const draw of [text => pick.pickItems(text, '10', () => 0.25),
+                       text => pick.shuffleItems(text, () => 0.25)]) {
+        const original = draw(prefix);
+        const truncated = draw(longer);
+        assert.deepEqual(plain(truncated.values), plain(original.values));
+        assert.equal(truncated.text, original.text);
+        assert.equal(truncated.detail, original.detail + ' · 앞의 500개만 사용');
+    }
+});
+
+test('parseItems stops processing discarded entries once truncation is known', () => {
+    const input = Array.from({length: 10000}, (_, i) => 'item ' + i).join(',');
+    const context = vm.createContext({input});
+    vm.runInContext(source.replace(/^\.pragma library\s*$/m, ''), context);
+    const calls = vm.runInContext(`
+        let calls = 0;
+        const trim = String.prototype.trim;
+        String.prototype.trim = function() { calls++; return trim.call(this); };
+        parseItems(input);
+        calls;
+    `, context);
+    assert.equal(calls, pick.MAX_ITEMS + 1);
+});
+
 test('pickItems draws distinct entries and enforces the count', () => {
     const result = pick.pickItems('가, 나, 다, 라', '2', () => 0);
     assert.equal(result.ok, true);
