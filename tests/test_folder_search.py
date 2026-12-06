@@ -1,4 +1,6 @@
+from contextlib import contextmanager
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -60,6 +62,56 @@ class FolderSearchTests(unittest.TestCase):
         for query in ('', '  ', 'x' * 121, 'a\n', 'a\u202e'):
             with self.assertRaises(favorites.FolderError):
                 favorites.search_folder(str(self.scope), query)
+
+    def test_shallow_matches_survive_deep_tree_scan_limit(self):
+        assets = self.scope / 'a-assets'
+        nested = assets / 'a-cache'
+        nested.mkdir(parents=True)
+        project = self.scope / 'b-project'
+        project.mkdir()
+        targets = [self.scope / 'match', project / 'match.blend']
+        for target in targets:
+            target.touch()
+        for index in range(10):
+            (nested / f'noise-{index}').touch()
+
+        scandir = os.scandir
+
+        @contextmanager
+        def ordered_scandir(fd):
+            with scandir(fd) as entries:
+                yield iter(sorted(entries, key=lambda entry: entry.name))
+
+        # Real directory entries, deterministic iteration order: the deep
+        # cache comes first even though the useful matches are shallower.
+        with patch.object(favorites.os, 'scandir', ordered_scandir), patch.object(favorites, 'SEARCH_SCAN', 5):
+            result = favorites.search_folder(str(self.scope), 'match')
+        self.assertTrue(result['limited'])
+        self.assertEqual(result['skipped'], 0)
+        self.assertEqual(result['rows'], [{'path': str(target), 'kind': 'file'} for target in targets])
+
+    def test_queued_directory_identity_is_revalidated(self):
+        parent = self.scope / 'assets'
+        nested = parent / 'nested'
+        nested.mkdir(parents=True)
+        (nested / 'match-old').touch()
+        original_open = os.open
+        opens = 0
+
+        def replace_ancestor(path, flags, *args, **kwargs):
+            nonlocal opens
+            if path == 'assets':
+                opens += 1
+                if opens == 2:
+                    parent.rename(self.root / 'original-assets')
+                    (parent / 'nested').mkdir(parents=True)
+                    (parent / 'nested' / 'match-replacement').touch()
+            return original_open(path, flags, *args, **kwargs)
+
+        with patch.object(favorites.os, 'open', side_effect=replace_ancestor):
+            result = favorites.search_folder(str(self.scope), 'match')
+        self.assertEqual(opens, 2)
+        self.assertEqual(result, {'rows': [], 'limited': False, 'skipped': 1})
 
     def test_stale_directory_and_kind_revalidated(self):
         folder = self.scope / 'assets'
