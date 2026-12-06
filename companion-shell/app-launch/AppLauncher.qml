@@ -8,33 +8,154 @@ import "../app-icons" as Artwork
 Scope {
     id: launcher
     property bool dark: false
+    // A scene keeps its own feedback signals, while ShellRoot owns the queue.
+    // Numeric origin IDs never retain a destroyed output or get reused.
+    property var sharedLauncher: null
+    property int originId: 0
+    property int nextOriginId: 0
+    onSharedLauncherChanged: originId = 0
+    signal routedProfileResult(int origin, string appId, string appName, string kind, string message)
     property var queuedProfiles: []
     property int launchToken: 0
     property bool profileBusy: false
     property var activeProfile: null
+    property var drainingProfile: null
+    signal launchOutcomeUnknown(string appId, string appName)
+    readonly property int profileQueueTimeout: 8000
+    readonly property int profileWindowTimeout: 10000
+    // A successful helper reply is not a visible window. Keep only the exact
+    // desktop ID reserved while its first window is still being observed.
+    property var visibleAppIds: []
+    property var awaitingWindows: []
+    onVisibleAppIdsChanged: pruneWindowWaits(Date.now())
+    signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
     Loader {
         id: profileTransport
+        active: !launcher.sharedLauncher
         source: Qt.resolvedUrl("../AppLabTransport.qml")
         onLoaded: launcher.flushProfiles()
     }
     Connections {
         target: profileTransport.item
-        function onAvailableChanged() {
-            if (profileTransport.item.available) Qt.callLater(launcher.flushProfiles);
-        }
-        function onCompleted(token, result) {
-            if (token !== launcher.launchToken || !launcher.activeProfile) return;
-            const request = launcher.activeProfile;
-            launcher.activeProfile = null;
-            launcher.profileBusy = false;
-            if (!result || result.ok !== true)
-                launcher.launchFailed(request.appId, request.appName,
-                    result && result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
-            launcher.flushProfiles();
+        function onAvailableChanged() { launcher.transportAvailable(); }
+        function onCompleted(token, result) { launcher.completeProfile(token, result); }
+    }
+    Connections {
+        target: launcher.sharedLauncher
+        function onRoutedProfileResult(origin, appId, appName, kind, message) {
+            launcher.receiveProfileResult(origin, appId, appName, kind, message);
         }
     }
+    function registerOrigin() {
+        return ++nextOriginId;
+    }
+    function receiveProfileResult(origin, appId, appName, kind, message) {
+        if (originId <= 0 || origin !== originId) return;
+        notifyProfileResult(appId, appName, kind, message);
+    }
+    function notifyProfileResult(appId, appName, kind, message) {
+        if (kind === "unknown") launchOutcomeUnknown(appId, appName);
+        else if (kind === "failed") launchFailed(appId, appName, message);
+        else if (kind === "accepted") profileLaunchAccepted(appId);
+    }
+    function reportProfileResult(request, kind, message) {
+        if (request.origin > 0)
+            routedProfileResult(request.origin, request.appId, request.appName, kind, message || "");
+        else
+            notifyProfileResult(request.appId, request.appName, kind, message || "");
+    }
+    function transportAvailable() {
+        if (!profileTransport.item || !profileTransport.item.available) return;
+        drainingProfile = null;
+        Qt.callLater(flushProfiles);
+    }
+    function completeProfile(token, result) {
+        if (token !== launchToken || !activeProfile) return;
+        const request = activeProfile;
+        // The transport may still be terminating/draining after a timeout.
+        // Do not let another click enqueue this same app in that interval.
+        if (!result || result.outcomeUnknown === true) {
+            drainingProfile = request;
+            activeProfile = null;
+            profileBusy = false;
+            reportProfileResult(request, "unknown", "");
+        } else {
+            if (result.ok === true && !hasVisibleProfileWindow(request.appId)) {
+                awaitingWindows = awaitingWindows.concat([{appId: request.appId, acceptedAt: Date.now()}]);
+            }
+            activeProfile = null;
+            profileBusy = false;
+            if (result.ok !== true)
+                reportProfileResult(request, "failed",
+                    result.message || "앱을 열지 못했습니다. 실험실에서 실행 설정을 확인해 주세요.");
+            else
+                reportProfileResult(request, "accepted", "");
+        }
+        flushProfiles();
+    }
+    function hasVisibleProfileWindow(appId) {
+        // The monitor may report a normalized ID or startup-class alias.
+        // Reuse the existing catalog's identity map, which marks collisions
+        // with null, rather than releasing two case-distinct profile IDs.
+        const id = String(appId);
+        const entries = Artwork.AppIcons.entries || {};
+        return visibleAppIds.some(open => {
+            const raw = String(open);
+            const key = raw.toLowerCase();
+            if (Object.prototype.hasOwnProperty.call(entries, key)) {
+                const entry = entries[key];
+                return !!entry && String(entry.id) === id;
+            }
+            return raw === id;
+        });
+    }
+    function profileWindowWaitRemaining(appId) {
+        if (sharedLauncher) return sharedLauncher.profileWindowWaitRemaining(appId);
+        const id = String(appId);
+        const wait = awaitingWindows.find(request => request.appId === id);
+        if (!wait || hasVisibleProfileWindow(id)) return 0;
+        const elapsed = Date.now() - wait.acceptedAt;
+        return elapsed < 0 ? 0 : Math.max(0, profileWindowTimeout - elapsed);
+    }
+    function pruneWindowWaits(now) {
+        const pending = awaitingWindows.filter(request => now >= request.acceptedAt
+            && now - request.acceptedAt < profileWindowTimeout
+            && !hasVisibleProfileWindow(request.appId));
+        if (pending.length !== awaitingWindows.length) awaitingWindows = pending;
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: launcher.awaitingWindows.length > 0
+        onTriggered: launcher.pruneWindowWaits(Date.now())
+    }
+    function hasPendingProfile(appId) {
+        if (sharedLauncher) return sharedLauncher.hasPendingProfile(appId);
+        const id = String(appId);
+        return (activeProfile !== null && activeProfile.appId === id)
+            || (drainingProfile !== null && drainingProfile.appId === id)
+            || queuedProfiles.some(request => request.appId === id)
+            || profileWindowWaitRemaining(id) > 0;
+    }
+    function expireQueuedProfiles(now) {
+        // A request still waiting for the helper has not launched anything.
+        // Never dispatch an old click after the user's launch feedback expires.
+        const expired = queuedProfiles.filter(request => now < request.queuedAt
+            || now - request.queuedAt >= profileQueueTimeout);
+        if (!expired.length) return;
+        queuedProfiles = queuedProfiles.filter(request => !expired.includes(request));
+        for (const request of expired)
+            reportProfileResult(request, "failed", "앱 실행 대기 시간이 지났습니다. 다시 시도해 주세요.");
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: launcher.queuedProfiles.length > 0
+        onTriggered: launcher.expireQueuedProfiles(Date.now())
+    }
     function flushProfiles() {
+        expireQueuedProfiles(Date.now());
         if (profileBusy || !profileTransport.item || queuedProfiles.length === 0) return;
         const request = queuedProfiles[0];
         if (!profileTransport.item.available) return;
@@ -48,7 +169,7 @@ Scope {
             activeProfile = null;
             profileBusy = false;
             queuedProfiles = queuedProfiles.slice(1);
-            launchFailed(request.appId, request.appName, "앱 실행 요청을 시작하지 못했습니다. 다시 시도해 주세요.");
+            reportProfileResult(request, "failed", "앱 실행 요청을 시작하지 못했습니다. 다시 시도해 주세요.");
             Qt.callLater(flushProfiles);
         }
     }
@@ -127,15 +248,29 @@ Scope {
 
     function launch(entry: var, enabled: bool, flavour: string): void {
         if (!entry) return;
+        if (sharedLauncher) {
+            if (!originId) originId = sharedLauncher.registerOrigin();
+            sharedLauncher.launchFor(entry, enabled, flavour, originId);
+            return;
+        }
+        launchFor(entry, enabled, flavour, 0);
+    }
+    function launchFor(entry: var, enabled: bool, flavour: string, origin: int): void {
+        if (!entry) return;
+        // Also expire old observation records before accepting a deliberate
+        // new request for an ID whose previous window never appeared.
+        pruneWindowWaits(Date.now());
+        if (hasPendingProfile(entry.id)) return;
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";
         if (savedId) {
             if (queuedProfiles.length >= 8) {
-                launchFailed(String(entry.id), String(entry.name || entry.id), "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
+                reportProfileResult({origin: origin, appId: String(entry.id), appName: String(entry.name || entry.id)},
+                    "failed", "앱 실행 요청이 많습니다. 잠시 후 다시 눌러 주세요.");
                 return;
             }
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
-                payload: {op: "launch", appId: savedId, dark: dark}}]);
+                origin: origin, queuedAt: Date.now(), payload: {op: "launch", appId: savedId, dark: dark}}]);
             flushProfiles();
             return;
         }

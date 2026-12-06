@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { test } = require('node:test');
+const source = fs.readFileSync(path.join(__dirname, '../companion-shell/RandomPick.js'), 'utf8');
+const pick = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
+    + '\n({MAX_PICK, MAX_ITEMS, MAX_RANGE, randomIndex, shuffle, parseInteger, parseItems,'
+    + ' pickNumbers, pickItems, shuffleItems, rollDice, flipCoins})');
+
+// Arrays made inside the vm context have another Array prototype.
+const plain = value => JSON.parse(JSON.stringify(value));
+// A deterministic source: returns the given values in order, then repeats.
+const sequence = values => { let i = 0; return () => values[i++ % values.length]; };
+const word = n => n / 2 ** 32;
+
+test('randomIndex maps 32-bit words and rejects the biased tail', () => {
+    // 2^32 % 3 === 1, so the very last word is outside the even zone.
+    const third = Math.floor(2 ** 32 / 3);
+    const last = word(2 ** 32 - 1);
+    assert.equal(pick.randomIndex(3, sequence([last, word(third)])), 1);
+    assert.equal(pick.randomIndex(3, sequence([word(0)])), 0);
+    assert.equal(pick.randomIndex(3, sequence([word(3 * third - 1)])), 2);
+    assert.equal(pick.randomIndex(1, sequence([0.999])), 0);
+    // A source that never leaves the rejected tail fails instead of looping.
+    assert.equal(pick.randomIndex(3, () => last), -1);
+    // Out-of-range output from a broken source is not trusted.
+    assert.equal(pick.randomIndex(3, () => 1), -1);
+    assert.equal(pick.randomIndex(3, () => NaN), -1);
+    assert.equal(pick.randomIndex(0, () => 0), -1);
+});
+
+test('randomIndex gives every result an equally sized block of words', () => {
+    for (const n of [2, 3, 6, 7, 100, 1999999999]) {
+        const bucket = Math.floor(2 ** 32 / n);
+        for (const r of [0, 1, n - 1]) {
+            assert.equal(pick.randomIndex(n, () => word(r * bucket)), r, `${n}: start of ${r}`);
+            assert.equal(pick.randomIndex(n, () => word((r + 1) * bucket - 1)), r, `${n}: end of ${r}`);
+        }
+        // Words past n equal blocks are the remainder; they are redrawn.
+        if (n * bucket < 2 ** 32) assert.equal(pick.randomIndex(n, () => word(n * bucket)), -1);
+    }
+});
+
+test('shuffle is Fisher-Yates and does not mutate the input', () => {
+    const input = ['a', 'b', 'c', 'd'];
+    // Always picking index 0 rotates every element into the last slot in turn.
+    assert.deepEqual(plain(pick.shuffle(input, () => 0)), ['b', 'c', 'd', 'a']);
+    assert.deepEqual(input, ['a', 'b', 'c', 'd']);
+    // Always picking the last allowed index leaves the order intact.
+    assert.deepEqual(plain(pick.shuffle(input, () => 0.99999)), ['a', 'b', 'c', 'd']);
+    // Every one of the 3! orders is reachable exactly once from the 6 index pairs.
+    const seen = new Set();
+    for (const a of [0, 1, 2]) for (const b of [0, 1]) {
+        const r = sequence([word(Math.floor(2 ** 32 / 3) * a + 1), word(2 ** 31 * b + 1)]);
+        seen.add(pick.shuffle(['x', 'y', 'z'], r).join(''));
+    }
+    assert.equal(seen.size, 6);
+});
+
+test('parseInteger accepts plain integers only', () => {
+    assert.equal(pick.parseInteger(' 42 '), 42);
+    assert.equal(pick.parseInteger('-7'), -7);
+    assert.equal(pick.parseInteger('−7'), -7);
+    assert.equal(pick.parseInteger('+3'), 3);
+    assert.equal(pick.parseInteger('1,000'), 1000);
+    for (const bad of ['', ' ', '1.5', '1e3', 'abc', '--1', '0x10', '1 2'])
+        assert.equal(pick.parseInteger(bad), null, bad);
+});
+
+test('pickNumbers draws inclusive unique values without bias tricks', () => {
+    const all = pick.pickNumbers('1', '5', '5', false, () => 0);
+    assert.equal(all.ok, true);
+    assert.deepEqual(plain(all.values).sort(), [1, 2, 3, 4, 5]);
+    const one = pick.pickNumbers('10', '20', '1', true, () => 0.99999);
+    assert.deepEqual(plain(one.values), [20]);
+    assert.equal(one.text, '20');
+    const negative = pick.pickNumbers('-3', '-1', '1', true, () => 0);
+    assert.deepEqual(plain(negative.values), [-3]);
+    // Reversed bounds are read as the same range.
+    assert.deepEqual(plain(pick.pickNumbers('5', '1', '1', true, () => 0).values), [1]);
+    // A huge range stays exact at both ends.
+    const huge = pick.pickNumbers('-999999999', '999999999', '1', true, () => 0);
+    assert.deepEqual(plain(huge.values), [-999999999]);
+});
+
+test('pickNumbers with repeats may return the same value many times', () => {
+    const result = pick.pickNumbers('1', '3', '5', true, () => 0);
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.values), [1, 1, 1, 1, 1]);
+    assert.equal(result.text, '1, 1, 1, 1, 1');
+});
+
+test('pickNumbers explains every invalid request', () => {
+    const rng = () => 0;
+    assert.match(pick.pickNumbers('', '5', '1', false, rng).error, /최솟값/);
+    assert.match(pick.pickNumbers('1', 'x', '1', false, rng).error, /최댓값/);
+    assert.match(pick.pickNumbers('1', '5', '0', false, rng).error, /개수/);
+    assert.match(pick.pickNumbers('1', '5', String(pick.MAX_PICK + 1), true, rng).error, /최대 100개/);
+    const tooMany = pick.pickNumbers('1', '3', '4', false, rng);
+    assert.equal(tooMany.ok, false);
+    assert.match(tooMany.error, /3개.*중복 허용/);
+    assert.match(pick.pickNumbers('1', '9999999999', '1', false, rng).error, /범위/);
+    assert.match(pick.pickNumbers('1', '5', '1', false, () => 1).error, /다시/);
+});
+
+test('parseItems splits on lines and commas and drops blank entries', () => {
+    const parsed = pick.parseItems(' 철수 , 영희\n\n  \n민수、지아，하늘\r\n, ,');
+    assert.deepEqual(plain(parsed.items), ['철수', '영희', '민수', '지아', '하늘']);
+    assert.equal(parsed.truncated, false);
+    const many = pick.parseItems(Array.from({length: pick.MAX_ITEMS + 5}, (_, i) => 'n' + i).join('\n'));
+    assert.equal(many.items.length, pick.MAX_ITEMS);
+    assert.equal(many.truncated, true);
+    assert.deepEqual(plain(pick.parseItems('').items), []);
+});
+
+test('pickItems draws distinct entries and enforces the count', () => {
+    const result = pick.pickItems('가, 나, 다, 라', '2', () => 0);
+    assert.equal(result.ok, true);
+    // Partial Fisher-Yates from the front: index 0 each time.
+    assert.deepEqual(plain(result.values), ['가', '나']);
+    assert.equal(result.text, '가, 나');
+    assert.match(result.detail, /4개 중 2개/);
+    const last = pick.pickItems('가, 나, 다', '1', () => 0.99999);
+    assert.deepEqual(plain(last.values), ['다']);
+    assert.match(pick.pickItems(' , \n', '1', () => 0).error, /항목/);
+    assert.match(pick.pickItems('가, 나', '3', () => 0).error, /2개/);
+    assert.match(pick.pickItems('가, 나', 'x', () => 0).error, /개수/);
+});
+
+test('shuffleItems numbers every entry in the new order', () => {
+    const result = pick.shuffleItems('a\nb\nc', () => 0);
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.values), ['b', 'c', 'a']);
+    assert.equal(result.text, '1. b\n2. c\n3. a');
+    assert.match(pick.shuffleItems('', () => 0).error, /항목/);
+    const one = pick.shuffleItems('only', () => 0);
+    assert.equal(one.text, '1. only');
+});
+
+test('rollDice sums dice and validates sides and count', () => {
+    const result = pick.rollDice('3', 6, sequence([0, 0.5, 0.99999]));
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.values), [1, 4, 6]);
+    assert.equal(result.text, '1, 4, 6');
+    assert.match(result.detail, /합계 11/);
+    assert.equal(pick.rollDice('1', 20, () => 0.99999).text, '20');
+    assert.match(pick.rollDice('0', 6, () => 0).error, /개수/);
+    assert.match(pick.rollDice('1', 7, () => 0).error, /면/);
+});
+
+test('flipCoins reports each side and the tally', () => {
+    const result = pick.flipCoins('4', sequence([0, 0.7, 0.2, 0.9]));
+    assert.equal(result.ok, true);
+    assert.deepEqual(plain(result.values), ['앞면', '뒷면', '앞면', '뒷면']);
+    assert.match(result.detail, /앞면 2 · 뒷면 2/);
+    assert.equal(pick.flipCoins('1', () => 0).text, '앞면');
+    assert.match(pick.flipCoins('101', () => 0).error, /최대 100개/);
+});
+
+test('a unique draw over the whole range is a permutation with a real source', () => {
+    for (let round = 0; round < 20; round++) {
+        const result = pick.pickNumbers('1', '100', '100', false, Math.random);
+        assert.deepEqual(plain(result.values).sort((a, b) => a - b), Array.from({length: 100}, (_, i) => i + 1));
+        const sample = pick.pickNumbers('-999999999', '999999999', '100', false, Math.random);
+        assert.equal(new Set(sample.values).size, 100);
+    }
+});

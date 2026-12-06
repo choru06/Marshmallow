@@ -47,6 +47,12 @@ Item {
         return null;
     }
     readonly property bool profileMatchesServer: !!currentProfile && currentProfile.server === serverText.trim()
+    readonly property bool sharedProfileServer: !!currentProfile
+        && profiles.some(p => p.id !== selectedProfileId && p.server === currentProfile.server)
+    readonly property string deleteProfileWarning: sharedProfileServer
+        ? "같은 서버의 다른 프로필이 있어 저장된 비밀번호는 유지해요."
+        : "저장된 비밀번호도 함께 지워요."
+    onSharedProfileServerChanged: if (pendingDelete === "profile") pendingDelete = ""
     readonly property bool hasStoredSecret: profileMatchesServer
         && (currentProfile.hasStoredSecret === true || currentProfile.hasSecret === true)
     readonly property bool hasSavedSecret: profileMatchesServer && currentProfile.hasSecret === true
@@ -595,7 +601,7 @@ Item {
                             baseHeight: 34
                             curve: 17
                             text: strong ? "삭제 확인" : "삭제"
-                            label: strong ? "프로필 삭제 확인. 저장된 비밀번호도 함께 지워요." : "선택한 프로필 삭제"
+                            label: strong ? "프로필 삭제 확인. " + panel.deleteProfileWarning : "선택한 프로필 삭제"
                             enabled: !panel.active
                             onClicked: panel.requestDelete("profile")
                         }
@@ -603,7 +609,7 @@ Item {
                     Caption {
                         objectName: "remoteDeleteProfileWarning"
                         visible: panel.pendingDelete === "profile"
-                        text: "저장된 비밀번호도 함께 지워요."
+                        text: panel.deleteProfileWarning
                         color: panel.theme.berry
                         Accessible.role: Accessible.AlertMessage
                         Accessible.name: text

@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import Quickshell
 import "CaptureHistory.js" as History
 import "Format.js" as Format
+import "ListSync.js" as ListSync
 
 Item {
     id: panel
@@ -18,6 +19,33 @@ Item {
     property string recheckMessage: ""
     property bool historyExpanded: false
     property string selectedPath: ""
+    readonly property var historyRows: historyExpanded ? captureState.recentCaptures : []
+    property bool historyReady: false
+    ListModel { id: historyModel }
+    // Keep a row (and its focus/press state) tied to the full file path, not
+    // its changing index in the shared, bounded history.
+    function syncHistory() {
+        const keys = historyRows.map(entry => entry.path);
+        const values = {};
+        for (const entry of historyRows) values[entry.path] = {entryFile: entry.file};
+        if (visible) {
+            for (let i = 0; i < historyRepeater.count; ++i) {
+                const row = historyRepeater.itemAt(i);
+                if (row && row.activeFocus && !keys.includes(row.entryPath)) {
+                    const target = historyToggle.visible ? historyToggle
+                        : captureState.available ? startButton : recheckButton;
+                    if (target.visible && target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
+                    break;
+                }
+            }
+        }
+        ListSync.syncKeyed(historyModel, "entryPath", keys, values);
+    }
+    onHistoryRowsChanged: if (historyReady) syncHistory()
+    Component.onCompleted: {
+        historyReady = true;
+        syncHistory();
+    }
     // The shell's shared minute clock (SystemClock); relative capture times
     // follow it without a timer of their own. Absent: absolute times only.
     property var clock: null
@@ -77,16 +105,16 @@ Item {
             panel.captureFailed = !!result && result.ok !== true && result.cancelled !== true;
         }
     }
-    function historyLabel(entry) {
+    function historyLabel(file) {
         // Keep the distinguishing timestamp and suffix even in a narrow row.
-        return entry.file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
+        return file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
     }
     // Up/Down move focus and the selection together, like a radio group.
     function stepHistory(from, delta) {
         const to = from + delta;
         const item = historyRepeater.itemAt(to);
         if (!item || !item.enabled || to >= captureState.recentCaptures.length) return;
-        selectedPath = captureState.recentCaptures[to].path;
+        selectedPath = item.entryPath;
         item.forceActiveFocus(Qt.TabFocusReason);
     }
     function recheck() {
@@ -430,19 +458,20 @@ Item {
                         spacing: 4
                         Repeater {
                             id: historyRepeater
-                            model: panel.historyExpanded ? panel.captureState.recentCaptures : []
+                            model: historyModel
                             TouchButton {
                                 id: historyItem
-                                required property var modelData
+                                required property string entryPath
+                                required property string entryFile
                                 required property int index
-                                readonly property string age: History.relativeTime(modelData.file, panel.now)
+                                readonly property string age: History.relativeTime(entryFile, panel.now)
                                 objectName: "captureHistory_" + index
                                 theme: panel.theme
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 48
                                 // Time first: an elided end only loses the file suffix.
-                                text: (index + 1) + ". " + (age ? age + " · " : "") + panel.historyLabel(modelData)
-                                label: (age ? age + " 캡처, " : "") + modelData.path
+                                text: (index + 1) + ". " + (age ? age + " · " : "") + panel.historyLabel(entryFile)
+                                label: (age ? age + " 캡처, " : "") + entryPath
                                 Accessible.description: "위아래 화살표로 이동, Enter로 열기"
                                 Keys.onUpPressed: event => { event.accepted = true; panel.stepHistory(index, -1); }
                                 Keys.onDownPressed: event => { event.accepted = true; panel.stepHistory(index, 1); }
@@ -451,18 +480,34 @@ Item {
                                     if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
                                     event.accepted = true;
                                     if (event.isAutoRepeat || !enabled) return;
-                                    panel.selectedPath = modelData.path;
-                                    panel.captureState.openCapture("file", modelData.path);
+                                    if (!panel.captureState.lookupCapture(entryPath)) return;
+                                    panel.selectedPath = entryPath;
+                                    panel.captureState.openCapture("file", entryPath);
                                 }
                                 Keys.onReturnPressed: event => historyItem.openOnEnter(event)
                                 Keys.onEnterPressed: event => historyItem.openOnEnter(event)
-                                accent: !!panel.selectedCapture && panel.selectedCapture.path === modelData.path
+                                accent: !!panel.selectedCapture && panel.selectedCapture.path === entryPath
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.checkable: true
                                 Accessible.checked: accent
                                 enabled: !panel.captureState.busy && !panel.captureState.opening
-                                onClicked: panel.selectedPath = modelData.path
+                                onClicked: if (panel.captureState.lookupCapture(entryPath)) panel.selectedPath = entryPath
                             }
+                        }
+                    }
+                    TouchButton {
+                        objectName: "captureLatest"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        visible: !!panel.captureState.lastCapture && panel.selectedPath !== ""
+                            && panel.selectedPath !== panel.captureState.lastCapture.path
+                        enabled: !panel.captureState.busy && !panel.captureState.opening
+                        plain: true
+                        text: "최신 캡처 보기"
+                        label: "가장 최근에 저장한 캡처 선택"
+                        onClicked: {
+                            if (activeFocus) historyToggle.forceActiveFocus(Qt.TabFocusReason);
+                            panel.selectedPath = "";
                         }
                     }
                     Caption {
