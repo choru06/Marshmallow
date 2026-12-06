@@ -338,6 +338,25 @@ Item {
             input.text = "";
             verify(!selection.visible && !total.valid);
         }
+        function test_text_count_whitespace_does_not_merge_separate_graphemes() {
+            create(toolsComponent);
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const total = child("textCountResult");
+            const selection = child("textSelectionResult");
+            input.text = "🇰 🇷\nᄒ ᅡ ᆫ";
+            compare(total.value,"9자");
+            verify(total.detail.includes("공백 제외 5자"));
+            input.select(0,5);
+            verify(selection.visible);
+            compare(selection.value,"3자");
+            verify(selection.detail.includes("공백 제외 2자"));
+            compare(total.value,"9자");
+            click(findChild(selection,"copyResult"));
+            compare(Quickshell.clipboardText,"3");
+            compare(input.text,"🇰 🇷\nᄒ ᅡ ᆫ");
+        }
+
         function test_text_count_clear_undo_and_new_input_invalidates_restore() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));
