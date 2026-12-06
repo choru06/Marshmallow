@@ -3208,6 +3208,20 @@ Item {
                 opener: () => { controls.infoExpanded = true; }
 
                 Group {
+                    objectName: "keyboardShortcutsGroup"
+                    theme: controls.theme
+                    ListRow {
+                        objectName: "openShortcutGuide"
+                        theme: controls.theme
+                        text: "키보드 단축키"
+                        symbol: "input-keyboard"
+                        divider: false
+                        Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
+                        onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                Group {
                     theme: controls.theme
                     visible: controls.hasSystemPages
                     // Keep the actual system settings route, with names people can read.
