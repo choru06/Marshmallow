@@ -20,6 +20,16 @@ ColumnLayout {
     property string saveError: ""
     spacing: 8
 
+    MotionStyle {
+        id: motion
+        theme: widget.theme
+        channel: "controls"
+        onSignatureChanged: {
+            if (countLabel) countLabel.settle();
+            if (habitFill) habitFill.snap();
+        }
+    }
+
     function changeCount(delta) {
         const next = Math.max(0, Math.min(maximumCount, count + delta));
         if (!writable || next === count) return false;
@@ -95,20 +105,69 @@ ColumnLayout {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: "습관 진행률 " + Math.round(widget.progress * 100) + "%"
         Rectangle {
-            width: parent.width * widget.progress
+            id: habitFill
+            property bool snapping: false
+            readonly property real targetWidth: parent.width * widget.progress
+            function snap() {
+                snapping = true;
+                width = Qt.binding(() => targetWidth);
+                snapping = false;
+            }
+            width: targetWidth
             height: parent.height
             radius: Math.min(width, height) / 2
             color: widget.theme.berry
+            // The fill follows the count instead of jumping; reduced motion snaps.
+            Behavior on width {
+                enabled: motion.spatial && widget.visible && !habitFill.snapping
+                NumberAnimation {
+                    duration: motion.duration("settle")
+                    easing.type: Easing.OutCubic
+                }
+            }
         }
     }
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
         Text {
+            id: countLabel
             objectName: "widgetHabitCount"
+            property int previousCount: 0
+            Component.onCompleted: previousCount = widget.count
+            function settle() {
+                countPop.stop();
+                scale = 1;
+            }
+            onVisibleChanged: if (!visible && countPop) settle()
             Layout.fillWidth: true
             text: widget.count + " / " + widget.goal
             elide: Text.ElideRight
+            // Visual-only pop: scale never changes the layout or input areas.
+            transformOrigin: Item.Left
+            SequentialAnimation {
+                id: countPop
+                NumberAnimation {
+                    target: countLabel; property: "scale"; to: 1.12
+                    duration: motion.duration("press")
+                    easing.type: Easing.OutCubic
+                }
+                NumberAnimation {
+                    target: countLabel; property: "scale"; to: 1
+                    duration: motion.duration("settle")
+                    easing.type: motion.easing("settle")
+                    easing.bezierCurve: motion.bezierCurve("settle")
+                    easing.overshoot: motion.overshoot
+                }
+            }
+            Connections {
+                target: widget
+                function onCountChanged() {
+                    const grew = widget.count > countLabel.previousCount;
+                    countLabel.previousCount = widget.count;
+                    if (grew && countLabel.visible && motion.spatial) countPop.restart();
+                }
+            }
             color: widget.theme.ink
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.section

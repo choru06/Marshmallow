@@ -61,5 +61,48 @@ Rectangle {
         clip: true
         visible: artwork.showingArtwork
         Accessible.ignored: true
+        transform: Translate { id: coverShift }
+    }
+    MotionStyle {
+        id: coverMotion
+        theme: artwork.theme
+        channel: "controls"
+        onSignatureChanged: if (coverArrival) artwork.settleCover()
+    }
+    function settleCover() {
+        coverArrival.stop();
+        cover.scale = 1;
+        cover.opacity = 1;
+        coverShift.y = 0;
+    }
+    onActiveChanged: if (!active && coverArrival) settleCover()
+    onShowingArtworkChanged: {
+        if (!coverArrival) return;
+        settleCover();
+        if (showingArtwork && active && (coverMotion.spatial || coverMotion.fade)) coverArrival.start();
+    }
+    ParallelAnimation {
+        id: coverArrival
+        NumberAnimation {
+            target: cover; property: "scale"
+            from: coverMotion.spatial ? 0.96 : 1; to: 1
+            duration: coverMotion.duration("enter")
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: coverMotion.bezierCurve("enter")
+        }
+        NumberAnimation {
+            target: coverShift; property: "y"
+            from: coverMotion.spatial ? Math.min(3, coverMotion.travel) : 0; to: 0
+            duration: coverMotion.duration("enter")
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: coverMotion.bezierCurve("enter")
+        }
+        NumberAnimation {
+            target: cover; property: "opacity"
+            from: coverMotion.fade ? 0 : 1; to: 1
+            duration: coverMotion.duration("fade")
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: coverMotion.bezierCurve("fade")
+        }
     }
 }

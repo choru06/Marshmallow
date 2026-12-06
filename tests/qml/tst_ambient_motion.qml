@@ -154,6 +154,13 @@ Item {
             wait(100);
             compare(mascot.bodyScaleY, 1);
         }
+        function test_sleep_breathing_keeps_the_mascot_body_area() {
+            const mascot = make(mascotComponent, {mood: "sleep"});
+            tryVerify(() => mascot.breathPhase > 0.5);
+            verify(mascot.bodyScaleY > 1);
+            verify(mascot.bodyScaleX < 1);
+            fuzzyCompare(mascot.bodyScaleX * mascot.bodyScaleY, 1, 0.001);
+        }
         function test_ambient_off_also_stops_blink_timer() {
             const mascot = make(mascotComponent);
             const blink = findChild(mascot, "mascotBlink");

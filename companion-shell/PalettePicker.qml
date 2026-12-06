@@ -8,6 +8,11 @@ import "SessionExtrasLogic.js" as Logic
 ColumnLayout {
     id: picker
     required property var theme
+    MotionStyle {
+        id: swatchMotion
+        theme: picker.theme
+        channel: "controls"
+    }
     property string artwork: ""
     readonly property bool localArtwork: theme.mediaArtworkMode !== "off" && /^file:\/\/(?:\/|localhost\/)/i.test(artwork)
     property var suggestions: []
@@ -131,6 +136,10 @@ ColumnLayout {
             objectName: "paletteAccentSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.accent : "transparent"
+            Behavior on color {
+                enabled: picker.visible && swatchMotion.fade
+                ColorAnimation { duration: swatchMotion.duration("fade") }
+            }
             border.color: picker.theme.stroke
             Accessible.role: Accessible.Graphic
             Accessible.name: picker.suggestion ? "강조색 " + picker.suggestion.accent : ""
@@ -139,6 +148,10 @@ ColumnLayout {
             objectName: "paletteTintSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.tint : "transparent"
+            Behavior on color {
+                enabled: picker.visible && swatchMotion.fade
+                ColorAnimation { duration: swatchMotion.duration("fade") }
+            }
             border.color: picker.theme.stroke
             Accessible.role: Accessible.Graphic
             Accessible.name: picker.suggestion ? "바탕색 " + picker.suggestion.tint : ""

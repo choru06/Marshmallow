@@ -20,6 +20,8 @@ Rectangle {
             if (!indicator || !choices) return;
             track.snappingMotion = true;
             indicator.x = Qt.binding(() => indicator.targetX);
+            stretchPaint.xScale = Qt.binding(() => stretchPaint.targetXScale);
+            stretchPaint.yScale = Qt.binding(() => stretchPaint.targetYScale);
             for (let index = 0; index < choices.count; ++index) choices.itemAt(index)?.snapColor();
             track.snappingMotion = false;
         }
@@ -86,10 +88,32 @@ Rectangle {
         height: Math.max(0, track.height - 8)
         radius: height / 2
         color: track.theme.tint
-        transform: Translate {
-            x: track.chosenItem ? track.chosenItem.pullOffset.x : 0
-            y: track.chosenItem ? track.chosenItem.pullOffset.y : 0
-        }
+        transform: [
+            // The pill stretches a touch while it travels and settles back on
+            // arrival. Only the painted surface deforms; the options keep
+            // their input area.
+            Scale {
+                id: stretchPaint
+                origin.x: indicator.width / 2
+                origin.y: indicator.height / 2
+                readonly property real targetXScale: motion.spatial && indicatorMotion.running ? 1.06 : 1
+                readonly property real targetYScale: motion.spatial && indicatorMotion.running ? 0.95 : 1
+                xScale: targetXScale
+                yScale: targetYScale
+                Behavior on xScale {
+                    enabled: motion.spatial && !track.snappingMotion
+                    NumberAnimation { duration: motion.duration("press"); easing.type: Easing.OutCubic }
+                }
+                Behavior on yScale {
+                    enabled: motion.spatial && !track.snappingMotion
+                    NumberAnimation { duration: motion.duration("press"); easing.type: Easing.OutCubic }
+                }
+            },
+            Translate {
+                x: track.chosenItem ? track.chosenItem.pullOffset.x : 0
+                y: track.chosenItem ? track.chosenItem.pullOffset.y : 0
+            }
+        ]
         Behavior on x {
             enabled: motion.spatial && !track.snappingMotion
             NumberAnimation {

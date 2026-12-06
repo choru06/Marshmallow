@@ -200,6 +200,23 @@ Item {
             compare(find("polkitResponse").text, "");
         }
 
+        function test_feedback_settles_without_translating_the_password_control() {
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false}));
+            open(false);
+            const field = find("polkitResponse");
+            flow.supplementaryMessage = "Authentication failure";
+            flow.supplementaryIsError = true;
+            flow.fail();
+            const feedback = find("polkitFeedback");
+            verify(feedback.visible);
+            verify(feedback.mapToItem(feedback.parent, 0, 0).y < feedback.y);
+            compare(field.mapToItem(field.parent, 0, 0).y, field.y);
+            compare(feedback.opacity, 1);
+            config.applyOptions(config.normalized({reducedMotion: true}));
+            fuzzyCompare(feedback.mapToItem(feedback.parent, 0, 0).y, feedback.y, 0.01);
+            compare(feedback.Accessible.role, Accessible.AlertMessage);
+        }
+
         function test_supplementary_info_is_shown() {
             open(false);
             flow.supplementaryMessage = "지문을 읽혀도 됩니다.";

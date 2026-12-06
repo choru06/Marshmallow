@@ -128,6 +128,20 @@ Item {
             mouseClick(button);
             compare(clicks.count, 2, "input remains usable after an interrupted release");
         }
+        function test_segment_indicator_stretches_then_obeys_reduced_motion() {
+            longRelease();
+            const indicator = part(segmented, "segmentedIndicator");
+            const before = indicator.mapToItem(segmented, 0, 0);
+            segmented.current = "c";
+            tryVerify(() => indicator.mapToItem(segmented, indicator.width, 0).x
+                           - indicator.mapToItem(segmented, 0, 0).x > indicator.width + 0.5);
+            verify(indicator.mapToItem(segmented, 0, 0).x > before.x);
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            fuzzyCompare(indicator.mapToItem(segmented, 0, 0).x, indicator.targetX, 0.01);
+            fuzzyCompare(indicator.mapToItem(segmented, indicator.width, 0).x
+                         - indicator.mapToItem(segmented, 0, 0).x, indicator.width, 0.01);
+        }
 
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
             theme.setMotionOption("pressRipple", 1);

@@ -500,6 +500,33 @@ test('device settings navigate to fixed existing controls and respect availabili
     });
 }
 
+test('an exact compact app name survives unrelated metadata hits without duplicate results', () => {
+    const index = logic.buildIndex([
+        {id:'editor',name:'Visual Studio Code',categories:['Development']},
+        {id:'other',name:'Aardvark',keywords:['visualstudiocode','visual-studio-code','시스템설정'],categories:['Utility']},
+        {id:'org.systemsettings',name:'시스템 설정',keywords:['시스템설정'],categories:['Settings']},
+        {id:'hidden',name:'Visual Studio Code',noDisplay:true}
+    ]);
+    for (const query of ['visualstudiocode','visual-studio-code','ＶＩＳＵＡＬＳＴＵＤＩＯＣＯＤＥ'])
+        assert.deepEqual(ids(logic.matches(index,query,'')),['editor','other'],query);
+    assert.deepEqual(ids(logic.matches(index,'시스템설정','')),['org.systemsettings','other']);
+    assert.deepEqual(ids(logic.matches(index,'visualstudiocode','Utility')),['other']);
+    assert.deepEqual(Array.from(logic.ranked(index,'visualstudiocode','',false), result => result.entry.id),['other']);
+    assert.ok(logic.ranked(index,'visualstudiocode','')[0].tier > 1, 'do not claim a strong direct app match');
+});
+
+test('compact name recovery does not outrank a direct name or turn metadata hits into fuzzy matches', () => {
+    const index = logic.buildIndex([
+        {id:'exact',name:'VisualStudioCode'},
+        {id:'editor',name:'Visual Studio Code'},
+        {id:'other',name:'Aardvark',keywords:['visualstudiocode','visualstudio','vsc','visulstudiocode']}
+    ]);
+    assert.deepEqual(ids(logic.matches(index,'visualstudiocode','')),['exact','other']);
+    assert.deepEqual(ids(logic.matches(index,'visualstudio','')),['exact','other']);
+    assert.deepEqual(ids(logic.matches(index,'vsc','')),['other']);
+    assert.deepEqual(ids(logic.matches(index,'visulstudiocode','')),['other']);
+});
+
 test('recent app history compares snapshots and respects the committed and pending privacy choice', () => {
     assert.equal(logic.sameRecentApps(['firefox','kate'], ['firefox','kate']), true);
     assert.equal(logic.sameRecentApps(['firefox','kate'], ['kate','firefox']), false);
