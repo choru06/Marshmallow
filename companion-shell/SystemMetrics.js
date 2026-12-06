@@ -59,3 +59,20 @@ function reading(previousCpu, currentCpu, memoryText) {
     return {cpuPercent: cpu, memPercent: memory ? memory.memPercent : null,
             memUsedMb: memory ? memory.memUsedMb : null, memTotalMb: memory ? memory.memTotalMb : null};
 }
+// Recent samples for the sparkline: a copy capped at limit entries. Invalid
+// values (null, NaN, negative) are skipped and values over 100 are clamped.
+function pushSample(history, value, limit) {
+    var size = Math.max(1, Math.floor(Number(limit) || 60));
+    var list = Array.isArray(history) ? history.slice(-size) : [];
+    if (value === null || value === undefined || typeof value === "boolean") return list;
+    var number = Number(value);
+    if (!Number.isFinite(number) || number < 0) return list;
+    list.push(Math.min(100, number));
+    return list.length > size ? list.slice(list.length - size) : list;
+}
+// "CPU 최근 1분 최저 x%, 최고 y%" for screen readers; empty below two samples.
+function trendSummary(history, label) {
+    if (!Array.isArray(history) || history.length < 2) return "";
+    return label + " 최근 1분 최저 " + Math.round(Math.min.apply(null, history)) + "%, 최고 "
+        + Math.round(Math.max.apply(null, history)) + "%";
+}

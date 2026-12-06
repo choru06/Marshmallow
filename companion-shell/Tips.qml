@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
+import "TipSearch.js" as TipSearch
 
 // Start with visible actions. The gestures remain an optional second layer.
 Item {
@@ -27,8 +28,19 @@ Item {
         ["notifications", "알림", "팝업을 옆으로 밀면 보관하고, 목록에서 밀면 지웁니다."],
         ["columns", "두 창 나란히", "열린 창에서 두 창을 차례로 고릅니다."],
         ["configure", "달력", "제어 센터에서 시각 아래 날짜를 누릅니다."],
-        ["configure", "제스처와 움직임", "모양과 움직임에서 제스처를 끄거나 움직임을 줄일 수 있습니다."]
-    ]
+        ["configure", "제스처와 움직임", "모양과 움직임에서 제스처를 끄거나 움직임을 줄일 수 있습니다."],
+        ["notifications", "키보드로 알림 지우기", "Tab으로 알림 카드를 고른 뒤 Delete 키를 누르면 닫기 버튼을 누른 것과 같습니다."],
+        ["preferences-desktop-color", "테마 찾기", "모양 바꾸기의 테마 목록에서 이름이나 재질, 장식으로 검색할 수 있습니다."]
+    ].concat(stateModel.standaloneMode !== false ? [
+        // The launcher offers this entry only in the standalone session.
+        ["edit-find", "최근 파일", "검색창에 \"최근 파일\"을 입력하고 고르면 최근에 연 파일을 이름으로 찾아 열 수 있습니다."]
+    ] : [])
+    readonly property string tipQuery: tipSearch.text
+    readonly property bool searchingTips: tipQuery.trim() !== ""
+    readonly property var shownTips: TipSearch.filter(tips, tipQuery)
+    readonly property string tipResultText: !searchingTips ? ""
+        : shownTips.length ? "도움말 " + shownTips.length + "개를 찾았습니다."
+        : "찾는 도움말이 없습니다. 다른 낱말로 찾아 보세요."
     // Keyboard shortcuts, one line each: what to press, then what opens.
     readonly property var shortcuts: [
         {keys: ["Super"], label: "앱 보관함"},
@@ -62,6 +74,11 @@ Item {
     function finishGuide() {
         markSeen();
         if (typeof stateModel.closeSheet === "function") stateModel.closeSheet();
+    }
+
+    function clearTipSearch() {
+        tipSearch.forceActiveFocus(Qt.TabFocusReason);
+        tipSearch.clear();
     }
 
     function keepFocusVisible() {
@@ -139,18 +156,71 @@ Item {
                 font.pixelSize: page.theme.typeScale.control
                 Accessible.role: Accessible.Heading
             }
-            Group {
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ToolField {
+                    id: tipSearch
+                    objectName: "guideTipSearch"
+                    theme: page.theme
+                    label: "도움말 검색"
+                    placeholderText: "도움말 검색"
+                    maximumLength: 120
+                    Accessible.description: page.searchingTips ? page.tipResultText
+                        : "여러 낱말을 띄어 쓰면 모두 들어 있는 도움말만 보여 줍니다."
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Escape && !inputMethodComposing && text.length) {
+                            clear();
+                            event.accepted = true;
+                        }
+                    }
+                }
+                TouchButton {
+                    objectName: "guideTipSearchClear"
+                    theme: page.theme
+                    Layout.preferredWidth: 48
+                    baseHeight: 48
+                    text: "×"
+                    label: "도움말 검색어 지우기"
+                    visible: tipSearch.text.length > 0
+                    onClicked: page.clearTipSearch()
+                }
+            }
+            ToolLabel {
+                objectName: "guideTipResult"
                 theme: page.theme
+                Layout.leftMargin: 4
+                visible: page.searchingTips
+                text: page.tipResultText
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            TouchButton {
+                objectName: "guideTipEmptyClear"
+                theme: page.theme
+                Layout.fillWidth: true
+                visible: page.searchingTips && page.shownTips.length === 0
+                text: "검색 지우기"
+                label: "도움말 검색 지우기"
+                onClicked: page.clearTipSearch()
+            }
+            Group {
+                objectName: "guideTips"
+                theme: page.theme
+                visible: page.shownTips.length > 0
                 Repeater {
-                    model: page.tips
+                    model: page.shownTips
                     Item {
                         id: tip
                         required property var modelData
                         required property int index
+                        objectName: "guideTip_" + index
                         Layout.fillWidth: true
                         implicitHeight: tipRow.implicitHeight + 24
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: modelData[1] + ". " + modelData[2]
                         Rectangle {
-                            visible: tip.index < page.tips.length - 1
+                            visible: tip.index < page.shownTips.length - 1
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
@@ -183,6 +253,7 @@ Item {
                                     Layout.fillWidth: true
                                     text: tip.modelData[1]
                                     wrapMode: Text.Wrap
+                                    Accessible.ignored: true
                                     color: page.theme.ink
                                     font.family: page.theme.fontFamily
                                     font.variableAxes: page.theme.fontAxes(Font.Bold)
@@ -190,9 +261,11 @@ Item {
                                     font.pixelSize: page.theme.typeScale.control
                                 }
                                 Text {
+                                    objectName: "guideTipBody"
                                     Layout.fillWidth: true
                                     text: tip.modelData[2]
                                     wrapMode: Text.Wrap
+                                    Accessible.ignored: true
                                     color: page.theme.ink
                                     font.family: page.theme.fontFamily
                                     font.variableAxes: page.theme.fontAxes(Font.Normal)

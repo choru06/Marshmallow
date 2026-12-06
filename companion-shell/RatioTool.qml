@@ -11,8 +11,10 @@ ToolPage {
     property string axis: "width"
     property bool allowUpscale: false
     readonly property bool fitting: axis === "fit"
+    readonly property bool scaling: axis === "scale"
     readonly property var result: fitting
         ? MathTools.fitSize(sourceWidth.text, sourceHeight.text, maxWidth.text, maxHeight.text, allowUpscale)
+        : scaling ? MathTools.scaleSize(sourceWidth.text, sourceHeight.text, scaleAmount.text)
         : MathTools.resize(sourceWidth.text, sourceHeight.text, targetSize.text, axis)
     readonly property var percentage: MathTools.percent(percentBase.text, percentAmount.text, percentMode.currentValue || "part")
 
@@ -58,18 +60,27 @@ ToolPage {
             label: "새 크기의 계산 방식"
             Layout.fillWidth: tool.fitting
             Layout.preferredWidth: 128
-            model: [{id: "width", label: "가로"}, {id: "height", label: "세로"}, {id: "fit", label: "영역 맞춤"}]
-            currentIndex: tool.axis === "width" ? 0 : tool.axis === "height" ? 1 : 2
-            onActivated: index => tool.axis = ["width", "height", "fit"][index]
+            model: [{id: "width", label: "가로"}, {id: "height", label: "세로"}, {id: "fit", label: "영역 맞춤"}, {id: "scale", label: "배율 (%)"}]
+            currentIndex: ["width", "height", "fit", "scale"].indexOf(tool.axis)
+            onActivated: index => tool.axis = ["width", "height", "fit", "scale"][index]
         }
         ToolField {
             id: targetSize
             objectName: "ratioTarget"
-            visible: !tool.fitting
+            visible: !tool.fitting && !tool.scaling
             theme: tool.theme
             label: tool.axis === "width" ? "새 가로 (px)" : "새 세로 (px)"
             text: "1280"
             inputMethodHints: Qt.ImhDigitsOnly
+        }
+        ToolField {
+            id: scaleAmount
+            objectName: "ratioScale"
+            visible: tool.scaling
+            theme: tool.theme
+            label: "원래 크기의 배율 (%)"
+            text: "50"
+            inputMethodHints: Qt.ImhFormattedNumbersOnly
         }
     }
     ColumnLayout {
