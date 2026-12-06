@@ -538,6 +538,8 @@ Item {
             compare(normalized.value,"0.50196078, 0.50196078, 0.50196078");
             compare(linear.value,"0.21586050, 0.21586050, 0.21586050");
             const copyLinear=findChild(linear,"copyResult");
+            compare(copyLinear.Accessible.name,"선형 sRGB 값 복사");
+            compare(findChild(normalized,"copyResult").Accessible.name,"sRGB 0~1 값 복사");
             copyLinear.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => fullyVisible(copyLinear));
             verify(copyLinear.width>=48 && copyLinear.height>=48);

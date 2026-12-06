@@ -266,21 +266,25 @@ ToolPage {
             theme: tool.theme
             text: "원본 RGB만 변환합니다. 불투명도·배경은 포함하지 않습니다."
         }
+        ToolLabel { theme: tool.theme; heading: true; text: "sRGB 0~1" }
         ToolResult {
             objectName: "colorNormalizedResult"
             theme: tool.theme
             valid: tool.channelsReady
             value: valid ? tool.channels.srgbText : ""
-            detail: "sRGB 0~1 · 감마 인코딩된 R, G, B"
+            detail: "감마 인코딩된 R, G, B"
+            copyLabel: "sRGB 0~1 값 복사"
             error: "글자 색을 확인하세요."
             onCopyRequested: tool.copyChannels(false)
         }
+        ToolLabel { theme: tool.theme; heading: true; text: "선형 sRGB" }
         ToolResult {
             objectName: "colorLinearResult"
             theme: tool.theme
             valid: tool.channelsReady
             value: valid ? tool.channels.linearText : ""
-            detail: "선형 sRGB · R, G, B (0~1)"
+            detail: "선형 R, G, B (0~1)"
+            copyLabel: "선형 sRGB 값 복사"
             error: "글자 색을 확인하세요."
             onCopyRequested: tool.copyChannels(true)
         }
