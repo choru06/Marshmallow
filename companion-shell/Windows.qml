@@ -1004,18 +1004,47 @@ Item {
             Layout.fillWidth: true
             visible: !!page.workspacePreset && page.workspacePreset.supported
             spacing: 4
+            ToolChoice {
+                id: presetChoice
+                objectName: "workspacePresetChoice"
+                theme: page.theme
+                label: qsTr("기억할 작업 공간 배치")
+                model: page.workspacePreset ? page.workspacePreset.slotChoices : []
+                currentIndex: page.workspacePreset ? page.workspacePreset.selectedSlot : -1
+                enabled: !!page.workspacePreset && !page.workspacePreset.busy
+                onModelChanged: currentIndex = Qt.binding(() => page.workspacePreset ? page.workspacePreset.selectedSlot : -1)
+                onActivated: index => {
+                    if (page.workspacePreset) page.workspacePreset.selectSlot(index);
+                    currentIndex = Qt.binding(() => page.workspacePreset ? page.workspacePreset.selectedSlot : -1);
+                }
+            }
+            ToolLabel {
+                objectName: "workspacePresetSummary"
+                theme: page.theme
+                visible: !!page.workspacePreset && page.workspacePreset.savedCount > 0 && !page.workspacePreset.busy
+                text: visible && page.workspacePreset.summary.changed !== null
+                    ? qsTr("기억한 창 %1개 · 이동할 창 %2개").arg(page.workspacePreset.savedCount).arg(page.workspacePreset.summary.changed)
+                    : ""
+            }
             GridLayout {
                 Layout.fillWidth: true
-                columns: width >= 240 ? 2 : 1
+                columns: width >= 320 && page.theme.typeScale.control <= 18 ? 3
+                    : width >= 240 && page.theme.typeScale.control <= 18 ? 2 : 1
                 uniformCellWidths: true
                 TouchButton {
                     objectName: "workspacePresetSave"
                     theme: page.theme
                     Layout.fillWidth: true
-                    text: qsTr("배치 기억")
-                    label: qsTr("현재 창의 작업 공간 배치 기억")
+                    text: page.workspacePreset && page.workspacePreset.savedCount > 0 ? qsTr("다시 기억") : qsTr("배치 기억")
+                    label: qsTr("현재 창의 작업 공간 배치 %1에 %2").arg(page.workspacePreset ? page.workspacePreset.selectedSlot + 1 : 1).arg(text)
                     enabled: !!page.workspacePreset && page.workspacePreset.canSave
-                    onClicked: page.workspacePreset.save()
+                    property int pressedSlot: -1
+                    onPressed: pressedSlot = page.workspacePreset ? page.workspacePreset.selectedSlot : -1
+                    onCanceled: pressedSlot = -1
+                    onClicked: {
+                        if (page.workspacePreset && pressedSlot === page.workspacePreset.selectedSlot) page.workspacePreset.save();
+                        pressedSlot = -1;
+                    }
                 }
                 TouchButton {
                     objectName: "workspacePresetRestore"
@@ -1024,9 +1053,30 @@ Item {
                     text: page.workspacePreset && page.workspacePreset.busy ? qsTr("복원 중단") : qsTr("배치 복원")
                     label: page.workspacePreset && page.workspacePreset.busy ? text : qsTr("기억한 작업 공간 배치 복원")
                     enabled: !!page.workspacePreset && (page.workspacePreset.busy || page.workspacePreset.canRestore)
+                    property int pressedSlot: -1
+                    onPressed: pressedSlot = page.workspacePreset ? page.workspacePreset.selectedSlot : -1
+                    onCanceled: pressedSlot = -1
                     onClicked: {
-                        if (page.workspacePreset.busy) page.workspacePreset.stop();
-                        else page.workspacePreset.restore();
+                        if (page.workspacePreset && pressedSlot === page.workspacePreset.selectedSlot) {
+                            if (page.workspacePreset.busy) page.workspacePreset.stop();
+                            else page.workspacePreset.restore();
+                        }
+                        pressedSlot = -1;
+                    }
+                }
+                TouchButton {
+                    objectName: "workspacePresetForget"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: qsTr("기억 지우기")
+                    label: qsTr("선택한 작업 공간 배치 기억 지우기")
+                    enabled: !!page.workspacePreset && page.workspacePreset.canForget
+                    property int pressedSlot: -1
+                    onPressed: pressedSlot = page.workspacePreset ? page.workspacePreset.selectedSlot : -1
+                    onCanceled: pressedSlot = -1
+                    onClicked: {
+                        if (page.workspacePreset && pressedSlot === page.workspacePreset.selectedSlot) page.workspacePreset.forget();
+                        pressedSlot = -1;
                     }
                 }
             }

@@ -215,6 +215,9 @@ Item {
         function test_workspace_preset_is_capability_gated_and_keyboard_accessible() {
             windowState.standaloneMode=true;
             windowState.standaloneWorkspacePreset = {supported:true,canSave:true,canRestore:false,busy:false,
+                selectedSlot:0,savedCount:0,summary:{saved:0,changed:0},canForget:false,
+                slotChoices:[{id:0,label:"배치 1 · 비어 있음"},{id:1,label:"배치 2 · 비어 있음"},{id:2,label:"배치 3 · 비어 있음"}],
+                selectSlot:index=>{windowState.runAction("preset-select",index);},
                 message:"",save:()=>{windowState.runAction("preset-save","");}};
             root.height=640;
             open([windowRow("a")],"");
@@ -222,6 +225,12 @@ Item {
             verify(part("windowWorkspacePreset").visible);
             verify(save.width>=48 && save.height>=48);
             verify(!part("workspacePresetRestore").enabled);
+            verify(!part("workspacePresetForget").enabled);
+            const choice=part("workspacePresetChoice");
+            verify(choice.visible && choice.enabled && choice.width>=48 && choice.height>=48);
+            choice.activated(1);
+            compare(lastCall().action,"preset-select");
+            compare(lastCall().argument,1);
             save.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             compare(lastCall().action,"preset-save");

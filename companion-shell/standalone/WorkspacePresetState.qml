@@ -6,7 +6,13 @@ import "WorkspacePresetLogic.js" as Logic
 QtObject {
     id: state
     required property var backend
-    property var preset: null
+    property var slots: [null,null,null]
+    property int selectedSlot: 0
+    readonly property var preset: slots[selectedSlot]
+    readonly property var slotChoices: slots.map((entry,index)=>({id:index,
+        label:"배치 " + (index+1) + " · " + (entry ? "창 " + entry.entries.length + "개" : "비어 있음")}))
+    readonly property var summary: Logic.slotSummary(preset,backend.snapshot)
+    readonly property bool canForget: !busy && preset!==null
     property bool busy: false
     property var remaining: []
     property var pendingEntry: null
@@ -18,12 +24,26 @@ QtObject {
     readonly property var captureCandidate: Logic.capture(backend.snapshot)
     readonly property bool canSave: !busy && !backend.actionBusy && captureCandidate!==null
     readonly property bool canRestore: !busy && !backend.actionBusy && preset!==null && Logic.plan(preset,backend.snapshot)!==null
-    readonly property int savedCount: preset ? preset.entries.length : 0
+    readonly property int savedCount: summary.saved
+    function selectSlot(index) {
+        if (busy || !Logic.validSlot(index)) return false;
+        if (selectedSlot!==index) {
+            selectedSlot=index;
+            message="";
+        }
+        return true;
+    }
+    function forget() {
+        if (!canForget) return false;
+        slots=Logic.replaceSlot(slots,selectedSlot,null);
+        message="선택한 배치의 기억을 지웠어요.";
+        return true;
+    }
     function save() {
         if (!canSave) return false;
         const candidate=Logic.capture(backend.snapshot);
         if (!candidate) return false;
-        preset=candidate;
+        slots=Logic.replaceSlot(slots,selectedSlot,candidate);
         message="창 " + savedCount + "개의 작업 공간을 기억했어요.";
         return true;
     }
@@ -55,14 +75,21 @@ QtObject {
         if (busy) finish("복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
     }
     function invalidate() {
-        preset=null;
+        slots=Logic.replaceSlot(slots,selectedSlot,null);
         if (busy) finish("창 또는 작업 공간이 바뀌어 복원을 중단했어요. 다시 기억하세요.");
         else message="창 또는 작업 공간이 바뀌었어요. 다시 기억하세요.";
     }
     function checkSnapshot() {
-        if (!preset) return;
-        // Once a saved window or workspace disappears, never rebind its ID.
-        if (Logic.plan(preset,backend.snapshot)===null) { invalidate(); return; }
+        // Validate every slot, not only the selected one. Once a target
+        // disappears, a later snapshot must never resurrect its checkpoint.
+        const before=slots;
+        const retained=Logic.retainSlots(before,backend.snapshot);
+        if (retained!==before) {
+            const lostSelected=!!before[selectedSlot] && !retained[selectedSlot];
+            slots=retained;
+            if (lostSelected) { invalidate(); return; }
+            if (!busy) message="다른 배치의 창 또는 작업 공간이 바뀌어 기억을 지웠어요.";
+        }
         observe();
     }
     function advance() {

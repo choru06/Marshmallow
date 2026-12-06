@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
-// One checkpoint per connection, never reinterpret opaque IDs as numbers.
+// Bounded checkpoints per connection, never reinterpret opaque IDs as numbers.
 function supported(s) {
     return !!s && ["hyprland","niri"].includes(s.backend)
         && Number.isInteger(s.sessionEpoch) && s.sessionEpoch>0
@@ -43,4 +43,27 @@ function observed(entry,s) {
     const row=unique(s.windows,entry.id),dest=unique(s.workspaces,entry.workspaceRef);
     return !!row && row.appId===entry.appId && row.workspaceRef===entry.workspaceRef
         && !!dest && dest.output===entry.output;
+}
+
+function validSlot(index) {
+    return Number.isInteger(index) && index>=0 && index<3;
+}
+function replaceSlot(slots,index,preset) {
+    if (!validSlot(index) || slots[index]===preset) return slots;
+    const next=slots.slice();
+    next[index]=preset;
+    return next;
+}
+function retainSlots(slots,snapshot) {
+    let next=slots;
+    for (let index=0;index<slots.length;index++) {
+        if (slots[index] && plan(slots[index],snapshot)===null)
+            next=replaceSlot(next,index,null);
+    }
+    return next;
+}
+function slotSummary(preset,snapshot) {
+    if (!preset) return {saved:0,changed:0};
+    const changes=plan(preset,snapshot);
+    return {saved:preset.entries.length,changed:changes===null ? null : changes.length};
 }
