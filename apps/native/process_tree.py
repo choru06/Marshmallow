@@ -1,0 +1,84 @@
+"""Build a bounded, read-only tree from the observed same-user snapshot."""
+from collections import Counter, defaultdict
+
+from .processes import MAX_ROWS, select_processes
+
+
+def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
+    if not 1 <= limit <= MAX_ROWS:
+        raise ValueError('invalid tree limit')
+    counts = Counter(r['pid'] for r in rows)
+    unique = [r for r in rows if counts[r['pid']] == 1]
+    by_pid = {r['pid']: r for r in unique}
+    parents = {}
+    for pid, row in by_pid.items():
+        parent = row.get('parentPid')
+        child_id, parent_id = identities.get(pid), identities.get(parent)
+        if (parent in by_pid and parent != pid and child_id and parent_id
+                and child_id['uid'] == parent_id['uid']
+                and parent_id['startTicks'] <= child_id['startTicks']):
+            parents[pid] = parent
+
+    # Procfs is not atomic. Break inconsistent cycles before traversing, with
+    # no recursion or repeated walks of already visited paths.
+    done = set()
+    for pid in by_pid:
+        path, index = [], {}
+        current = pid
+        while current in parents and current not in done:
+            if current in index:
+                parents.pop(min(path[index[current]:]))
+                break
+            index[current] = len(path)
+            path.append(current)
+            current = parents[current]
+        done.update(path)
+
+    # Rank matching rows first so a deep ancestor chain cannot crowd the
+    # actual search hit out of the bounded display. Spare space shows context.
+    matching = select_processes(unique, query, order, len(unique))
+    matches = {r['pid'] for r in matching}
+    if query.strip():
+        shown = {r['pid'] for r in matching[:limit]}
+        for row in matching[:limit]:
+            current = parents.get(row['pid'])
+            while current is not None and len(shown) < limit:
+                if current in shown:
+                    break
+                shown.add(current)
+                current = parents.get(current)
+    else:
+        shown = set(by_pid)
+
+    children = defaultdict(list)
+    # Global ranking determines sibling order, never overrides ancestry.
+    for row in select_processes(unique, '', order, len(unique)):
+        pid = row['pid']
+        if pid in shown:
+            parent = parents.get(pid)
+            children[parent if parent in shown else None].append(pid)
+
+    collapsed = set(collapsed) if not query.strip() else set()
+    output = []
+    stack = [(pid, 0) for pid in reversed(children[None])]
+    while stack and len(output) < limit:
+        pid, depth = stack.pop()
+        output.append(dict(by_pid[pid], treeDepth=depth,
+                           treeChildren=len(children[pid]), contextOnly=pid not in matches,
+                           treeCollapsed=pid in collapsed and bool(children[pid])))
+        if pid not in collapsed:
+            stack.extend((child, depth+1) for child in reversed(children[pid]))
+    return output
+
+
+def identity_key(identity):
+    if not identity:
+        return None
+    fields = ('pid', 'uid', 'startTicks', 'device', 'inode', 'name')
+    if any(key not in identity for key in fields):
+        return None
+    return tuple(identity[key] for key in fields)
+
+
+def current_collapses(saved, identities):
+    return {key for row in identities.values() if (key := identity_key(row)) in saved}

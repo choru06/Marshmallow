@@ -518,3 +518,55 @@ function validRecentUri(uri) {
             && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
     } catch (_) { return false; }
 }
+
+// Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
+// does not match, every whitespace-separated term must match the same
+// window (title, app ID or icon), regardless of the order of the terms.
+function matchesWindow(row, text) {
+    const query = normalized(text);
+    if (query === "") return true;
+    const caption = normalized(row.title);
+    const name = normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
+    const compactCaption = caption.replace(/\s+/g, "");
+    const captionInitials = initials(caption);
+    // Do not redo the title's keyboard conversion for each search word.
+    const captionKeys = caption.split(/\s+/).map(word => keyboardText(word)).filter(Boolean);
+    function matchesTerm(term) {
+        if (name.includes(term)) return true;
+        const compact = term.replace(/\s+/g, "");
+        if (isInitialsQuery(term) && captionInitials.includes(compact)) return true;
+        // Allow omitted Hangul spacing without broadening one- or
+        // two-character guesses or joining words across punctuation.
+        if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
+        const keys = keyboardText(term);
+        if (keys.length >= 2 && name.includes(keys)) return true;
+        // Preserve the short-query guard for Latin keys typed for Hangul.
+        if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+        return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
+            || (compact.length >= 3 && wordKeys.includes(compact)));
+    }
+    if (matchesTerm(query)) return true;
+    const terms = query.split(/\s+/);
+    return terms.length > 1 && terms.every(matchesTerm);
+}
+
+// A colon deliberately separates window activation from ordinary app search.
+function windowQuery(text) {
+    const match = /^(?:창|window|windows)\s*:\s*(.*)$/.exec(normalized(text));
+    return match ? match[1].trim().slice(0, 120) : null;
+}
+function windowMatches(rows, query) {
+    if (!Array.isArray(rows) || typeof query !== "string") return [];
+    const seen = new Set();
+    return rows.filter(row => {
+        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) return false;
+        seen.add(row.id);
+        return matchesWindow(row, query);
+    });
+}
+// A title or app change invalidates a captured result. Moving the same window
+// to another screen does not invalidate it.
+function sameWindowTarget(before, after) {
+    return !!before && !!after && before.id === after.id
+        && before.appId === after.appId && before.title === after.title;
+}

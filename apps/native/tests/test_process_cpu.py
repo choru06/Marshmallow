@@ -1,0 +1,84 @@
+"""CPU measurement and ordering contracts for process snapshots."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from apps.native.processes import parse_stat, read_processes, sample_processes, cpu_percent, select_processes
+
+
+def stat(pid, ticks=0, start=100, rss=2, name='worker'):
+    fields = ['S'] + ['0'] * 21
+    fields[11], fields[12], fields[19], fields[21] = str(ticks), '0', str(start), str(rss)
+    return f'{pid} ({name}) ' + ' '.join(fields) + '\n'
+
+
+def row(pid, ticks, stamp, start=100, rss=10):
+    return dict(pid=pid, name='worker', state='S', rssBytes=rss,
+                cpuTicks=ticks, startTicks=start, sampledNs=stamp)
+
+
+class CpuTests(unittest.TestCase):
+    def test_counter_parsing_and_rejection(self):
+        r = parse_stat(stat(42, 12, 123), 42, 4096, include_cpu=True)
+        self.assertEqual((r['cpuTicks'], r['startTicks']), (12, 123))
+        with self.assertRaises(ValueError):
+            parse_stat(stat(42, -1), 42, 4096, include_cpu=True)
+
+    def test_one_core_scale_and_zero(self):
+        a = row(7, 100, 1_000_000_000)
+        self.assertEqual(cpu_percent(a, row(7, 200, 2_000_000_000), 100), 100.0)
+        self.assertEqual(cpu_percent(a, row(7, 350, 2_000_000_000), 100), 250.0)
+        self.assertEqual(cpu_percent(a, row(7, 100, 2_000_000_000), 100), 0.0)
+
+    def test_reuse_and_invalid_interval(self):
+        a = row(7, 100, 1_000_000_000)
+        for b in (row(8, 200, 2_000_000_000), row(7, 200, 2_000_000_000, start=101),
+                  row(7, 99, 2_000_000_000), row(7, 200, 1_000_000_001),
+                  row(7, 200, 10_000_000_000)):
+            self.assertIsNone(cpu_percent(a, b, 100))
+        self.assertIsNone(cpu_percent(None, a, 100))
+        self.assertIsNone(cpu_percent(a, a, 0))
+
+    def test_sample_joins_identity_and_drops_raw_counters(self):
+        before = {'rows': [row(7, 100, 1_000_000_000), row(8, 5, 1_000_000_000)], 'skipped': 0, 'limited': False}
+        after = {'rows': [row(7, 150, 2_000_000_000), row(8, 10, 2_000_000_000, start=101), row(9, 0, 2_000_000_000)], 'skipped': 2, 'limited': True}
+        with patch('apps.native.processes._read_snapshot', side_effect=[before, after]), patch('apps.native.processes.time.sleep') as sleep:
+            result = sample_processes(clock_ticks=100)
+        sleep.assert_called_once_with(0.35)
+        self.assertEqual([r['cpuPercent'] for r in result['rows']], [50., None, None])
+        self.assertEqual(set(result['rows'][0]), {'pid','name','state','rssBytes','cpuPercent'})
+        self.assertEqual((result['skipped'], result['limited']), (2, True))
+
+    def test_sort_filter_before_limit_and_unknown_last(self):
+        rows = [dict(pid=1, name='big', rssBytes=900, cpuPercent=None),
+                dict(pid=2, name='worker', rssBytes=10, cpuPercent=0),
+                dict(pid=3, name='Blender', rssBytes=1, cpuPercent=150)]
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'cpu', 2)], [3,2])
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'memory', 2)], [1,2])
+        self.assertEqual([r['pid'] for r in select_processes(rows, 'blender', 'memory', 1)], [3])
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'cpu', 3)], [3,2,1])
+
+    def test_details_are_separate_from_public_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / '42'
+            path.mkdir()
+            fields = ['S'] + ['0'] * 21
+            fields[1], fields[17], fields[19], fields[21] = '5', '4', '123', '2'
+            (path / 'stat').write_text('42 (worker) ' + ' '.join(fields) + '\n')
+            with patch('apps.native.processes.time.sleep'):
+                result = sample_processes(Path(tmp), include_details=True)
+            public = result['rows'][0]
+            self.assertEqual((public['parentPid'], public['threads']), (5, 4))
+            self.assertNotIn('startTicks', public)
+            self.assertNotIn('inode', public)
+            self.assertEqual(result['identities'][42]['startTicks'], 123)
+            self.assertEqual(result['identities'][42]['inode'], path.stat().st_ino)
+
+    def test_real_fixture_snapshot_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / '42'; p.mkdir(); (p/'stat').write_text(stat(42, 123))
+            r = read_processes(Path(tmp), page_size=4096)
+            self.assertEqual(r['rows'][0], {'pid':42,'name':'worker','state':'S','rssBytes':8192})
+
+if __name__ == '__main__':
+    unittest.main()

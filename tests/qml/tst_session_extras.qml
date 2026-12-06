@@ -325,6 +325,62 @@ Item {
             extras.setRecording(false);
             stop(watcher);
         }
+        function test_clipboard_full_preview_does_not_copy_and_closes_when_hidden() {
+            card = cardComponent.createObject(root, {extras: extras, width: 300});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            const value = "첫 줄\n\t<b>원문</b>\n" + "길게 작성한 기록\n".repeat(40);
+            send(watcher, {text: value});
+            Quickshell.clipboardText = "현재 클립보드";
+            const action = findChild(card, "clipboardPreviewEntry");
+            verify(action && action.visible);
+            tryVerify(() => action.width >= 48 && action.height >= 48);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryVerify(() => findChild(card, "clipboardPreviewText") !== null);
+            const preview = findChild(card, "clipboardPreviewText");
+            compare(preview.text, value);
+            compare(preview.textFormat, Text.PlainText);
+            compare(Quickshell.clipboardText, "현재 클립보드");
+            const viewport = findChild(card, "clipboardPreviewViewport");
+            tryVerify(() => viewport.height > 0 && viewport.contentHeight > viewport.height);
+            viewport.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_PageDown);
+            verify(viewport.contentY > 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(card, "previewValue", "");
+            verify(action.activeFocus);
+            action.clicked();
+            compare(card.previewValue, value);
+            findChild(card, "clipboardHistorySearch").text = "없는 값";
+            tryCompare(card, "previewValue", "");
+            tryVerify(() => findChild(card, "clipboardPreviewText") === null);
+            findChild(card, "clipboardHistorySearch").text = "";
+            findChild(card, "clipboardPreviewEntry").clicked();
+            compare(card.previewValue, value);
+            extras.forgetText(value);
+            tryCompare(card, "previewValue", "");
+            send(watcher, {text: value});
+            findChild(card, "clipboardPreviewEntry").clicked();
+            compare(card.previewValue, value);
+            card.visible = false;
+            compare(card.previewValue, "");
+            card.visible = true;
+            findChild(card, "clipboardPreviewEntry").clicked();
+            compare(card.previewValue, value);
+            extras.recordingDeadline = Date.now() - 1;
+            compare(card.previewValue, "");
+            // A resumed event loop cannot expose an expired value even before
+            // the timer or the helper reports expiry.
+            card.togglePreview(value);
+            verify(!extras.recording);
+            compare(card.previewValue, "");
+            compare(extras.history.length, 0);
+            compare(Quickshell.clipboardText, "현재 클립보드");
+            stop(watcher);
+        }
         function test_clipboard_filter_empty_recovery_and_compact_buttons() {
             card = cardComponent.createObject(root, {extras: extras, width: 300,
                 stateModel: {pastePrevious: function(value) {}}});

@@ -13,6 +13,15 @@ Scope {
     // Newest presentation first, including in-place updates.
     readonly property var list: Policy.historyNewestFirst(tracked, arrivalOrder)
     readonly property int count: list.length
+    // Session-memory acknowledgements; never dismiss or persist a notification.
+    property var readOrder: ({})
+    readonly property int unreadCount: Policy.unreadCount(list, arrivalOrder, readOrder)
+    function markRead(targets) {
+        const next = Policy.markRead(list, arrivalOrder, readOrder, targets);
+        if (next === readOrder) return false;
+        readOrder = next;
+        return true;
+    }
     readonly property int historyLimit: 100
     property var popups: []
     // When each notification arrived, by its ID.
@@ -37,6 +46,7 @@ Scope {
             note.expire();
         arrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
         arrivalOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
+        readOrder = Policy.retainedTimes(list, readOrder);
     }
     function age(note, now) {
         const since = arrived[note.id];

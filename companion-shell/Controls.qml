@@ -20,7 +20,7 @@ Item {
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     // Read the shared, validated source rather than caching a device snapshot.
-    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    readonly property var batteryReading: BatteryLogic.presentation(stateModel.batteryState?.reading)
     function batteryStateLabel(reading) {
         if (!reading) return "";
         switch (reading.state) {
@@ -35,7 +35,7 @@ Item {
     }
     function batteryEstimateLabel(reading) {
         if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        const minutes = reading.minutes;
         if (!minutes) return "";
         const hours = Math.floor(minutes / 60), rest = minutes % 60;
         const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
@@ -648,6 +648,24 @@ Item {
     // Disclosures. "더 보기" keeps its state while the shell runs; device
     // information always opens closed.
     property bool moreExpanded: false
+    property bool accessibilityExpanded: false
+    readonly property var accessibilityOptions: theme.editingOptions || ({})
+    readonly property bool accessibilityAvailable: typeof theme.setOption === "function"
+        && typeof accessibilityOptions.textScale === "number"
+        && typeof accessibilityOptions.highContrast === "boolean"
+        && typeof accessibilityOptions.reduceTransparency === "boolean"
+        && typeof accessibilityOptions.reducedMotion === "boolean"
+        && typeof accessibilityOptions.animationsEnabled === "boolean"
+    readonly property bool accessibilityWritable: accessibilityAvailable && theme.settingsWritable !== false
+    function setAccessibilityOption(key,value) {
+        if (!accessibilityExpanded || !visible || !accessibilityWritable) return false;
+        if (key === "textScale") {
+            if (![0.9,1,1.15,1.3].includes(value)) return false;
+        } else if (!["highContrast","reduceTransparency","reducedMotion"].includes(key)
+                || typeof value !== "boolean"
+                || (key === "reducedMotion" && !accessibilityOptions.animationsEnabled)) return false;
+        return theme.setOption(key,value);
+    }
     property bool infoExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
@@ -875,6 +893,7 @@ Item {
         infoExpanded = false;
         startupAppsExpanded = false;
         recentFilesExpanded = false;
+        accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
@@ -1393,7 +1412,12 @@ Item {
     }
     function shortcutNote(id) {
         switch (id) {
-        case "notifications": return stateModel.notify ? (stateModel.notify.count ? stateModel.notify.count + "개" : "없음") : "";
+        case "notifications": {
+            const notify = stateModel.notify;
+            if (!notify) return "";
+            const unread = typeof notify.unreadCount === "number" ? notify.unreadCount : notify.count;
+            return unread ? "새 " + unread + "개" : notify.count ? "기록 " + notify.count + "개" : "없음";
+        }
         case "memo": return theme.memo.trim().split("\n")[0].slice(0, 18);
         case "tasks":
             const count = (theme.tasks || []).filter(task => !task.done).length;
@@ -2843,20 +2867,62 @@ Item {
                 }
             }
 
-            // One power mode control and one keep-awake row, whatever the backend.
+            // Keep the current battery reading, power mode and keep-awake together.
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== "" || controls.powerPolicy !== null
+                visible: controls.batteryReading !== null || controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== "" || controls.powerPolicy !== null
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     spacing: 8
-                    RowLayout {
+                    ColumnLayout {
+                        objectName: "batteryInfoGroup"
+                        visible: controls.batteryReading !== null
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.weight: Font.DemiBold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    GridLayout {
+                        id: powerModeRow
+                        objectName: "powerModeRow"
                         visible: controls.powerOptions.length > 0
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: width >= powerModeLabel.implicitWidth + powerModeTrack.implicitWidth + 10 ? 2 : 1
+                        columnSpacing: 10
+                        rowSpacing: 4
                         Text {
+                            id: powerModeLabel
+                            Layout.fillWidth: powerModeRow.columns === 1
                             text: "전원 모드"
                             textFormat: Text.PlainText
                             font.family: controls.theme.fontFamily
@@ -2867,6 +2933,7 @@ Item {
                             Accessible.ignored: true
                         }
                         Segmented {
+                            id: powerModeTrack
                             objectName: "powerModeControl"
                             theme: controls.theme
                             Layout.fillWidth: true
@@ -3116,6 +3183,114 @@ Item {
                         extras: controls.stateModel.sessionExtras
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
+                    }
+                }
+            }
+
+            DisclosureRow {
+                id: accessibilityToggle
+                objectName: "quickAccessibilityToggle"
+                visible: controls.accessibilityAvailable
+                text: qsTr("접근성")
+                label: controls.accessibilityExpanded ? qsTr("접근성 접기") : qsTr("접근성 열기")
+                symbol: "configure"
+                expanded: controls.accessibilityExpanded
+                onClicked: controls.accessibilityExpanded = !controls.accessibilityExpanded
+            }
+            Reveal {
+                objectName: "quickAccessibilitySection"
+                expanded: controls.accessibilityExpanded && accessibilityToggle.visible
+                opener: () => { controls.accessibilityExpanded = true; }
+                Group {
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            text: qsTr("마시멜로 셸의 화면과 움직임을 조절합니다.")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        ListRow {
+                            objectName: "quickHighContrast"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("고대비 모드")
+                            current: controls.accessibilityOptions.highContrast === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("highContrast", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReduceTransparency"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("투명도 줄이기")
+                            current: controls.accessibilityOptions.reduceTransparency === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("reduceTransparency", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReducedMotion"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("움직임 줄이기")
+                            note: controls.accessibilityOptions.animationsEnabled === false ? qsTr("애니메이션 꺼짐") : qsTr("페이드만 사용")
+                            current: controls.accessibilityOptions.reducedMotion === true
+                            enabled: controls.accessibilityWritable && controls.accessibilityOptions.animationsEnabled === true
+                            onClicked: controls.setAccessibilityOption("reducedMotion", !current)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 12
+                            Layout.rightMargin: 12
+                            text: qsTr("글자 크기 · %1%").arg(Math.round((controls.accessibilityOptions.textScale || 1) * 100))
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.Heading
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            columns: width >= 320 ? 4 : 2
+                            uniformCellWidths: true
+                            Repeater {
+                                model: [0.9,1,1.15,1.3]
+                                ActionButton {
+                                    required property real modelData
+                                    objectName: "quickTextScale-" + Math.round(modelData * 100)
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: Math.round(modelData * 100) + "%"
+                                    label: qsTr("글자 크기 %1%").arg(Math.round(modelData * 100))
+                                    accent: controls.accessibilityOptions.textScale === modelData
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    enabled: controls.accessibilityWritable
+                                    onClicked: if (!accent) controls.setAccessibilityOption("textScale",modelData)
+                                }
+                            }
+                        }
+                        Text {
+                            objectName: "quickAccessibilitySaveStatus"
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            visible: text !== ""
+                            text: controls.theme.settingsWritable === false ? qsTr("설정을 저장할 수 없습니다. 모양 설정에서 복구하세요.")
+                                : controls.theme.savingSettings === true ? qsTr("저장 중…")
+                                : controls.theme.saveStatus === "failed" ? qsTr("저장 실패. 다시 시도하세요.") : ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
                     }
                 }
             }
@@ -3572,45 +3747,6 @@ Item {
                                 text: startupCard.message
                                 Accessible.role: Accessible.AlertMessage
                             }
-                        }
-                    }
-                }
-
-                Group {
-                    objectName: "batteryInfoGroup"
-                    theme: controls.theme
-                    visible: controls.batteryReading !== null
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.margins: 12
-                        spacing: 6
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTr("배터리")
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
-                        }
-                        Text {
-                            objectName: "batteryInfoStatus"
-                            Layout.fillWidth: true
-                            text: controls.batteryReading
-                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            wrapMode: Text.Wrap
-                        }
-                        Text {
-                            objectName: "batteryInfoEstimate"
-                            Layout.fillWidth: true
-                            text: controls.batteryEstimateLabel(controls.batteryReading)
-                            visible: text !== ""
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                            wrapMode: Text.Wrap
                         }
                     }
                 }

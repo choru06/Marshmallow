@@ -1,0 +1,82 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from apps.native.process_drm import parse_fdinfo, compare_clients, sample_client_gpu, scan_clients
+
+
+def fdinfo(driver='i915', client=4, extra='drm-engine-render: 100000000 ns\ndrm-resident-local0: 64 KiB\n'):
+    return f'pos: 0\ndrm-driver: {driver}\ndrm-pdev: 0000:01:00.0\ndrm-client-id: {client}\n' + extra
+
+
+def fixture(root, pid=42):
+    p = root / str(pid); p.mkdir(); (p/'fdinfo').mkdir()
+    fields = ['S'] + ['0']*21; fields[19]='123'; fields[21]='1'
+    (p/'stat').write_text(f'{pid} (worker) ' + ' '.join(fields))
+    (p/'status').write_text('Uid:\t'+'\t'.join([str(os.getuid())]*4)+'\n')
+    st=p.stat()
+    return p, dict(pid=pid, uid=os.getuid(), startTicks=123, name='worker', device=st.st_dev, inode=st.st_ino)
+
+
+class DrmTests(unittest.TestCase):
+    def test_i915_time_capacity_and_resident(self):
+        a=parse_fdinfo(fdinfo(extra='drm-engine-render: 100000000 ns\ndrm-engine-capacity-render: 2\n'))
+        b=parse_fdinfo(fdinfo(extra='drm-engine-render: 500000000 ns\ndrm-engine-capacity-render: 2\ndrm-resident-local0: 64 KiB\n'))
+        a['stamp']=1_000_000_000; b['stamp']=2_000_000_000
+        a['fds']={3}; b['fds']={3}
+        row=compare_clients([a],[b])[0]
+        self.assertEqual(row['engines'], [{'name':'render','percent':20.0}])
+        self.assertEqual(row['memory'], [{'region':'local0','bytes':65536}])
+        self.assertNotIn('client', row)
+
+    def test_xe_cycles_capacity_and_zero(self):
+        def make(busy,total,stamp):
+            x=parse_fdinfo(fdinfo('xe',extra=f'drm-cycles-ccs: {busy}\ndrm-total-cycles-ccs: {total}\ndrm-engine-capacity-ccs: 4\ndrm-resident-vram0: 2 MiB\n'))
+            x.update(stamp=stamp,fds={5});return x
+        a,b=make(100,1000,1_000_000_000),make(500,1200,2_000_000_000)
+        self.assertEqual(compare_clients([a],[b])[0]['engines'][0]['percent'],50.)
+        self.assertEqual(compare_clients([a],[make(100,1200,2_000_000_000)])[0]['engines'][0]['percent'],0.)
+        self.assertEqual(compare_clients([a],[b])[0]['memory'][0]['bytes'],2*1048576)
+
+    def test_unknown_regression_reuse_and_capacity(self):
+        a=parse_fdinfo(fdinfo()); a.update(stamp=1_000_000_000,fds={3})
+        for extra,fd,stamp in [('drm-engine-render: 1 ns\n',3,2_000_000_000),('drm-engine-render: 900000000 ns\n',4,2_000_000_000),('drm-engine-render: 900000000 ns\n',3,1_000_000_001),('drm-engine-render: 900000000 ns\ndrm-engine-capacity-render: 2\n',3,2_000_000_000)]:
+            b=parse_fdinfo(fdinfo(extra=extra)); b.update(stamp=stamp,fds={fd})
+            self.assertIsNone(compare_clients([a],[b])[0]['engines'][0]['percent'])
+
+    def test_bad_fields_and_memory_alias(self):
+        self.assertIsNone(parse_fdinfo('pos: 0\n'))
+        self.assertIsNone(parse_fdinfo(fdinfo(extra='drm-client-id: 5\n')))
+        self.assertIsNone(parse_fdinfo(fdinfo('unknown')))
+        self.assertIsNone(parse_fdinfo('x'*16385))
+        a=parse_fdinfo(fdinfo('amdgpu',extra='drm-memory-vram: 2 MiB\ndrm-resident-vram: 1 MiB\ndrm-resident-gtt: 3 KB\n'))
+        self.assertEqual(a['memory'],{'vram':1048576})
+        a=parse_fdinfo(fdinfo(extra='drm-engine-render: 3 ns\ndrm-engine-capacity-render: 0\n'))
+        self.assertIsNone(a['capacity']['render'])
+
+    def test_scan_duplicate_and_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); p, identity=fixture(root)
+            (p/'fdinfo/3').write_text(fdinfo()); (p/'fdinfo/4').write_text(fdinfo())
+            (p/'fdinfo/5').symlink_to(p/'fdinfo/3')
+            rows,limited=scan_clients(identity,root)
+            self.assertEqual(len(rows),1);self.assertEqual(rows[0]['fds'],{3,4});self.assertTrue(limited)
+
+    def test_identity_mismatch_and_scan_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);p,identity=fixture(root)
+            for i in range(257): (p/'fdinfo'/str(i)).write_text('pos: 0\n')
+            self.assertEqual(scan_clients(identity,root),([],True))
+            self.assertEqual(sample_client_gpu(dict(identity,startTicks=124),root)['status'],'unavailable')
+            self.assertEqual(sample_client_gpu(dict(identity,uid=os.getuid()+1),root)['status'],'unavailable')
+
+    def test_sample_real_fixture_and_disappearance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);p,identity=fixture(root)
+            (p/'fdinfo/3').write_text(fdinfo())
+            with patch('apps.native.process_drm.time.sleep', side_effect=lambda _: (p/'fdinfo/3').write_text(fdinfo(extra='drm-engine-render: 200000000 ns\n'))), patch('apps.native.process_drm.time.monotonic_ns', side_effect=[1_000_000_000,2_000_000_000]):
+                result=sample_client_gpu(identity,root)
+            self.assertEqual(result['status'],'ok');self.assertEqual(result['clients'][0]['engines'][0]['percent'],10.)
+            with patch('apps.native.process_drm.time.sleep', side_effect=lambda _: (p/'stat').unlink()):
+                self.assertEqual(sample_client_gpu(identity,root)['status'],'unavailable')
