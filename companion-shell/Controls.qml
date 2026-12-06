@@ -90,6 +90,8 @@ Item {
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
         ? liveVolume.defaultSink : device ? device.defaultSink : null
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
+    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+        ? liveVolume.sink : activeSinkId ?? null
     readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
     readonly property var wifi: (device && device.wifi) || null
     // "off" is the radio switched off in software; "blocked" is rfkill (airplane
@@ -2464,7 +2466,7 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
-                    targetKey: controls.activeSinkId ?? null
+                    targetKey: controls.volumeTarget
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"

@@ -1282,7 +1282,9 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
-    readonly property var volumeTarget: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined ? liveVolume.defaultSink : (device?.defaultSink ?? null)
+    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+        ? liveVolume.sink : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
+            ? liveVolume.defaultSink : (device?.defaultSink ?? null)
     onVolumeTargetChanged: {
         // A queued absolute level belongs to the output shown at the time of
         // the gesture. Other queued actions must keep their order.

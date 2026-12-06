@@ -99,6 +99,8 @@ QtObject {
     }
 
     // Native audio writes. Return expected state, not a server acknowledgement.
+    // The expected node is a live object reference, not a serialized device ID:
+    // a hot-unplug can recycle the ID before the confirmation timer runs.
     function requestSound(verb, argument) {
         if (verb === "mic-volume") {
             if (!sourceReady || micPercent < 0 || !/^[0-9]{1,3}$/.test(String(argument)) || Number(argument) > 100)
@@ -106,7 +108,7 @@ QtObject {
             const node = source;
             const level = Number(argument);
             node.audio.volume = level / 100;
-            return {source: true, id: node.id, level: level};
+            return {source: true, node: node, id: node.id, level: level};
         }
         if (!sinkReady) return null;
         const node = sink;
@@ -120,15 +122,15 @@ QtObject {
         else return null;
         if (verb === "sound" && argument === "mute") node.audio.muted = mute;
         else node.audio.volume = level / 100;
-        return {id:node.id, level:level, muted:mute};
+        return {node:node, id:node.id, level:level, muted:mute};
     }
     function soundObservation(expected) {
         if (expected && expected.source === true) {
-            if (!sourceReady || source.id !== expected.id || micPercent < 0) return null;
+            if (!sourceReady || source !== expected.node || source.id !== expected.id || micPercent < 0) return null;
             return {matches: Math.abs(micPercent - expected.level) <= 1,
                 value: {mic: {available: true, value: micPercent, muted: micMuted}}};
         }
-        if (!sinkReady || !expected || sink.id !== expected.id) return null;
+        if (!sinkReady || !expected || sink !== expected.node || sink.id !== expected.id) return null;
         const current = {value:Math.round(sink.audio.volume * 100),muted:sink.audio.muted === true};
         return {matches:current.value === expected.level && current.muted === expected.muted,value:{sound:current}};
     }
