@@ -115,3 +115,25 @@ function validMetadataRows(rows) {
 function compareByteCounts(a, b) {
     return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }
+
+// Preview only the formats supported by the bounded Python helper.
+function previewKind(row) {
+    if (!row || row.canOpen !== true || typeof row.name !== "string") return "";
+    const extension = extensionOf(row.name);
+    if ([".txt", ".md", ".csv", ".log"].includes(extension)) return "text";
+    if ([".png", ".jpg", ".jpeg", ".webp"].includes(extension)) return "image";
+    return "";
+}
+
+function validPreview(value, row) {
+    if (!value || !row || !/^[0-9a-f]{64}$/.test(row.id) || value.id !== row.id
+            || !previewKind(row) || value.kind !== previewKind(row)) return false;
+    if (value.kind === "text") return typeof value.text === "string" && value.text.length <= 4096
+        && value.text.split("\n").length <= 24 && typeof value.truncated === "boolean"
+        && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value.text);
+    return Number.isSafeInteger(value.width) && Number.isSafeInteger(value.height)
+        && value.width > 0 && value.height > 0 && value.width * value.height <= 12000000
+        && typeof value.png === "string" && value.png.length <= 699052 && value.png.length % 4 === 0
+        && value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png)
+        && !/\s/.test(value.png);
+}
