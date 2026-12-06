@@ -1897,11 +1897,16 @@ def startup_read(config):
     return ids
 
 
-def startup_catalog(api):
+def startup_catalog(api, *, selected=None):
+    # Login needs only the saved IDs, but still checks GIO enumeration and
+    # the same visibility/executable rules as the settings catalog.
+    wanted = None if selected is None else set(selected)
     apps = {}
     for app in api.AppInfo.get_all():
         key = app.get_id()
-        if startup_valid_id(key) and app.should_show() and key not in apps:
+        if not startup_valid_id(key) or (wanted is not None and key not in wanted):
+            continue
+        if app.should_show() and key not in apps:
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
@@ -1995,7 +2000,7 @@ def startup_run():
     os.close(fd)
     if not ids:
         return {"alreadyStarted": False, "failed": []}
-    apps = startup_catalog(startup_api())
+    apps = startup_catalog(startup_api(), selected=ids)
     failed = []
     for index, key in enumerate(ids):
         if not managed_session_request("probe"):
