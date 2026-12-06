@@ -59,8 +59,8 @@ TestCase {
         verify(config.roundedFontRequested, "uncommitted selection does not change fonts");
         store.finishSave();
         verify(!config.roundedFontRequested);
-        compare(String(regular.source), "");
-        compare(String(bold.source), "");
+        verify(String(regular.source).endsWith("NanumSquareRoundR.ttf"));
+        verify(String(bold.source).endsWith("NanumSquareRoundB.ttf"));
         verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
         tryCompare(config, "suitFontReady", true);
         compare(config.fontFamily, suit.name);
@@ -68,13 +68,13 @@ TestCase {
         verify(config.setOption("fontChoice", "system"));
         store.finishSave();
         verify(!config.roundedFontRequested && !config.suitFontRequested);
-        compare(String(suit.source), "");
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
         compare(config.fontAxes(700), {});
         verify(config.setOption("fontChoice", "rounded"));
         store.finishSave();
         tryCompare(config, "roundedFontReady", true);
         compare(config.fontFamily, regular.name);
-        compare(String(suit.source), "");
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
     }
 
     function test_hidden_appearance_uses_current_snapshot_when_opened() {

@@ -315,17 +315,29 @@ Scope {
     FontLoader {
         id: roundedRegular
         objectName: "roundedRegularFont"
-        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundR.ttf") : ""
+        Binding on source {
+            when: config.roundedFontRequested
+            value: config.fontFile("rounded/NanumSquareRoundR.ttf")
+            restoreMode: Binding.RestoreNone
+        }
     }
     FontLoader {
         id: roundedBold
         objectName: "roundedBoldFont"
-        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundB.ttf") : ""
+        Binding on source {
+            when: config.roundedFontRequested
+            value: config.fontFile("rounded/NanumSquareRoundB.ttf")
+            restoreMode: Binding.RestoreNone
+        }
     }
     FontLoader {
         id: suit
         objectName: "suitFont"
-        source: config.suitFontRequested ? config.fontFile("SUIT-Variable.ttf") : ""
+        Binding on source {
+            when: config.suitFontRequested
+            value: config.fontFile("SUIT-Variable.ttf")
+            restoreMode: Binding.RestoreNone
+        }
     }
 
     readonly property string settingsPath: {

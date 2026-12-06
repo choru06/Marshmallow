@@ -229,7 +229,7 @@ Scope {
             property bool visited: false
             active: visited || switcher.shown
             onLoaded: {
-                visited = true;
+                Qt.callLater(() => { if (panelLoader.item) panelLoader.visited = true; });
                 if (switcher.shown) item.focusSelection();
             }
             sourceComponent: FocusScope {

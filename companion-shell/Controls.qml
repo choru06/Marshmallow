@@ -3453,10 +3453,11 @@ Item {
                         handledRequest = 0;
                         scrollPending = false;
                     }
-                    onLoaded: {
-                        visited = true;
-                        revealRequested();
-                    }
+                    onLoaded: Qt.callLater(() => {
+                        if (!sessionCard.item) return;
+                        sessionCard.visited = true;
+                        sessionCard.revealRequested();
+                    })
                     Connections {
                         target: controls.stateModel
                         ignoreUnknownSignals: true

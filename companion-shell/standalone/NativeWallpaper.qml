@@ -268,7 +268,12 @@ Item {
         property bool visited: false
         active: visited || root.effectiveMode === "weather"
         visible: root.effectiveMode === "weather"
-        onLoaded: visited = true
+        Connections {
+            target: root
+            function onEffectiveModeChanged() {
+                if (root.effectiveMode === "weather") weatherLoader.visited = true;
+            }
+        }
         sourceComponent: Weather.WeatherScene {
             objectName: "nativeWallpaperWeather"
             scene: root.weatherScene
@@ -308,7 +313,10 @@ Item {
     }
     onDecodeEnabledChanged: commitDecodeSize()
     onTargetDecodeSizeChanged: queueDecodeSize()
-    Component.onCompleted: commitDecodeSize()
+    Component.onCompleted: {
+        weatherLoader.visited = effectiveMode === "weather";
+        commitDecodeSize();
+    }
     Timer {
         id: decodeTimer
         objectName: "nativeWallpaperDecodeTimer"
