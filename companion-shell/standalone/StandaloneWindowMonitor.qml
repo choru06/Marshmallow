@@ -410,6 +410,13 @@ QtObject {
         catch (_) { stopUnresponsive("작업공간 이동 요청을 전달하지 못했습니다."); return false; }
         return true;
     }
+    function moveToOutput(choice, owner) {
+        if (!ready || actionBusy || !choice) return false;
+        const row=windows.find(w=>w.id===choice.id);
+        if (!Logic.validOutputMove(row,choice,workspaces,Quickshell.screens,
+                                   capabilities,snapshot.sessionEpoch)) return false;
+        return moveToWorkspace(choice.id,choice.workspaceRef,owner);
+    }
     function focusWorkspace(id, owner) {
         if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
