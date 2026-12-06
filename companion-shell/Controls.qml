@@ -3370,6 +3370,8 @@ Item {
                 expanded: controls.favoriteFoldersExpanded
                 opener: () => { controls.favoriteFoldersExpanded = true; }
                 FavoriteFoldersCard {
+                    id: favoriteFoldersCard
+                    objectName: "favoriteFoldersCard"
                     theme: controls.theme
                     requested: controls.visible && controls.favoriteFoldersExpanded
                 }
@@ -3390,6 +3392,17 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                    favoriteFolders: favoriteFoldersCard.folders
+                    favoriteReady: favoriteFoldersCard.canAccept
+                    addFavoriteFolder: path => {
+                        if (!controls.visible || !controls.recentFilesExpanded || !favoriteFoldersCard.canAccept)
+                            return false;
+                        controls.favoriteFoldersExpanded = true;
+                        // Show the existing writer's status and resulting list.
+                        // Keep the recent list open, so the user can return to it.
+                        controls.focusControl("favoriteFoldersToggle");
+                        return favoriteFoldersCard.addPath(path);
+                    }
                 }
             }
 

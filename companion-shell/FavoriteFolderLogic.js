@@ -34,3 +34,14 @@ function removeFolder(values, value) {
     if (!folders.includes(value)) return null;
     return folders.filter(path => path !== value);
 }
+
+
+// Only a currently visible, explicitly selected record may supply a folder.
+// Keep literal path identity; the existing directory helper validates it
+// and resolves symlinks before the settings write.
+function recentFolderCandidate(rows, id, expected, folders) {
+    if (!Array.isArray(rows) || typeof id !== "string" || !/^[0-9a-f]{64}$/.test(id)) return "";
+    const row = rows.find(item => item && item.id === id);
+    if (!row || row.folder !== expected || !expected || folderPath(expected) !== expected) return "";
+    return addFolder(folders, expected) !== null ? expected : "";
+}
