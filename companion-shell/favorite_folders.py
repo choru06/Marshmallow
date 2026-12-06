@@ -66,7 +66,20 @@ def search_terms(query):
     terms = unicodedata.normalize('NFKC', query).casefold().split()
     if not terms:
         raise FolderError('검색어를 입력하세요.')
-    return terms
+    # One explicit final-extension filter; an extension-only query is valid.
+    extension = None
+    literals = []
+    for term in terms:
+        if not term.startswith('ext:'):
+            literals.append(term)
+            continue
+        suffix = term[4:]
+        if suffix.startswith('.'):
+            suffix = suffix[1:]
+        if extension is not None or not re.fullmatch(r'[a-z0-9][a-z0-9_+-]{0,15}', suffix):
+            raise FolderError('확장자는 ext:blend처럼 하나만 입력하세요.')
+        extension = '.' + suffix
+    return literals, extension
 
 
 @contextmanager
@@ -111,7 +124,10 @@ def search_directory_fd(root_fd, chain):
 
 
 def search_folder(value, query):
-    terms = search_terms(query)
+    # Reuse recent-file relevance and Korean initial matching. A relative
+    # path deliberately excludes the selected root and its ancestors.
+    from recent_files import search_rank
+    terms, extension = search_terms(query)
     phrase = ' '.join(terms)
     matches = []
     scanned, skipped, limited = 0, 0, False
@@ -144,9 +160,11 @@ def search_folder(value, query):
                             if not is_dir and not stat.S_ISREG(info.st_mode):
                                 continue
                             name = unicodedata.normalize('NFKC', entry.name).casefold()
-                            if all(term in name for term in terms):
-                                rank = 0 if name == phrase else 1 if name.startswith(phrase) else 2
-                                matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                            suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
+                            if extension is None or (not is_dir and suffix == extension):
+                                rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
+                                if rank is not None:
+                                    matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                             if is_dir:
                                 if len(chain) >= SEARCH_DEPTH:
                                     limited = True
