@@ -98,3 +98,14 @@ function moveConfirmed(items, id, direction, neighborId) {
     const other = items.findIndex(item => item.id === neighborId);
     return at >= 0 && other >= 0 && (direction === -1 ? at < other : at > other);
 }
+
+// Undo follows the original next surviving neighbour, then the preceding
+// one. If both are gone, use the bounded former index. No existing task
+// changes relative order, even when another screen reordered the list.
+function restoreIndex(items, record) {
+    const next = record.afterId ? items.findIndex(item => item.id === record.afterId) : -1;
+    if (next >= 0) return next;
+    const previous = record.beforeId ? items.findIndex(item => item.id === record.beforeId) : -1;
+    if (previous >= 0) return previous + 1;
+    return Math.max(0, Math.min(items.length, Number.isInteger(record.index) ? record.index : items.length));
+}
