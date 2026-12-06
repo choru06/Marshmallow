@@ -1086,6 +1086,10 @@ Scope {
         function closePage(): void { scene.closeSheet(); }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
+        function pageLoadState(): string {
+            if (scene.page === "") return content.item ? ":closing" : ":empty";
+            return scene.page + (content.item && content.item.pageReady ? ":ready" : ":loading");
+        }
         // For checks: the window state this screen follows, and where it came from.
         function windowReport(): string {
             const live = windowState.item;

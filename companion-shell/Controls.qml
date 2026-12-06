@@ -1973,7 +1973,13 @@ Item {
                     nearbyMessage = "";
                 }
                 property bool btNearbyOpen: false
-                onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
+                // Do not build saved-network/device delegates before the user
+                // first opens the drawer. Retain them for focus and exit motion.
+                property bool rowsBuilt: false
+                onExpandedChanged: {
+                    if (expanded) rowsBuilt = true;
+                    else { clearNearby(); controls.endBtSession(); }
+                }
                 onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
                 onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
 
@@ -2139,7 +2145,7 @@ Item {
                             width: radioList.width
                             spacing: 0
                             Repeater {
-                                model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
+                                model: (radioDrawer.expanded || radioDrawer.rowsBuilt) && radioDrawer.radioOn ? radioDrawer.entries || [] : []
                                 RowLayout {
                                     id: entryRow
                                     required property var modelData
@@ -2677,8 +2683,11 @@ Item {
                     }
                 }
                 Reveal {
+                    id: audioOutputDrawer
                     objectName: "audioOutputDrawer"
                     expanded: outputPicker.expanded
+                    property bool rowsBuilt: false
+                    onExpandedChanged: if (expanded) rowsBuilt = true
                     Group {
                         theme: controls.theme
                         DrawerMessage {
@@ -2690,7 +2699,7 @@ Item {
                             }
                         }
                         Repeater {
-                            model: controls.outputs
+                            model: audioOutputDrawer.expanded || audioOutputDrawer.rowsBuilt ? controls.outputs : []
                             DrawerRow {
                                 id: output
                                 required property var modelData
@@ -3372,8 +3381,12 @@ Item {
                     id: sessionCard
                     objectName: "sessionExtrasLoader"
                     Layout.fillWidth: true
-                    active: !!controls.stateModel.sessionExtras
+                    // Keep the shared session state running, but construct its
+                    // expensive UI only on disclosure or a direct clipboard request.
+                    active: !!controls.stateModel.sessionExtras && (visited || moreSection.expanded
+                        || Number(controls.stateModel.sessionExtrasRequest) > 0)
                     visible: active
+                    property bool visited: false
                     property int handledRequest: 0
                     property bool scrollPending: false
                     function revealRequested() {
@@ -3395,10 +3408,14 @@ Item {
                             controls.focusControl(item.extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle");
                     }
                     onActiveChanged: if (!active) {
+                        visited = false;
                         handledRequest = 0;
                         scrollPending = false;
                     }
-                    onLoaded: revealRequested()
+                    onLoaded: {
+                        visited = true;
+                        revealRequested();
+                    }
                     Connections {
                         target: controls.stateModel
                         ignoreUnknownSignals: true
@@ -3815,6 +3832,11 @@ Item {
                 objectName: "deviceInfoSection"
                 expanded: controls.infoExpanded && infoToggle.visible
                 opener: () => { controls.infoExpanded = true; }
+                // Keep named settings shortcuts available to focusControl(),
+                // but defer non-navigation display rows until the first visit.
+                property bool displayRowsBuilt: false
+                onExpandedChanged: if (expanded) displayRowsBuilt = true
+                readonly property bool displayRowsRequested: expanded || displayRowsBuilt
 
                 Group {
                     objectName: "keyboardShortcutsGroup"
@@ -4234,7 +4256,7 @@ Item {
                         implicitHeight: visible ? 154 : 0
                         Accessible.role: Accessible.Graphic
                         Accessible.name: qsTr("화면 배치")
-                        readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
+                        readonly property var preview: infoSection.displayRowsRequested ? Standalone.layoutPreview(controls.displayLayout,width,height,12) : []
                         Repeater {
                             model: displayMap.preview
                             Rectangle {
@@ -4263,7 +4285,7 @@ Item {
                         }
                     }
                     Repeater {
-                        model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
+                        model: infoSection.displayRowsRequested ? controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name)) : []
                         Item {
                             required property var modelData
                             objectName: "standaloneDisplayFallback-" + modelData.name
@@ -4286,7 +4308,7 @@ Item {
                         }
                     }
                     Repeater {
-                        model: controls.displays
+                        model: infoSection.displayRowsRequested ? controls.displays : []
                         Item {
                             required property var modelData
                             objectName: "standaloneDisplay-" + modelData.name

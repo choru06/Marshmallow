@@ -146,7 +146,8 @@ def main():
             opened_at = time.monotonic()
             ipc("call", target, call)
             expected = page + ":ready" if page else ":empty"
-            ready = wait(lambda: ipc("call", target, "pageState") == expected, 5)
+            endpoint = "pageLoadState" if args.latency_report else "pageState"
+            ready = wait(lambda: ipc("call", target, endpoint) == expected, 5)
             if args.latency_report and ready and page:
                 latency["firstPageMs"][call] = round((time.monotonic() - opened_at) * 1000, 3)
             print(("통과" if ready else "실패"), call)
@@ -166,7 +167,7 @@ def main():
                         break
                     opened_at = time.monotonic()
                     ipc("call", target, call)
-                    if not wait(lambda: ipc("call", target, "pageState") == page + ":ready", 5):
+                    if not wait(lambda: ipc("call", target, "pageLoadState") == page + ":ready", 5):
                         failures.append("latency open " + page)
                         break
                     samples.append(round((time.monotonic() - opened_at) * 1000, 3))
