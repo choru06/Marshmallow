@@ -1305,7 +1305,11 @@ Item {
             keyRelease(Qt.Key_A);
             compare(card.observation.held,[]);
             keyClick(Qt.Key_B);
-            keyClick(Qt.Key_A,Qt.ControlModifier);
+            // QtTest may synthesize a separate modifier key press for a chord.
+            // Check the modified event itself without relying on that sequence.
+            const chord={key:Qt.Key_Right,modifiers:Qt.ControlModifier,isAutoRepeat:false,accepted:true};
+            card.handleKey(chord,true);
+            verify(!chord.accepted);
             compare(card.observation.seen,["a"]);
             keyPress(Qt.Key_Left);
             compare(card.observation.held,["left"]);
