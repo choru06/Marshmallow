@@ -14,6 +14,17 @@ Item {
     readonly property var notes: center ? center.list : []
     property string selectedApp: ""
     property bool searchOpen: false
+    property bool unreadOnly: false
+    readonly property var readOrder: center ? center.readOrder : null
+    readonly property var arrivalOrder: center ? center.arrivalOrder : null
+    readonly property bool readAvailable: !!center && typeof center.markRead === "function" && readOrder != null
+    onReadAvailableChanged: if (!readAvailable && unreadOnly) unreadOnly = false
+    onReadOrderChanged: if (unreadOnly) syncRows()
+    onArrivalOrderChanged: if (unreadOnly) syncRows()
+    onUnreadOnlyChanged: {
+        if (clearButton) clearButton.resetConfirmation();
+        syncRows();
+    }
     property bool historyReady: false
     readonly property bool supportsAppMute: !!center && typeof center.setAppMuted === "function"
         && Array.isArray(center.mutedApps)
@@ -65,9 +76,21 @@ Item {
     }
     function syncRows() {
         const terms = searchOpen && searchField ? Policy.searchTerms(searchField.text) : [];
-        const entries = history.entries.filter(entry => (!selectedApp || entry.app === selectedApp)
-            && Policy.matchesSearch(entry.searchText, terms));
-        ListSync.syncKeyed(rows, "noteKey", entries.map(entry => entry.key));
+        if (!rows || !history || !history.entries) return;
+        const entries = Policy.filterHistory(history.entries, selectedApp, terms,
+            unreadOnly, arrivalOrder, readOrder);
+        const keys = entries.map(entry => entry.key);
+        // A read acknowledgement from another output can remove the focused
+        // history card. Keep keyboard focus on the filter instead of losing it.
+        if (unreadOnly && list && list.activeFocus && unreadToggle && unreadToggle.visible) {
+            for (let item = page.Window.activeFocusItem; item && item !== list; item = item.parent) {
+                if (typeof item.noteKey === "string" && !keys.includes(item.noteKey)) {
+                    unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+                    break;
+                }
+            }
+        }
+        ListSync.syncKeyed(rows, "noteKey", keys);
     }
     function openSearch() {
         clearButton.resetConfirmation();
@@ -93,21 +116,27 @@ Item {
                 if (searchField.text.length) clearSearch();
                 else closeSearch();
             }
+        } else if (unreadOnly) {
+            unreadOnly = false;
+            if (unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+            else searchButton.forceActiveFocus(Qt.TabFocusReason);
         } else { event.accepted = false; return; }
         event.accepted = true;
     }
-    readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp,
-        center ? center.arrivalOrder : null)
-    readonly property var unreadTargets: center && typeof center.markRead === "function" && center.readOrder !== null
-        ? clearTargets.filter(target => Policy.isUnread(target.note, center.arrivalOrder, center.readOrder)) : []
+    readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp, arrivalOrder)
+    readonly property var unreadTargets: readAvailable
+        ? clearTargets.filter(target => Policy.isUnread(target.note, arrivalOrder, readOrder)) : []
     function markSelectionRead() {
         if (searchOpen || !unreadTargets.length) return;
         const targets = unreadTargets.slice();
-        if (markReadButton.activeFocus) searchButton.forceActiveFocus(Qt.TabFocusReason);
+        if (markReadButton.activeFocus) {
+            if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+            else searchButton.forceActiveFocus(Qt.TabFocusReason);
+        }
         center.markRead(targets);
     }
     function clearSelection(targets) {
-        if (searchOpen) return;
+        if (searchOpen || unreadOnly) return;
         // Only dismiss the confirmed history rows, not hidden transient popups
         // or a replacement that arrives while a preceding dismissal is handled.
         for (const target of targets) {
@@ -153,10 +182,11 @@ Item {
         exitY: entryY
         exitScale: entryScale
     }
-    implicitHeight: Math.max(searchOpen ? 260 : 190, Math.min(520, list.contentHeight + 60
+    readonly property real muteFilterSpace: muteButton.visible ? muteButton.implicitHeight + 12 : 0
+    readonly property real unreadFilterSpace: unreadToggle.visible ? unreadToggle.implicitHeight + 12 : 0
+    implicitHeight: Math.max((searchOpen ? 260 : 190) + unreadFilterSpace + muteFilterSpace, Math.min(520, list.contentHeight + 60
         + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
-        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0)
-        + (muteButton.visible ? muteButton.implicitHeight + 12 : 0)))
+        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0) + unreadFilterSpace + muteFilterSpace))
 
     ColumnLayout {
         anchors.fill: parent
@@ -204,6 +234,23 @@ Item {
                     onClicked: page.clearSearch()
                 }
             }
+        }
+        TouchButton {
+            id: unreadToggle
+            objectName: "notificationUnreadToggle"
+            theme: page.theme
+            Layout.fillWidth: true
+            baseHeight: 48
+            visible: page.readAvailable && (page.notes.length > 0 || page.unreadOnly)
+            accent: page.unreadOnly
+            plain: !page.unreadOnly
+            text: page.unreadOnly ? "✓ 새 알림만" : "새 알림만"
+            label: "새 알림만 보기"
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: page.unreadOnly
+            Accessible.onToggleAction: if (visible && enabled) page.unreadOnly = !page.unreadOnly
+            onClicked: page.unreadOnly = !page.unreadOnly
         }
         Flickable {
             id: filterBar
@@ -333,7 +380,8 @@ Item {
                     objectName: "notificationEmptyMessage"
                     Accessible.ignored: !emptyPose.shown
                     text: page.searchOpen && Policy.searchTerms(searchField.text).length
-                        ? "검색 결과가 없습니다." : page.selectedMuted
+                        ? "검색 결과가 없습니다."
+                        : page.unreadOnly ? "읽지 않은 알림이 없습니다." : page.selectedMuted
                         ? "팝업을 끈 앱입니다. 새 알림은 이력에 남습니다." : "새 알림이 없습니다."
                     color: page.theme.secondary
                     font.family: page.theme.fontFamily
@@ -406,7 +454,7 @@ Item {
                 }
                 theme: page.theme
                 Layout.fillWidth: true
-                visible: !page.searchOpen && rows.count > 0
+                visible: !page.searchOpen && !page.unreadOnly && rows.count > 0
                 strong: armed
                 text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
                                        : armed ? confirmText : "모두 지우기"
@@ -414,7 +462,7 @@ Item {
                 onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
                 onClicked: {
                     const current = page.clearTargets;
-                    if (page.searchOpen || !current.length) { resetConfirmation(); return; }
+                    if (page.searchOpen || page.unreadOnly || !current.length) { resetConfirmation(); return; }
                     if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
                         confirmedTargets = current;
                         armed = true;

@@ -241,3 +241,35 @@ test('app popup mute preserves critical alerts, other apps and nontransient hist
     assert.deepEqual(Array.from(policy.changeMutedApps(["__proto__"],"__proto__",false)),[]);
     assert.deepEqual(Array.from(muted),["메일 앱"]);
 });
+
+
+test('unread history composes with app and text filters without mutating or acknowledging notes', () => {
+    const a = {id:1,summary:'회의',body:'PDF'};
+    const b = {id:2,summary:'회의',body:'PDF'};
+    const c = {id:3,summary:'다른 소식'};
+    const d = {id:4,summary:'회의',body:'PDF',transient:true};
+    const entries = [[a,'메일'],[b,'메일'],[c,'채팅'],[d,'메일']].map(([note,app]) =>
+        ({key:String(note.id),app,note,searchText:policy.searchIndex(app,note)}));
+    const order = {1:4,2:3,3:2,4:1}, read = {1:4};
+    const original = JSON.stringify(entries);
+    const keys = values => Array.from(values,entry=>entry.key);
+    const terms = policy.searchTerms('회의 ＰＤＦ');
+    assert.deepEqual(keys(policy.filterHistory(entries,'메일',terms,false,order,read)),['1','2','4']);
+    assert.deepEqual(keys(policy.filterHistory(entries,'메일',terms,true,order,read)),['2']);
+    assert.deepEqual(keys(policy.filterHistory(entries,'',[],true,order,read)),['2','3']);
+    assert.deepEqual(keys(policy.filterHistory(entries,'채팅',terms,true,order,read)),[]);
+    assert.equal(policy.filterHistory(entries,'메일',terms,true,order,read)[0],entries[1]);
+    assert.deepEqual(keys(policy.filterHistory(entries,'메일',terms,true,{...order,1:5},read)),['1','2']);
+    assert.deepEqual(keys(policy.filterHistory(entries,'',[],true,order,{1:4,2:3,3:2})),[]);
+    assert.deepEqual(keys(policy.filterHistory(entries,'',[],false,order,read)),['1','2','3','4']);
+    assert.equal(JSON.stringify(entries),original);
+    assert.deepEqual(read,{1:4});
+});
+
+test('unread history uses actual delivery revision and does not invent unread state without a provider', () => {
+    const entries = [{key:'1',app:'메일',note:{id:1},searchText:'메일'}];
+    assert.equal(policy.filterHistory(entries,'',[],true,{},{}).length,0);
+    assert.equal(policy.filterHistory(entries,'',[],true,{1:1},null).length,0);
+    assert.equal(policy.filterHistory(entries,'',[],false,{},null).length,1);
+    assert.equal(policy.filterHistory(entries,'',[],true,{1:2},{1:1}).length,1);
+});
