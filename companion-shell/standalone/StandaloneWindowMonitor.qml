@@ -70,7 +70,8 @@ QtObject {
     property int initialTimeoutMs: 20000
     property int actionTimeoutMs: 65000
     property int stableMs: 30000
-    readonly property bool actionBusy: pending !== 0 || terminating
+    property bool windowRecoveryPending: false
+    readonly property bool actionBusy: pending !== 0 || terminating || windowRecoveryPending
     // Shared across outputs and sheet lifetimes. Only the most recent
     // explicitly requested move to an existing workspace is reversible.
     property var workspaceUndoRecord: null
@@ -173,6 +174,15 @@ QtObject {
         pendingService = ""; pendingSetting = "";
         radioDeadline.stop();
         deviceActionFinished(owner, verb, result);
+        // A window timeout must not interrupt a secure Wi-Fi join's cleanup.
+        if (windowRecoveryPending) stopUnresponsive("창 작업 응답이 없습니다. 자동 재실행하지 않습니다.");
+    }
+    function windowTimedOut() {
+        const message = "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.";
+        if (radioBusy) {
+            windowRecoveryPending = true;
+            invalidate(message);
+        } else stopUnresponsive(message);
     }
     function invalidate(message) {
         snapshot = null;
@@ -220,6 +230,7 @@ QtObject {
         radioControls = controls;
     }
     function canRadio(verb) {
+        if (windowRecoveryPending) return false;
         if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
         const kind = verb === "wifi-join-secure" ? "Join" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
@@ -264,6 +275,7 @@ QtObject {
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
+        windowRecoveryPending = false;
         connectionState = "restarting";
         connectionDetail = message;
         displayRecords = null;
@@ -291,6 +303,7 @@ QtObject {
         launchCheck.restart();
     }
     function helperStopped() {
+        windowRecoveryPending = false;
         initialDeadline.stop();
         stableTimer.stop();
         launchCheck.stop();
@@ -387,6 +400,7 @@ QtObject {
             }
             return;
         }
+        if (windowRecoveryPending) return;
         const next = Logic.decodeValue(value);
         if (next && (!expectedBackend || next.backend === expectedBackend)) {
             if (observedEpoch && !next.sessionEpoch) {
@@ -509,7 +523,7 @@ QtObject {
     }
     readonly property Timer deadline: Timer {
         interval: monitor.actionTimeoutMs
-        onTriggered: monitor.stopUnresponsive("창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
+        onTriggered: monitor.windowTimedOut()
     }
     readonly property Timer radioDeadline: Timer {
         interval: monitor.actionTimeoutMs
