@@ -11,6 +11,7 @@ from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
 from .process_resources import read_cpu, read_resources, append_history
 from .process_tree import tree_rows, identity_key, current_collapses
 from .process_drm import sample_client_gpu
+from .process_nvidia import sample_nvidia_process
 
 
 def _sample_with_resources(*, nvidia=False):
@@ -230,6 +231,15 @@ class ProcessHost(AppHost):
 
     @Slot(int, str, result=bool)
     def refreshProcessGpu(self, pid, token):
+        return self._refresh_process_gpu(pid, token, nvidia=False)
+
+    @Slot(int, str, result=bool)
+    def refreshProcessNvidia(self, pid, token):
+        if not any(row.get("vendor") == "0x10de" for row in self._resources.get("gpu", {}).get("devices", [])):
+            return False
+        return self._refresh_process_gpu(pid, token, nvidia=True)
+
+    def _refresh_process_gpu(self, pid, token, *, nvidia):
         if self._closed or self.busy or self._stop is not None or token != str(self._generation):
             return False
         if not any(row["pid"] == pid and not row.get("contextOnly", False) for row in self._view_rows()):
@@ -240,7 +250,10 @@ class ProcessHost(AppHost):
         target = dict(identity)
         def query():
             result = self._reader()
-            result["resources"] = dict(result.get("resources", {}), processGpu=sample_client_gpu(target))
+            detail = sample_client_gpu(target)
+            if nvidia:
+                detail["nvidia"] = sample_nvidia_process(target)
+            result["resources"] = dict(result.get("resources", {}), processGpu=detail)
             return result
         self._start_refresh(query)
         return True

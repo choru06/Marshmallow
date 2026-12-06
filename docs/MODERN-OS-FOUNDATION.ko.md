@@ -173,3 +173,11 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - UI: 선택 프로세스 GPU 상세 버튼, 성능 화면에 클라이언트별 PCI/driver/엔진/region. 명시적 조회 시 자동 갱신 끔, 일반 갱신에서 결과 제거. 일부/빈/불가 구분, root 및 stale token 차단. 영구 기록 없음.
 - 검증: 신규 7개 fixture 테스트 및 기존 48개(프로세스 41+런처 7), 일반 사용자 총 55/55 통과. Qt host token/표시/갱신 초기화 회귀 추가, 로컬 PySide6 부재로 미실행. 실제 GPU 및 전체 CI 별도.
 - 참고: https://docs.kernel.org/gpu/drm-usage-stats.html 및 https://docs.kernel.org/gpu/xe/xe-drm-usage-stats.html .
+
+## 14. OS-09/OS-35 후속: 선택 프로세스 NVIDIA pmon 상세
+
+- 명시적인 NVIDIA 별도 버튼: 기존 DRM 상세/일반 자동 갱신에는 외부 명령 없음. GPU 장치 발견 및 동일 UID/선택 generation/표시 행 검증 후 단일 worker에서 실행. 기존 읽기 전용 고정 바이너리/환경, 명령당 1.5초 읽기 기한 및 8192B 출력 상한 재사용. 초기 PID 네임스페이스 inode 및 /proc/self 일치 확인, PID identity 검증 전후. 다른 namespace는 fail closed. 커널 I/O나 표본 역사에 대한 절대적인 시간/수명 보증 없음.
+- nvidia-smi --query-gpu=index,pci.bus_id,uuid의 고유 매핑 전후 일치 필수. pmon -s um -c 1 헤더/단위 기반 열 파싱. 선택 PID만 출력하며 다른 프로세스의 이름·PID·수치 및 GPU UUID는 폐기. 최대 16개 장치, 중복/형식 오류/매핑 변경/권한/미지원은 미확인. SM·memory interface·encode/decode 및 선택적 JPEG/OFA 수치 파싱, framebuffer MB/MiB 원래 단위 보존. 0과 미확인, 미관측을 구분하며 memory interface 사용률은 VRAM 점유율 아님.
+- 기존 AMD/Intel DRM 클라이언트 카드와 구분된 NVIDIA 카드. 일반 갱신 시 상세 제거. PCI 표기 및 드라이버 유형, SM/메모리 인터페이스/인코딩/디코딩/프레임버퍼 표시. JPEG/OFA는 백엔드에만 보관. 실기 검증 후 확장.
+- 검증: 구현 전 import 실패, 일반 사용자 프로세스 suite 55/55 + 런처 7/7 총 62/62 통과. 신규 7개는 파싱/열 순서/미확인/중복/매핑 변경/선택 외 데이터 제외/namespace/identity/명령 실패 검증. Qt 명시 호출/일반 조회 미호출/초기화 테스트 추가, 로컬 Qt 부재로 미실행. 실제 NVIDIA/Wayland 검증 별도.
+- 참고: https://docs.nvidia.com/deploy/nvidia-smi/ (Process Monitoring), https://lists.openwall.net/netdev/2025/06/06/48 (Linux root namespace inode).

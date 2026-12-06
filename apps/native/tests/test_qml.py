@@ -251,6 +251,47 @@ class QmlTests(unittest.TestCase):
         self.assertNotIn("processGpu", self.host.resources)
         self.assertEqual(self.warnings, [])
 
+    def test_process_nvidia_explicit_only(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+                    "resources": {"gpu": {"status": "ok", "devices": [{"vendor": "0x10de", "card": "card0"}]}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", side_effect=lambda _: {"pid": 42, "name": "worker", "status": "empty", "clients": []}), \
+                patch("apps.native.process_host.sample_nvidia_process", return_value={"status": "ok", "devices": []}) as read_gpu:
+            token = self.host.rows[0]["selectionToken"]
+            self.assertFalse(self.host.refreshProcessNvidia(42, "stale"))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_not_called()
+            self.assertTrue(self.host.refreshProcessNvidia(42, self.host.rows[0]["selectionToken"]))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_called_once_with(identity)
+            self.assertEqual(self.host.resources["processGpu"]["nvidia"]["status"], "ok")
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertNotIn("processGpu", self.host.resources)
+            self.assertEqual(read_gpu.call_count, 1)
+        self.assertEqual(self.warnings, [])
+
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,

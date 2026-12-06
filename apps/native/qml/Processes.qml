@@ -311,6 +311,21 @@ MallowWindow {
             }
         }
         MallowButton {
+            objectName: "selectedNvidiaDetail"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: ((root.host.resources.gpu || {}).devices || []).some(row => row.vendor === "0x10de")
+            text: qsTr("선택한 프로세스 NVIDIA 상세…")
+            Accessible.description: qsTr("절전 중인 GPU가 깨어날 수 있습니다.")
+            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+            onClicked: {
+                if (root.host.refreshProcessNvidia(root.selectedPid, root.selectedToken)) {
+                    root.liveRefresh = false
+                    resourceDialog.open()
+                }
+            }
+        }
+        MallowButton {
             objectName: "stopProcess"
             theme: root.theme
             Layout.fillWidth: true

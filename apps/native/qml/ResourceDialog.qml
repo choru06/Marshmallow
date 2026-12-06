@@ -11,6 +11,7 @@ Dialog {
     readonly property var memory: dataSnapshot.memory || ({})
     readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
     readonly property var processGpu: dataSnapshot.processGpu || ({})
+    readonly property var processNvidia: processGpu.nvidia || ({})
     objectName: "resourceDialog"
     anchors.centerIn: parent
     modal: true
@@ -205,6 +206,65 @@ Dialog {
                 Layout.fillWidth: true
                 visible: panel.processGpu.pid !== undefined
                 text: qsTr("선택한 프로세스가 보유한 DRM 클라이언트의 1회 관측입니다. 공유 클라이언트·버퍼는 다른 프로세스와 겹칠 수 있습니다. 장치 전체나 독점 VRAM 사용량이 아니며 일반 갱신 시 초기화됩니다.")
+            }
+            MallowLabel {
+                theme: panel.theme
+                heading: true
+                Layout.fillWidth: true
+                visible: panel.processNvidia.status !== undefined
+                text: qsTr("선택한 프로세스 NVIDIA · PID %1").arg(panel.processGpu.pid || "")
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: panel.processNvidia.status !== undefined
+                text: panel.processNvidia.status === "ok" ? qsTr("드라이버 1회 관측")
+                    : panel.processNvidia.status === "empty" ? qsTr("관측된 프로세스 없음 · 0%를 뜻하지 않음")
+                    : qsTr("조회 불가 · 드라이버/권한/대상/네임스페이스 확인")
+            }
+            Repeater {
+                model: panel.processNvidia.devices || []
+                delegate: MallowCard {
+                    id: nvCard
+                    required property var modelData
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    implicitHeight: nvContent.implicitHeight + 24
+                    ColumnLayout {
+                        id: nvContent
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: "NVIDIA · " + nvCard.modelData.pci + " · " + nvCard.modelData.type
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("SM (그래픽/컴퓨팅) %1 · 메모리 인터페이스 %2")
+                                .arg(panel.percent(nvCard.modelData.metrics.sm)).arg(panel.percent(nvCard.modelData.metrics.mem))
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("인코딩 %1 · 디코딩 %2")
+                                .arg(panel.percent(nvCard.modelData.metrics.enc)).arg(panel.percent(nvCard.modelData.metrics.dec))
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("프레임버퍼 %1").arg(typeof nvCard.modelData.framebuffer === "number"
+                                ? nvCard.modelData.framebuffer + " " + nvCard.modelData.unit : qsTr("미확인"))
+                        }
+                    }
+                }
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: panel.processNvidia.status !== undefined
+                text: qsTr("NVIDIA pmon 표본입니다. 메모리 인터페이스 사용률은 VRAM 점유율이 아니며 프레임버퍼는 드라이버 표시 단위를 유지합니다.")
             }
             MallowLabel {
                 theme: panel.theme

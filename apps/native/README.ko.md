@@ -113,3 +113,7 @@ python -m apps.native.task_launcher remove
 ### 선택한 프로세스 GPU 상세 (Intel i915/Xe·AMDGPU)
 
 목록의 내 계정 프로세스를 선택하고 '선택한 프로세스 GPU 상세…'를 누릅니다. 자동 갱신을 끄고 별도 1회 조회를 기존 worker에서 실행합니다. Linux DRM fdinfo 표준의 PCI BDF와 client ID가 있는 i915/xe/amdgpu 클라이언트만 조회합니다. i915/AMDGPU 시간 카운터, Xe busy/total cycles의 차이를 엔진 capacity로 정규화하며 0%와 미확인을 구분합니다. resident region은 bytes/KiB/MiB를 변환하고 AMD 레거시 alias는 중복 합산하지 않습니다. 같은 클라이언트의 중복 FD를 합치되 여러 클라이언트 또는 다른 프로세스의 공유 버퍼는 합산하지 않습니다. 표시 수치는 선택한 프로세스가 보유한 클라이언트 관측이며 독점 사용량·장치 전체 사용률이 아닙니다. 일반 갱신 시 상세 결과가 초기화됩니다. 동일 UID/PID/start tick/device/inode/name 및 UID 4개를 검증, 최대 FD 256개/클라이언트 32개/파일 16KiB, 외부 명령·권한 상승·FD 대상 파일 열기 없음. 권한 거부/대상 변경/구형 커널은 미확인 또는 일부만 조회. Intel 장치 전체 사용률 및 VRAM 총량은 아직 제공하지 않습니다.
+
+### 선택한 프로세스 NVIDIA 상세 (실험)
+
+NVIDIA 장치가 발견된 경우에만 별도의 '선택한 프로세스 NVIDIA 상세…' 버튼을 제공합니다. 일반 갱신 및 DRM 상세는 NVIDIA 명령을 실행하지 않습니다. 명시적 클릭 후 시스템 nvidia-smi의 고정 읽기 전용 인자로 GPU index/PCI/UUID를 조회하고 pmon -s um -c 1의 선택 PID만 사용한 뒤 매핑과 대상 identity를 재검증합니다. 초기 Linux PID 네임스페이스의 알려진 inode 및 /proc/self PID가 일치하지 않으면 조회하지 않습니다. 다른 프로세스의 원시 출력은 제한된 메모리에서 파싱 시 폐기하며 이름·PID·수치·GPU UUID를 QML이나 기록으로 내보내지 않습니다. SM/메모리 인터페이스/인코더/디코더 수치 및 프레임버퍼의 드라이버 단위를 표시합니다. 미지원·권한·MIG/출력 변형·GPU/PID 변경은 미확인, 미관측은 0%가 아닙니다. 각 명령은 1.5초 읽기 기한과 8192B 출력 상한을 재사용합니다. GPU가 깨어날 수 있고 커널 I/O 자체 기한 및 driver 역사 표본의 정확한 PID 수명을 보장하지 않습니다. 실제 NVIDIA 하드웨어 검증은 남아 있습니다.

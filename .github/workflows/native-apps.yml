@@ -59,6 +59,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_drm.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_nvidia.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           node --test tests/test_note_editor.js
       - name: Prepare required Qt runtime
