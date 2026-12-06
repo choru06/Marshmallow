@@ -53,3 +53,34 @@ for (const entry of sequences) test(entry.name, () => {
     });
     assert.deepEqual(events, entry.events);
 });
+
+test("optional battery state and estimate are source-consistent and bounded", () => {
+    const entries = [
+        [true, "charging", 3601, "charging", 3601],
+        [false, "discharging", 1, "discharging", 1],
+        [true, "full", 60, "full", undefined],
+        [false, "empty", 60, "empty", undefined],
+        [true, "pending-charge", 60, "pending-charge", undefined],
+        [false, "pending-discharge", 60, "pending-discharge", undefined],
+        [false, "charging", 120, undefined, undefined],
+        [true, "discharging", 120, undefined, undefined],
+        [true, "unknown", 120, undefined, undefined],
+        [true, "charging", 0, "charging", undefined],
+        [true, "charging", -1, "charging", undefined],
+        [true, "charging", 1.5, "charging", undefined],
+        [true, "charging", "60", "charging", undefined],
+        [false, "discharging", 604801, "discharging", undefined],
+        [false, "discharging", 604800, "discharging", 604800],
+    ];
+    for (const [plugged, state, seconds, expectedState, expectedSeconds] of entries) {
+        const result = policy.reading(undefined, {...row(50, plugged), state, remainingSeconds: seconds});
+        assert.equal(result.state, expectedState);
+        assert.equal(result.remainingSeconds, expectedSeconds);
+        assert.equal(result.percent, 50);
+    }
+    const native = {...row(50, true), state: "charging", remainingSeconds: 120};
+    assert.deepEqual(plain(policy.reading(native, row(50, true))), row(50, true));
+    assert.equal(policy.reading(native, null), null);
+    for (const [seconds, expected] of [[1,1],[60,1],[61,2],[3601,61],[604800,10080],[0,0],[null,0],[604801,0]])
+        assert.equal(policy.estimateMinutes(seconds), expected);
+});

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import unicodedata
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -84,7 +85,18 @@ def date_of(bookmark):
     return 0
 
 
-def entries(path):
+def search_terms(query):
+    if (not isinstance(query, str) or not 0 < len(query) <= 120
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in query)):
+        raise RecentError('최근 파일 검색어를 확인하세요.')
+    terms = unicodedata.normalize('NFKC', query).casefold().split()
+    if not terms:
+        raise RecentError('파일 이름이나 폴더를 입력하세요.')
+    return terms
+
+
+def entries(path, query=None):
+    terms = search_terms(query) if query is not None else []
     records = {}
     private = set()
     for item in read_bookmarks(path):
@@ -99,6 +111,10 @@ def entries(path):
     for target, _ in sorted(records.items(), key=lambda pair: (-pair[1], str(pair[0]))):
         if target in private:
             continue
+        if terms:
+            text = unicodedata.normalize('NFKC', str(target)).casefold()
+            if not all(term in text for term in terms):
+                continue
         try:
             mode = target.lstat().st_mode
             if not stat.S_ISREG(mode) or not os.access(target, os.R_OK):
@@ -118,10 +134,16 @@ def list_recent(path):
     return [row for row, _ in entries(path)]
 
 
-def resolve(path, key, kind):
+def search_recent(path, query):
+    # Validate even None, which entries() reserves for the old list command.
+    search_terms(query)
+    return [row for row, _ in entries(path, query)]
+
+
+def resolve(path, key, kind, query=None):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key) or kind not in ('file', 'folder'):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in entries(path):
+    for row, target in entries(path, query):
         if row['id'] == key:
             if kind == 'file' and not row['canOpen']:
                 raise RecentError('이 파일은 파일 관리자에서 확인하세요.')
@@ -135,6 +157,10 @@ def main(args):
         return {'rows': list_recent(path)}
     if len(args) == 3 and args[0] == 'resolve':
         return {'uri': resolve(path, args[1], args[2])}
+    if len(args) == 2 and args[0] == 'search':
+        return {'rows': search_recent(path, args[1])}
+    if len(args) == 4 and args[0] == 'resolve-search':
+        return {'uri': resolve(path, args[1], args[2], args[3])}
     raise RecentError('최근 파일 요청을 확인하세요.')
 
 

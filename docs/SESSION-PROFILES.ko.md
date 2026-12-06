@@ -65,6 +65,10 @@ KWin은 별도 restricted Wayland 권한 등록이 필요할 수 있다. Wayfire
 Niri와 Hyprland는 별도 config로 시작한다. Labwc는 독립 config-dir을 사용한다.
 KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 IME는 미검증이다.
 
+Wayfire 프로필은 기본 제공 플러그인 input-method-v1(text-input-v3 포함, fcitx5 한글 조합용), xdg-activation(앱 사이 포커스 넘기기),
+shortcuts-inhibit(원격·가상 머신 창의 단축키 전달)도 켠다. 중첩 Wayfire 0.11에서 해당 프로토콜이 광고되는 것만 확인했으며,
+실제 한글 조합은 실제 세션에서 확인해야 한다. 이미 만든 프로필은 자동으로 바뀌지 않는다.
+
 ## 제스처 및 키 대안
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을

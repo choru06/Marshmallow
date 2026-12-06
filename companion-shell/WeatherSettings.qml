@@ -11,6 +11,7 @@ ColumnLayout {
     required property var theme
     required property var weather
     readonly property var options: theme.editingOptions
+    readonly property var reading: weather && weather.dataValid ? weather.data : null
     readonly property var modes: [["live", "현재 날씨"], ["clear", "맑음"], ["cloudy", "흐림"], ["rain", "비"], ["snow", "눈"], ["storm", "뇌우"], ["fog", "안개"]]
     signal openLockScreenSettings()
     // weatherSceneMode/Animations/Intensity drive this preview and the
@@ -267,8 +268,8 @@ ColumnLayout {
                 Weather.WeatherScene {
                     objectName: "weatherScenePreview"
                     anchors.fill: parent
-                    scene: WeatherLogic.resolveScene(settings.options.weatherSceneMode, settings.weather.data)
-                    isDay: !settings.weather.data || settings.weather.data.isDay
+                    scene: WeatherLogic.resolveScene(settings.options.weatherSceneMode, settings.reading)
+                    isDay: !settings.reading || settings.reading.isDay
                     animated: settings.options.weatherAnimations && settings.options.animationsEnabled
                     reducedMotion: settings.options.reducedMotion
                     intensity: settings.options.weatherIntensity / 100
@@ -279,7 +280,7 @@ ColumnLayout {
             }
             Caption {
                 text: settings.options.weatherSceneMode === "live"
-                    ? settings.weather.data ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.weather.data.code) : "날씨 대기 중 · 맑음"
+                    ? settings.reading ? "현재 날씨 · " + WeatherLogic.conditionLabel(settings.reading.code) : "날씨 대기 중 · 맑음"
                     : "장면 고정 · 예보는 실제"
             }
             GridLayout {
