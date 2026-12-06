@@ -99,7 +99,6 @@ function moveConfirmed(items, id, direction, neighborId) {
     return at >= 0 && other >= 0 && (direction === -1 ? at < other : at > other);
 }
 
-
 // A repeated checklist is not a deletion or a new set of tasks. Require the
 // exact completed IDs and titles shown at confirmation; leave other records
 // alone, including unrelated edits/additions in the latest queued snapshot.
@@ -114,4 +113,15 @@ function reopenCompleted(items, snapshot) {
 function reopenConfirmed(items, snapshot) {
     return Array.isArray(items) && Array.isArray(snapshot) && snapshot.length > 0
         && snapshot.every(target => target && items.some(item => item.id === target.id && item.done === false));
+}
+
+// Undo follows the original next surviving neighbour, then the preceding
+// one. If both are gone, use the bounded former index. No existing task
+// changes relative order, even when another screen reordered the list.
+function restoreIndex(items, record) {
+    const next = record.afterId ? items.findIndex(item => item.id === record.afterId) : -1;
+    if (next >= 0) return next;
+    const previous = record.beforeId ? items.findIndex(item => item.id === record.beforeId) : -1;
+    if (previous >= 0) return previous + 1;
+    return Math.max(0, Math.min(items.length, Number.isInteger(record.index) ? record.index : items.length));
 }

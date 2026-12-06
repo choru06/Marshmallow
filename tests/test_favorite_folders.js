@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { folderPath, normalizeFolders, addFolder, removeFolder, recentFolderCandidate, favoriteQuery, favoriteMatches, acceptedUri } = load('FavoriteFolderLogic.js');
+const { folderPath, normalizeFolders, addFolder, removeFolder, recentFolderCandidate, favoriteQuery, favoriteMatches, acceptedUri, validSearchResult, validSearchReply, resultFolder } = load('FavoriteFolderLogic.js');
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('validates literal local paths without changing case, whitespace or Unicode', () => {
@@ -123,4 +123,23 @@ test('launcher favorite opening revalidates membership and the exact reply befor
     assert.equal(api.openFavoriteFolder(folder),false);
     assert.deepEqual(opened,[uri]);
     assert.equal(closed,1);
+});
+
+
+test('scoped search replies cannot reference another root, hidden or malformed paths', () => {
+    const root = '/home/Work';
+    const file = {path:root+'/Assets/모델.blend',kind:'file'};
+    const folder = {path:root+'/Assets',kind:'folder'};
+    const value = {rows:[file,folder],limited:false,skipped:0};
+    assert.equal(validSearchReply(value,root),true);
+    assert.equal(resultFolder(file),folder.path);
+    assert.equal(resultFolder(folder),folder.path);
+    assert.equal(resultFolder({path:'/a',kind:'file'}),'/');
+    for (const path of [root, root+'2/a',root+'/.secret/a',root+'/../else',root+'/a/',root+'//a','/other/a'])
+        assert.equal(validSearchResult({path,kind:'file'},root),false,path);
+    assert.equal(validSearchReply({...value,rows:[file,file]},root),false);
+    assert.equal(validSearchReply({...value,skipped:-1},root),false);
+    assert.equal(validSearchReply({...value,limited:'false'},root),false);
+    assert.equal(validSearchResult({path:'/a',kind:'folder'},'/'),true);
+    assert.equal(validSearchResult({path:root+'/a',kind:'link'},root),false);
 });

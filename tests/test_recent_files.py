@@ -461,5 +461,65 @@ class RecentFilesTests(unittest.TestCase):
         self.assertEqual(rows[0]['name'], exact.name)
         self.assertEqual(recent.resolve(self.db, rows[0]['id'], 'file', 'ㅍㄹㅈㅌ'), exact.as_uri())
 
+    def test_reveal_sends_only_validated_file_uri_to_file_manager(self):
+        from unittest.mock import patch
+        target = self.file('한글 # 100% $(echo test).blend')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        with patch('subprocess.run') as call:
+            self.assertEqual(recent.reveal(self.db, key), {'id': key, 'requested': True})
+            call.assert_called_once_with(
+                ['busctl', '--user', '--timeout=3s', '--allow-interactive-authorization=no',
+                 'call', 'org.freedesktop.FileManager1', '/org/freedesktop/FileManager1',
+                 'org.freedesktop.FileManager1', 'ShowItems', 'ass', '1', target.as_uri(), ''],
+                check=True, timeout=4, stdout=recent.subprocess.DEVNULL, stderr=recent.subprocess.DEVNULL)
+        self.assertEqual(target.read_text(), 'data')
+
+    def test_reveal_selects_executable_without_opening_it(self):
+        from unittest.mock import patch
+        target = self.file('script.sh', 0o700)
+        self.write(self.bookmark(target.as_uri()))
+        row = recent.list_recent(self.db)[0]
+        self.assertFalse(row['canOpen'])
+        with patch('subprocess.run') as call:
+            recent.reveal(self.db, row['id'])
+            self.assertEqual(call.call_args.args[0][-4:], ['ass', '1', target.as_uri(), ''])
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, row['id'], 'file')
+
+    def test_reveal_rechecks_record_and_excludes_unsafe_targets(self):
+        from unittest.mock import patch
+        target = self.file('model.blend')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        with patch('subprocess.run') as call:
+            for invalid in (str(target), 'b' * 64, None):
+                with self.assertRaises(recent.RecentError):
+                    recent.reveal(self.db, invalid)
+            self.write(self.bookmark(target.as_uri()), self.bookmark(target.as_uri(), extra='<private/>'))
+            with self.assertRaises(recent.RecentError):
+                recent.reveal(self.db, key)
+            self.write(self.bookmark(target.as_uri()))
+            target.unlink()
+            with self.assertRaises(recent.RecentError):
+                recent.reveal(self.db, key)
+            target.symlink_to(self.file('other.blend'))
+            with self.assertRaises(recent.RecentError):
+                recent.reveal(self.db, key)
+            call.assert_not_called()
+
+    def test_reveal_failure_or_timeout_does_not_retry_or_open_file(self):
+        from unittest.mock import patch
+        import subprocess
+        target = self.file('model.blend')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for error in (FileNotFoundError(), subprocess.CalledProcessError(1, 'busctl'),
+                      subprocess.TimeoutExpired('busctl', 4)):
+            with patch('subprocess.run', side_effect=error) as call:
+                with self.assertRaisesRegex(recent.RecentError, '폴더 열기'):
+                    recent.reveal(self.db, key)
+                call.assert_called_once()
+
 if __name__ == '__main__':
     unittest.main()

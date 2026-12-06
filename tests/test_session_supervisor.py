@@ -16,6 +16,63 @@ SUPERVISOR=ROOT/"companion-shell/standalone/session_supervisor.py"
 
 
 class SupervisorTests(unittest.TestCase):
+    def test_idle_wait_blocks_without_periodic_timeout_and_observes_child_exit(self):
+        code = """
+import importlib.util, selectors, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+waits = []
+class ObservedSelector(selectors.DefaultSelector):
+    def select(self, timeout=None):
+        waits.append(timeout)
+        return super().select(timeout)
+with patch.object(selectors, 'DefaultSelector', ObservedSelector):
+    assert m.supervise([sys.executable, '-c', 'import time; time.sleep(.8); raise SystemExit(7)'], sys.argv[2]) == 7
+assert waits == [None], waits
+assert not list(Path(sys.argv[2]).iterdir())
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-idle-") as runtime:
+            subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
+
+    def test_idle_wait_wakes_for_stop_and_restores_signal_state(self):
+        code = """
+import importlib.util, os, selectors, signal, socket, sys, threading, time
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGCHLD)}
+entered = threading.Event()
+class ObservedSelector(selectors.DefaultSelector):
+    def select(self, timeout=None):
+        entered.set()
+        return super().select(timeout)
+def stop():
+    if entered.wait(1):
+        time.sleep(.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+reader, writer = socket.socketpair()
+with reader, writer:
+    writer.setblocking(False)
+    old_fd = signal.set_wakeup_fd(writer.fileno())
+    sender = threading.Thread(target=stop, daemon=True)
+    try:
+        with patch.object(selectors, 'DefaultSelector', ObservedSelector):
+            sender.start()
+            assert m.supervise([sys.executable, '-c', 'import time; time.sleep(2)'], sys.argv[2]) == 0
+        sender.join(timeout=2)
+        assert entered.is_set()
+        assert not list(Path(sys.argv[2]).iterdir())
+        assert {sig: signal.getsignal(sig) for sig in previous} == previous
+        assert signal.set_wakeup_fd(writer.fileno()) == writer.fileno()
+    finally:
+        signal.set_wakeup_fd(old_fd)
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-wakeup-") as runtime:
+            subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
+
     def test_private_socket_controls_only_owned_child(self):
         with tempfile.TemporaryDirectory(prefix="mm-test-") as root:
             runtime=Path(root)

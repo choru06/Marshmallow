@@ -31,12 +31,16 @@ def continues_cluster(char):
 
 
 def bounded(value, maximum=256):
-    # Cut on a visible character boundary so a long candidate never ends with
-    # half of an emoji sequence or a Hangul syllable split into loose jamo.
+    # QML String.length counts UTF-16 code units, not Python code points.
+    # Keep the existing cluster-boundary checks after finding the cutoff.
     value = str(value).replace("\x00", "")
-    if len(value) <= maximum:
+    units = 0
+    for cut, char in enumerate(value):
+        units += 2 if ord(char) > 0xFFFF else 1
+        if units > maximum:
+            break
+    else:
         return value
-    cut = maximum
     while cut > 0 and (continues_cluster(value[cut]) or value[cut - 1] == "\u200d"):
         cut -= 1
     return value[:cut]

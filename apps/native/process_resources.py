@@ -1,6 +1,8 @@
 """Read-only host resource counters and optional AMDGPU sysfs metrics."""
 import os
 import re
+import time
+from .processes import _read_snapshot, combine_process_samples
 from .process_gpu import pci_key, query_nvidia
 from .process_intel import query_intel
 from pathlib import Path
@@ -132,10 +134,47 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
             'devices': devices}
 
 
-def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
-    return {'cpuPercent': cpu_usage(before, read_cpu(proc_root)),
+def _resource_values(cpu, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
+    return {'cpuPercent': cpu,
             'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
             'gpu': read_gpus(drm_root, nvidia=nvidia, intel=intel)}
+
+
+def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
+    return _resource_values(cpu_usage(before, read_cpu(proc_root)), proc_root, drm_root,
+                            nvidia=nvidia, intel=intel)
+
+
+class ProcessResourceSampler:
+    """One worker-owned baseline; refresh only when explicitly requested."""
+
+    def __init__(self):
+        self._previous = None
+
+    def __call__(self, *, nvidia=False, intel=False):
+        previous, self._previous = self._previous, None
+        started = time.monotonic()
+        # Leave margin for a slow scan before the existing five-second
+        # per-process validity limit. Too early or stale: take a fresh pair.
+        if previous is not None and 0.1 <= started - previous[2] <= 4.0:
+            before, before_cpu, before_stamp = previous
+        else:
+            before_stamp = time.monotonic()
+            before_cpu = read_cpu()
+            before = _read_snapshot(include_cpu=True)
+            time.sleep(0.35)
+        after_stamp = time.monotonic()
+        after_cpu = read_cpu()
+        after = _read_snapshot(include_cpu=True)
+        result = combine_process_samples(before, after, os.sysconf('SC_CLK_TCK'), include_details=True)
+        elapsed = after_stamp - before_stamp
+        cpu = cpu_usage(before_cpu, after_cpu) if 0.1 <= elapsed <= 5.0 else None
+        result['resources'] = _resource_values(cpu, nvidia=nvidia, intel=intel)
+        result['resourceStamp'] = time.monotonic()
+        # Commit only a completed observation; exceptions invalidate the old
+        # baseline. Memory/GPU and process identities always come from now.
+        self._previous = after, after_cpu, after_stamp
+        return result
 
 
 def append_history(history, resources, stamp):
