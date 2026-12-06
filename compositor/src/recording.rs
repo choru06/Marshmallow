@@ -286,8 +286,23 @@ impl Recording {
 
     pub fn abort(&mut self) {
         self.cancelled.store(true, Ordering::Release);
-        self.sender.take();
+        drop(self.sender.take());
         kill(&self.child);
+    }
+
+    /// Normal compositor shutdown must not publish or wait indefinitely
+    /// for a stuck filesystem. Killing the encoder releases its pipe writer.
+    pub fn discard(&mut self) {
+        self.abort();
+        if let Some(worker) = self.worker.take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
     }
 
     pub fn active(&self) -> bool {
@@ -310,7 +325,7 @@ impl Recording {
         }
         if self.schedule.elapsed_slots(now) >= self.schedule.slots {
             self.finished.store(true, Ordering::Release);
-            self.sender.take();
+            drop(self.sender.take());
             self.finalizing = Some(now + FINALIZE_TIMEOUT);
             return None;
         }
@@ -337,8 +352,14 @@ impl Recording {
             return None;
         }
         let worker = self.worker.take()?;
-        Some(worker.join().map_err(|_| error("encoder worker panicked")).and_then(|result| result)
-            .and_then(|stage| {
+        let result = match worker.join() {
+            Ok(result) => result,
+            Err(_) => {
+                self.abort();
+                Err(error("encoder worker panicked"))
+            }
+        };
+        Some(result.and_then(|stage| {
                 if self.active() && self.finished.load(Ordering::Acquire) {
                     stage.publish()
                 } else {
@@ -392,6 +413,23 @@ mod tests {
         write_samples(&mut output, rx, 6, &AtomicBool::new(false),
             &AtomicBool::new(false), &AtomicBool::new(true)).unwrap();
         assert_eq!(output, [vec![1; 64], vec![2; 32]].concat());
+    }
+
+    #[test]
+    fn stage_refuses_collision_and_removes_only_its_own_file() {
+        let folder = std::env::temp_dir().join(format!("mm-record-stage-{}", capture_id()));
+        fs::create_dir(&folder).unwrap();
+        let destination = folder.join("test.webm");
+        let stage = Stage::new(&destination).unwrap();
+        assert!(stage.verify().is_err(), "empty output must fail verification");
+        stage.file.write_all_at(b"\x1a\x45\xdf\xa3test", 0).unwrap();
+        stage.verify().unwrap();
+        fs::write(&destination, b"existing").unwrap();
+        assert!(stage.publish().is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(Stage::new(&destination).is_err());
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

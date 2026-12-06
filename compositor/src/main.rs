@@ -159,9 +159,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     })?;
     // Drop an unfinished lease before compositor exit; it cannot publish.
     if let Some(mut recording) = state.recording.take() {
-        recording.abort();
-        // The child is killed before joining; do not leave an encoder or
-        // its private stage behind on a normal compositor shutdown.
+        // Kill the child and give the worker a bounded cleanup window.
         recording.discard();
     }
     info!("compositor stopped");
