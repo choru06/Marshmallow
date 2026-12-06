@@ -380,55 +380,87 @@ def detect_monitors():
     return merge_monitors(kscreen, parse_sdl_monitors(sdl_out))
 
 
-def secret_lookup(server, field):
+def secret_lookup(server, field, app_name):
+    """Return empty for a missing item, None for an unavailable lookup."""
     tool = shutil.which("secret-tool")
     if not tool:
-        return ""
-    for app_name in ("marshmallow-rdp", "win-rdp"):
+        return None
+    try:
+        result = subprocess.run(
+            [tool, "lookup", "app", app_name, "server", server, "field", field],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=3, check=False,
+        )
+        if result.returncode == 0:
+            return result.stdout or None
+        if result.returncode == 1 and not result.stderr and not result.stdout:
+            return ""
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def secret_credentials(server):
+    """Read one account pair; never combine fields from different stores."""
+    record = secret_lookup(server, "credentials-v2", "marshmallow-rdp")
+    if record is None:
+        return "", ""
+    if record:
         try:
-            result = subprocess.run(
-                [tool, "lookup", "app", app_name, "server", server, "field", field],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=3, check=False,
-            )
-            if result.returncode == 0 and result.stdout:
-                return result.stdout
-        except (OSError, subprocess.SubprocessError):
+            pair = json.loads(record)
+            user, password = pair["username"], pair["password"]
+            if isinstance(user, str) and isinstance(password, str) and user and password:
+                return user, password
+        except (ValueError, TypeError, KeyError):
+            pass
+        return "", ""
+    # Compatibility with both historical keyring namespaces. A partial or
+    # unavailable pair in the newer namespace must not fall through to an old one.
+    for app_name in ("marshmallow-rdp", "win-rdp"):
+        user = secret_lookup(server, "user", app_name)
+        password = secret_lookup(server, "pass", app_name)
+        if user == "" and password == "":
             continue
-    return ""
+        if user and password:
+            return user, password
+        break
+    return "", ""
 
 
 def secret_store(server, username, password):
     tool = shutil.which("secret-tool")
     if not tool:
         raise RemoteError("no-keyring", "비밀번호 저장에 secret-tool(libsecret)이 필요합니다.")
-    if username:
-        subprocess.run(
-            [tool, "store", f"--label=Marshmallow RDP User ({server})",
-             "app", "marshmallow-rdp", "server", server, "field", "user"],
-            input=username, text=True, encoding="utf-8", capture_output=True, timeout=4, check=True,
-        )
-    if password:
-        subprocess.run(
-            [tool, "store", f"--label=Marshmallow RDP Password ({server})",
-             "app", "marshmallow-rdp", "server", server, "field", "pass"],
-            input=password, text=True, encoding="utf-8", capture_output=True, timeout=4, check=True,
-        )
+    if not username or not password:
+        raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    # A single keyring write prevents a new username from becoming paired
+    # with an old password if the second of two writes fails.
+    subprocess.run(
+        [tool, "store", f"--label=Marshmallow RDP Credentials ({server})",
+         "app", "marshmallow-rdp", "server", server, "field", "credentials-v2"],
+        input=json.dumps({"username": username, "password": password}, ensure_ascii=False),
+        text=True, encoding="utf-8", capture_output=True, timeout=4, check=True,
+    )
 
 
 def secret_clear(server):
     tool = shutil.which("secret-tool")
     if not tool:
-        return
-    for app_name in ("marshmallow-rdp", "win-rdp"):
-        for field in ("user", "pass"):
-            try:
-                subprocess.run(
-                    [tool, "clear", "app", app_name, "server", server, "field", field],
-                    capture_output=True, timeout=3, check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
+        raise RemoteError("no-keyring", "저장된 비밀번호를 지우려면 키링을 확인하세요.")
+    # Remove legacy fields first so a failed clear cannot expose them as a
+    # fallback by removing the newer pair first.
+    for app_name, field in [(app, field) for app in ("marshmallow-rdp", "win-rdp")
+                            for field in ("user", "pass")] + [("marshmallow-rdp", "credentials-v2")]:
+        try:
+            result = subprocess.run(
+                [tool, "clear", "app", app_name, "server", server, "field", field],
+                capture_output=True, timeout=3, check=False,
+            )
+            if result.returncode == 0 or (result.returncode == 1 and not result.stderr and not result.stdout):
+                continue
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise RemoteError("keyring-clear-failed", "저장된 비밀번호를 지우지 못했습니다. 키링을 확인하세요.")
 
 
 def set_output_brightness(output_name, percent):
@@ -553,7 +585,9 @@ def cmd_probe():
     enriched = []
     for item in profiles:
         entry = dict(item)
-        entry["hasSecret"] = bool(has_keyring and secret_lookup(item["server"], "pass"))
+        user, password = secret_credentials(item["server"]) if has_keyring else ("", "")
+        entry["hasStoredSecret"] = bool(user and password)
+        entry["hasSecret"] = bool(password and item["username"] and user == item["username"])
         enriched.append(entry)
     return {
         "available": bool(shutil.which("sdl-freerdp3")),
@@ -622,6 +656,8 @@ def cmd_save_profile():
     profile = sanitize_profile(raw_profile)
     password = str(body.get("password", ""))
     save_password = bool(body.get("savePassword", False))
+    if save_password and password and not profile["username"]:
+        raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
     profiles = load_profiles()
     if not PROFILE_ID_RE.match(str(raw_profile.get("id", "")).strip()):
         existing = next((item for item in profiles if item["server"] == profile["server"]), None)
@@ -646,17 +682,28 @@ def cmd_delete_profile(profile_id):
     if not PROFILE_ID_RE.match(profile_id or ""):
         raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
     profiles = load_profiles()
-    removed = [item for item in profiles if item["id"] == profile_id]
+    target = next((item for item in profiles if item["id"] == profile_id), None)
+    if target is None:
+        raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
     remaining = [item for item in profiles if item["id"] != profile_id]
-    write_profiles(remaining)
-    for item in removed:
-        if not any(other["server"] == item["server"] for other in remaining):
-            secret_clear(item["server"])
+    shared = any(other["server"] == target["server"] for other in remaining)
+    # Keep the last profile as the retry path until all keyring items are
+    # removed. Deleting the profile first can orphan a saved password.
+    if not shared:
+        secret_clear(target["server"])
+    try:
+        write_profiles(remaining)
+    except OSError as error:
+        message = ("프로필을 삭제하지 못했습니다. 다시 시도하세요." if shared else
+                   "저장된 비밀번호는 삭제했지만 프로필을 지우지 못했습니다. 다시 시도하세요.")
+        raise RemoteError("profile-delete-failed", message) from error
     return cmd_probe()
 
 
 def cmd_clear_secret(server_raw):
     server = validate_server(server_raw)
+    if not shutil.which("secret-tool"):
+        raise RemoteError("no-keyring", "저장된 비밀번호를 지우려면 키링을 확인하세요.")
     secret_clear(server)
     return cmd_probe()
 
@@ -693,9 +740,9 @@ def cmd_connect():
     save_password = bool(body.get("savePassword", False))
     username = profile["username"]
     if not password:
-        password = secret_lookup(profile["server"], "pass")
-    if not username:
-        username = secret_lookup(profile["server"], "user")
+        saved_user, saved_password = secret_credentials(profile["server"])
+        if username and username == saved_user:
+            password = saved_password
     if not username or not password:
         raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
     if save_password:

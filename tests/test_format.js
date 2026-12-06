@@ -19,6 +19,31 @@ test('countdowns round up and elapsed time rounds down', () => {
         assert.equal(format.countdown(bad), '00:00');
 });
 
+test('media time keeps the hour field beside long tracks and marks unknown lengths', () => {
+    assert.equal(format.elapsed(300, 3725), '0:05:00', 'same shape as a 1:02:05 track');
+    assert.equal(format.elapsed(300, 3599), '05:00');
+    assert.equal(format.elapsed(300, 0), '05:00', 'a live stream keeps the short form');
+    assert.equal(format.elapsed(4000, 0), '1:06:40', 'long elapsed time on a stream still shows hours');
+    assert.equal(format.elapsed(36000, 36001), '10:00:00');
+    assert.equal(format.mediaLength(3725), '1:02:05');
+    assert.equal(format.mediaLength(185.9), '03:05');
+    for (const unknown of [0, -1, NaN, Infinity, undefined, null, '60'])
+        assert.equal(format.mediaLength(unknown), '--:--', String(unknown));
+});
+
+test('media time is spoken in Korean units', () => {
+    assert.equal(format.spokenElapsed(80), '1분 20초');
+    assert.equal(format.spokenElapsed(185), '3분 5초');
+    assert.equal(format.spokenElapsed(180), '3분');
+    assert.equal(format.spokenElapsed(3725), '1시간 2분 5초');
+    assert.equal(format.spokenElapsed(3600), '1시간');
+    assert.equal(format.spokenElapsed(0.9), '0초');
+    assert.equal(format.spokenElapsed(NaN), '0초');
+    assert.equal(format.spokenPosition(80, 185), '1분 20초 / 3분 5초');
+    assert.equal(format.spokenPosition(80, 0), '1분 20초 / 길이 알 수 없음');
+    assert.equal(format.spokenPosition(80, Infinity), '1분 20초 / 길이 알 수 없음');
+});
+
 test('the seek step follows the setting within 5 to 60 seconds', () => {
     assert.equal(format.seekStep({mediaSeekStep: 15}), 15);
     assert.equal(format.seekStep({mediaSeekStep: 2}), 5);
@@ -27,6 +52,14 @@ test('the seek step follows the setting within 5 to 60 seconds', () => {
     assert.equal(format.seekStep(null), 10);
 });
 
+
+test('storage bytes that round up to 1000 move to the next unit', () => {
+    assert.equal(format.storageBytes(999), '999 B');
+    assert.equal(format.storageBytes(999949), '999.9 KB');
+    assert.equal(format.storageBytes(999950), '1.0 MB', 'never "1000.0 KB"');
+    assert.equal(format.storageBytes(999999999999), '1.0 TB', 'never "1000.0 GB"');
+    assert.equal(format.storageBytes(Number.MAX_SAFE_INTEGER), '9.0 PB');
+});
 
 test('storage capacity is validated and formatted without treating zero as missing', () => {
     const valid = format.storageSpace({total: 1000000000000, available: 250000000000});
@@ -53,4 +86,17 @@ test('custom timer accepts minutes and seconds without silent coercion', () => {
 test('timer state duration must be an integer between 1 second and 3 hours', () => {
     for (const [value, expected] of [[1,true],[10800,true],[0,false],[10801,false],[1.5,false],['30',false],[null,false],[NaN,false],[Infinity,false]])
         assert.equal(format.validTimerSeconds(value), expected, String(value));
+});
+
+test('capture delay accepts exactly 0 to 60 whole seconds', () => {
+    for (let n = 0; n <= 60; n++) {
+        assert.equal(format.validCaptureDelay(n), true);
+        assert.equal(format.captureDelay(String(n)), n);
+    }
+    for (const n of [-1, 61, 1.5, '3', null, undefined, NaN, Infinity, true])
+        assert.equal(format.validCaptureDelay(n), false);
+    for (const value of ['', ' ', '61', '-1', '1.5', '1e1', '0xA', '1 2', '001', '１２３', null, 3, '3s'])
+        assert.equal(format.captureDelay(value), null);
+    assert.equal(format.captureDelay('０５'), 5);
+    assert.equal(format.captureDelay(' 60 '), 60);
 });

@@ -42,7 +42,7 @@ ApplicationWindow {
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, body: 16})
         function fontAxes(weight) { return {}; }
-        function setOption(key, value) { if (key === "memo") memo = value; }
+        function setOption(key, value) { if (key !== "memo") return false; memo = value; return true; }
     }
     QtObject { id: fixtureModel; property var theme: fixtureTheme }
     Loader {
@@ -61,6 +61,8 @@ class MemoInputTests(unittest.TestCase):
 
     def setUp(self):
         self.engine = QQmlApplicationEngine()
+        # Memo's conditional retry action uses the shared shell TouchButton.
+        self.engine.addImportPath(str(ROOT / "tests/qml/stubs"))
         self.warnings = []
         self.engine.warnings.connect(lambda errors: self.warnings.extend(error.toString() for error in errors))
         # A base URL imports the real Memo.qml without creating a fixture in the source tree.

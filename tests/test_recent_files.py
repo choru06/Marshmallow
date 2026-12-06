@@ -98,6 +98,51 @@ class RecentFilesTests(unittest.TestCase):
         self.assertEqual(recent.database({'HOME': str(self.root), 'XDG_DATA_HOME': 'relative'}), self.root / '.local/share/recently-used.xbel')
         self.assertEqual(recent.database({'HOME': str(self.root), 'XDG_DATA_HOME': str(self.root)}), self.db)
 
+    def test_search_finds_older_records_before_applying_limit(self):
+        target = self.file('Blender 한글 ＰＲＯＪＥＣＴ.blend')
+        newer = [self.bookmark(self.file(f'new-{i}.txt').as_uri()) for i in range(25)]
+        self.write(*newer, self.bookmark(target.as_uri(), '2026-11-01T00:00:00Z'))
+        self.assertNotIn(target.name, [r['name'] for r in recent.list_recent(self.db)])
+        rows = recent.search_recent(self.db, 'project 한글 blender')
+        self.assertEqual([r['name'] for r in rows], [target.name])
+        self.assertEqual(recent.resolve(self.db, rows[0]['id'], 'file', 'project 한글 blender'), target.as_uri())
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, rows[0]['id'], 'file', 'other')
+
+    def test_search_preserves_privacy_and_open_policy(self):
+        folder = self.root / '공방'
+        folder.mkdir()
+        document = folder / 'model.blend'
+        document.write_text('data')
+        script = self.file('model.sh', 0o700)
+        private = self.file('model-private.txt')
+        self.write(self.bookmark(private.as_uri()), self.bookmark(private.as_uri(), extra='<info><metadata><b:private/></metadata></info>'),
+                   self.bookmark(script.as_uri()), self.bookmark(document.as_uri()),
+                   self.bookmark('file://remote/tmp/model.blend'), self.bookmark((folder / 'model-missing.blend').as_uri()))
+        rows = recent.search_recent(self.db, '공방 model')
+        self.assertEqual([r['name'] for r in rows], [document.name])
+        rows = recent.search_recent(self.db, 'model')
+        self.assertEqual({r['name'] for r in rows}, {document.name, script.name})
+        script_row = next(r for r in rows if r['name'] == script.name)
+        self.assertFalse(script_row['canOpen'])
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, script_row['id'], 'file', 'model')
+        self.assertEqual(recent.resolve(self.db, script_row['id'], 'folder', 'model'), self.root.as_uri())
+        document.unlink()
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, next(r['id'] for r in rows if r['name'] == document.name), 'file', 'model')
+
+    def test_search_is_bounded_literal_and_requires_nonempty_query(self):
+        rows = [self.bookmark(self.file(f'project-{i}.txt').as_uri()) for i in range(35)]
+        special = self.file('a[1].txt')
+        self.write(*rows, self.bookmark(special.as_uri()))
+        self.assertEqual(len(recent.search_recent(self.db, 'project')), 20)
+        self.assertEqual([r['name'] for r in recent.search_recent(self.db, '[1]')], [special.name])
+        self.assertEqual(recent.search_recent(self.db, '.*'), [])
+        for query in ('', '  ', 'x' * 121, 'x\x00', None):
+            with self.assertRaises(recent.RecentError):
+                recent.search_recent(self.db, query)
+
     def test_private_duplicate_wins(self):
         a = self.file('private.txt')
         self.write(self.bookmark(a.as_uri()), self.bookmark(a.as_uri(), extra='<info><metadata><b:private/></metadata></info>'))

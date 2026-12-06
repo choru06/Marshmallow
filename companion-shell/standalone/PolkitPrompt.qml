@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import ".." as Shell
+import "../icons/Fluent.js" as Fluent
+import "PolkitLogic.js" as Logic
+
+// The polkit authentication dialog's content, without the layer-shell window
+// (PolkitAgentHost.qml owns that), so it can be exercised with a stand-in
+// flow. `flow` is Quickshell.Services.Polkit's AuthFlow, or null.
+//
+// The response never leaves the field except through flow.submit(): it is
+// not logged, not kept in a property and the field is cleared on submit,
+// failure, cancellation, completion and whenever the flow changes.
+FocusScope {
+    id: prompt
+    objectName: "polkitPrompt"
+    required property var theme
+    property var flow: null
+    // The window shows this only while a request is live.
+    property bool shown: !!flow
+    // Wrong responses for the current flow.
+    property int failures: 0
+    // Submitted and waiting for polkit's next prompt or its verdict.
+    property bool waiting: false
+
+    readonly property bool responseRequired: !!flow && flow.isResponseRequired === true
+    readonly property bool canSubmit: Logic.canSubmit(flow, field.text, waiting)
+    readonly property var notice: flow ? Logic.feedback(failures, flow.supplementaryMessage, flow.supplementaryIsError)
+                                       : Logic.feedback(0, "", false)
+    readonly property bool settling: revealPose.running
+    readonly property bool narrow: width < 400
+
+    function clearResponse() {
+        field.clear();
+    }
+    function focusField() {
+        if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
+        else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    function submit() {
+        if (!canSubmit) return false;
+        const response = field.text;
+        clearResponse();
+        waiting = true;
+        prompt.flow.submit(response);
+        return true;
+    }
+    function cancel() {
+        clearResponse();
+        waiting = false;
+        const current = prompt.flow;
+        if (current && current.isCompleted !== true) current.cancelAuthenticationRequest();
+    }
+    function chooseNextIdentity() {
+        const next = Logic.nextIdentity(prompt.flow);
+        if (!next) return false;
+        clearResponse();
+        waiting = false;
+        prompt.flow.selectedIdentity = next;
+        focusField();
+        return true;
+    }
+
+    onFlowChanged: {
+        failures = 0;
+        waiting = false;
+        clearResponse();
+        if (flow) Qt.callLater(prompt.focusField);
+    }
+    onShownChanged: {
+        if (shown) Qt.callLater(prompt.focusField);
+        else clearResponse();
+    }
+    Component.onDestruction: clearResponse()
+
+    Connections {
+        target: prompt.flow
+        ignoreUnknownSignals: true
+        function onAuthenticationFailed() {
+            prompt.failures += 1;
+            prompt.waiting = false;
+            prompt.clearResponse();
+            prompt.focusField();
+        }
+        function onIsResponseRequiredChanged() {
+            if (!prompt.flow || prompt.flow.isResponseRequired !== true) return;
+            prompt.waiting = false;
+            prompt.focusField();
+        }
+        function onIsCompletedChanged() {
+            if (prompt.flow && prompt.flow.isCompleted === true) {
+                prompt.waiting = false;
+                prompt.clearResponse();
+            }
+        }
+        function onAuthenticationRequestCancelled() {
+            prompt.waiting = false;
+            prompt.clearResponse();
+        }
+    }
+
+    Keys.onEscapePressed: event => {
+        event.accepted = true;
+        prompt.cancel();
+    }
+
+    Shell.MotionStyle { id: motion; theme: prompt.theme; channel: "sheet" }
+
+    // A quiet veil. A stray tap must not cancel an authentication request.
+    Rectangle {
+        anchors.fill: parent
+        color: prompt.theme.ink
+        opacity: 0.18 * Math.max(0, Math.min(1, revealPose.reveal))
+        TapHandler {}
+    }
+
+    Shell.MaterialSurface {
+        id: panel
+        objectName: "polkitPanel"
+        theme: prompt.theme
+        surfaceRole: "panel"
+        readonly property real pad: prompt.narrow ? 18 : 24
+        width: Math.min(460, prompt.width - 32)
+        height: Math.min(content.implicitHeight + 2 * pad, prompt.height - 32)
+        anchors.centerIn: parent
+        radius: Math.min(28, prompt.theme.radius + 8)
+        scale: motion.spatial ? revealPose.poseScale : 1
+        transform: Translate {
+            x: motion.spatial ? revealPose.poseX : 0
+            y: motion.spatial ? revealPose.poseY : 0
+        }
+        opacity: revealPose.fadeAmount
+        Accessible.role: Accessible.Dialog
+        Accessible.name: title.text
+        Accessible.description: message.text
+        TapHandler {}
+
+        Shell.MotionTransition {
+            id: revealPose
+            style: motion
+            shown: prompt.shown
+            animateOnCompleted: true
+        }
+
+        // Short landscape screens scroll instead of cutting off the buttons.
+        Flickable {
+            id: scroller
+            anchors.fill: parent
+            anchors.margins: panel.pad
+            contentWidth: width
+            contentHeight: content.implicitHeight
+            clip: contentHeight > height
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+
+            ColumnLayout {
+                id: content
+                width: scroller.width
+                spacing: 14
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Shell.ShellGlyph {
+                        theme: prompt.theme
+                        tone: prompt.theme.berry
+                        source: Fluent.urlFor("lock")
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Accessible.ignored: true
+                    }
+                    Text {
+                        id: title
+                        objectName: "polkitTitle"
+                        Layout.fillWidth: true
+                        text: "관리자 인증"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: prompt.theme.ink
+                        font.family: prompt.theme.fontFamily
+                        font.variableAxes: prompt.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: prompt.theme.typeScale.section
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                }
+
+                Text {
+                    id: message
+                    objectName: "polkitMessage"
+                    Layout.fillWidth: true
+                    text: Logic.actionMessage(prompt.flow ? prompt.flow.message : "")
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: prompt.theme.ink
+                    font.family: prompt.theme.fontFamily
+                    font.variableAxes: prompt.theme.fontAxes(Font.Normal)
+                    font.pixelSize: prompt.theme.typeScale.body
+                    lineHeight: 1.15
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        id: identity
+                        objectName: "polkitIdentity"
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: Logic.identityLabel(prompt.flow ? prompt.flow.selectedIdentity : null)
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: prompt.theme.secondary
+                        font.family: prompt.theme.fontFamily
+                        font.variableAxes: prompt.theme.fontAxes(Font.DemiBold)
+                        font.weight: Font.DemiBold
+                        font.pixelSize: prompt.theme.typeScale.control
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "계정 " + text
+                    }
+                    Shell.TouchButton {
+                        objectName: "polkitSwitchIdentity"
+                        theme: prompt.theme
+                        visible: Logic.identityCount(prompt.flow) > 1
+                        plain: true
+                        text: "다른 계정"
+                        onClicked: prompt.chooseNextIdentity()
+                    }
+                }
+
+                Shell.ToolField {
+                    id: field
+                    objectName: "polkitResponse"
+                    theme: prompt.theme
+                    Layout.fillWidth: true
+                    label: Logic.promptLabel(prompt.flow ? prompt.flow.inputPrompt : "",
+                                             prompt.flow ? prompt.flow.responseVisible === true : false)
+                    placeholderText: label
+                    maximumLength: 1024
+                    enabled: prompt.responseRequired && !prompt.waiting
+                    echoMode: prompt.flow && prompt.flow.responseVisible === true ? TextInput.Normal : TextInput.Password
+                    passwordCharacter: "●"
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                      | (echoMode === TextInput.Password ? Qt.ImhHiddenText : 0)
+                    selectByMouse: true
+                    // Enter submits from the field; the dialog's Esc cancels.
+                    Keys.onReturnPressed: event => { event.accepted = true; prompt.submit(); }
+                    Keys.onEnterPressed: event => { event.accepted = true; prompt.submit(); }
+                    KeyNavigation.tab: confirmButton.enabled ? confirmButton : cancelButton
+                }
+
+                Text {
+                    id: feedback
+                    objectName: "polkitFeedback"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: prompt.notice.text
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: prompt.notice.error ? prompt.theme.berry : prompt.theme.secondary
+                    font.family: prompt.theme.fontFamily
+                    font.variableAxes: prompt.theme.fontAxes(prompt.notice.error ? Font.DemiBold : Font.Normal)
+                    font.weight: prompt.notice.error ? Font.DemiBold : Font.Normal
+                    font.pixelSize: prompt.theme.typeScale.control
+                    Accessible.role: prompt.notice.error ? Accessible.AlertMessage : Accessible.StaticText
+                    Accessible.name: text
+                }
+                Text {
+                    objectName: "polkitDetail"
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    text: prompt.notice.detail
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: prompt.theme.secondary
+                    font.family: prompt.theme.fontFamily
+                    font.pixelSize: prompt.theme.typeScale.caption
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
+                }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    columns: prompt.narrow ? 1 : 2
+                    columnSpacing: 10
+                    rowSpacing: 10
+                    Shell.TouchButton {
+                        id: cancelButton
+                        objectName: "polkitCancel"
+                        theme: prompt.theme
+                        Layout.fillWidth: true
+                        // In one column (portrait) the main action comes first.
+                        Layout.row: prompt.narrow ? 1 : 0
+                        Layout.column: 0
+                        text: "취소"
+                        onClicked: prompt.cancel()
+                        KeyNavigation.tab: field.enabled ? field : (confirmButton.enabled ? confirmButton : cancelButton)
+                    }
+                    Shell.TouchButton {
+                        id: confirmButton
+                        objectName: "polkitConfirm"
+                        theme: prompt.theme
+                        Layout.fillWidth: true
+                        Layout.row: 0
+                        Layout.column: prompt.narrow ? 0 : 1
+                        strong: true
+                        enabled: prompt.canSubmit
+                        text: prompt.waiting ? "확인 중…" : "확인"
+                        onClicked: prompt.submit()
+                        KeyNavigation.tab: cancelButton
+                    }
+                }
+            }
+        }
+    }
+}

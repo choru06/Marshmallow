@@ -193,8 +193,8 @@ class NotesTests(unittest.TestCase):
             else:
                 with closing(NotesStore(path)) as migrated:
                     self.assertEqual(migrated.get("a" * 32), {"id": "a" * 32, "title": "old", "body": "secret",
-                                     "revision": 7, "updated": 123, "trashed": 1, "pinned": 0})
-                    self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone()[0], 2)
+                                     "revision": 7, "updated": 123, "trashed": 1, "pinned": 0, "tags": ""})
+                    self.assertEqual(migrated.db.execute("PRAGMA user_version").fetchone()[0], 3)
                 with closing(NotesStore(path)) as reopened:
                     self.assertEqual(reopened.get("a" * 32)["revision"], 7)
 
