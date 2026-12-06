@@ -46,6 +46,18 @@ Item {
         property bool finished: false
         property bool focus: false
         property bool lastWasFocus: false
+        property bool lastWasRest: false
+        property int total: 300
+        readonly property bool canRepeat: finished && !running && !paused && !lastWasFocus && !lastWasRest
+        property int repeatCalls: 0
+        function repeatCompleted() {
+            if (!canRepeat) return false;
+            repeatCalls++;
+            remaining = total;
+            running = true;
+            finished = false;
+            return true;
+        }
         property int remaining: 300
         property real progress: 0.5
         function add(minutes) { remaining += minutes * 60; }
@@ -132,6 +144,10 @@ Item {
             theme.motionOverrides = {};
             countdown.cancel();
             countdown.remaining = 300;
+            countdown.total = 300;
+            countdown.repeatCalls = 0;
+            countdown.lastWasFocus = false;
+            countdown.lastWasRest = false;
             Mpris.players.values = [];
             media.preferredPlayer = "";
             media.lastShown = "";
@@ -520,6 +536,29 @@ Item {
             mouseClick(cancel);
             compare(island.active, false);
             compare(island.expanded, false);
+        }
+        function test_completed_plain_timer_repeats_in_island_and_restores_focus() {
+            openTimer();
+            countdown.total = 90;
+            countdown.finished = true;
+            countdown.running = false;
+            wait(20);
+            const repeat = findChild(island, "islandTimerRepeat");
+            const pause = findChild(island, "islandTimerPause");
+            const cancel = findChild(island, "islandTimerCancel");
+            verify(repeat.visible && repeat.solid && !cancel.solid);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            compare(findChild(island, "islandTimerClock").text, "01:30 완료");
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.repeatCalls, 1);
+            compare(countdown.remaining, 90);
+            verify(countdown.running && !countdown.finished && !repeat.visible);
+            tryVerify(() => pause.activeFocus);
+            countdown.lastWasFocus = true;
+            countdown.finished = true;
+            countdown.running = false;
+            verify(!repeat.visible && cancel.solid);
         }
         function test_folded_media_artwork_and_spectrum() {
             theme.motionEnabled = true;
