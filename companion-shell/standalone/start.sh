@@ -4,9 +4,9 @@
 set -eu
 base=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --probe | --run | --retry | --recovery-status | --safe-mode]'
+[ "$#" -le 1 ] || fail '사용법: standalone/start.sh [--check | --probe | --run | --retry | --recovery-status | --safe-mode | --recovery-ui]'
 mode=${1:---check}
-case "$mode" in --check|--probe|--run|--retry|--recovery-status|--safe-mode) ;; *) fail '사용법: standalone/start.sh [--check | --probe | --run | --retry | --recovery-status | --safe-mode]' ;; esac
+case "$mode" in --check|--probe|--run|--retry|--recovery-status|--safe-mode|--recovery-ui) ;; *) fail '사용법: standalone/start.sh [--check | --probe | --run | --retry | --recovery-status | --safe-mode | --recovery-ui]' ;; esac
 # Diagnostic-only safe mode is usable from a TTY without a compositor.
 if [ "$mode" = --safe-mode ]; then
     export MARSHMALLOW_STANDALONE=1
@@ -14,7 +14,7 @@ if [ "$mode" = --safe-mode ]; then
     exec python3 -B "$base/doctor.py"
 fi
 # A window IPC probe does not start the shell or use its session helpers.
-if [ "$mode" != --probe ] && [ "$mode" != --recovery-status ]; then
+if [ "$mode" != --probe ] && [ "$mode" != --recovery-status ] && [ "$mode" != --recovery-ui ]; then
     for tool in qs python3 busctl; do
         command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
     done
@@ -28,6 +28,11 @@ esac
 if [ "$mode" = --recovery-status ]; then
     command -v python3 >/dev/null || fail 'Python 3가 필요합니다.'
     exec python3 -B "$base/standalone/session_start_guard.py" status "$display"
+fi
+if [ "$mode" = --recovery-ui ]; then
+    export MARSHMALLOW_STANDALONE=1
+    command -v python3 >/dev/null || fail 'Python 3가 필요합니다.'
+    exec python3 -B "$base/standalone/recovery_ui.py" "$display"
 fi
 backend=${MARSHMALLOW_COMPOSITOR:-}
 if [ -z "$backend" ]; then
