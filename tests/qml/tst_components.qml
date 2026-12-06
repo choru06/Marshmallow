@@ -9,10 +9,6 @@ Item {
     height: 640
     KoreanWrapFixture { id: koreanWrap }
 
-    FontLoader {
-        id: koreanFixture
-        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
-    }
     QtObject {
         id: theme
         property color card: "#fff0f0"

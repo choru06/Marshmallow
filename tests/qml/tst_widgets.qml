@@ -15,10 +15,6 @@ Item {
     property var visibilityChanges: []
     onTimerVisibleChanged: visibilityChanges.push(timerVisible)
 
-    FontLoader {
-        id: koreanFixture
-        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
-    }
     QtObject {
         id: theme
         property color card: "#fff0f0"
