@@ -813,6 +813,60 @@ Item {
             compare(other.wantsAttention, false);
             scene.taskMonitor = null;
         }
+        function test_new_dock_icon_entry_keeps_existing_buttons_and_fixed_hit_slots() {
+            testTheme.durationLimit = 1200;
+            const original = part("pinned-test.app0");
+            const width = original.width;
+            scene.pinnedEntries = scene.pinnedEntries.slice(0, 2);
+            scene.pinnedEntries = scene.pinnedEntries.concat([
+                {entry: {id: "test.extra", name: "추가 앱"}, pinned: false, running: "test.extra"}
+            ]);
+            const added = part("pinned-test.extra");
+            const pose = part("dockIconEntry-test.extra");
+            tryVerify(() => pose.running);
+            compare(part("pinned-test.app0"), original);
+            compare(added.width, width);
+            verify(added.height >= 48);
+            compare(added.scale, 1, "the button hit slot does not scale");
+            testTheme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(added.contentItem.scale, 1);
+            compare(added.contentItem.opacity, 1);
+            scene.pinnedEntries = scene.pinnedEntries.filter(row => row.entry.id !== "test.extra");
+            tryVerify(() => findChild(scene, "pinned-test.extra") === null);
+            compare(part("pinned-test.app0"), original);
+        }
+        function test_window_card_entry_reuses_survivors_and_retires_stale_cards() {
+            testTheme.durationLimit = 1200;
+            scene.taskMonitor = tasks;
+            tasks.appCounts = {"test.app1": 2};
+            const entries = scene.pinnedEntries.map(row => Object.assign({}, row));
+            entries[1].running = "test.app1";
+            scene.pinnedEntries = entries;
+            tasks.cards = [{key: "101", title: "첫 창", minimized: false},
+                           {key: "102", title: "둘째 창", minimized: false}];
+            ++tasks.windowRevision;
+            const icon = part("pinned-test.app1");
+            mouseClick(icon, icon.width / 2, icon.height / 2, Qt.RightButton);
+            const first = part("dockWindowCard-101");
+            tryCompare(first, "entering", false, 3000);
+            tasks.cards = [{key: "101", title: "새 제목", minimized: false},
+                           {key: "103", title: "새 창", minimized: false}];
+            ++tasks.windowRevision;
+            compare(part("dockWindowCard-101"), first);
+            verify(!first.entering);
+            const next = part("dockWindowCard-103");
+            tryVerify(() => next.entering);
+            compare(next.scale, 1, "window action slots do not scale with entry");
+            verify(part("dockWindowClose-103").height >= 48);
+            tryVerify(() => findChild(scene, "dockWindowCard-102") === null);
+            testTheme.reducedMotion = true;
+            tryCompare(next, "entering", false);
+            compare(part("dockWindowHeader-103").scale, 1);
+            part("dock").hideBubble();
+            tryVerify(() => findChild(scene, "dockWindowCard-103") === null);
+            compare(tasks.cardActions.length, 0);
+        }
         function test_window_cards_use_individual_keys_and_handle_stale_windows() {
             scene.taskMonitor = tasks;
             tasks.appCounts = {"test.app1": 2};
@@ -1069,6 +1123,29 @@ Item {
             tryVerify(() => focusedChoice() === "new");
             part("dockApps").forceActiveFocus(Qt.TabFocusReason);
             tryCompare(dock, "bubbleMenu", false, 1000, "the menu closes when the keyboard leaves it");
+        }
+        function test_keyed_icon_reorder_retargets_and_keeps_button_identity() {
+            testTheme.durationLimit = 1200;
+            const icon = part("pinned-test.app1");
+            const original = scene.pinnedEntries.slice();
+            const oldX = icon.x;
+            const swapped = original.slice();
+            swapped[0] = original[1];
+            swapped[1] = original[0];
+            scene.pinnedEntries = swapped;
+            tryCompare(icon, "x", 0);
+            compare(part("pinned-test.app1"), icon);
+            verify(icon.reordering);
+            verify(icon.orderOffset > 0 && icon.orderOffset <= oldX + 0.01);
+            const paintedX = icon.x + icon.orderOffset;
+            scene.pinnedEntries = original;
+            compare(part("pinned-test.app1"), icon);
+            fuzzyCompare(icon.x + icon.orderOffset, paintedX, 0.01);
+            testTheme.reducedMotion = true;
+            compare(icon.reordering, false);
+            compare(icon.orderOffset, 0);
+            compare(icon.x, oldX);
+            verify(icon.width >= 48 && icon.height >= 48);
         }
         function test_pinned_apps_move_forward_and_back_from_their_menu() {
             testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2"];

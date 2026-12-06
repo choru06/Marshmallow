@@ -27,6 +27,8 @@ Item {
     }
     QtObject {
         id: media
+        readonly property var player: media
+        readonly property string trackKey: "focus-scroll-track"
         property bool present: true
         property bool playing: true
         property string title: "오후의 음악"

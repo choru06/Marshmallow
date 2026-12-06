@@ -12,7 +12,8 @@ Item {
     readonly property var theme: stateModel.theme
     readonly property var groups: Catalog.visibleGroups({
         standalone: stateModel.standaloneMode !== false,
-        profileShortcuts: stateModel.profileShortcuts === true
+        profileShortcuts: stateModel.profileShortcuts === true,
+        profileKeymap: stateModel.profileKeymap
     })
     implicitHeight: Math.min(560, column.implicitHeight)
 

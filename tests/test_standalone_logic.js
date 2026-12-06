@@ -646,6 +646,15 @@ test("lock clock and weather lines", () => {
     assert.equal(context.lockWeatherSummary({}, "맑음", "—"), "맑음");
 });
 
+test("generated shortcut metadata uses only validated complete unique mappings",()=>{
+    const defaults=context.profileShortcutMap("");
+    const custom={...defaults,apps:"Super+Ctrl+K",controls:"Super+Ctrl+J"};
+    const plain=v=>JSON.parse(JSON.stringify(v));
+    assert.deepEqual(plain(context.profileShortcutMap(JSON.stringify(custom))),plain(custom));
+    for(const bad of ["bad","null",JSON.stringify({...custom,apps:"Alt+Tab"}),JSON.stringify({...custom,apps:"Super+Ctrl+J"}),JSON.stringify({...custom,apps:"Super+Ctrl+K;"}),JSON.stringify({...custom,extra:"Super+Ctrl+Z"})])
+        assert.deepEqual(plain(context.profileShortcutMap(bad)),plain(defaults));
+});
+
 test("display draft builds one transaction containing only changed attributes",()=>{
     const original={name:"DP-1",scale:1,rotation:"normal"};
     const plain=x=>JSON.parse(JSON.stringify(x));

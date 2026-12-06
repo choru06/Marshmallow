@@ -277,6 +277,7 @@ Scope {
     property var notificationState: null
     property var idleInhibit: null
     property var powerPolicy: null
+    property var autoLockState: null
     // standalone/NightLightState.qml, shared by every output; null under Plasma.
     property var nightLight: null
     readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
@@ -580,6 +581,8 @@ Scope {
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
         && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
+    readonly property var profileKeymap: profileShortcuts
+        ? StandaloneLogic.profileShortcutMap(Quickshell.env("MARSHMALLOW_PROFILE_KEYMAP")) : ({})
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     // New Bluetooth devices: discovery and pairing exist only where the
@@ -1824,15 +1827,9 @@ Scope {
             id: leadBody
             visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "lead")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
-            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
-            // The chip drops in from the screen's edge at a slightly smaller
-            // size while it appears, instead of only fading in.
-            // The startup reveal brings the bar from 0.65 to full opacity.
-            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
-                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
-            scale: 0.9 + 0.1 * revealPose
+            scale: scene.startupReveal ? scene.startupReveal.barScale : 1
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - leadBody.revealPose) * Math.min(12, panelMotion.travel) }
+            transform: Translate { y: scene.startupReveal ? scene.startupReveal.barY : 0 }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -2198,15 +2195,9 @@ Scope {
             id: statusBody
             visible: !(content.item && content.item.chipMorph && scene.sheetOrigin === "status")
             opacity: scene.startupReveal ? scene.startupReveal.bar : 1
-            Behavior on opacity { enabled: !!scene.startupReveal && scene.startupReveal.enabled; NumberAnimation { duration: 180 } }
-            // The chip drops in from the screen's edge at a slightly smaller
-            // size while it appears, instead of only fading in.
-            // The startup reveal brings the bar from 0.65 to full opacity.
-            readonly property real revealPose: scene.startupReveal && scene.startupReveal.enabled && panelMotion.spatial
-                ? Math.max(0, Math.min(1, (opacity - 0.65) / 0.35)) : 1
-            scale: 0.9 + 0.1 * revealPose
+            scale: scene.startupReveal ? scene.startupReveal.barScale : 1
             transformOrigin: Item.Top
-            transform: Translate { y: -(1 - statusBody.revealPose) * Math.min(12, panelMotion.travel) }
+            transform: Translate { y: scene.startupReveal ? scene.startupReveal.barY : 0 }
             theme: scene.theme
             surfaceRole: "dock"
             decorative: false
@@ -2456,9 +2447,9 @@ Scope {
                 if (edgeSwipe) edgeSwipe.cancel();
                 if (edgeDwell) edgeDwell.stop();
                 dockReboundMotion.stop();
+                dock.settleIconOrder();
                 dock.restingSwipeOffset = 0;
                 dock.swipeStartOffset = 0;
-                bubble.pop = Qt.binding(() => bubble.popTarget);
                 dock.snappingMotion = false;
             }
         }
@@ -2535,6 +2526,21 @@ Scope {
         }
         onPreviewRowsChanged: syncPreview()
         readonly property bool bubbleShown: bubbleText !== "" && scene.dockShown
+        // The bubble's visual lifetime is independent of its logical content:
+        // hideBubble clears window identities immediately, including capture.
+        MotionTransition {
+            id: bubblePose
+            objectName: "dockBubbleTransition"
+            visible: false
+            style: dockMotion
+            presentationActive: dock.bubbleShown
+            animateOnCompleted: false
+            entryX: 0
+            entryY: dockMotion.spatial ? Math.min(10, dockMotion.travel) : 0
+            entryScale: dockMotion.spatial ? Math.max(0.9, Math.min(0.97, dockMotion.entryScale)) : 1
+            onPresentationActiveChanged: if (presentationActive && initialized) replayContinuous()
+        }
+        onBubbleMenuChanged: if (bubbleShown && bubblePose && bubblePose.initialized) bubblePose.replayContinuous()
         function showBubble(text, item, row, menu) {
             bubbleRest.stop();
             previewDwell.stop();
@@ -2611,6 +2617,39 @@ Scope {
         ListModel { id: pinnedRows }
         readonly property var entryByKey: ({})
         property int entryVersion: 0
+        property bool pinnedReady: false
+        readonly property bool canPresentIconOrder: scene.dockShown && dockMotion.spatial
+            && !!pinnedScroll && !pinnedScroll.moving
+        readonly property bool canReorderIcons: canPresentIconOrder && pinnedScroll.interactionLocks === 0
+        onCanPresentIconOrderChanged: if (!canPresentIconOrder) settleIconOrder()
+        onCanReorderIconsChanged: {
+            if (!canPresentIconOrder || !pinnedRepeater) return;
+            // A press must not move its own hit target. Hold the real
+            // delegate at its current pose until the pointer releases it.
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (!icon) continue;
+                if (!canReorderIcons) icon.freezeOrder();
+                else icon.resumeOrder();
+            }
+        }
+        function settleIconOrder() {
+            if (!pinnedRepeater) return;
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (icon) icon.settleOrder();
+            }
+        }
+        function snapshotIconOrder() {
+            const poses = Object.create(null);
+            if (!pinnedRepeater || !canReorderIcons || !pinnedReady) return poses;
+            for (let i = 0; i < pinnedRepeater.count; ++i) {
+                const icon = pinnedRepeater.itemAt(i);
+                if (icon) poses[icon.appKey] = {paintX: icon.x + icon.orderOffset,
+                    targetX: icon.x, velocity: icon.orderVelocity()};
+            }
+            return poses;
+        }
         function rowFor(key, running, pinnedApp, version) {
             return {entry: entryByKey[key] || null, pinned: pinnedApp === true, running: running || ""};
         }
@@ -2636,7 +2675,18 @@ Scope {
                 values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
+            const oldKeys = [];
+            for (let i = 0; i < pinnedRows.count; ++i) oldKeys.push(pinnedRows.get(i).appKey);
+            const changed = oldKeys.length !== keys.length || oldKeys.some((key, i) => key !== keys[i]);
+            const poses = changed ? snapshotIconOrder() : null;
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
+            if (poses && canReorderIcons) {
+                for (let i = 0; i < pinnedRepeater.count; ++i) {
+                    const icon = pinnedRepeater.itemAt(i);
+                    if (icon && poses[icon.appKey]) icon.retargetOrder(poses[icon.appKey]);
+                }
+            } else if (changed) settleIconOrder();
+            pinnedReady = true;
             overflowCount = overflow;
             for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
@@ -2730,10 +2780,13 @@ Scope {
         color: "transparent"
         mask: Region {
             Region {
-                x: Math.round(bubble.x); y: Math.round(bubble.y)
-                width: dock.bubbleShown && dock.bubbleMenu ? bubble.width : 0
-                height: dock.bubbleShown && dock.bubbleMenu ? bubble.height : 0
-                radius: bubble.radius
+                // The bubble scales around its lower centre. The native
+                // input region follows the same bounded paint pose.
+                x: Math.round(bubble.x + bubble.width * (1 - bubble.scale) / 2)
+                y: Math.round(bubble.y + bubble.height * (1 - bubble.scale) + bubble.paintLift)
+                width: dock.bubbleShown && dock.bubbleMenu ? Math.round(bubble.width * bubble.scale) : 0
+                height: dock.bubbleShown && dock.bubbleMenu ? Math.round(bubble.height * bubble.scale) : 0
+                radius: Math.round(bubble.radius * bubble.scale)
             }
             Region {
                 id: dockHit
@@ -2759,6 +2812,7 @@ Scope {
             surfaceRole: "dock"
             x: dockShadow.padding + dockTransition.poseX
             y: parent.height - dock.baseHeight + dockShadow.padding + dockTransition.poseY + dock.swipeOffset
+                + (scene.startupReveal ? scene.startupReveal.dockY : 0)
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
@@ -2770,7 +2824,8 @@ Scope {
             enabled: scene.dockShown
             opacity: (dockMotion.spatial ? 1 : dockMotion.fade ? Math.max(0, Math.min(1, dock.fadeAmount)) : 1) * (scene.startupReveal ? scene.startupReveal.dock : 1)
             transformOrigin: Item.Bottom
-            scale: dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1
+            scale: (dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1)
+                * (scene.startupReveal ? scene.startupReveal.dockScale : 1)
             HoverHandler {
                 id: dockHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -2926,11 +2981,18 @@ Scope {
                     boundsBehavior: Flickable.StopAtBounds
                     onMovementStarted: dock.hideBubble()
                     QQC.ScrollIndicator.horizontal: QQC.ScrollIndicator {}
-                    RowLayout {
+                    Item {
                         id: pinnedRow
                         height: pinnedScroll.height
                         width: implicitWidth
-                        spacing: 4
+                        readonly property int spacing: 4
+                        implicitWidth: pinnedRows.count > 0
+                            ? pinnedRows.count * dock.buttonSize + (pinnedRows.count - 1) * spacing : 0
+                        onWidthChanged: if (!dock.canReorderIcons) dock.settleIconOrder()
+                        Connections {
+                            target: dock
+                            function onButtonSizeChanged() { dock.settleIconOrder(); }
+                        }
                         Repeater {
                             id: pinnedRepeater
                             model: pinnedRows
@@ -2953,8 +3015,57 @@ Scope {
                                 readonly property real indicatorWidth: windowCount >= 2 ? 6 : windowCount === 1 ? (frontApp ? 22 : 14) : 4
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
                                     && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
-                                Layout.preferredWidth: dock.buttonSize
-                                Layout.preferredHeight: dock.buttonSize
+                                readonly property bool entering: iconArrival.running
+                                MotionTransition {
+                                    id: iconArrival
+                                    objectName: "dockIconEntry-" + pinned.appKey
+                                    visible: false
+                                    style: dockMotion
+                                    presentationActive: scene.dockShown
+                                    animateOnCompleted: dock.pinnedReady && scene.dockShown
+                                    entryX: 0
+                                    entryY: dockMotion.spatial ? Math.min(6, dockMotion.travel) : 0
+                                    entryScale: dockMotion.spatial ? 0.94 : 1
+                                }
+                                x: index * (dock.buttonSize + pinnedRow.spacing)
+                                width: dock.buttonSize
+                                height: dock.buttonSize
+                                property real orderOffset: 0
+                                readonly property bool reordering: orderDriver.running
+                                // The real button moves, so focus, hit testing and
+                                // window launch anchors follow the same paint.
+                                transform: Translate { x: pinned.orderOffset }
+                                z: activeFocus || down ? 2 : reordering ? 1 : 0
+                                function orderVelocity() { return orderDriver.currentVelocities()[0] || 0; }
+                                function freezeOrder() { if (orderDriver) orderDriver.stop(); }
+                                function resumeOrder() {
+                                    if (orderDriver && !orderDriver.running && Math.abs(orderOffset) >= 0.01)
+                                        retargetOrder({paintX: x + orderOffset, targetX: NaN, velocity: 0});
+                                }
+                                function settleOrder() {
+                                    freezeOrder();
+                                    orderOffset = 0;
+                                }
+                                function retargetOrder(old) {
+                                    const lower = -x;
+                                    const upper = Math.max(0, pinnedRow.width - width) - x;
+                                    if (Math.abs(old.targetX - x) < 0.01
+                                            && old.paintX >= 0 && old.paintX + width <= pinnedRow.width + 0.01) return;
+                                    const delta = Math.max(lower, Math.min(upper, old.paintX - x));
+                                    if (!dock.canReorderIcons || Math.abs(delta) < 0.01) { settleOrder(); return; }
+                                    const velocity = Math.abs(delta - (old.paintX - x)) < 0.01
+                                        ? Motion.boundedPoseVelocity(delta, old.velocity, lower, upper) : 0;
+                                    const time = dockMotion.duration("settle");
+                                    if (time <= 0) { settleOrder(); return; }
+                                    const recipe = Object.assign({}, dockMotion.resolved, {gestureMomentum: 1});
+                                    orderDriver.start([Motion.limitKineticPlan(
+                                        Motion.kineticPlan(Motion.axisRecipe(recipe, "x"), delta, 0, velocity, time, "settle"),
+                                        lower, upper, 1)]);
+                                }
+                                KineticDriver {
+                                    id: orderDriver
+                                    onSampled: values => pinned.orderOffset = values[0]
+                                }
                                 padding: 0
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: row.entry.name + (windowCount >= 2 ? ", 창 " + windowCount + "개 열림"
@@ -2997,7 +3108,7 @@ Scope {
                                 onVisualFocusChanged: {
                                     if (visualFocus) {
                                         pinnedScroll.contentX = Math.max(0, Math.min(pinnedScroll.contentWidth - pinnedScroll.width,
-                                            Math.max(x + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x))));
+                                            Math.max(x + orderOffset + width - pinnedScroll.width, Math.min(pinnedScroll.contentX, x + orderOffset))));
                                         dock.showBubble(row.entry.name, pinned, row, false);
                                     } else dock.leaveBubble(pinned);
                                 }
@@ -3012,7 +3123,15 @@ Scope {
                                     curve: 18
                                 }
                                 contentItem: Item {
-                                    transform: Translate { x: pinnedFace.contentOffsetX; y: pinnedFace.contentOffset }
+                                    // Entry affects only paint; the 48/56px
+                                    // button and its launch anchor stay fixed.
+                                    scale: dockMotion.spatial ? Math.min(1, Math.max(0.9, iconArrival.poseScale)) : 1
+                                    opacity: dockMotion.fade ? iconArrival.fadeAmount : 1
+                                    transform: Translate {
+                                        x: pinnedFace.contentOffsetX
+                                        y: pinnedFace.contentOffset + (dockMotion.spatial
+                                            ? Math.max(0, Math.min(3, iconArrival.poseY)) : 0)
+                                    }
                                     Image {
                                         id: pinnedImage
                                         objectName: "pinnedImage-" + pinned.row.entry.id
@@ -3071,7 +3190,7 @@ Scope {
                                             function onSignatureChanged() {
                                                 runningIndicator.snappingMotion = true;
                                                 runningIndicator.width = Qt.binding(() => pinned.indicatorWidth);
-                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : 0);
+                                                runningIndicator.opacity = Qt.binding(() => pinned.row.running !== "" ? 1 : pinned.launchPending ? 0.55 : 0);
                                                 runningIndicator.snappingMotion = false;
                                             }
                                         }
@@ -3196,15 +3315,12 @@ Scope {
             color: scene.theme.isDark ? scene.theme.card : scene.theme.ink
             // The label or menu pops up out of its icon: it grows from its
             // lower edge and rises into place, on the dock's own motion recipe.
-            readonly property real popTarget: dock.bubbleShown || !dockMotion.spatial ? 1 : 0
-            property real pop: popTarget
-            scale: 0.9 + 0.1 * pop
+            readonly property real pop: dockMotion.spatial ? Math.max(0, Math.min(1, bubblePose.reveal)) : 1
+            readonly property real paintLift: dockMotion.spatial ? Math.max(0, Math.min(10, bubblePose.poseY)) : 0
+            scale: dockMotion.spatial ? Math.max(0.9, Math.min(1, bubblePose.poseScale)) : 1
+            opacity: dockMotion.fade ? bubblePose.fadeAmount : 1
             transformOrigin: Item.Bottom
-            transform: Translate { y: (1 - bubble.pop) * Math.min(12, dockMotion.travel) }
-            Behavior on pop {
-                enabled: dockMotion.spatial && !dock.snappingMotion
-                NumberAnimation { id: bubbleMotion; duration: dockMotion.duration("enter"); easing.type: dockMotion.easing("enter"); easing.bezierCurve: dockMotion.bezierCurve("enter"); easing.overshoot: dockMotion.overshoot }
-            }
+            transform: Translate { y: bubble.paintLift }
             HoverHandler {
                 id: bubbleHover
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -3287,6 +3403,22 @@ Scope {
                                 height: previewStrip.height
                                 radius: 14
                                 color: scene.theme.card
+                                objectName: "dockWindowCard-" + windowKey
+                                readonly property bool entering: previewArrival.running
+                                // The preview's descriptive header moves, but
+                                // the open/close buttons keep their full hit slots.
+                                opacity: dockMotion.fade ? previewArrival.fadeAmount : 1
+                                MotionTransition {
+                                    id: previewArrival
+                                    objectName: "dockWindowEntry-" + windowCard.windowKey
+                                    visible: false
+                                    style: dockMotion
+                                    presentationActive: dock.bubbleShown && dock.bubbleMenu
+                                    animateOnCompleted: presentationActive
+                                    entryX: 0
+                                    entryY: dockMotion.spatial ? Math.min(8, dockMotion.travel) : 0
+                                    entryScale: dockMotion.spatial ? 0.94 : 1
+                                }
                                 ColumnLayout {
                                     anchors.fill: parent
                                     anchors.margins: 6
@@ -3305,7 +3437,14 @@ Scope {
                                         onLoaded: if (item) item.windowId = windowCard.windowKey
                                     }
                                     RowLayout {
+                                        id: previewHeader
+                                        objectName: "dockWindowHeader-" + windowCard.windowKey
                                         Layout.fillWidth: true
+                                        scale: dockMotion.spatial ? Math.max(0.94, Math.min(1, previewArrival.poseScale)) : 1
+                                        transform: Translate {
+                                            y: dockMotion.spatial ? Math.max(0, Math.min(previewHeader.height * (1 - previewHeader.scale) / 2,
+                                                previewArrival.poseY)) : 0
+                                        }
                                         Image {
                                             Layout.preferredWidth: 24
                                             Layout.preferredHeight: 24

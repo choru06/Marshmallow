@@ -83,6 +83,8 @@ function buildIndex(applications) {
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
             latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
+            koreanName: koreanSpelling(nameWords.join("")),
+            koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
             nameInitials: initials(name),
             searchInitials: initials(search),
@@ -142,6 +144,28 @@ function oneTypo(query, word) {
     if (query.length < 5) return false;
     return delta === 1 ? query.slice(at) === word.slice(at + 1)
         : query.slice(at + 1) === word.slice(at);
+}
+
+// Compare decomposed Hangul jamo, not whole syllables: a single vowel or
+// final-consonant mistake can change an entire displayed syllable. Require
+// three syllables to avoid guessing very short names; bound input and index.
+function koreanSpelling(text) {
+    return /^[가-힣]{3,32}$/.test(text) ? text.normalize("NFD") : "";
+}
+
+function recoverKoreanApps(index, query, category) {
+    if (!/^[가-힣]+(?:\s+[가-힣]+)*$/.test(query)) return [];
+    const spelling = koreanSpelling(query.replace(/\s+/g, ""));
+    if (!spelling) return [];
+    const whole = [], words = [];
+    for (const record of index) {
+        if (category && !record.categories.includes(category)) continue;
+        if (record.koreanName && oneTypo(spelling, record.koreanName))
+            whole.push({entry: record.entry, tier: 18});
+        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            words.push({entry: record.entry, tier: 19});
+    }
+    return whole.concat(words).slice(0, 5);
 }
 
 // Only when regular search found nothing: recover a Korean name typed in the
@@ -231,7 +255,9 @@ function ranked(index, text, category, recover = true) {
     const found = [].concat.apply([], groups);
     if (found.length || !recover) return found;
     const forms = recoverNameForms(index, query, category);
-    return forms.length ? forms : recoverApps(index, query, category);
+    if (forms.length) return forms;
+    const korean = recoverKoreanApps(index, query, category);
+    return korean.length ? korean : recoverApps(index, query, category);
 }
 
 function matches(index, text, category) {
@@ -342,6 +368,7 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
+    {id:"auto-lock", name:"자동 잠금", keywords:["자동 잠금","화면 잠금","유휴 잠금","잠금 시간","auto lock","automatic lock","screen lock","idle lock"], page:"controls", hint:"제어 센터 · 자동 잠금", feature:"autoLock", focusTarget:"autoLockToggle"},
     {id:"system-time", name:"날짜와 시간", keywords:["날짜와 시간","날짜 설정","시간 설정","시간대","표준시","자동 시간 동기화","시간 동기화","date and time","time zone","timezone","ntp","time synchronization"], page:"controls", hint:"제어 센터 · 날짜와 시간", feature:"standalone", focusTarget:"systemTimeToggle"},
     {id:"home-storage", name:"저장 공간", keywords:["저장 용량","디스크 공간","남은 용량","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
     {id:"external-storage", name:"외부 저장 장치", keywords:["usb","외장 하드","이동식 디스크","usb drive","removable drive","external storage"], page:"controls", hint:"제어 센터 · 기기 정보 · 외부 저장 장치", focusTarget:"externalStorageRefresh"},
@@ -440,7 +467,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "autoPowerModeToggle", "systemTimeToggle", "startupAppsToggle",
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))

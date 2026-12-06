@@ -92,6 +92,7 @@ Scope {
     property int focusMinutes: 25
     property int breakMinutes: 5
     property bool autoPowerMode: false
+    property int autoLockMinutes: 0
     property bool islandEnabled: true
     property bool islandShowMedia: true
     property bool islandShowTimer: true

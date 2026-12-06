@@ -19,6 +19,7 @@ Rectangle {
     readonly property var pickerPlayers: Array.isArray(playback.players) ? playback.players : []
     readonly property bool canPick: pickerPlayers.length > 1 && typeof playback.selectPlayerInstance === "function"
     property bool pickerOpen: false
+    readonly property bool pickerRetaining: canPick && (pickerOpen || (pickerPose && pickerPose.retained))
     property var pickerRecords: []
     property int nextPickerKey: 0
     ListModel { id: pickerModel }
@@ -27,8 +28,9 @@ Rectangle {
         return record ? record.player : null;
     }
     function syncPicker() {
+        if (!pickerRows || !pickerPose) return;
         const next = [];
-        for (const candidate of pickerOpen ? pickerPlayers : []) {
+        for (const candidate of pickerOpen || pickerRetaining ? pickerPlayers : []) {
             if (!candidate || next.some(value => value.player === candidate)) continue;
             next.push(pickerRecords.find(value => value.player === candidate)
                 || {key: String(++nextPickerKey), player: candidate});
@@ -56,10 +58,28 @@ Rectangle {
         closePicker(true);
         return true;
     }
-    onPickerOpenChanged: syncPicker()
+    onPickerOpenChanged: {
+        if (pickerOpen) syncPicker();
+        else if (pickerCleanup) pickerCleanup.restart();
+    }
     onPickerPlayersChanged: {
         if (pickerOpen && !canPick) closePicker(false);
-        else if (pickerOpen) syncPicker();
+        syncPicker();
+    }
+    // A retarget stops and restarts the animation in one turn. Do not
+    // discard surviving rows on a transient running=false edge.
+    onPickerRetainingChanged: if (!pickerRetaining && pickerCleanup) pickerCleanup.restart()
+    Timer {
+        id: pickerCleanup
+        interval: 0
+        onTriggered: if (!card.pickerRetaining) card.syncPicker()
+    }
+    MotionStyle { id: pickerMotion; theme: card.theme; channel: "controls" }
+    DisclosureMotion {
+        id: pickerPose
+        objectName: "mediaPickerTransition"
+        style: pickerMotion
+        shown: card.pickerOpen && card.canPick
     }
     onCanPickChanged: if (!canPick) closePicker(false)
     onVisibleChanged: if (!visible) closePicker(false)
@@ -267,58 +287,72 @@ Rectangle {
             Accessible.checked: card.pickerOpen
             onClicked: card.pickerOpen = !card.pickerOpen
         }
-        ColumnLayout {
-            visible: card.pickerOpen && card.canPick
+        Item {
+            id: pickerClip
+            objectName: "mediaPickerBody"
+            readonly property real progress: pickerPose.progress
+            visible: card.canPick && pickerPose.paintVisible
+            enabled: card.pickerOpen && card.canPick
             Layout.fillWidth: true
-            spacing: 6
-            Repeater {
-                id: pickerRows
-                model: pickerModel
-                TouchButton {
-                    id: choice
-                    required property string entryKey
-                    readonly property var candidate: card.pickerPlayer(entryKey)
-                    readonly property string playerName: candidate ? candidate.identity || "미디어 플레이어" : ""
-                    readonly property string trackName: candidate ? candidate.trackTitle || "" : ""
-                    readonly property string playbackLabel: candidate && candidate.isPlaying ? "재생 중" : "일시 정지"
-                    objectName: "mediaPicker_" + (candidate ? candidate.dbusName : "")
-                    theme: card.theme
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 48
-                    baseHeight: Math.max(48, card.theme.typeScale.control + card.theme.typeScale.caption + 20)
-                    enabled: !!candidate
-                    accent: !!candidate && candidate === card.player
-                    text: playerName
-                    label: [playerName, trackName, playbackLabel, accent ? "현재 표시" : ""].filter(value => value).join(", ")
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.checkable: true
-                    Accessible.checked: accent
-                    contentItem: ColumnLayout {
-                        spacing: 2
-                        transform: Translate { x: choice.background.contentOffsetX; y: choice.background.contentOffset }
-                        Text {
-                            Layout.fillWidth: true
-                            text: choice.playerName + (choice.accent ? " · 현재" : "")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            font.family: card.theme.fontFamily
-                            font.pixelSize: card.theme.typeScale.control
-                            color: choice.background.foreground
+            implicitHeight: pickerContent.implicitHeight * progress
+            clip: progress < 1
+            ColumnLayout {
+                id: pickerContent
+                width: pickerClip.width
+                spacing: 6
+                opacity: pickerPose.paintOpacity
+                transformOrigin: Item.Top
+                scale: pickerPose.paintScale
+                transform: Translate { y: pickerPose.paintY }
+                Repeater {
+                    id: pickerRows
+                    model: pickerModel
+                    TouchButton {
+                        id: choice
+                        required property string entryKey
+                        readonly property var candidate: card.pickerPlayer(entryKey)
+                        readonly property string playerName: candidate ? candidate.identity || "미디어 플레이어" : ""
+                        readonly property string trackName: candidate ? candidate.trackTitle || "" : ""
+                        readonly property string playbackLabel: candidate && candidate.isPlaying ? "재생 중" : "일시 정지"
+                        objectName: "mediaPicker_" + (candidate ? candidate.dbusName : "")
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 48
+                        baseHeight: Math.max(48, card.theme.typeScale.control + card.theme.typeScale.caption + 20)
+                        enabled: !!candidate
+                        accent: !!candidate && candidate === card.player
+                        text: playerName
+                        label: [playerName, trackName, playbackLabel, accent ? "현재 표시" : ""].filter(value => value).join(", ")
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        Accessible.checked: accent
+                        contentItem: ColumnLayout {
+                            spacing: 2
+                            transform: Translate { x: choice.background.contentOffsetX; y: choice.background.contentOffset }
+                            Text {
+                                Layout.fillWidth: true
+                                text: choice.playerName + (choice.accent ? " · 현재" : "")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.family: card.theme.fontFamily
+                                font.pixelSize: card.theme.typeScale.control
+                                color: choice.background.foreground
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: choice.playbackLabel + (choice.trackName ? " · " + choice.trackName : "")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.family: card.theme.fontFamily
+                                font.pixelSize: card.theme.typeScale.caption
+                                color: choice.background.foreground
+                            }
                         }
-                        Text {
-                            Layout.fillWidth: true
-                            text: choice.playbackLabel + (choice.trackName ? " · " + choice.trackName : "")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            font.family: card.theme.fontFamily
-                            font.pixelSize: card.theme.typeScale.caption
-                            color: choice.background.foreground
-                        }
+                        ToolTip.visible: hovered || visualFocus
+                        ToolTip.text: label
+                        ToolTip.delay: 600
+                        onClicked: card.choosePlayer(candidate)
                     }
-                    ToolTip.visible: hovered || visualFocus
-                    ToolTip.text: label
-                    ToolTip.delay: 600
-                    onClicked: card.choosePlayer(candidate)
                 }
             }
         }

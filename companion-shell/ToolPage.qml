@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "design.js" as Design
 
 // A form stays reachable with a keyboard even on a short, rotated display.
 Item {
@@ -20,7 +21,7 @@ Item {
         return ancestor ? item : null;
     }
     function revealFocusedItem() {
-        if (!followFocus || scroll.height <= 0) return;
+        if (!page.visible || !followFocus || scroll.height <= 0) return;
         const item = focusedDescendant();
         if (!item) return;
         const p = item.mapToItem(contents, 0, 0);
@@ -34,9 +35,15 @@ Item {
         // Result visibility and wrapped labels can change geometry after focus
         // moves. Coalesce updates in an owned timer so closing the page also
         // cancels pending work instead of calling into a destroyed QML context.
-        focusUpdate.restart();
+        if (page.visible && focusUpdate) focusUpdate.restart();
+    }
+    onVisibleChanged: {
+        if (!focusUpdate) return;
+        if (!visible) focusUpdate.stop();
+        else revealAfterLayout();
     }
     function resumeFollowingFocus() {
+        if (!page.visible) return;
         if (!focusedDescendant()) return;
         // A new focus or an edit is explicit navigation, including while a
         // touch flick is settling. A resize alone does not restore stale focus.
@@ -71,7 +78,7 @@ Item {
             ColumnLayout {
                 id: contents
                 width: scroll.width
-                spacing: 12
+                spacing: Design.spacing[2]
             }
         },
         Connections {

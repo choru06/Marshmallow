@@ -103,10 +103,16 @@ function accessibleName(entry) {
 function entryFor(entry, context) {
     var standalone = !context || context.standalone !== false;
     var profile = !!context && context.profileShortcuts === true;
-    if (entry.needs === "profile") return standalone && profile ? entry : null;
+    if (entry.needs === "profile" && (!standalone || !profile)) return null;
     if (entry.needs === "standalone" && !standalone) {
         if (!entry.plasmaKeys) return null;
         return {id: entry.id, keys: entry.plasmaKeys, label: entry.label, needs: entry.needs};
+    }
+    const chord = standalone && profile && context.profileKeymap && context.profileKeymap[entry.id];
+    if (typeof chord === "string") {
+        const keys = entry.keys.map(original => original.length > 1 && original[0] === "Super"
+            && original[original.length - 1].length === 1 ? chord.split("+") : original);
+        return {id: entry.id, keys, label: entry.label, needs: entry.needs};
     }
     return entry;
 }

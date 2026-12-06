@@ -249,11 +249,17 @@ QtObject {
         const at = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
         // A backwards clock correction must not lengthen the countdown. A
         // forward jump still catches up, including time spent suspended.
-        if (lastTickAt > 0 && at < lastTickAt) endsAt -= lastTickAt - at;
+        const corrected = lastTickAt > 0 && at < lastTickAt;
+        if (corrected) endsAt -= lastTickAt - at;
         lastTickAt = at;
         const left = Math.max(0, Math.ceil((endsAt - at) / 1000));
         remaining = Math.min(total, left);
-        if (left > 0) return;
+        if (left > 0) {
+            // A restart must use the corrected deadline, not the old clock's
+            // deadline. Ordinary 250 ms ticks still never write settings.
+            if (corrected) persist();
+            return;
+        }
         lastWasFocus = focus;
         lastWasRest = rest;
         rest = false;
@@ -303,9 +309,14 @@ QtObject {
         // A clock set back while the shell was away leaves the saved end
         // further off than the whole countdown; it must not freeze at full.
         lastTickAt = 0;
-        endsAt = Math.min(saved.endsAt, Date.now() + total * 1000);
+        const at = Date.now();
+        endsAt = Math.min(saved.endsAt, at + total * 1000);
+        const corrected = endsAt !== saved.endsAt;
         remaining = total;
-        tick();
+        tick(at);
+        // Save the one-time clamp, otherwise every restart can restore a
+        // full countdown until the old wall-clock deadline comes back in range.
+        if (corrected && running) persist();
     }
     property Connections settingsLoad: Connections {
         target: countdown.theme

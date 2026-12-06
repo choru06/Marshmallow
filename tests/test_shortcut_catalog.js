@@ -88,3 +88,13 @@ test('sessions list only the keys they actually have', () => {
     assert.ok(!plasma.some(group => group.id === 'switcher'), 'the shell switcher is standalone only');
     assert.ok(plasma.some(group => group.id === 'sheet'));
 });
+
+test('the shortcut guide reads the generated custom mapping', () => {
+    const context = {standalone: true, profileShortcuts: true,
+        profileKeymap: {apps: "Super+Ctrl+K", files: "Super+Ctrl+F"}};
+    const entries = catalog.visibleGroups(context).find(group => group.id === "global").entries;
+    const keys = id => entries.find(entry => entry.id === id).keys.map(chordKey).join(",");
+    assert.equal(keys("apps"), "Super,Super+Ctrl+K");
+    assert.equal(keys("files"), "Super+Ctrl+F");
+    assert.equal(keys("controls"), "Super+C");
+});

@@ -20,6 +20,7 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool motionEnabled: false
+        property bool reducedMotion: false
         property bool fades: false
         property real motionStrength: 1
         property real travel: 0
@@ -29,7 +30,7 @@ Item {
         property string mediaArtworkMode: "local"
         property int mediaSeekStep: 10
         function fontAxes(weight) { return {}; }
-        function duration(ms) { return 0; }
+        function duration(ms) { return motionEnabled ? ms : 0; }
     }
     component Player: QtObject {
         property string dbusName: ""
@@ -81,6 +82,10 @@ Item {
         when: windowShown
         function init() {
             failOnWarning(/.*/);
+            theme.motionEnabled = false;
+            theme.reducedMotion = false;
+            theme.fades = false;
+            theme.travel = 0;
             card.pickerOpen = false;
             Mpris.players.values = [];
             media.preferredPlayer = "";
@@ -635,6 +640,34 @@ Item {
             Mpris.players.values = [first];
             verify(!card.pickerOpen);
             verify(!opener.visible);
+        }
+        function test_picker_motion_retains_rows_and_disables_outgoing_input() {
+            Mpris.players.values = [first, second, third];
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            theme.fades = true;
+            const opener = findChild(card, "mediaCardPickerToggle");
+            const body = findChild(card, "mediaPickerBody");
+            const pose = findChild(card, "mediaPickerTransition");
+            opener.click();
+            tryVerify(() => body.visible && pose.running);
+            const row = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(row !== null);
+            tryCompare(pose, "running", false, 3000);
+            opener.click();
+            verify(body.visible && !body.enabled);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), row);
+            opener.click();
+            verify(body.enabled);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), row);
+            theme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(body.progress, 1);
+            compare(pose.poseScale, 1);
+            compare(pose.poseY, 0);
+            opener.click();
+            compare(body.progress, 0);
+            tryVerify(() => findChild(card, "mediaPicker_" + third.dbusName) === null, 1000);
         }
         function test_direct_picker_rotation_keeps_focus_and_visual_order() {
             Mpris.players.values = [first, second, third];

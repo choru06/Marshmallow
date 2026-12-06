@@ -655,6 +655,22 @@ Item {
             verify(surface.pageOffset < 0, "returning slides in from the left: " + surface.pageOffset);
             wait(400);
         }
+        function test_interrupted_page_entry_keeps_the_current_pose() {
+            theme.durationLimit = 1200;
+            state.openPage("controls");
+            tryCompare(surface, "settled", true, 2000);
+            state.openPage("tips");
+            tryVerify(() => surface.pageOffset > 0 && surface.pageOffset < 20, 2000);
+            const offset = surface.pageOffset;
+            const scale = surface.pageScale;
+            const origin = surface.navigationDirection;
+            state.openPage("controls");
+            compare(surface.navigationDirection, origin, "the painted scale origin stays anchored");
+            fuzzyCompare(surface.pageOffset, offset, 0.1);
+            fuzzyCompare(surface.pageScale, scale, 0.001);
+            tryCompare(surface, "pageOffset", 0, 3000);
+            compare(surface.pageScale, 1);
+        }
         function test_new_page_grows_into_place_as_it_slides() {
             theme.durationLimit = 1200;
             state.openPage("controls");
