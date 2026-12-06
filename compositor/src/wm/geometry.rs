@@ -351,6 +351,22 @@ mod tests {
     }
 
     #[test]
+    fn placement_memory_preserves_floating_rect_through_all_quarters() {
+        let mut memory = PlacementMemory::default();
+        let original = rect(90, 70, 360, 240);
+        let area = rect(0, 40, 1001, 701);
+        let mut current = original;
+        for side in [SnapSide::Left, SnapSide::TopLeft, SnapSide::BottomRight,
+                     SnapSide::TopRight, SnapSide::BottomLeft, SnapSide::Right] {
+            memory.enter(Some(current), Some(side));
+            assert_eq!(memory.original(), Some(original));
+            current = snap_rect(area, side, SizeLimits::default()).unwrap();
+        }
+        assert_eq!(memory.restore(), Some(original));
+        assert_eq!(memory.original(), None);
+    }
+
+    #[test]
     fn snap_quarters_cover_odd_dimensions_and_exclusive_zones() {
         let area = rect(-30, 40, 1001, 701);
         let limits = SizeLimits::default();

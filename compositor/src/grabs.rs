@@ -185,7 +185,7 @@ impl PointerGrab<State> for MoveGrab {
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
         handle.button(state, event);
         if handle.current_pressed().is_empty() {
-            let target = if self.canceled || !state.can_move_floating(&self.window) {
+            let target = if !state.config.drag_snap || self.canceled || !state.can_move_floating(&self.window) {
                 None
             } else {
                 drag_snap_side(state.output_geometry(), self.start.location, self.last_pointer)

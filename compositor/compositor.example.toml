@@ -17,6 +17,8 @@ autostart = [
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true
+# Disable edge-drop snapping independently of keyboard shortcuts.
+drag_snap = true
 
 [keyboard]
 layout = "kr"

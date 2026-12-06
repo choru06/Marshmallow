@@ -85,6 +85,8 @@ pub struct KeyboardConfig {
 pub struct Config {
     pub keyboard: KeyboardConfig,
     pub bindings: Vec<Binding>,
+    /// Snap windows when a move grab ends at an output edge.
+    pub drag_snap: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -94,6 +96,7 @@ impl Default for Config {
         Self {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
+            drag_snap: true,
             autostart: Vec::new(),
         }
     }
@@ -125,6 +128,8 @@ struct RawConfig {
     keyboard: KeyboardConfig,
     #[serde(default = "default_true")]
     default_bindings: bool,
+    #[serde(default = "default_true")]
+    drag_snap: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -183,6 +188,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
+        drag_snap: raw.drag_snap,
         autostart,
     })
 }
@@ -406,6 +412,17 @@ mod tests {
         assert_eq!(action_for(&custom, "Ctrl+Alt+Left"), Some(Action::Snap(SnapSide::Left)));
         assert_eq!(action_for(&custom, "Ctrl+Alt+Right"), Some(Action::Snap(SnapSide::Right)));
         assert_eq!(action_for(&custom, "Ctrl+Alt+Down"), Some(Action::RestoreFloating));
+    }
+
+    #[test]
+    fn edge_drop_can_be_disabled_without_disabling_keyboard_snap() {
+        assert!(Config::default().drag_snap);
+        assert!(parse("").unwrap().drag_snap);
+        let config = parse("drag_snap = false").unwrap();
+        assert!(!config.drag_snap);
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        assert_eq!(action_for(&config, "Super+Shift+Right"), Some(Action::Snap(SnapSide::TopRight)));
+        assert!(parse("drag_snap = \"false\"").is_err());
     }
 
     #[test]
