@@ -219,6 +219,40 @@ TestCase {
         compare(config.doNotDisturb, true);
         compare(config.timerSession, null);
     }
+    function test_running_clock_correction_persists_before_restart() {
+        verify(countdown.startFocus(5));
+        store.finishSave();
+        const start = countdown.lastTickAt;
+        const originalEnd = countdown.endsAt;
+        const writes = store.writeCount;
+        // Simulate two elapsed minutes, followed by a two-minute correction.
+        countdown.tick(start + 120000);
+        compare(countdown.remaining, 180);
+        compare(store.writeCount, writes, "normal ticks must not save");
+        countdown.tick(start);
+        compare(countdown.remaining, 180);
+        compare(countdown.endsAt, originalEnd - 120000);
+        compare(config.currentOptions().timerSession.endsAt, countdown.endsAt);
+        compare(store.writeCount, writes + 1);
+        store.finishSave();
+        const correctedEnd = countdown.endsAt;
+        compare(JSON.parse(store.persistedText).timerSession.endsAt, correctedEnd);
+        compare(config.timerSession.quietOwned, true);
+        compare(config.doNotDisturb, true);
+        countdown.endsAt = 0;
+        countdown.restored = false;
+        countdown.restore();
+        compare(countdown.endsAt, correctedEnd, "restart must keep elapsed time");
+        verify(countdown.remaining <= 180);
+        verify(countdown.quietOwned);
+        verify(config.doNotDisturb);
+        compare(store.writeCount, writes + 1, "normal restore must not save again");
+        countdown.tick(countdown.endsAt);
+        store.finishSave();
+        verify(countdown.finished);
+        compare(config.timerSession, null);
+        compare(config.doNotDisturb, false);
+    }
     function test_restore_after_clock_moved_back_does_not_freeze_the_countdown() {
         verify(countdown.startFocus(25));
         store.finishSave();
@@ -233,6 +267,10 @@ TestCase {
         verify(countdown.running);
         // At most the full focus remains, and it keeps counting down.
         verify(countdown.endsAt <= Date.now() + 25 * 60 * 1000);
+        const correctedEnd = countdown.endsAt;
+        compare(config.currentOptions().timerSession.endsAt, correctedEnd);
+        store.finishSave();
+        compare(JSON.parse(store.persistedText).timerSession.endsAt, correctedEnd);
         countdown.tick(Date.now() + 60 * 1000);
         verify(countdown.remaining < 25 * 60, "remaining " + countdown.remaining);
     }
