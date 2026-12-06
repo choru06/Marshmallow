@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Validate explicitly chosen local directories before saving or opening them."""
+from collections import deque
 from contextlib import contextmanager
 import json
 import os
@@ -90,20 +91,45 @@ def scope_fd(value):
             os.close(fd)
 
 
+@contextmanager
+def search_directory_fd(root_fd, chain):
+    # A queued directory may have been replaced since it was discovered.
+    # Reopen relative to the pinned root, checking each ancestor's identity
+    # without keeping a descriptor for every pending directory.
+    fd = os.dup(root_fd)
+    try:
+        for name, device, inode in chain:
+            child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if (info.st_dev, info.st_ino) != (device, inode):
+                raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def search_folder(value, query):
     terms = search_terms(query)
     phrase = ' '.join(terms)
     matches = []
     scanned, skipped, limited = 0, 0, False
     with scope_fd(value) as (root, root_fd, device):
-        def visit(fd, parent, depth):
-            nonlocal scanned, skipped, limited
+        # Spend the bounded scan budget on nearby names before descending
+        # into deep trees. Queue only directories already counted by the scan.
+        pending = deque([(root, ())])
+        while pending:
+            if scanned >= SEARCH_SCAN:
+                limited = True
+                break
+            parent, chain = pending.popleft()
             try:
-                with os.scandir(fd) as entries:
+                with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                     for entry in entries:
                         if scanned >= SEARCH_SCAN:
                             limited = True
-                            return
+                            break
                         scanned += 1
                         if entry.name.startswith('.'):
                             continue
@@ -122,27 +148,14 @@ def search_folder(value, query):
                                 rank = 0 if name == phrase else 1 if name.startswith(phrase) else 2
                                 matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                             if is_dir:
-                                if depth >= SEARCH_DEPTH:
+                                if len(chain) >= SEARCH_DEPTH:
                                     limited = True
                                     continue
-                                child = os.open(entry.name, DIRECTORY_FLAGS, dir_fd=fd)
-                                try:
-                                    opened = os.fstat(child)
-                                    if (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino):
-                                        visit(child, target, depth + 1)
-                                    else:
-                                        skipped += 1
-                                finally:
-                                    os.close(child)
-                                if scanned >= SEARCH_SCAN:
-                                    limited = True
-                                    return
+                                pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
                         except (FolderError, OSError):
                             skipped += 1
-            except OSError:
+            except (FolderError, OSError):
                 skipped += 1
-
-        visit(root_fd, root, 0)
     matches.sort()
     return {'rows': [{'path': path, 'kind': kind} for _, _, path, kind in matches[:SEARCH_RESULTS]],
             'limited': limited or len(matches) > SEARCH_RESULTS, 'skipped': skipped}
