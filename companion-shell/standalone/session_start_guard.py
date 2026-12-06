@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Guard repeated early standalone shell failures, without restarting or resetting settings."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -10,7 +10,9 @@ import math
 import os
 from pathlib import Path
 import re
+import selectors
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -168,28 +170,44 @@ def _child(command):
         nonlocal stopping
         stopping = True
 
-    old = {sig: signal.signal(sig, stop) for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
-    try:
-        if stopping:
-            return 143, True
-        child = subprocess.Popen(command)
-        while True:
-            if stopping and not sent and child.poll() is None:
-                child.terminate()
-                sent = True
-            try:
-                return child.wait(timeout=0.2), stopping
-            except subprocess.TimeoutExpired:
-                continue
-    finally:
+    # Reuse the supervisor's signal wakeup pattern. A pending SIGCHLD or
+    # stop signal wakes the selector even if it arrived just before select().
+    # Preserve the inherited signal mask and poll only if SIGCHLD is blocked.
+    timeout = 0.2 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else None
+    with ExitStack() as stack:
+        selector = stack.enter_context(selectors.DefaultSelector())
+        reader, writer = socket.socketpair()
+        stack.enter_context(reader)
+        stack.enter_context(writer)
+        reader.setblocking(False)
+        writer.setblocking(False)
+        selector.register(reader, selectors.EVENT_READ)
+        old_fd = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        stack.callback(signal.set_wakeup_fd, old_fd)
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGCHLD):
+            handler = (lambda _sig, _frame: None) if sig == signal.SIGCHLD else stop
+            stack.callback(signal.signal, sig, signal.signal(sig, handler))
         try:
+            if stopping:
+                return 143, True
+            child = subprocess.Popen(command)
+            while True:
+                code = child.poll()
+                if code is not None:
+                    return code, stopping
+                if stopping and not sent:
+                    child.terminate()
+                    sent = True
+                    # A child may already have exited during terminate().
+                    continue
+                if selector.select(timeout):
+                    # Bounded drain; remaining bytes wake the next wait.
+                    reader.recv(4096)
+        finally:
             if child is not None and child.poll() is None:
                 if not sent:
                     child.terminate()
                 child.wait()
-        finally:
-            for sig, handler in old.items():
-                signal.signal(sig, handler)
 
 
 def run(runtime, key, command, *, retry=False):

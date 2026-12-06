@@ -582,10 +582,7 @@ def stop_child(process):
         process.wait(timeout=2)
 
 
-def cmd_probe():
-    monitors = detect_monitors()
-    profiles = load_profiles()
-    has_keyring = bool(shutil.which("secret-tool"))
+def probe_profiles(profiles, has_keyring):
     enriched = []
     # Keyring records are keyed by server, not profile ID. Share only the
     # observed account name within this reply; never cache a password or
@@ -602,6 +599,22 @@ def cmd_probe():
         entry["hasStoredSecret"] = bool(stored_user)
         entry["hasSecret"] = bool(stored_user and stored_user == item["username"])
         enriched.append(entry)
+    return enriched
+
+
+def cmd_probe():
+    profiles = load_profiles()
+    has_keyring = bool(shutil.which("secret-tool"))
+    if has_keyring and profiles:
+        # Monitor discovery and account lookup are independent. Keep all
+        # keyring calls serial on the caller thread, including legacy lookup.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            monitor_probe = pool.submit(detect_monitors)
+            enriched = probe_profiles(profiles, has_keyring)
+            monitors = monitor_probe.result()
+    else:
+        monitors = detect_monitors()
+        enriched = probe_profiles(profiles, has_keyring)
     return {
         "available": bool(shutil.which("sdl-freerdp3")),
         "keyringAvailable": has_keyring,

@@ -4,10 +4,14 @@ import re
 import selectors
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 MAX_OUTPUT = 8192
+REAP_TIMEOUT = 0.2
+_smi_gate = threading.Lock()
+_stalled_child = None
 SMI = Path('/usr/bin/nvidia-smi')
 ARGS = ('--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total',
         '--format=csv,noheader,nounits')
@@ -51,36 +55,56 @@ def parse_nvidia(text):
 
 def _run_smi(args):
     """Only the installed system binary, no shell, bounded output and deadline."""
+    global _stalled_child
+    # Optional telemetry must not queue behind a driver stuck in the kernel.
+    # Keep one outstanding child per Python process, even after a failed reap.
+    if not _smi_gate.acquire(blocking=False):
+        return None
     try:
+        if _stalled_child is not None:
+            if _stalled_child.poll() is None:
+                return None
+            _stalled_child = None
         info = SMI.stat()
         if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode):
             return None
-        with subprocess.Popen([str(SMI), *args], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              cwd='/', env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'}) as child:
-            deadline = time.monotonic() + 1.5
-            output = bytearray()
+        child = subprocess.Popen([str(SMI), *args], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 cwd='/', env={'PATH':'/usr/bin:/bin', 'LC_ALL':'C'})
+        deadline = time.monotonic() + 1.5
+        output = bytearray()
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        return None
+                    data = os.read(child.stdout.fileno(), min(4096, MAX_OUTPUT+1-len(output)))
+                    if not data:
+                        break
+                    output.extend(data)
+                    if len(output) > MAX_OUTPUT:
+                        return None
+            if child.wait(timeout=max(0, deadline-time.monotonic())) != 0:
+                return None
+            return output.decode('ascii')
+        finally:
+            # Popen's context manager calls wait() without a timeout on exit.
+            # A SIGKILL may not reap a task in uninterruptible kernel sleep.
             try:
-                with selectors.DefaultSelector() as selector:
-                    selector.register(child.stdout, selectors.EVENT_READ)
-                    while True:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0 or not selector.select(remaining):
-                            return None
-                        data = os.read(child.stdout.fileno(), min(4096, MAX_OUTPUT+1-len(output)))
-                        if not data:
-                            break
-                        output.extend(data)
-                        if len(output) > MAX_OUTPUT:
-                            return None
-                if child.wait(timeout=max(0, deadline-time.monotonic())) != 0:
-                    return None
-                return output.decode('ascii')
+                child.stdout.close()
             finally:
                 if child.poll() is None:
-                    child.kill()
+                    try:
+                        child.kill()
+                        child.wait(timeout=REAP_TIMEOUT)
+                    except (OSError, subprocess.TimeoutExpired):
+                        _stalled_child = child
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         return None
+    finally:
+        _smi_gate.release()
 
 
 def query_nvidia():

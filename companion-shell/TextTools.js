@@ -25,13 +25,37 @@ function isControl(cp) {
         || cp === 0x2028 || cp === 0x2029;
 }
 
+// ASCII has no combining marks, jamo or emoji. CRLF is its only
+// multi-code-unit cluster. Count directly without allocating code-point
+// strings or classifying each character with the Unicode rules below.
+function scanAscii(text) {
+    let characters = text.length, nonSpace = 0, words = 0;
+    let lines = text.length ? 1 : 0, last = -1, inWord = false;
+    for (let i = 0; i < text.length; ++i) {
+        const cp = text.charCodeAt(i);
+        // Exactly the ASCII subset of ECMAScript \s, including VT and FF.
+        const whitespace = cp === 32 || (cp >= 9 && cp <= 13);
+        if (!whitespace) {
+            nonSpace++;
+            if (!inWord) words++;
+        }
+        inWord = !whitespace;
+        if (cp === 10 && last === 13) characters--;
+        else if (cp === 13 || cp === 10) lines++;
+        last = cp;
+    }
+    return {characters, nonSpace, words, lines, bytes: text.length};
+}
+
 // Simplified UAX #29 extended grapheme clusters, enough for Korean, emoji
 // and combining marks without depending on Intl.Segmenter in QML's engine.
 function scan(text) {
+    text = String(text);
+    if (!/[^\x00-\x7F]/.test(text)) return scanAscii(text);
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, last = -1, regionalRun = 0, inWord = false, clusterHasText = false;
     // Iterate directly: live counting need not allocate a code-point array.
-    for (const ch of String(text)) {
+    for (const ch of text) {
         const cp = ch.codePointAt(0);
         const whitespace = /\s/.test(ch);
         if (!whitespace && !inWord) words++;

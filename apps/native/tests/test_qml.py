@@ -45,6 +45,8 @@ class QmlTests(unittest.TestCase):
         self.window.close()
         if hasattr(self.host, "wait_for_monitor"):
             self.host.wait_for_monitor()
+        if hasattr(self.host, "wait_for_scan"):
+            self.host.wait_for_scan()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -73,6 +75,115 @@ class QmlTests(unittest.TestCase):
         self.assertGreaterEqual(item.height(), 48)
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
+
+    def test_files_preview_text_image_and_replaced_file(self):
+        from PySide6.QtGui import QImage
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "a.txt"
+            source.write_text("<b>한글 😀</b>", encoding="utf-8")
+            image = QImage(1200, 600, QImage.Format.Format_RGB32)
+            image.fill(0xffac6080)
+            self.assertTrue(image.save(str(path / "b.png")))
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.item("filesPreviewText").property("text"), "<b>한글 😀</b>")
+            self.assertTrue(self.item("filesPreviewText").property("readOnly"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry1")
+            QTest.keyClick(self.window, Qt.Key.Key_Space)
+            settled()
+            self.assertEqual(self.host.preview["kind"], "image")
+            self.assertEqual(self.host.preview["width"], 1200)
+            for _ in range(100):
+                if self.item("filesPreviewImage").property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(self.item("filesPreviewImage").property("previewReady"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            source.write_text("changed after scan", encoding="utf-8")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("text", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_navigation_search_grid_and_failed_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "Folder" / "nested.txt").touch()
+            (path / "한글.txt").write_text("data")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+
+            def settled():
+                for _ in range(100):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.item("filesListing").property("count"), 2)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(path / "Folder"))
+            self.click("filesBack")
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.click("filesForward")
+            settled()
+            self.assertEqual(self.host.currentPath, str(path / "Folder"))
+            self.click("filesUp")
+            settled()
+            self.click("filesHidden")
+            self.assertEqual(self.item("filesListing").property("count"), 3)
+            self.click("filesViewMode")
+            self.assertTrue(self.window.property("gridMode"))
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText("한글")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.click("fileEntry0")
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), str(path / "한글.txt"))
+            self.shortcut(Qt.Key.Key_L)
+            self.app.clipboard().setText(str(path / "missing"))
+            self.shortcut(Qt.Key.Key_V)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            settled()
+            self.assertTrue(self.host.error)
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_process_manager(self):
         calls = []
@@ -629,6 +740,62 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(prepare.call_count, 2)
         self.assertEqual(self.warnings, [])
 
+    def test_calculator_adapts_to_landscape_without_resetting_input(self):
+        self.load("calculator")
+        field = self.item("expression")
+        keypad = self.item("calculatorKeypad")
+        display = self.item("calculatorDisplay")
+        self.assertGreaterEqual(keypad.mapToScene(keypad.boundingRect().topLeft()).y(),
+                                display.mapToScene(display.boundingRect().bottomLeft()).y())
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_7)
+        QTest.keyClick(self.window, Qt.Key.Key_Plus)
+        self.window.resize(720, 460)
+        QTest.qWait(100)
+        self.assertTrue(self.window.property("wideLayout"))
+        self.assertGreaterEqual(keypad.mapToScene(keypad.boundingRect().topLeft()).x(),
+                                display.mapToScene(display.boundingRect().topRight()).x())
+        self.assertEqual(field.property("text"), "7+")
+        self.click("key2")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "9")
+        self.window.resize(320, 700)
+        QTest.qWait(100)
+        self.assertFalse(self.window.property("wideLayout"))
+        self.assertGreaterEqual(keypad.mapToScene(keypad.boundingRect().topLeft()).y(),
+                                display.mapToScene(display.boundingRect().bottomLeft()).y())
+        self.assertEqual(field.property("text"), "7+2")
+        self.assertEqual(self.item("result").property("text"), "9")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_history_dialog_is_created_only_while_in_use(self):
+        self.load("calculator")
+        loader = self.item("calculatorHistoryLoader")
+        self.assertFalse(loader.property("active"))
+        field = self.item("expression")
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_7)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertFalse(loader.property("active"))
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.click("openCalculationHistory")
+        self.assertTrue(loader.property("active"))
+        self.click("historyCopy0")
+        self.assertEqual(self.app.clipboard().text(), "7")
+        self.click("closeCalculationHistory")
+        QTest.qWait(150)
+        self.assertFalse(loader.property("active"))
+        self.assertTrue(self.item("openCalculationHistory").hasActiveFocus())
+        self.click("openCalculationHistory")
+        self.click("historyAnswer0")
+        QTest.qWait(150)
+        self.assertFalse(loader.property("active"))
+        self.assertTrue(field.hasActiveFocus())
+        self.assertEqual(field.property("text"), "7")
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")
@@ -875,6 +1042,45 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.host.assistant["active"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_note_management_keeps_editor_space_and_protects_draft(self):
+        self.load("notes")
+        self.click("newNote")
+        self.assertFalse(self.item("manageNote").property("visible"))
+        body = self.item("noteBody")
+        body.setProperty("text", "원본")
+        self.click("saveNote")
+        note_id = self.window.property("noteId")
+        viewport = self.item("noteEditorViewport")
+        original_height = viewport.height()
+        self.assertGreater(original_height, 0)
+        self.click("manageNote")
+        self.assertEqual(viewport.height(), original_height)
+        self.assertTrue(self.item("pinNote").property("enabled"))
+        self.assertTrue(self.item("exportNoteDocument").property("enabled"))
+        self.assertTrue(self.item("moveTrash").property("enabled"))
+        self.assertTrue(self.item("cancelButton").property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_N, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(self.window.property("noteId"), note_id)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(80)
+        self.assertTrue(self.item("manageNote").property("activeFocus"))
+        self.assertEqual(body.property("text"), "원본")
+        body.setProperty("text", "미저장")
+        self.click("manageNote")
+        for name in ("editNoteTags", "pinNote", "exportNoteDocument", "moveTrash"):
+            self.assertFalse(self.item(name).property("enabled"), name)
+        self.click("cancelButton")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("text"), "미저장")
+        self.click("discardNote")
+        self.click("manageNote")
+        self.click("moveTrash")
+        QTest.qWait(80)
+        self.click("cancelButton")
+        self.assertFalse(self.window.property("noteTrashed"))
+        self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes(self):
         self.load("notes")
         self.assertFalse(hasattr(self.host, "intent_prepare"))
@@ -900,6 +1106,7 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("backToNotes").property("enabled"))
         self.click("discardNote")
         self.assertEqual(body.property("text"), "작업 초안")
+        self.click("manageNote")
         self.click("moveTrash")
         self.click("confirmButton")
         self.assertEqual(self.host.listNotes("", True)["value"][0]["id"], note_id)
@@ -1119,6 +1326,7 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         QTest.qWait(50)
         self.click("note_" + first)
+        self.click("manageNote")
         self.click("editNoteTags")
         field = self.item("noteTagsField")
         field.setProperty("text", "작업, Café, café")
@@ -1128,7 +1336,9 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("dirty"))
         body = self.item("noteBody")
         body.setProperty("text", "unsaved")
+        self.click("manageNote")
         self.assertFalse(self.item("editNoteTags").property("enabled"))
+        self.click("cancelButton")
         self.click("backToNotes")
         self.click("openTagFilter")
         self.item("tagFilterField").setProperty("text", "CAFÉ")
@@ -1142,6 +1352,7 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("tagFilter"), "")
         self.click("resumeDraft")
         self.click("discardNote")
+        self.click("manageNote")
         self.click("editNoteTags")
         self.item("noteTagsField").setProperty("text", "")
         self.click("confirmButton")
@@ -1336,11 +1547,14 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("importNoteDocument").property("visible"))
         self.click("cancelButton")
         self.click("note_" + first["id"])
-        export = self.item("exportNoteDocument")
-        self.assertTrue(export.property("enabled"))
+        self.click("manageNote")
+        self.assertTrue(self.item("exportNoteDocument").property("enabled"))
+        self.click("cancelButton")
         body = self.item("noteBody")
         body.setProperty("text", "draft")
-        self.assertFalse(export.property("enabled"))
+        self.click("manageNote")
+        self.assertFalse(self.item("exportNoteDocument").property("enabled"))
+        self.click("cancelButton")
         path = Path(self.notes_temp.name) / "external.md"
         path.write_text("# Heading", encoding="utf-8")
         imported = self.host.importNoteDocument(QUrl.fromLocalFile(str(path)))
@@ -1350,7 +1564,9 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.window.property("dirty"))
         self.assertEqual(self.window.property("noteId"), first["id"])
         self.click("discardNote")
-        self.assertTrue(export.property("enabled"))
+        self.click("manageNote")
+        self.assertTrue(self.item("exportNoteDocument").property("enabled"))
+        self.click("cancelButton")
         target = Path(self.notes_temp.name) / "saved.txt"
         url = QUrl.fromLocalFile(str(target))
         self.assertTrue(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
@@ -1388,19 +1604,25 @@ class QmlTests(unittest.TestCase):
         self.click("note_" + first)
         body = self.item("noteBody")
         body.setProperty("text", "unsaved")
+        self.click("manageNote")
         self.assertFalse(self.item("pinNote").property("enabled"))
+        self.click("cancelButton")
         self.click("discardNote")
+        self.click("manageNote")
         self.click("pinNote")
         self.assertTrue(self.window.property("notePinned"))
         self.assertEqual(body.property("text"), "shared")
         self.assertFalse(self.window.property("dirty"))
+        self.click("manageNote")
         self.assertEqual(self.item("pinNote").property("text"), "고정 해제")
+        self.click("cancelButton")
         self.click("backToNotes")
         self.assertEqual(displayed_ids(), [first, second])
         self.assertEqual(search.property("text"), "sh")
         self.click("sortOldest")
         self.assertEqual(self.window.property("sortMode"), "oldest")
         self.click("note_" + first)
+        self.click("manageNote")
         self.click("pinNote")
         self.assertFalse(self.window.property("notePinned"))
         self.assertEqual(self.host.readNote(first)["value"]["pinned"], 0)
@@ -1781,6 +2003,66 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(button.property("paintedScale"), 1)
         self.assertEqual(button.property("paintedY"), 0)
         self.assertEqual(self.host.theme["releaseMs"], 0)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_disabled_controls_keep_opaque_semantic_contrast(self):
+        self.load("gallery", appearance_settings={"highContrast": True})
+        for dark in (False, True):
+            self.assertTrue(self.host.selectTheme("Mint", dark, 16, True))
+            QTest.qWait(30)
+            for name in ("paletteMint", "paletteStrawberry", "tabDialogs", "sampleSwitch"):
+                control = self.item(name)
+                control.setProperty("enabled", False)
+                QTest.qWait(20)
+                text = control.property("contentItem")
+                background = control.property("background")
+                self.assertEqual(text.property("opacity"), 1.0, name)
+                self.assertEqual(text.property("color").name().upper(),
+                                 self.host.theme["muted"].upper(), name)
+                self.assertGreaterEqual(contrast(text.property("color").name(),
+                                                 background.property("color").name()), 7, name)
+                control.setProperty("enabled", True)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_custom_row_tracks_pressed_and_selected_ink(self):
+        self.load("notes", appearance_settings={"highContrast": True,
+                  "pressColorMode": "custom", "customPressColor": "#0055FF"})
+        self.window.resize(840, 820)
+        QTest.qWait(50)
+        note = self.host.saveNote("", 0, "읽기 쉬운 제목", "body")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        row = self.item("note_" + note["id"])
+        title = self.item("noteTitle_" + note["id"])
+        metadata = self.item("noteDate_" + note["id"])
+
+        def assert_ink(title_role, metadata_role):
+            theme = self.host.theme
+            background = row.property("background").property("color").name()
+            for label, role in ((title, title_role), (metadata, metadata_role)):
+                color = label.property("color").name()
+                self.assertEqual(color.upper(), theme[role].upper())
+                self.assertGreaterEqual(contrast(color, background), 7)
+
+        self.assertFalse(row.property("primary"))
+        assert_ink("ink", "muted")
+        for selected in (False, True):
+            self.assertEqual(row.property("primary"), selected)
+            point = row.mapToScene(row.boundingRect().center())
+            pos = QPoint(round(point.x()), round(point.y()))
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(30)
+            self.assertTrue(row.property("down"))
+            role = "onPressedStrong" if selected else "onPressed"
+            assert_ink(role, role)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                               Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(30)
+            self.assertTrue(row.property("primary"))
+            assert_ink("onAccent", "onAccent")
+        self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):

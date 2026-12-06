@@ -7,11 +7,8 @@ Item {
     id: root
     width: 480
     height: 640
+    KoreanWrapFixture { id: koreanWrap }
 
-    FontLoader {
-        id: koreanFixture
-        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
-    }
     QtObject {
         id: theme
         property color card: "#fff0f0"
@@ -210,26 +207,26 @@ Item {
             adjust.value = 1;
         }
         function test_stacked_adjust_row_wraps_a_long_title() {
-            tryCompare(koreanFixture, "status", FontLoader.Ready);
-            const oldFamily = theme.fontFamily;
-            const oldTitle = adjust.title;
-            const oldWidth = adjust.width;
+            tryVerify(() => koreanWrap.ready, 5000, "bundled Korean font must load");
+            const oldFont = theme.fontFamily;
             try {
-                theme.fontFamily = koreanFixture.name;
+                theme.fontFamily = koreanWrap.family;
                 adjust.width = 300;
-                adjust.title = "아주 긴 한글 조절 항목 이름이 두 줄로 넘어갑니다";
                 const title = findChild(adjust, "speedTitle");
-                tryVerify(() => title.font.family === koreanFixture.name);
-                verify(adjust.stacked);
+                tryVerify(() => adjust.stacked && title.width > 0 && title.font.family === koreanWrap.family);
+                wait(20);
+                adjust.title = koreanWrap.twoLineSample(title.font, title.width);
                 tryCompare(title, "lineCount", 2);
-                compare(title.truncated, false, "wrapped, not cut off");
+                verify(koreanWrap.advance(title.font, title.text) > title.width, "fixture requires wrapping");
+                verify(!title.truncated, "wrapped, not cut off");
                 const slider = findChild(adjust, "speedSlider");
-                tryVerify(() => slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5,
-                    500, "the slider stays below the title");
+                verify(slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5, "the slider stays below the title");
+                compare(slider.Accessible.name, adjust.title);
+                verify(slider.height >= 48);
             } finally {
-                theme.fontFamily = oldFamily;
-                adjust.title = oldTitle;
-                adjust.width = oldWidth;
+                adjust.title = "속도";
+                adjust.width = 400;
+                theme.fontFamily = oldFont;
                 wait(20);
             }
         }

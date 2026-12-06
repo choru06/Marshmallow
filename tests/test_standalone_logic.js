@@ -813,6 +813,23 @@ test("app and state filters compose with workspace and output without reordering
     assert.deepEqual(rows.map(row=>row.id),["a","b","c","d"]);
 });
 
+test("display identification is deterministic across providers and rejects ambiguous topology", () => {
+    const a={name:"DP-1",x:0,y:0,width:1920,height:1080};
+    const b={name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920};
+    const c={name:"eDP-1",x:0,y:-900,width:1600,height:900};
+    const ids=rows=>Array.from(context.displayIdentificationRows(rows),row=>[row.number,row.name]);
+    assert.deepEqual(ids([a,b,c]),[[1,b.name],[2,c.name],[3,a.name]]);
+    assert.deepEqual(ids([c,a,b]),ids([a,b,c]));
+    const equivalent=[{...a,name:"é"},{...a,name:"e\u0301"}];
+    assert.deepEqual(ids(equivalent),ids(equivalent.slice().reverse()));
+    assert.deepEqual(ids([a]),[]);
+    assert.deepEqual(ids([a,{...b,name:a.name}]),[]);
+    assert.deepEqual(ids([a,{...b,width:0}]),[]);
+    assert.deepEqual(ids([a,{...b,name:"bad\u202ename"}]),[]);
+    assert.deepEqual(ids(null),[]);
+    assert.deepEqual(ids(Array.from({length:129},(_,i)=>({...a,name:"DP-"+i}))),[]);
+});
+
 test("backlight replies require a valid observation, not exact percentage equality", () => {
  const r={version:1,kind:"device-action",service:"backlight",ok:true,error:"",value:{brightness:67,brightnessControl:true}};
  assert.equal(context.backlightResult(r).ok,true);

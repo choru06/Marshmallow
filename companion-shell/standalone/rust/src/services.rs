@@ -835,9 +835,11 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if dirty { reads.request(service, || read_service(&conn,service)); }
                 continue;
             }
-            _ = backlight_timer.tick(), if !actions.active(BACKLIGHT) && backlight_read.is_none() => {
+            _ = backlight_timer.tick(), if backlight_read.is_none() && !actions.active(BACKLIGHT) => {
+                // Like diagnostics, keep the read in flight without blocking
+                // other device signals, metrics or incoming control requests.
                 backlight_read = Some(Box::pin(probe_backlight(Path::new(BACKLIGHT_ROOT), async {
-                    matches!(tokio::time::timeout(DEADLINE, unique_owner(conn, LOGIN)).await, Ok(Ok(Some(_))))
+                    matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))))
                 })));
                 continue;
             }
@@ -882,7 +884,6 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 match actions.submit(service, req, |req,invalidated| execute_action(conn,req,invalidated)) {
                     Ok(()) => {
                         reads.cancel(service);
-                        // Never publish a read started before a brightness write.
                         if service == BACKLIGHT { backlight_read = None; }
                     }
                     Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
@@ -934,6 +935,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 if name == LOGIN {
+                    // Cancel the previous owner's read and observe the replacement.
                     backlight_read = None;
                     backlight_timer.reset_immediately();
                     if actions.active(BACKLIGHT) {
