@@ -40,6 +40,11 @@ function visibleRows(rows, query, folder, sort, extension) {
     // Stable sort preserves the provider's recency order for equal keys.
     if (sort === "name") result.sort((a, b) => compareText(a.name, b.name));
     else if (sort === "folder") result.sort((a, b) => comparePath(a.folder, b.folder) || compareText(a.name, b.name));
+    else if (metadataSort(sort) && validMetadataRows(result)) {
+        const direction = sort.endsWith("-desc") ? -1 : 1;
+        result.sort((a, b) => direction * (sort.startsWith("size-")
+            ? compareByteCounts(a.sizeBytes, b.sizeBytes) : a.modifiedMs - b.modifiedMs));
+    }
     return result;
 }
 
@@ -95,4 +100,18 @@ function formatSize(bytes) {
 function retainPropertiesId(rows, current, compact, expanded) {
     if (compact && current !== expanded) return "";
     return retainedExpandedId(rows, current);
+}
+
+// Only explicit metadata sort modes require the enriched list response.
+function metadataSort(mode) {
+    return ["size-desc", "size-asc", "modified-desc", "modified-asc"].includes(mode);
+}
+
+function validMetadataRows(rows) {
+    return Array.isArray(rows) && rows.every(row => row && validProperties(row, row.id));
+}
+
+// Compare canonical unsigned decimal strings without rounding large off_t values.
+function compareByteCounts(a, b) {
+    return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }

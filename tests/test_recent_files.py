@@ -205,5 +205,49 @@ class RecentFilesTests(unittest.TestCase):
                 recent.main(['properties', key])
 
 
+    def test_list_properties_opt_in_preserves_recent_order_and_metadata(self):
+        from unittest.mock import patch
+        newer = self.file('new.txt')
+        older = self.file('old.sh', 0o700)
+        newer.write_bytes(b'')
+        older.write_bytes(b'x' * 1025)
+        os.utime(newer, ns=(1700000000000000000, 1700000000000000000))
+        os.utime(older, ns=(1800000000000000000, 1800000000000000000))
+        self.write(self.bookmark(newer.as_uri(), '2026-12-05T00:00:00Z'),
+                   self.bookmark(older.as_uri(), '2026-12-01T00:00:00Z'))
+        plain = recent.list_recent(self.db)
+        original_open = os.open
+        def only_database(path, *args, **kwargs):
+            self.assertEqual(Path(path), self.db)
+            return original_open(path, *args, **kwargs)
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root)}), \
+             patch.object(os, 'open', side_effect=only_database), \
+             patch.object(Path, 'open', side_effect=AssertionError('file content read')):
+            enriched = recent.main(['list-properties'])['rows']
+            self.assertEqual(recent.main(['list'])['rows'], plain)
+        self.assertEqual(enriched, [dict(plain[0], sizeBytes='0', modifiedMs=1700000000000),
+                                    dict(plain[1], sizeBytes='1025', modifiedMs=1800000000000)])
+        self.assertFalse(enriched[1]['canOpen'])
+        self.assertEqual(recent.properties(self.db, plain[1]['id'])['sizeBytes'], '1025')
+
+    def test_list_properties_keeps_privacy_and_recent_limit(self):
+        from unittest.mock import patch
+        private = self.file('private.txt')
+        public = [self.file(f'{i:02}.txt') for i in range(25)]
+        link = self.root / 'link.txt'
+        link.symlink_to(public[0])
+        self.write(self.bookmark(private.as_uri()), self.bookmark(private.as_uri(), extra='<private/>'),
+                   self.bookmark(link.as_uri()), self.bookmark((self.root / 'missing').as_uri()),
+                   self.bookmark('https://example.invalid/remote'),
+                   *(self.bookmark(path.as_uri()) for path in public))
+        with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root)}):
+            rows = recent.main(['list-properties'])['rows']
+            self.assertEqual(len(rows), recent.LIMIT)
+            self.assertEqual([row['name'] for row in rows], [path.name for path in public[:20]])
+            self.assertEqual([row['id'] for row in rows], [row['id'] for row in recent.list_recent(self.db)])
+            with self.assertRaises(recent.RecentError):
+                recent.main(['list-properties', '/tmp/anything'])
+
+
 if __name__ == '__main__':
     unittest.main()

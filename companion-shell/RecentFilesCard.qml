@@ -19,8 +19,13 @@ Group {
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
-        {id: "folder", label: "폴더순"}
+        {id: "folder", label: "폴더순"},
+        {id: "size-desc", label: "큰 파일순"},
+        {id: "size-asc", label: "작은 파일순"},
+        {id: "modified-desc", label: "최근 수정순"},
+        {id: "modified-asc", label: "오래된 수정순"}
     ]
+    readonly property bool metadataMode: FileView.metadataSort(sortMode)
     readonly property var folderChoices: FileView.folderChoices(recentRows, selectedFolder)
     readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
     readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
@@ -73,10 +78,23 @@ Group {
         request.recordId = id;
         if (!start("properties", ["properties", id])) clearProperties();
     }
+    function changeSort(mode) {
+        if (!requested || busy || sortMode === mode || !sortChoices.some(choice => choice.id === mode)) return;
+        const reload = metadataMode !== FileView.metadataSort(mode);
+        if (reload) {
+            // Never present an ordinary snapshot as metadata-sorted or keep
+            // metadata after returning to the ordinary list.
+            clearProperties();
+            recentRows = [];
+        }
+        sortMode = mode;
+        if (reload) refresh();
+    }
     function refresh() {
         if (!requested || busy) return;
         recentRows = [];
-        start("list", ["list"]);
+        const command = metadataMode ? "list-properties" : "list";
+        start(command, [command]);
     }
     function toggleDetails(id) {
         if (!requested || busy || !compact) return;
@@ -142,8 +160,10 @@ Group {
                 card.message = result.message || "최근 파일을 확인하지 못했습니다. 다시 시도하세요.";
                 return;
             }
-            if (kind === "list") {
-                if (!card.validRows(result.value.rows)) {
+            if (kind === "list" || kind === "list-properties") {
+                if ((kind === "list-properties") !== card.metadataMode) return;
+                if (!card.validRows(result.value.rows)
+                        || (card.metadataMode && !FileView.validMetadataRows(result.value.rows))) {
                     card.message = "최근 파일 기록을 확인하지 못했습니다.";
                     return;
                 }
@@ -266,10 +286,11 @@ Group {
                 label: "최근 파일 정렬"
                 Layout.preferredWidth: 1
                 model: card.sortChoices
+                enabled: !card.busy
                 currentIndex: card.sortChoices.findIndex(item => item.id === card.sortMode)
                 onActivated: index => {
                     if (index >= 0 && index < card.sortChoices.length)
-                        card.sortMode = card.sortChoices[index].id;
+                        card.changeSort(card.sortChoices[index].id);
                     currentIndex = Qt.binding(() => card.sortChoices.findIndex(item => item.id === card.sortMode));
                 }
             }
@@ -330,6 +351,14 @@ Group {
                     maximumLineCount: 2
                     elide: Text.ElideRight
                     Accessible.name: entry.modelData.folder
+                }
+                ToolLabel {
+                    objectName: "recentSortMetric_" + entry.modelData.id
+                    theme: card.theme
+                    visible: card.metadataMode && FileView.validProperties(entry.modelData, entry.modelData.id)
+                    text: visible ? (card.sortMode.startsWith("size-")
+                        ? "크기: " + FileView.formatSize(entry.modelData.sizeBytes)
+                        : "수정 시각: " + Qt.formatDateTime(new Date(entry.modelData.modifiedMs), "yyyy-MM-dd hh:mm:ss")) : ""
                 }
                 GridLayout {
                     Layout.fillWidth: true
