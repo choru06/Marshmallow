@@ -28,7 +28,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::{
     backend::Backend,
-    cli::{BackendKind, Command, Options},
+    cli::{BackendKind, Command, InspectMode, Options},
     state::{InitParams, State},
 };
 
@@ -38,6 +38,28 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::Inspect { config, mode }) => {
+            let result = match config {
+                Some(path) => std::fs::read_to_string(&path)
+                    .map_err(|err| config::ConfigError::Read(format!("{}: {err}", path.display())))
+                    .and_then(|text| config::parse(&text)),
+                None => config::default_path().map_or_else(
+                    || Ok(config::Config::default()), |path| config::load(&path)),
+            };
+            return match result {
+                Ok(config) => {
+                    match mode {
+                        InspectMode::Check => println!("configuration syntax and bindings OK"),
+                        InspectMode::ListBindings => print!("{}", config::binding_report(&config)),
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("marshmallow-compositor: {err}");
+                    ExitCode::from(2)
+                }
+            };
+        }
         Ok(Command::Help) => {
             print!("{}", cli::USAGE);
             return ExitCode::SUCCESS;

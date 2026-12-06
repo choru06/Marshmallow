@@ -42,6 +42,58 @@ pub enum Action {
     RestoreSnapped,
 }
 
+impl Action {
+    /// The public TOML action identifier, never the spawn argv.
+    fn name(&self) -> String {
+        let name = match self {
+            Action::CloseWindow => "close",
+            Action::Quit => "quit",
+            Action::Minimize => "minimize",
+            Action::RestoreMinimized => "restore-minimized",
+            Action::ToggleMaximize => "toggle-maximize",
+            Action::ToggleFullscreen => "toggle-fullscreen",
+            Action::CycleWindows { reverse: false } => "cycle-windows",
+            Action::CycleWindows { reverse: true } => "cycle-windows-reverse",
+            Action::FocusDirection(FocusDirection::Left) => "focus-left",
+            Action::FocusDirection(FocusDirection::Right) => "focus-right",
+            Action::FocusDirection(FocusDirection::Up) => "focus-up",
+            Action::FocusDirection(FocusDirection::Down) => "focus-down",
+            Action::ToggleDesktop => "toggle-desktop",
+            Action::Snap(SnapSide::Left) => "snap-left",
+            Action::Snap(SnapSide::Right) => "snap-right",
+            Action::Snap(SnapSide::Top) => "snap-top",
+            Action::Snap(SnapSide::Bottom) => "snap-bottom",
+            Action::Snap(SnapSide::TopLeft) => "snap-top-left",
+            Action::Snap(SnapSide::TopRight) => "snap-top-right",
+            Action::Snap(SnapSide::BottomLeft) => "snap-bottom-left",
+            Action::Snap(SnapSide::BottomRight) => "snap-bottom-right",
+            Action::Snap(SnapSide::Columns(ThirdSpan::First)) => "snap-column-first",
+            Action::Snap(SnapSide::Columns(ThirdSpan::Middle)) => "snap-column-middle",
+            Action::Snap(SnapSide::Columns(ThirdSpan::Last)) => "snap-column-last",
+            Action::Snap(SnapSide::Columns(ThirdSpan::FirstTwo)) => "snap-column-first-two",
+            Action::Snap(SnapSide::Columns(ThirdSpan::LastTwo)) => "snap-column-last-two",
+            Action::Snap(SnapSide::Rows(ThirdSpan::First)) => "snap-row-first",
+            Action::Snap(SnapSide::Rows(ThirdSpan::Middle)) => "snap-row-middle",
+            Action::Snap(SnapSide::Rows(ThirdSpan::Last)) => "snap-row-last",
+            Action::Snap(SnapSide::Rows(ThirdSpan::FirstTwo)) => "snap-row-first-two",
+            Action::Snap(SnapSide::Rows(ThirdSpan::LastTwo)) => "snap-row-last-two",
+            Action::AdjacentWorkspace { next: false, move_window: false } => "workspace-previous",
+            Action::AdjacentWorkspace { next: true, move_window: false } => "workspace-next",
+            Action::AdjacentWorkspace { next: false, move_window: true } => "move-to-workspace-previous",
+            Action::AdjacentWorkspace { next: true, move_window: true } => "move-to-workspace-next",
+            Action::LastWorkspace => "workspace-last",
+            Action::TileVisible(TileMode::Balanced) => "tile-visible",
+            Action::TileVisible(TileMode::MainStack) => "tile-main-stack",
+            Action::RestoreSnapped => "restore-snapped",
+            Action::RestoreFloating => "restore-floating",
+            Action::Spawn(_) => "spawn",
+            Action::SwitchWorkspace(number) => return format!("workspace-{number}"),
+            Action::MoveToWorkspace(number) => return format!("move-to-workspace-{number}"),
+        };
+        name.to_owned()
+    }
+}
+
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -317,6 +369,28 @@ fn lower(keysym: Keysym) -> Keysym {
     }
 }
 
+/// Stable, tab-separated diagnostic output from the same parsed binding list
+/// the compositor uses. Do not include commands, autostart or other config data.
+pub fn binding_report(config: &Config) -> String {
+    let mut report = String::from("keys\taction\n");
+    for binding in &config.bindings {
+        let mut parts = Vec::new();
+        let modifiers = binding.combo.modifiers;
+        for (enabled, name) in [(modifiers.logo, "Super"), (modifiers.ctrl, "Ctrl"),
+                                (modifiers.alt, "Alt"), (modifiers.shift, "Shift")] {
+            if enabled { parts.push(name.to_owned()); }
+        }
+        let mut key = xkb::keysym_get_name(binding.combo.keysym);
+        if key.len() == 1 { key.make_ascii_uppercase(); }
+        parts.push(key);
+        report.push_str(&parts.join("+"));
+        report.push('\t');
+        report.push_str(&binding.action.name());
+        report.push('\n');
+    }
+    report
+}
+
 /// Returns the binding matching a key press, given the current modifiers and
 /// the key's unshifted keysyms.
 pub fn find_binding<'a>(
@@ -446,6 +520,34 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn binding_report_round_trips_effective_defaults_and_user_overrides() {
+        let config = parse(r#"
+            [[binding]]
+            keys = "Win+Ctrl+T"
+            action = "spawn"
+            command = ["private-test-argument"]
+            "#).unwrap();
+        let report = binding_report(&config);
+        assert!(report.starts_with("keys\taction\n"));
+        assert!(!report.contains("private-test-argument"));
+        assert!(report.contains("Super+Ctrl+T\tspawn\n"));
+        assert!(!report.contains("tile-main-stack"));
+        let mut lines = report.lines().skip(1);
+        for binding in &config.bindings {
+            let (keys, name) = lines.next().unwrap().split_once('\t').unwrap();
+            assert_eq!(parse_combo(keys).unwrap(), binding.combo);
+            let raw = RawBinding {
+                keys: keys.to_owned(),
+                action: name.to_owned(),
+                command: if let Action::Spawn(argv) = &binding.action { argv.clone() } else { Vec::new() },
+            };
+            assert_eq!(parse_binding(&raw).unwrap(), *binding);
+        }
+        assert!(lines.next().is_none());
+        assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
     }
 
     #[test]
