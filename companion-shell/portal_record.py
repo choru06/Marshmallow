@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Explicit, video-only ScreenCast recording in a foreground terminal."""
+from contextlib import contextmanager
 from datetime import datetime
+import fcntl
+import json
+import select
 import os
 from pathlib import Path
 import secrets
@@ -21,6 +25,43 @@ SESSION = 'org.freedesktop.portal.Session'
 MAX_SECONDS = 30 * 60
 MAX_BYTES = 2 * 1024 * 1024 * 1024
 STOP_AT_BYTES = MAX_BYTES - 32 * 1024 * 1024
+
+
+class RecordingBusy(ValueError):
+    pass
+
+
+@contextmanager
+def recording_lease():
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR', ''))
+    if not runtime.is_absolute():
+        raise ValueError('Private runtime directory required')
+    directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = None
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('Private runtime directory required')
+        fd = os.open('marshmallow-record.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     0o600, dir_fd=directory)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError('Invalid recording lease')
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RecordingBusy() from error
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(directory)
+
+
+def shell_alive(fd):
+    # The shell keeps an empty stdin pipe open for this request. EOF or any
+    # unexpected data revokes the lease; never interpret it as a command.
+    return not select.select([fd], [], [], 0)[0]
 
 
 def response_dict(response):
@@ -64,19 +105,25 @@ def verify_video(probe, fd):
         raise ValueError('No video packet')
 
 
-def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive):
+def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, *, progress=lambda phase: None):
     process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     end = time.monotonic() + MAX_SECONDS
+    reported = False
     try:
         while True:
             if not alive() or process.poll() is not None:
                 raise ValueError('Recording connection ended')
-            if stopped() or time.monotonic() >= end or os.fstat(output_fd).st_size >= STOP_AT_BYTES:
+            size = os.fstat(output_fd).st_size
+            if not reported and size > 4:
+                progress('recording')
+                reported = True
+            if stopped() or time.monotonic() >= end or size >= STOP_AT_BYTES:
                 break
             time.sleep(0.2)
+        progress('stopping')
         process.send_signal(signal.SIGINT)  # gst-launch -e finalizes the muxer.
         if process.wait(timeout=10) != 0 or not alive():
             raise ValueError('Recording did not finalize')
@@ -93,7 +140,7 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive):
                 process.wait(timeout=2)
 
 
-def save_video(folder, encode):
+def save_video(folder, encode, *, alive=lambda: True):
     folder.mkdir(parents=True, exist_ok=True)
     directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     token = secrets.token_hex(16)
@@ -113,6 +160,8 @@ def save_video(folder, encode):
                 or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino)):
             raise ValueError('Invalid recording')
         os.fsync(fd)
+        if not alive():
+            raise ValueError('Recording owner disappeared')
         os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
         return folder / name
     finally:
@@ -139,7 +188,7 @@ def recording_folder():
     return (base / 'Recordings').resolve()
 
 
-def record_session(connection, Gio, GLib, executable, probe, stopped):
+def record_session(connection, Gio, GLib, executable, probe, stopped, *, progress=lambda phase: None, parent_alive=lambda: True):
     identity = probe_interface(connection, Gio, GLib, SCREENCAST, 1)
     owner, sender = identity
     call = dbus_call(connection, Gio, GLib)
@@ -164,13 +213,13 @@ def record_session(connection, Gio, GLib, executable, probe, stopped):
             if not context.pending():
                 break
             context.iteration(False)
-        return not lost and not connection.is_closed()
+        return parent_alive() and not lost and not connection.is_closed()
 
     def request(method, signature, prefix, options, parser=response_dict):
         if not alive():
             raise ValueError('Portal session ended')
         return request_portal(connection, Gio, GLib, SCREENCAST, 1, method, signature,
-                              prefix, options, parser, stopped, pinned=identity)
+                              prefix, options, parser, lambda: stopped() or not parent_alive(), pinned=identity)
 
     try:
         subscriptions.append(connection.signal_subscribe(owner, SESSION, 'Closed', session, None,
@@ -199,8 +248,9 @@ def record_session(connection, Gio, GLib, executable, probe, stopped):
             raise PortalCancelled()
         if not alive() or probe_interface(connection, Gio, GLib, SCREENCAST, 1) != identity:
             raise ValueError('Portal changed')
-        print('녹화 세션 연결 중 · Ctrl+C로 중지 및 저장', file=sys.stderr, flush=True)
-        return save_video(recording_folder(), lambda fd: encode_video(executable, probe, node, remote, fd, stopped, alive))
+        progress('connecting')
+        return save_video(recording_folder(), lambda fd: encode_video(executable, probe, node, remote, fd, stopped, alive,
+                                                                        progress=progress), alive=alive)
     except GLib.Error as error:
         raise ValueError('ScreenCast connection failed') from error
     finally:
@@ -215,32 +265,58 @@ def record_session(connection, Gio, GLib, executable, probe, stopped):
 
 
 def main():
-    if sys.argv[1:] or not sys.stdin.isatty() or not sys.stderr.isatty() or not os.environ.get('WAYLAND_DISPLAY'):
-        print('Wayland 터미널에서 인수 없이 실행하세요.', file=sys.stderr)
+    shell = sys.argv[1:] == ['--shell']
+    if (not os.environ.get('WAYLAND_DISPLAY') or (shell and not stat.S_ISFIFO(os.fstat(0).st_mode))
+            or (not shell and (sys.argv[1:] or not sys.stdin.isatty() or not sys.stderr.isatty()))):
+        print('Wayland 터미널 또는 셸에서 실행하세요.', file=sys.stderr)
         return 2
+
+    def emit(phase, **value):
+        if shell:
+            print(json.dumps({'phase': phase, **value}, ensure_ascii=False), flush=True)
+        elif phase == 'saved':
+            print(value['path'], flush=True)
+        else:
+            messages = {'selecting': '녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.',
+                        'connecting': '녹화 세션 연결 중 · Ctrl+C로 중지 및 저장',
+                        'recording': '녹화 중', 'stopping': '녹화 저장 중', 'cancelled': '녹화를 취소했습니다.'}
+            print(value.get('message', messages.get(phase, '')), file=sys.stderr, flush=True)
+
     executable, probe = shutil.which('gst-launch-1.0'), shutil.which('ffprobe')
     if not executable or not probe:
-        print('GStreamer 녹화 플러그인과 ffprobe를 설치하세요.', file=sys.stderr)
+        emit('error', message='GStreamer 녹화 플러그인과 ffprobe를 설치하세요.')
         return 1
     stopped = False
+    aborted = False
 
-    def stop(_signum, _frame):
-        nonlocal stopped
+    def stop(signum, _frame):
+        nonlocal stopped, aborted
+        if shell and signum != signal.SIGINT:
+            aborted = True
         stopped = True
+
+    def parent_alive():
+        return not aborted and (not shell or shell_alive(0))
 
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
-    print('녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.', file=sys.stderr, flush=True)
     try:
-        path = with_portal(lambda connection, Gio, GLib: record_session(connection, Gio, GLib, executable, probe, lambda: stopped))
+        with recording_lease():
+            emit('selecting')
+            path = with_portal(lambda connection, Gio, GLib: record_session(
+                connection, Gio, GLib, executable, probe, lambda: stopped,
+                progress=emit, parent_alive=parent_alive))
     except PortalCancelled:
-        print('녹화를 취소했습니다.', file=sys.stderr)
+        emit('cancelled')
         return 0
-    except (PortalUnavailable, OSError, ValueError, subprocess.SubprocessError):
-        print('녹화를 저장하지 못했습니다. ScreenCast Portal, GStreamer 플러그인, 저장 공간을 확인하세요.', file=sys.stderr)
+    except RecordingBusy:
+        emit('error', message='이미 다른 녹화가 진행 중입니다.')
         return 1
-    print(path, flush=True)
+    except (PortalUnavailable, OSError, ValueError, subprocess.SubprocessError):
+        emit('error', message='녹화를 저장하지 못했습니다. ScreenCast Portal, GStreamer 플러그인, 저장 공간을 확인하세요.')
+        return 1
+    emit('saved', path=str(path))
     return 0
 
 

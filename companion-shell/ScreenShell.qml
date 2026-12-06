@@ -93,6 +93,7 @@ Scope {
     property bool captureReady: false
     property bool calendarOpen: false
     property var captureTool: null
+    property var recordingTool: null
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
@@ -2285,12 +2286,22 @@ Scope {
                 transform: Translate { x: statusPull.offset.x; y: statusPull.offset.y }
                 Text {
                     // On a narrow screen the date gives way so the island keeps the centre.
-                    visible: scene.targetScreen.width >= 720
+                    visible: scene.targetScreen.width >= 720 && !(scene.recordingTool && scene.recordingTool.busy)
                     text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 ddd")
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 14
                     font.variableAxes: scene.theme.fontAxes(Font.Normal)
                     color: scene.theme.secondary
+                }
+                Text {
+                    visible: !!scene.recordingTool && scene.recordingTool.busy
+                    text: visible ? scene.recordingTool.statusLabel : ""
+                    font.family: scene.theme.fontFamily
+                    font.pixelSize: 13
+                    font.weight: Font.Bold
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                    color: scene.theme.berry
+                    Accessible.ignored: true
                 }
                 ShellGlyph {
                     visible: !!scene.device && !!scene.device.wifi && scene.device.wifi.enabled === true && scene.device.wifi.name !== ""
@@ -2398,6 +2409,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
+                + (scene.recordingTool && scene.recordingTool.busy ? ", " + scene.recordingTool.statusLabel : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (batterySegment.visible ? ", " + batterySegment.statusName : "")
