@@ -196,6 +196,36 @@ Context=Applications
         with patch.object(Path, "is_file", readable):
             self.assertEqual(icons.original_icons(), {"good": good.as_uri()})
 
+    def test_lower_priority_copies_skip_file_checks_after_valid_winner(self):
+        theme = self.user / "icons/hicolor"
+        winner = self.image(theme / "scalable/apps/editor.svg")
+        duplicate = self.image(theme / "64x64/apps/editor.png")
+        self.image(self.system / "icons/hicolor/scalable/apps/editor.svg")
+        self.desktop("one.desktop", f"[Desktop Entry]\nIcon={winner}\n")
+        self.desktop("two.desktop", f"[Desktop Entry]\nIcon={winner}\n")
+        checked = []
+        original = Path.is_file
+
+        def tracked(path):
+            checked.append(path)
+            return original(path)
+
+        with patch.object(Path, "is_file", tracked):
+            result = icons.original_icons()
+        self.assertEqual(result["editor"], winner.as_uri())
+        self.assertEqual(result[str(winner)], winner.as_uri())
+        self.assertEqual(checked.count(winner), 2, "one theme lookup and one direct lookup")
+        self.assertNotIn(duplicate, checked)
+        self.assertNotIn(self.system / "icons/hicolor/scalable/apps/editor.svg", checked)
+
+    def test_invalid_preferred_copy_still_uses_valid_fallback(self):
+        theme = self.user / "icons/hicolor"
+        invalid = theme / "scalable/apps/editor.svg"
+        invalid.parent.mkdir(parents=True)
+        invalid.symlink_to(self.home / "missing.svg")
+        fallback = self.image(theme / "64x64/apps/editor.png")
+        self.assertEqual(icons.original_icons()["editor"], fallback.as_uri())
+
     def test_bad_desktop_file_does_not_discard_other_apps(self):
         good = self.image(self.home / "good.svg")
         bad = self.desktop("bad.desktop", "")

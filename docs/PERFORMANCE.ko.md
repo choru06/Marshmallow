@@ -77,3 +77,25 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-fin
 - `visibleSamples`: 유효한 프레임 콜백 중 Canvas가 표시되고 사용 가능한 샘플 수. `heldSamples`: 그중 유효한 래스터 크기를 hold한 샘플 수. `comparedPairs`: 같은 모핑에서 연속으로 관찰된 hold 샘플 쌍 수. `rasterChanges`: 그 쌍 사이의 캐시 크기·반경 변경 횟수.
 - `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
 - 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 비교 가능한 연속 샘플 쌍 1개 이상, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
+
+## 앱 보관함 재개방 및 아이콘 인덱싱
+
+앱 보관함의 QML 인스턴스가 닫힐 때 해제되더라도 검색 인덱스와 최근 16개 검색 결과는
+엔진의 LauncherCatalog 싱글턴이 재사용한다. DesktopEntries 변경 시 인덱스와 검색 캐시를
+함께 교체하며, 검색 순서·초성·오타 복구와 카테고리 필터는 그대로 유지한다.
+아이콘 인덱서는 유효한 우선순위 후보가 이미 있는 경우 하위 후보의 파일 검사와 URI 생성을
+건너뛴다. 첫 후보가 깨져 있으면 다음 후보를 검사한다.
+
+```sh
+node --test tests/test_launcher_logic.js
+node tests/benchmark_launcher_catalog.js
+python3 -B tests/test_app_icons.py
+python3 -B tests/shell_components.py --require-runtime --suite launcher --suite launcher_search
+```
+
+합성 벤치마크는 앱 1,500개, 빈 검색의 앱 보관함 100회 재개방에 해당하는 JS 작업량만 비교한다.
+기존 경로는 매회 인덱스 및 순위를 만들고, 공유 경로는 최초 인덱스 구축을 포함한다.
+실제 셸 시작·첫 페인트·아이콘 I/O·QML 객체 생성·Wayland 렌더링 시간은 포함하지 않는다.
+실제 장치에서는 동일한 카탈로그와 화면 조건에서 앱 보관함의 첫 개방과 반복 개방,
+설정·제어 센터·독의 표시 지연을 별도로 측정하고 p50/p95 및 냉/온 캐시를 구분한다.
+전체 셸 로딩 100배 개선 여부는 이 실측 없이는 판정하지 않는다.

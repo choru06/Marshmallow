@@ -80,6 +80,24 @@ test('typing reuses an immutable index without rereading application metadata', 
     assert.equal(index[0].entry, entry);
 });
 
+test('shared ranking cache preserves search semantics, is bounded, and refreshes with a new index', () => {
+    const index = logic.buildIndex(applications);
+    const rank = logic.createRanker(index);
+    for (const category of ['', 'Network', 'Utility']) {
+        for (const query of ['', 'firefox', 'ＦＩＲＥＦＯＸ', '파일', 'ㅍㅇ', 'firefx', 'missing']) {
+            const expected = logic.ranked(index, query, category);
+            const result = rank(query, category);
+            assert.deepEqual(result, expected);
+            assert.equal(rank(query, category), result, 'repeat requests reuse the result');
+        }
+    }
+    const first = rank('firefox', '');
+    for (let i = 0; i < 16; i++) rank('missing ' + i, '');
+    assert.notEqual(rank('firefox', ''), first, 'old queries are evicted');
+    const refreshed = logic.createRanker(logic.buildIndex([{id: 'new', name: 'Firefox'}]));
+    assert.deepEqual(ids(Array.from(refreshed('firefox', ''), result => result.entry)), ['new']);
+});
+
 const desktop = [
     {id: 'org.libreoffice.writer', name: 'LibreOffice Writer', keywords: ['문서'], categories: ['Office']},
     {id: 'org.darktable', name: 'darktable', genericName: '사진 현상', categories: ['Graphics']},
