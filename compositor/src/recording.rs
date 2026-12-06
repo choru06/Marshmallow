@@ -484,6 +484,28 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_samples_repeat_without_waiting_for_finalization() {
+        let (tx, rx) = mpsc::channel();
+        let frame = |value| CapturedFrame { size: (2, 2).into(), rgba: vec![value; 16] };
+        tx.send((0, Some(frame(1)))).unwrap();
+        tx.send((1, None)).unwrap();
+        tx.send((3, Some(frame(2)))).unwrap();
+        tx.send((4, None)).unwrap();
+        drop(tx);
+        let mut output = Vec::new();
+        write_samples(&mut output, rx, &AtomicU32::new(5), &AtomicBool::new(false),
+            &AtomicBool::new(false), &AtomicBool::new(true)).unwrap();
+        assert_eq!(output, [vec![1; 48], vec![2; 32]].concat());
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, None)).unwrap();
+        drop(tx);
+        let mut output = Vec::new();
+        assert!(write_samples(&mut output, rx, &AtomicU32::new(1), &AtomicBool::new(false),
+            &AtomicBool::new(false), &AtomicBool::new(true)).is_err());
+        assert!(output.is_empty());
+    }
+
+    #[test]
     fn encoder_stall_timeout_is_monotonic_and_bounded() {
         let now = Instant::now();
         assert!(!encoder_stalled(None, now + Duration::from_secs(60)));

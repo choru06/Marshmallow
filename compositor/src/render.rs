@@ -474,6 +474,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cached_capture_skips_static_frames_and_refreshes_changed_pixels() {
+        let (mut backend, output) = crate::backend::headless::init((64, 64)).unwrap();
+        let space = Space::<Window>::default();
+        let paint = PreviewPaint::default();
+        let mut scene = Scene {
+            output: &output, space: &space, windows: vec![], fullscreen: None,
+            lock: None, cursor: None, dnd_icon: None, snap_preview: None,
+        };
+        let mut cache = None;
+        let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_eq!(first.rgba.len(), 64 * 64 * 4);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().is_none());
+        scene.snap_preview = Some((Rectangle::new((8, 8).into(), (24, 24).into()), &paint));
+        let changed = capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_ne!(first.rgba, changed.rgba);
+        let full = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        assert_eq!(changed.rgba, full.rgba, "incremental render must match fresh capture");
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().is_none());
+        scene.snap_preview = None;
+        assert_eq!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap().rgba, first.rgba);
+        scene.lock = Some(None);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).is_err());
+        assert!(cache.is_none(), "locked capture must discard previous pixels");
+        scene.lock = None;
+        assert_eq!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap().rgba, first.rgba);
+    }
+
+    #[test]
     fn capture_readback_size_is_bounded() {
         assert_eq!(rgba_byte_len(3840, 2160).unwrap(), 3840 * 2160 * 4);
         assert!(rgba_byte_len(0, 100).is_err());
