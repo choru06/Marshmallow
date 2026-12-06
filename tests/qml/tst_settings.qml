@@ -19,6 +19,7 @@ TestCase {
         theme: config
     }
     Component { id: wallpaperSettingsPage; Standalone.NativeWallpaperSettings { width: 640; theme: config } }
+    Component { id: nativeWallpaper; Standalone.NativeWallpaper { width: 160; height: 160; theme: config } }
     Component { id: lazyAppearance; Shell.AppearanceSettings { width: 800; theme: config; selectedSection: "widgets" } }
     readonly property var store: findChild(config, "settingsStore")
     SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
@@ -624,6 +625,48 @@ TestCase {
         compare(config.customProfiles[0].name, "키보드 프리셋");
     }
 
+    function test_native_wallpaper_keeps_the_theme_under_transparent_media_data() {
+        return [{tag: "animated", reducedMotion: false}, {tag: "reduced-motion", reducedMotion: true}];
+    }
+
+    function test_native_wallpaper_keeps_the_theme_under_transparent_media(data) {
+        config.applyOptions(config.normalized({reducedMotion: data.reducedMotion}));
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {mode: "media"});
+        verify(wallpaper !== null);
+        verify(waitForRendering(wallpaper));
+        const backdrop = grabImage(wallpaper);
+        const cornerX = Math.floor(backdrop.width * 0.05);
+        const cornerY = Math.floor(backdrop.height * 0.05);
+        const expectedCorner = backdrop.pixel(cornerX, cornerY);
+        compare(expectedCorner.a, 1);
+
+        wallpaper.mediaPath = Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString();
+        tryCompare(wallpaper, "mediaReady", true);
+        tryCompare(findChild(wallpaper, "nativeWallpaperImage"), "opacity", 1);
+        let composited;
+        tryVerify(() => {
+            composited = grabImage(wallpaper);
+            const x = Math.floor(composited.width * 0.575);
+            const y = Math.floor(composited.height * 0.5);
+            return Qt.colorEqual(composited.pixel(x, y), "#212121");
+        }, 1000, "the opaque part of the image is painted");
+        compare(composited.pixel(cornerX, cornerY), expectedCorner,
+                "the transparent corner still shows the theme");
+    }
+
+    function test_native_wallpaper_reports_an_invalid_saved_media_path() {
+        failOnWarning(/URIError/);
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {
+            mode: "media",
+            mediaPath: "/tmp/" + String.fromCharCode(0xd800) + ".png"
+        });
+        verify(wallpaper !== null);
+        compare(wallpaper.mediaError, "invalid");
+        verify(!wallpaper.mediaReady);
+        compare(wallpaper.statusText, "이 컴퓨터에 있는 사진 경로를 넣어 주세요.");
+        compare(wallpaper.inspectMedia("/tmp/🍓#?.png").source, "file:///tmp/%F0%9F%8D%93%23%3F.png");
+    }
+
     // Wave 4A: the standalone wallpaper page drives the same item the desktop shows.
     function test_native_wallpaper_settings_follow_mode_palette_and_photo() {
         const page = createTemporaryObject(wallpaperSettingsPage, test);
@@ -676,7 +719,7 @@ TestCase {
         const photo = findChild(page, "nativeWallpaperImage");
         verify(photo.opacity < 1, "the decoded photo starts fading in");
         verify(artwork.visible, "the artwork still fills the preview during the fade");
-        tryCompare(artwork, "visible", false);
+        tryCompare(photo, "opacity", 1);
         compare(photo.fillMode, Image.PreserveAspectCrop);
         compare(status.text, "Lockscreen-Landscape.png");
         store.finishSave();
