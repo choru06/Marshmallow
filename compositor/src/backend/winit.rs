@@ -59,6 +59,10 @@ impl WinitBackend {
         }
     }
 
+    pub fn reset_damage(&mut self, output: &Output) {
+        self.damage_tracker = OutputDamageTracker::from_output(output);
+    }
+
     pub fn render(&mut self, scene: &render::Scene<'_>) -> Result<Option<RenderElementStates>, String> {
         // Buffer age 0 = redraw everything that is damaged-or-not each frame.
         // Smithay 0.7 binds GL targets lazily, so querying EGL_BUFFER_AGE before
