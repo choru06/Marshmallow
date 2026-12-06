@@ -74,8 +74,13 @@ Item {
         property bool calendarOpen: false
         property var shellTimer: QtObject {
             property int started: 0
-            function start(minutes) { started = minutes; }
-            function startFocus(minutes) {}
+            property bool running: false
+            property bool paused: false
+            property bool finished: false
+            readonly property bool active: running || paused
+            function start(minutes) { started = minutes; return true; }
+            function startFocus(minutes) { started = 25; return true; }
+            function startBreak() { started = 5; return true; }
         }
         property string customization: ""
         property string customizationTarget: ""
@@ -157,6 +162,9 @@ Item {
             Quickshell.testLastLaunch = "";
             Quickshell.clipboardText = "";
             model.shellTimer.started = 0;
+            model.shellTimer.running = false;
+            model.shellTimer.paused = false;
+            model.shellTimer.finished = false;
             colors.editingOptions = null;
             colors.recentApps = [];
             colors.recentAppsRecording = true;
@@ -837,6 +845,27 @@ Item {
             keyClick(Qt.Key_Return);
             compare(model.shellTimer.started, 10);
             compare(model.page, "");
+        }
+        function test_search_timer_preserves_existing_session() {
+            model.shellTimer.running = true;
+            search.text = "10m";
+            compare(launcher.actions[0].label, "현재 타이머 보기");
+            let target = "";
+            model.focusSetting = name => { target = name; };
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "controls");
+            compare(target, "timerCurrent");
+            compare(model.shellTimer.started, 0);
+            model.page = "apps";
+            model.shellTimer.running = false;
+            model.shellTimer.finished = true;
+            compare(launcher.actions[0].label, "현재 타이머 보기");
+            const stale = launcher.actions[0];
+            model.shellTimer.finished = false;
+            stale.run();
+            compare(model.shellTimer.started, 0);
+            compare(model.page, "controls");
         }
         function test_enter_target_is_marked_only_from_the_search_field() {
             withApps(desktopApps, () => {

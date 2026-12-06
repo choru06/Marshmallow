@@ -613,3 +613,27 @@ function sameWindowTarget(before, after) {
     return !!before && !!after && before.id === after.id
         && before.appId === after.appId && before.title === after.title;
 }
+
+// A search result is a snapshot of intent, not permission to replace a timer
+// that another output may have started while this result was focused.
+function timerHasSession(timer) {
+    return !!timer && (timer.active === true || timer.running === true
+        || timer.paused === true || timer.finished === true);
+}
+function timerSearchAction(scene, label, hint, symbol, start) {
+    const timer = scene.shellTimer;
+    if (!timer) return null;
+    const view = timerHasSession(timer);
+    return {exact: true, label: view ? "현재 타이머 보기" : label,
+        hint: view ? (timer.finished ? "완료 확인" : timer.paused ? "일시 정지 중" : "진행 중") : hint,
+        symbol: symbol, destination: view ? "controls//timerCurrent" : "",
+        run: () => {
+            const current = scene.shellTimer;
+            if (view || timerHasSession(current)) {
+                if (scene.openPage("controls") !== false && typeof scene.focusSetting === "function")
+                    scene.focusSetting("timerCurrent");
+                return;
+            }
+            if (current && start(current) !== false) scene.page = "";
+        }};
+}
