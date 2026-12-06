@@ -651,6 +651,17 @@ FocusScope {
     Component {
         id: mediaCard
         Frame {
+            // Match the control centre and island: a gesture belongs to the
+            // track/player it began on, even when MPRIS changes underneath it.
+            component WidgetTransportButton: TouchButton {
+                id: transport
+                required property string transportCommand
+                MediaActionGuard {
+                    control: transport
+                    media: board.media
+                    transportCommand: transport.transportCommand
+                }
+            }
             title: "미디어"
             widgetId: "media"
             Label {
@@ -671,7 +682,9 @@ FocusScope {
                 visible: !!board.media && board.media.present
                 Layout.fillWidth: true
                 spacing: 8
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "previous"
+                    objectName: "widgetMediaPrevious"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
@@ -679,9 +692,9 @@ FocusScope {
                     symbol: "skip-back"
                     label: "이전 곡"
                     enabled: !!board.media && board.media.canPrevious
-                    onClicked: board.media.previous()
                 }
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "toggle"
                     objectName: "widgetMediaToggle"
                     theme: board.theme
                     Layout.fillWidth: true
@@ -690,9 +703,10 @@ FocusScope {
                     symbol: board.media && board.media.playing ? "pause" : "play"
                     label: board.media && board.media.playing ? "일시 정지" : "재생"
                     enabled: !!board.media && board.media.canToggle
-                    onClicked: board.media.toggle()
                 }
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "next"
+                    objectName: "widgetMediaNext"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
@@ -700,7 +714,6 @@ FocusScope {
                     symbol: "skip-next"
                     label: "다음 곡"
                     enabled: !!board.media && board.media.canNext
-                    onClicked: board.media.next()
                 }
             }
         }
