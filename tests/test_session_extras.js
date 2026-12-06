@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded, previewTarget, toggleActionsTarget, adjacentRecord})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, indexHistory, filterIndexedHistory, nextAfterRemoval, clearRecorded, previewTarget, toggleActionsTarget, adjacentRecord})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -195,4 +195,21 @@ test("clipboard arrow navigation follows exact visible values without wrapping o
     assert.equal(logic.adjacentRecord(rows,"second",2),"");
     assert.equal(logic.adjacentRecord([],"",1),"");
     assert.deepEqual(rows,["first","second","third"]);
+});
+
+test("clipboard search index preserves original values, pin order and snapshot boundaries", () => {
+    const original = {pinned:[" ＦＯＯ 한글 "], recent:["foo\nBAR", "한글", "other"]};
+    const index = logic.indexHistory(original);
+    for (const query of ["", "  ", "ＦＯＯ", "foo bar", "한글", "없는 값"]) {
+        for (const pinnedOnly of [false, true])
+            assert.deepEqual(logic.filterIndexedHistory(index, query, pinnedOnly),
+                logic.filterHistory(original, query, pinnedOnly));
+    }
+    const updated = logic.togglePin(original,"foo\nBAR");
+    const replacement = logic.indexHistory(updated);
+    assert.deepEqual(Array.from(logic.filterIndexedHistory(replacement,"foo",true)),[" ＦＯＯ 한글 ","foo\nBAR"]);
+    const cleared = logic.indexHistory(logic.clearRecorded(updated,updated,false));
+    assert.equal(logic.filterIndexedHistory(cleared,"foo",false).length,0);
+    assert.deepEqual(Array.from(logic.filterIndexedHistory(index,"foo",true)),[" ＦＯＯ 한글 "]);
+    assert.equal(logic.filterIndexedHistory(null,"foo",false).length,0);
 });

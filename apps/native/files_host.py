@@ -7,12 +7,14 @@ from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
 from .files import scan_directory, filter_rows
+from .files_image_preview import load_preview
 
 
 class FilesHost(AppHost):
     snapshotChanged = Signal()
     pathChanged = Signal()
     busyChanged = Signal()
+    previewChanged = Signal()
 
     def __init__(self, *args, files_home=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -27,10 +29,16 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._preview = {}
+        self._preview_future = None
+        self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
+        self._preview_poll = QTimer(self)
+        self._preview_poll.setInterval(30)
+        self._preview_poll.timeout.connect(self._finish_preview)
 
     @Property(str, constant=True)
     def homePath(self):
@@ -75,6 +83,7 @@ class FilesHost(AppHost):
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
+        self.cancelPreview()
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._error = ''
@@ -163,11 +172,59 @@ class FilesHost(AppHost):
         QGuiApplication.clipboard().setText(path)
         return True
 
+    @Property('QVariantMap', notify=previewChanged)
+    def preview(self):
+        return self._preview
+
+    @Property(bool, notify=previewChanged)
+    def previewBusy(self):
+        return self._preview_future is not None
+
+    @Slot(str, result=bool)
+    def requestPreview(self, path):
+        if self._closed or self.busy or self.previewBusy:
+            return False
+        row = next((row for row in self._rows
+                    if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
+        expected = self._snapshot.get('identities', {}).get(path)
+        if row is None or expected is None:
+            return False
+        self._preview_wanted = True
+        self._preview = {'kind': 'loading', 'name': row['name']}
+        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
+    def _finish_preview(self):
+        if self._preview_future is None or not self._preview_future.done():
+            return
+        future, self._preview_future = self._preview_future, None
+        self._preview_poll.stop()
+        if self._preview_wanted and not self._closed:
+            name = self._preview['name']
+            try:
+                self._preview = dict(future.result(), name=name)
+            except (OSError, ValueError, RuntimeError):
+                self._preview = {'kind': 'error', 'name': name,
+                                 'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+        self.previewChanged.emit()
+
+    @Slot()
+    def cancelPreview(self):
+        self._preview_wanted = False
+        if self._preview:
+            self._preview = {}
+            self.previewChanged.emit()
+        # Keep the in-flight future until it finishes; no unbounded queue.
+
     @Slot()
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
             self._poll.stop()
+            self._preview_poll.stop()
+            self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):

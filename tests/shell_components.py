@@ -53,6 +53,11 @@ def runner_command(env):
 def prepare_component(suite, work):
     name = suite.stem[4:]
     shutil.copytree(SHELL, work / "shell")
+    # These suites measure Korean wrapping. Use the shipped face rather than
+    # the runner's system sans/fallback glyph metrics (no font installation).
+    if name in ("components", "widgets"):
+        font = ROOT / "typography/rounded/NanumSquareRoundR.ttf"
+        shutil.copy2(font, work / font.name)
     fixtures = QML_TESTS / (name + "-stubs")
     if name == "launcher_search":
         fixtures = QML_TESTS / "launcher"
