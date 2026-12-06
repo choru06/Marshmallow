@@ -579,6 +579,8 @@ Scope {
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
         && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
+    readonly property var profileKeymap: profileShortcuts
+        ? StandaloneLogic.profileShortcutMap(Quickshell.env("MARSHMALLOW_PROFILE_KEYMAP")) : ({})
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
     // New Bluetooth devices: discovery and pairing exist only where the

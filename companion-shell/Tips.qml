@@ -41,18 +41,24 @@ Item {
     readonly property string tipResultText: !searchingTips ? ""
         : shownTips.length ? "도움말 " + shownTips.length + "개를 찾았습니다."
         : "찾는 도움말이 없습니다. 다른 낱말로 찾아 보세요."
+    function profileKey(action, fallback) {
+        const map = stateModel.profileKeymap;
+        return stateModel.profileShortcuts === true && map && map[action] ? map[action] : fallback;
+    }
     // Keyboard shortcuts, one line each: what to press, then what opens.
     readonly property var shortcuts: [
-        {keys: ["Super"], label: "앱 보관함"},
+        {keys: stateModel.profileShortcuts === true ? [profileKey("apps", "Super+A")] : ["Super"], label: "앱 보관함"},
         {keys: ["Alt+Tab", "Super+Tab"], label: "창 전환", plasmaKeys: ["Alt+Tab"]},
-        {keys: ["Super+C"], label: "제어 센터"},
-        {keys: ["Super+N"], label: "알림"},
-        {keys: ["Super+I"], label: "진행 중인 일"},
+        {keys: [profileKey("controls", "Super+C")], label: "제어 센터"},
+        {keys: [profileKey("notifications", "Super+N")], label: "알림"},
+        {keys: [profileKey("island", "Super+I")], label: "진행 중인 일"},
         {keys: ["Super+Shift+S"], label: "화면 캡처"},
-        {keys: ["Super+L"], label: "화면 잠금", plasmaKeys: ["Super+L"]}
+        {keys: [profileKey("lock", "Super+L")], label: "화면 잠금", plasmaKeys: ["Super+L"]}
     ].concat(stateModel.profileShortcuts === true ? [
-        {keys: ["Super+E"], label: "파일 관리자"},
-        {keys: ["Super+V"], label: "클립보드 기록"}
+        {keys: [profileKey("windows", "Super+W")], label: "열린 창"},
+        {keys: [profileKey("dock", "Super+D")], label: "앱 바"},
+        {keys: [profileKey("files", "Super+E")], label: "파일 관리자"},
+        {keys: [profileKey("clipboard", "Super+V")], label: "클립보드 기록"}
     ] : [])
     // The standalone session binds every key above itself. Under Plasma only
     // the ones KWin already provides are certain to work, so only those show.

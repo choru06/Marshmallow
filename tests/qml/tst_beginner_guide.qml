@@ -55,6 +55,7 @@ Item {
         readonly property var theme: palette
         property bool standaloneMode: true
         property bool profileShortcuts: true
+        property var profileKeymap: ({})
         property string requestedPage: ""
         property int requests: 0
         property int closes: 0
@@ -80,6 +81,7 @@ Item {
             guide.height = 600;
             model.standaloneMode = true;
             model.profileShortcuts = true;
+            model.profileKeymap = ({});
             model.requestedPage = "";
             model.requests = 0;
             model.closes = 0;
@@ -168,7 +170,7 @@ Item {
         function test_shortcut_section_lists_the_everyday_keys() {
             const group = findChild(guide, "beginnerGuideShortcuts");
             verify(group !== null);
-            const expected = [["Super", "앱 보관함"], ["Alt+Tab", "창 전환"], ["Super+Tab", "창 전환"],
+            const expected = [["Super+A", "앱 보관함"], ["Super+W", "열린 창"], ["Super+D", "앱 바"], ["Alt+Tab", "창 전환"], ["Super+Tab", "창 전환"],
                               ["Super+C", "제어 센터"], ["Super+N", "알림"], ["Super+I", "진행 중인 일"],
                               ["Super+Shift+S", "화면 캡처"], ["Super+L", "화면 잠금"],
                               ["Super+E", "파일 관리자"], ["Super+V", "클립보드 기록"]];
@@ -191,6 +193,16 @@ Item {
                 const right = keys.mapToItem(row, keys.width, 0).x;
                 verify(right <= row.width - 16 + 0.5, "keys fit at 300 px");
             }
+        }
+
+        function test_generated_profile_custom_keymap_updates_the_guide() {
+            model.profileKeymap = ({apps:"Super+Ctrl+K", controls:"Super+Ctrl+J"});
+            tryVerify(() => guide.shownShortcuts.some(item => item.label === "앱 보관함" && item.keys.includes("Super+Ctrl+K")));
+            verify(guide.shownShortcuts.some(item => item.label === "제어 센터" && item.keys.includes("Super+Ctrl+J")));
+            verify(!guide.shownShortcuts.some(item => item.keys.includes("Super+A")));
+            model.profileShortcuts = false;
+            tryVerify(() => guide.shownShortcuts.some(item => item.label === "앱 보관함" && item.keys.includes("Super")));
+            verify(!guide.shownShortcuts.some(item => item.keys.includes("Super+Ctrl+K")));
         }
 
         function test_new_shortcuts_require_the_updated_generated_profile() {

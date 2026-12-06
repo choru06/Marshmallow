@@ -797,6 +797,22 @@ function lockWeatherSummary(data, label, temperature) {
     return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
 }
 
+// This metadata only describes generated bindings; it never registers or
+// executes a shortcut. Older profiles still show their original defaults.
+function profileShortcutMap(raw) {
+    const defaults={apps:"Super+A",windows:"Super+W",controls:"Super+C",dock:"Super+D",
+        notifications:"Super+N",island:"Super+I",lock:"Super+L",files:"Super+E",clipboard:"Super+V"};
+    if (typeof raw!=="string" || raw.length>2048 || !raw) return defaults;
+    try {
+        const value=JSON.parse(raw), keys=Object.keys(defaults);
+        if (!value || typeof value!=="object" || Array.isArray(value) || Object.keys(value).length!==keys.length) return defaults;
+        if (!keys.every(key=>Object.prototype.hasOwnProperty.call(value,key) && typeof value[key]==="string"
+                && (Object.values(defaults).includes(value[key]) || /^Super\+Ctrl\+[A-Z]$/.test(value[key])))) return defaults;
+        if (new Set(keys.map(key=>value[key])).size!==keys.length) return defaults;
+        return Object.fromEntries(keys.map(key=>[key,value[key]]));
+    } catch (_) { return defaults; }
+}
+
 // Staging never invents a setting. Omit unchanged options (including an
 // existing scale outside the GUI's selectable range) from the helper command.
 function displayChange(original,scale,rotation) {
