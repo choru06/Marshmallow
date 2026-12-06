@@ -1,7 +1,7 @@
 # Marshmallow Agent Desktop — AI에 최적화된 컴퓨터 사용
 
-상태: 제품/프로토콜 설계 및 격리된 오프라인 fixture 구현. 실제 Wayland 입력, 화면 수집, AT-SPI, MCP 서버는 미구현.
-기준: AI Foundation PR #15, 기존 Plasma main 및 standalone #14의 capability 설계.
+상태: 제품/프로토콜 설계 및 격리된 오프라인 CU0 fixture 구현(`mallow_agent/computer_use.py`)이 **main(`df8ca143`, 2026-12-06)에 통합됨** (`.github/workflows/mallow-ai-foundation.yml`). 실제 Wayland 입력, 화면 수집, AT-SPI, MCP 서버는 아직 미구현입니다.
+기준: 초기 AI Foundation PR #15·#14·계산기 native intent 기반 설계. 앞으로는 독립 Wayland 세션과 차기 전용 컴포지터(`compositor/`) 환경까지 capability 계약으로 이어갑니다.
 말로는 사람의 비서이고 Agent Desktop은 말로 및 외부 에이전트가 공유할 수 있는 컴퓨터 사용 계층이다. 에이전트가 마시멜로를 사용할 때 화면의 의미를 직접 이해하게 하되, 사용자 통제보다 높은 권한은 주지 않는다.
 
 ## 1. 제품 목표

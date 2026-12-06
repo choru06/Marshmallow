@@ -1,6 +1,6 @@
 # Marshmallow Motion & Gesture — 개발 로드맵
 
-기준: PR #11, KDE Plasma / Wayland, Quickshell QML. 이 문서는 구현 계획이며 미래 기능의 완료를 보장하지 않습니다. PR은 main에 병합하지 않습니다.
+초기 기준: PR #11 (`main`에 통합·확장됨, 현재 기준 [`df8ca143`](../HANDOFF.ko.md)). 현행 개발 기준은 독립 Wayland 세션이며, 차기적으로는 전용 컴포지터([`compositor/`](COMPOSITOR.ko.md))를 통해 창·작업 공간 전환까지 제어하는 것을 목표로 합니다(Plasma/KWin 경로는 제거 전까지만 유지). 아래는 장기 모션 연구·개발 백로그이며 미래 기능의 완료나 실기기 성능 수치를 보장하지 않습니다.
 
 ## 목표와 원칙
 

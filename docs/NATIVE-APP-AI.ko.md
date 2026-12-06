@@ -1,6 +1,6 @@
 # 기본 앱 × Mallow AI — Native Intent/CU1 연동 계약
 
-상태: PR #16 참조 구현, #15 head 993416b의 AI-PROTOCOL/CU0와 대조. #15를 병합하거나 수정하지 않는다. `mallow_agent` 없는 main 위에서도 앱은 정상 실행된다.
+상태: `mallow_agent`와 `apps/native` 모두 **main(`df8ca143`, 2026-12-06)에 통합됨** (`tests/test_mallow_computer_use.py`, `apps/native/tests/test_intents.py`). 아래의 고정 커밋 링크·`993416b` 언급은 초기 독립 개발 당시 기록입니다. `mallow_agent` 없이도 네이티브 앱은 정상 실행됩니다.
 아래 링크는 독립 개발 브랜치 기준이다.
 - [AI 보안 계약](https://github.com/choru06/Marshmallow/blob/993416b4642ca16c6ae827747732ae073a3196ce/docs/AI-PROTOCOL.ko.md)
 - [Computer Use CU0/CU1 계획](https://github.com/choru06/Marshmallow/blob/993416b4642ca16c6ae827747732ae073a3196ce/docs/AI-COMPUTER-USE.ko.md)
