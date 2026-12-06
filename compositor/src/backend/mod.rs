@@ -14,9 +14,9 @@ use std::{path::Path, time::Duration};
 
 use smithay::{
     backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
-    desktop::utils::send_frames_surface_tree,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
+        calloop::LoopHandle,
         pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::protocol::wl_surface::WlSurface,
     },
@@ -44,11 +44,10 @@ impl Backend {
     }
 
     /// Asks the backend to call [`State::render_frame`] soon.
-    pub fn schedule_redraw(&mut self) {
+    pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
         match self {
             Self::Winit(backend) => backend.schedule_redraw(),
-            // The headless frame timer polls `State::needs_redraw`.
-            Self::Headless(_) => {}
+            Self::Headless(backend) => backend.schedule_redraw(handle),
         }
     }
 
@@ -106,6 +105,7 @@ impl State {
             .map(|pointer| pointer.current_location().to_i32_round())
             .unwrap_or_default();
 
+        let pending_lock = matches!(self.lock, LockState::Pending(_));
         let result = {
             let mut scene = scene!(
                 self,
@@ -115,26 +115,47 @@ impl State {
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             match &mut self.backend {
                 Backend::Winit(backend) => backend.render(&scene),
-                Backend::Headless(backend) => backend.render(&scene),
+                Backend::Headless(backend) => backend.render(&scene, pending_lock),
             }
         };
         let time = Duration::from(self.clock.now());
-        match result {
-            Ok(Some(states)) => self.after_render(&states, time),
-            Ok(None) => {}
-            Err(err) => warn!(%err, "rendering failed"),
-        }
+        let presented = match result {
+            Ok(Some(states)) => {
+                self.after_render(&states, time);
+                true
+            }
+            Ok(None) => false,
+            Err(err) => {
+                warn!(%err, "rendering failed");
+                // Damage history may already have advanced before a failed
+                // submission. Retry with a fresh tracker, not stale contents.
+                match &mut self.backend {
+                    Backend::Winit(backend) => backend.reset_damage(&self.output),
+                    Backend::Headless(backend) => backend.reset_damage(&self.output),
+                }
+                self.needs_redraw = true;
+                false
+            }
+        };
 
         // Frame callbacks are due even when nothing was damaged, otherwise
         // clients waiting for one would stall.
-        render::send_frames(&scene!(self, None, None), time);
-        if let Some((surface, _)) = &cursor {
-            send_frames_surface_tree(surface, &self.output, time, None, |_, _| None);
-        }
+        let mut callback_scene = scene!(
+            self,
+            fullscreen.as_ref(),
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+        );
+        callback_scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+        render::send_frames(&callback_scene, time);
 
         // ext-session-lock: `locked` may only be sent once nothing but the
         // lock screen is on screen, which is the case after this frame.
-        if matches!(self.lock, LockState::Pending(_)) {
+        if pending_lock && !presented {
+            // Do not promise that private content is obscured until the
+            // backend has actually rendered/submitted a protected frame.
+            self.needs_redraw = true;
+        }
+        if pending_lock && presented {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
@@ -143,7 +164,19 @@ impl State {
     }
 
     fn after_render(&self, states: &RenderElementStates, time: Duration) {
-        let scene = scene!(self, None, None);
+        let cursor = self.cursor_surface();
+        let fullscreen = self.top_fullscreen_window();
+        let pointer_location = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location().to_i32_round())
+            .unwrap_or_default();
+        let mut scene = scene!(
+            self,
+            fullscreen.as_ref(),
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+        );
+        scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
         render::update_primary_outputs(&scene, states);
         let mut feedback = render::take_presentation_feedback(&scene, states);
         let refresh = self

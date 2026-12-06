@@ -20,6 +20,7 @@ use wayland_client::{
     delegate_noop,
     protocol::{
         wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
@@ -33,6 +34,10 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::{
+        idle_notify::v1::client::{
+            ext_idle_notifier_v1::ExtIdleNotifierV1,
+            ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        },
         foreign_toplevel_list::v1::client::{
             ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
             ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
@@ -48,7 +53,17 @@ use wayland_protocols::{
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
     },
+    wp::idle_inhibit::zv1::client::{
+        zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+    },
+    wp::presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
     xdg::shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::XdgPositioner,
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
@@ -181,6 +196,14 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    frame_callbacks: usize,
+    popup_done: bool,
+    idle_notifier: Option<ExtIdleNotifierV1>,
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    idle_events: usize,
+    resume_events: usize,
+    presentation: Option<WpPresentation>,
+    presented_frames: usize,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -237,6 +260,9 @@ impl Dispatch<WlRegistry, ()> for Client {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "ext_idle_notifier_v1" => state.idle_notifier = Some(registry.bind(name, 1, qh, ())),
+            "zwp_idle_inhibit_manager_v1" => state.idle_inhibit = Some(registry.bind(name, 1, qh, ())),
+            "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
@@ -273,6 +299,16 @@ impl Dispatch<XdgWmBase, ()> for Client {
         }
     }
 }
+
+impl Dispatch<XdgPopup, ()> for Client {
+    fn event(state: &mut Self, _: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_popup::Event::PopupDone = event {
+            state.popup_done = true;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore XdgPositioner);
 
 impl Dispatch<XdgSurface, ()> for Client {
     fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -398,6 +434,37 @@ impl Dispatch<workspace_handle::ExtWorkspaceHandleV1, ()> for Client {
 impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
     fn event(_: &mut Self, _: &workspace_group::ExtWorkspaceGroupHandleV1, _: workspace_group::Event,
              _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<ExtIdleNotificationV1, ()> for Client {
+    fn event(state: &mut Self, _: &ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.idle_events += 1,
+            ext_idle_notification_v1::Event::Resumed => state.resume_events += 1,
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Client: ignore ExtIdleNotifierV1);
+delegate_noop!(Client: ignore ZwpIdleInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpIdleInhibitorV1);
+impl Dispatch<WpPresentationFeedback, ()> for Client {
+    fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_presentation_feedback::Event::Presented { .. } = event {
+            state.presented_frames += 1;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore WpPresentation);
+impl Dispatch<WlCallback, ()> for Client {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_callback::Event::Done { .. } => state.frame_callbacks += 1,
+            _ => {}
+        }
+    }
 }
 
 delegate_noop!(Client: ignore WlCompositor);
@@ -633,6 +700,22 @@ fn session_lock_moves_focus_to_lock_surface_and_back() {
         c.keyboard_focus.as_ref() == Some(&lock_surface)
     });
 
+    // A background application must not install a popup grab while locked.
+    let wm_base = Client::global(&client.wm_base, "xdg_wm_base");
+    let positioner = wm_base.create_positioner(&qh, ());
+    positioner.set_size(100, 100);
+    positioner.set_anchor_rect(0, 0, 10, 10);
+    let popup_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let popup_xdg = wm_base.get_xdg_surface(&popup_surface, &qh, ());
+    let popup = popup_xdg.get_popup(Some(&window.xdg_surface), &positioner, &qh, ());
+    popup.grab(&Client::global(&client.seat, "wl_seat"), 0);
+    wait_until(&mut queue, &mut client, "locked popup dismissal", |c| c.popup_done);
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&lock_surface));
+    popup.destroy();
+    popup_xdg.destroy();
+    popup_surface.destroy();
+    positioner.destroy();
+
     lock.unlock_and_destroy();
     wait_until(&mut queue, &mut client, "focus back on window", |c| {
         c.keyboard_focus.as_ref() == Some(&window.surface)
@@ -763,4 +846,69 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn idle_inhibition_tracks_visible_surface_and_multiple_requests() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let notifier = Client::global(&client.idle_notifier, "ext_idle_notifier_v1");
+    let manager = Client::global(&client.idle_inhibit, "zwp_idle_inhibit_manager_v1");
+    let seat = Client::global(&client.seat, "wl_seat");
+    let _notification = notifier.get_idle_notification(200, &seat, &qh, ());
+    wait_until(&mut queue, &mut client, "initial idle", |c| c.idle_events == 1);
+
+    let window = create_toplevel(&client, &qh, "idle inhibitor");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+    let first = manager.create_inhibitor(&window.surface, &qh, ());
+    let second = manager.create_inhibitor(&window.surface, &qh, ());
+    wait_until(&mut queue, &mut client, "visible inhibitor resumes", |c| c.resume_events == 1);
+    first.destroy();
+    queue.roundtrip(&mut client).expect("destroy first inhibitor");
+    thread::sleep(Duration::from_millis(350));
+    queue.roundtrip(&mut client).expect("remaining inhibitor");
+    assert_eq!(client.idle_events, 1, "second inhibitor must remain active");
+
+    window.toplevel.set_minimized();
+    wait_until(&mut queue, &mut client, "minimized window no longer inhibits", |c| c.idle_events == 2);
+    second.destroy();
+}
+
+#[test]
+fn lock_surface_receives_presentation_feedback() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    let output = Client::global(&client.output, "wl_output");
+    let role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "lock configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().expect("configure");
+    role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    let presentation = Client::global(&client.presentation, "wp_presentation");
+    let _feedback = presentation.feedback(&lock_surface, &qh, ());
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.damage_buffer(0, 0, width as i32, height as i32);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "lock presentation feedback", |c| c.presented_frames == 1);
+    lock.unlock_and_destroy();
+}
+
+#[test]
+fn undamaged_visible_surface_still_receives_frame_callbacks() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "frame callback");
+    map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_00_ff_00);
+    // No new buffers or damage after the initial map.
+    for expected in 1..=3 {
+        let _callback = window.surface.frame(&qh, ());
+        window.surface.commit();
+        wait_until(&mut queue, &mut client, "undamaged frame callback", |c| c.frame_callbacks == expected);
+    }
 }
