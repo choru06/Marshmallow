@@ -140,6 +140,53 @@ class RecordingTests(unittest.TestCase):
                 self.assertEqual(call.call_args.args[2:4], (record.SESSION, 'Close'))
                 self.assertEqual(connection.signal_unsubscribe.call_count, 2)
 
+    def test_recording_lease_excludes_other_instances_and_releases(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'XDG_RUNTIME_DIR': root}):
+            with record.recording_lease():
+                with self.assertRaises(record.RecordingBusy):
+                    with record.recording_lease():
+                        self.fail('duplicate recording')
+            with record.recording_lease():
+                self.assertTrue((Path(root) / 'marshmallow-record.lock').exists())
+            lock = Path(root) / 'marshmallow-record.lock'
+            lock.unlink()
+            lock.symlink_to('/dev/null')
+            with self.assertRaises(OSError):
+                with record.recording_lease():
+                    self.fail('unsafe lock')
+
+    def test_shell_pipe_is_a_lifetime_lease(self):
+        read, write = os.pipe()
+        try:
+            self.assertTrue(record.shell_alive(read))
+            os.close(write)
+            write = None
+            self.assertFalse(record.shell_alive(read))
+        finally:
+            os.close(read)
+            if write is not None:
+                os.close(write)
+
+    def test_recording_progress_requires_written_data_and_reports_stopping(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.wait.return_value = 0
+        progress = Mock()
+        with patch.object(record.subprocess, 'Popen', return_value=proc), \
+                patch.object(record, 'verify_video'), \
+                patch.object(record.time, 'sleep'), \
+                patch.object(record.os, 'fstat', side_effect=[Mock(st_size=0), Mock(st_size=100)]):
+            record.encode_video('gst', 'probe', 42, 5, 7, Mock(side_effect=[False, True]),
+                                lambda: True, progress=progress)
+        self.assertEqual([c.args[0] for c in progress.call_args_list], ['recording', 'stopping'])
+
+    def test_recording_never_publishes_when_owner_disappears(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root) / 'Recordings'
+            with self.assertRaises(ValueError):
+                record.save_video(folder, lambda fd: os.write(fd, b'\x1a\x45\xdf\xa3video'), alive=lambda: False)
+            self.assertEqual(list(folder.iterdir()), [])
+
 
 if __name__ == '__main__':
     unittest.main()
