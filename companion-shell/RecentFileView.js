@@ -67,3 +67,14 @@ function copyValue(row, kind) {
             || folder.split("/").some(part => part === "." || part === "..")) return null;
     return kind === "name" ? name : (folder === "/" ? folder : folder + "/") + name;
 }
+
+// Expansion belongs to one visible record, never to a delegate index.
+function retainedExpandedId(rows, current) {
+    return rows.some(row => row.id === current) ? current : "";
+}
+
+function toggleExpandedId(rows, current, requested) {
+    const retained = retainedExpandedId(rows, current);
+    if (!retainedExpandedId(rows, requested)) return retained;
+    return retained === requested ? "" : requested;
+}
