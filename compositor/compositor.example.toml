@@ -13,6 +13,7 @@ autostart = [
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
 # Super+D show desktop / restore the hidden windows.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
+# Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true

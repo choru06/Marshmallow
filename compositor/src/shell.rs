@@ -421,8 +421,35 @@ impl State {
         with_extra(window, |extra| extra.placement.side().is_some())
     }
 
+    /// A move grab must not remap a window that closed, hid or became fixed.
+    pub fn can_move_floating(&self, window: &Window) -> bool {
+        !self.lock.is_locked()
+            && self.stack.contains(window)
+            && !self.stack.is_minimized(window)
+            && self.space.element_location(window).is_some()
+            && !self.is_snapped(window)
+            && !has_state(window, xdg_toplevel::State::Maximized)
+            && !has_state(window, xdg_toplevel::State::Fullscreen)
+    }
+
+    pub fn floating_drag_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        with_extra(window, |extra| extra.placement.original())
+            .map(|rect| self.reachable_restore_rect(window, rect))
+            .or_else(|| self.window_geometry_for_restore(window))
+    }
+
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        if !self.stack.contains(window) || self.stack.is_minimized(window)
+        self.apply_snap(window, side, None);
+    }
+
+    pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
+        if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
+            self.apply_snap(window, side, Some(original));
+        }
+    }
+
+    fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+        if self.lock.is_locked() || !self.stack.contains(window) || self.stack.is_minimized(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
             return;
@@ -437,7 +464,7 @@ impl State {
             return;
         };
         let Some(toplevel) = window.toplevel() else { return; };
-        let current = self.window_geometry_for_restore(window);
+        let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
         set_tiled(window, true);

@@ -117,11 +117,29 @@ impl SizeLimits {
     }
 }
 
-/// Two complementary halves of the current usable area.
+/// Half- or quarter-screen placements within the current usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
     Left,
     Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl SnapSide {
+    fn is_left(self) -> bool {
+        matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
+    }
+
+    fn vertical_half(self) -> Option<bool> {
+        match self {
+            Self::Left | Self::Right => None,
+            Self::TopLeft | Self::TopRight => Some(true),
+            Self::BottomLeft | Self::BottomRight => Some(false),
+        }
+    }
 }
 
 /// Keep the first floating geometry through any sequence of fixed placements.
@@ -134,6 +152,10 @@ pub struct PlacementMemory {
 impl PlacementMemory {
     pub fn side(&self) -> Option<SnapSide> {
         self.side
+    }
+
+    pub fn original(&self) -> Option<Rectangle<i32, Logical>> {
+        self.original
     }
 
     pub fn enter(&mut self, current: Option<Rectangle<i32, Logical>>, side: Option<SnapSide>) {
@@ -149,8 +171,8 @@ impl PlacementMemory {
     }
 }
 
-/// A strict split: do not overlap the other half or violate client size hints.
-/// The right half gets the spare pixel when the width is odd.
+/// A strict split: do not overlap adjacent regions or violate client size hints.
+/// Right and bottom get the spare pixel when dimensions are odd.
 pub fn snap_rect(
     usable: Rectangle<i32, Logical>,
     side: SnapSide,
@@ -160,15 +182,68 @@ pub fn snap_rect(
         return None;
     }
     let left = usable.size.w / 2;
-    let (x, width) = match side {
-        SnapSide::Left => (usable.loc.x, left),
-        SnapSide::Right => (usable.loc.x + left, usable.size.w - left),
+    let (x, width) = if side.is_left() {
+        (usable.loc.x, left)
+    } else {
+        (usable.loc.x + left, usable.size.w - left)
     };
-    let size = limits.clamp(width, usable.size.h);
-    if size.w != width || size.h != usable.size.h {
+    let (y, height) = match side.vertical_half() {
+        None => (usable.loc.y, usable.size.h),
+        Some(_) if usable.size.h < 2 => return None,
+        Some(true) => (usable.loc.y, usable.size.h / 2),
+        Some(false) => (usable.loc.y + usable.size.h / 2, usable.size.h - usable.size.h / 2),
+    };
+    let size = limits.clamp(width, height);
+    if size.w != width || size.h != height {
         return None;
     }
-    Some(Rectangle::new((x, usable.loc.y).into(), size))
+    Some(Rectangle::new((x, y).into(), size))
+}
+
+/// Physical output edges trigger a drop; the usable rectangle determines
+/// the eventual window geometry. No snap for a click or a short accidental
+/// drag, an off-output pointer, or the centre of the top/bottom edge.
+pub fn drag_snap_side(
+    output: Rectangle<i32, Logical>,
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+) -> Option<SnapSide> {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    if !dx.is_finite() || !dy.is_finite() || dx * dx + dy * dy < 24.0 * 24.0 {
+        return None;
+    }
+    let w = f64::from(output.size.w);
+    let h = f64::from(output.size.h);
+    if w < 2.0 || h < 2.0 {
+        return None;
+    }
+    let x = end.x - f64::from(output.loc.x);
+    let y = end.y - f64::from(output.loc.y);
+    if x < 0.0 || y < 0.0 || x > w || y > h {
+        return None;
+    }
+    let edge = 24.0_f64.min(w / 4.0).min(h / 4.0);
+    let corner = 64.0_f64.min(w / 4.0).min(h / 4.0);
+    let left = x <= edge;
+    let right = w - x <= edge;
+    let top = y <= edge;
+    let bottom = h - y <= edge;
+    if (left && y <= corner) || (top && x <= corner) {
+        Some(SnapSide::TopLeft)
+    } else if (right && y <= corner) || (top && w - x <= corner) {
+        Some(SnapSide::TopRight)
+    } else if (left && h - y <= corner) || (bottom && x <= corner) {
+        Some(SnapSide::BottomLeft)
+    } else if (right && h - y <= corner) || (bottom && w - x <= corner) {
+        Some(SnapSide::BottomRight)
+    } else if left {
+        Some(SnapSide::Left)
+    } else if right {
+        Some(SnapSide::Right)
+    } else {
+        None
+    }
 }
 
 /// Rectangle produced by dragging `edges` of `initial` by `delta`, keeping the
@@ -273,6 +348,68 @@ mod tests {
         assert_eq!(memory.restore(), Some(first));
         memory.enter(Some(second), None);
         assert_eq!(memory.restore(), Some(second));
+    }
+
+    #[test]
+    fn snap_quarters_cover_odd_dimensions_and_exclusive_zones() {
+        let area = rect(-30, 40, 1001, 701);
+        let limits = SizeLimits::default();
+        for (side, expected) in [
+            (SnapSide::TopLeft, rect(-30, 40, 500, 350)),
+            (SnapSide::TopRight, rect(470, 40, 501, 350)),
+            (SnapSide::BottomLeft, rect(-30, 390, 500, 351)),
+            (SnapSide::BottomRight, rect(470, 390, 501, 351)),
+        ] {
+            assert_eq!(snap_rect(area, side, limits), Some(expected));
+        }
+        assert_eq!(snap_rect(rect(0, 0, 800, 1), SnapSide::BottomRight, limits), None);
+    }
+
+    #[test]
+    fn snap_quarters_honor_client_height_limits() {
+        let area = rect(0, 0, 1000, 700);
+        let limits = SizeLimits { min: (200, 351).into(), max: (0, 0).into() };
+        assert_eq!(snap_rect(area, SnapSide::TopLeft, limits), None);
+        assert!(snap_rect(area, SnapSide::Left, limits).is_some());
+        let limits = SizeLimits { min: (0, 0).into(), max: (0, 349).into() };
+        assert_eq!(snap_rect(area, SnapSide::BottomRight, limits), None);
+    }
+
+    #[test]
+    fn drag_snap_edges_and_corners_use_output_coordinates() {
+        let output = rect(-100, 50, 1000, 800);
+        let start = (400.0, 450.0).into();
+        for (end, side) in [
+            ((-99.0, 450.0), SnapSide::Left),
+            ((899.0, 450.0), SnapSide::Right),
+            ((-95.0, 100.0), SnapSide::TopLeft),
+            ((850.0, 51.0), SnapSide::TopRight),
+            ((-50.0, 849.0), SnapSide::BottomLeft),
+            ((899.0, 800.0), SnapSide::BottomRight),
+        ] {
+            assert_eq!(drag_snap_side(output, start, end.into()), Some(side));
+        }
+    }
+
+    #[test]
+    fn drag_snap_ignores_click_short_drag_outside_and_non_edge_drop() {
+        let output = rect(0, 0, 1000, 800);
+        let start = (500.0, 400.0).into();
+        for end in [(500.0, 5.0), (500.0, 799.0), (500.0, 400.0), (-1.0, 400.0),
+                    (1001.0, 400.0), (f64::NAN, 400.0), (25.0, 400.0)] {
+            assert_eq!(drag_snap_side(output, start, end.into()), None);
+        }
+        assert_eq!(drag_snap_side(output, (10.0, 400.0).into(), (1.0, 400.0).into()), None);
+        assert_eq!(drag_snap_side(output, (10.0, 400.0).into(), (10.0, 400.0).into()), None);
+    }
+
+    #[test]
+    fn drag_snap_small_output_has_nonoverlapping_zones() {
+        let output = rect(0, 0, 80, 80);
+        let start = (40.0, 40.0).into();
+        assert_eq!(drag_snap_side(output, start, (0.0, 40.0).into()), Some(SnapSide::Left));
+        assert_eq!(drag_snap_side(output, start, (80.0, 80.0).into()), Some(SnapSide::BottomRight));
+        assert_eq!(drag_snap_side(output, start, (40.0, 0.0).into()), None);
     }
 
     #[test]
