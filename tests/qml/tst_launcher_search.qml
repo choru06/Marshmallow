@@ -186,6 +186,9 @@ Item {
             const chip = findChild(launcher, "findWindows");
             verify(chip.visible);
             verify(chip.height >= 48);
+            verify(waitForPolish(chip.Window.window));
+            const position = chip.mapToItem(launcher, chip.width / 2, chip.height / 2);
+            verify(position.x > 0 && position.x < launcher.width && position.y > 0 && position.y < launcher.height);
             mouseClick(chip);
             tryCompare(search, "text", "창:");
             tryCompare(grid, "count", 0);
