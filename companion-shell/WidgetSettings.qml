@@ -49,16 +49,28 @@ ColumnLayout {
         readonly property var normalizedText: normalize(text)
         property bool dirty: false
         property bool rejected: false
-        // Undo, import or a preset can replace the saved value; an idle (or
-        // rejected) draft must not keep hiding it. A draft being typed stays.
+        property string draftBase: ""
+        property var submittedValue: null
+        property string saveError: ""
+        readonly property bool submitting: submittedValue !== null
         readonly property var savedValue: settings.options[optionKey]
-        onSavedValueChanged: if (!activeFocus) { dirty = false; rejected = false; }
+        readonly property bool conflicted: dirty && !submitting
+            && String(savedValue) !== draftBase
+        // A rejected, idle draft has never been submitted. A newer value
+        // from undo/import/another screen should replace that stale error.
+        // Do not discard a valid draft or a failed save, even out of focus.
+        onSavedValueChanged: if (dirty && rejected && !activeFocus && !submitting && !saveError)
+            discardDraft()
+        readonly property string writeStatus: submitting ? "저장 중…"
+            : conflicted ? "다른 곳에서 값이 바뀌었습니다. 현재 값을 불러온 뒤 수정하세요."
+            : saveError
 
         Layout.fillWidth: true
         Layout.minimumHeight: 48
         implicitHeight: 48
         selectByMouse: true
-        readOnly: settings.theme.settingsWritable === false
+        readOnly: settings.theme.settingsWritable === false || submitting
+        Accessible.description: writeStatus
         color: settings.theme.ink
         placeholderTextColor: settings.theme.secondary
         selectionColor: settings.theme.berry
@@ -68,42 +80,114 @@ ColumnLayout {
         leftPadding: 12
         rightPadding: 12
         Binding on text {
-            value: String(settings.options[field.optionKey])
+            value: String(field.savedValue)
             when: !field.dirty
             restoreMode: Binding.RestoreNone
         }
-        onTextEdited: {
-            dirty = true;
+        function discardDraft() {
+            if (submitting) return;
             rejected = false;
+            saveError = "";
+            dirty = false;
         }
-        onEditingFinished: {
-            if (!dirty || readOnly) return;
+        function finishSubmission() {
+            if (!submitting || settings.theme.optionsSaving === true) return;
+            const requested = submittedValue;
+            submittedValue = null;
+            // An acknowledged older snapshot is not the final queued value.
+            if (settings.theme[optionKey] === requested && settings.options[optionKey] === requested)
+                discardDraft();
+            else saveError = "저장하지 못했습니다. 입력을 확인하고 다시 시도하세요.";
+        }
+        function submitDraft() {
+            if (!dirty || readOnly || inputMethodComposing || conflicted) return false;
             if (normalizedText === null) {
                 rejected = true;
-                return;
+                return false;
             }
-            if (settings.theme.setOption(optionKey, normalizedText) !== false) dirty = false;
+            rejected = false;
+            saveError = "";
+            submittedValue = normalizedText;
+            if (settings.theme.setOption(optionKey, submittedValue) === false) {
+                submittedValue = null;
+                saveError = "저장하지 못했습니다. 입력을 확인하고 다시 시도하세요.";
+                return false;
+            }
+            finishSubmission();
+            return true;
+        }
+        onTextEdited: {
+            if (!dirty) draftBase = String(settings.options[optionKey]);
+            dirty = true;
+            rejected = false;
+            saveError = "";
+        }
+        onEditingFinished: submitDraft()
+        Keys.onEscapePressed: event => {
+            if (!inputMethodComposing && dirty && !submitting) {
+                event.accepted = true;
+                discardDraft();
+            }
+        }
+        Connections {
+            target: settings.theme
+            ignoreUnknownSignals: true
+            function onOptionsSaved(snapshot) {
+                if (field.submitting) Qt.callLater(field.finishSubmission);
+            }
+            function onOptionsSaveFailed() {
+                if (field.submitting) Qt.callLater(field.finishSubmission);
+            }
         }
         background: Rectangle {
             radius: Math.min(14, settings.theme.radius)
             color: settings.theme.card
-            border.width: field.activeFocus || field.rejected ? 2 : 1
-            border.color: field.activeFocus || field.rejected ? settings.theme.berry : settings.theme.stroke
+            border.width: field.activeFocus || field.rejected || field.conflicted || field.saveError ? 2 : 1
+            border.color: field.activeFocus || field.rejected || field.conflicted || field.saveError ? settings.theme.berry : settings.theme.stroke
         }
     }
 
+    component WriteStatus: ColumnLayout {
+        id: status
+        required property var field
+        readonly property string text: field.writeStatus
+        Layout.fillWidth: true
+        visible: text !== ""
+        spacing: 4
+        Caption {
+            text: status.text
+            color: status.field.submitting ? settings.theme.secondary : settings.theme.berry
+            Accessible.role: status.field.submitting ? Accessible.StaticText : Accessible.AlertMessage
+        }
+        TouchButton {
+            objectName: status.field.objectName + "Reload"
+            theme: settings.theme
+            Layout.fillWidth: true
+            visible: status.field.conflicted
+            plain: true
+            text: "현재 값 불러오기"
+            label: "입력 초안을 버리고 현재 설정값 불러오기"
+            onClicked: {
+                const restoreFocus = activeFocus;
+                status.field.discardDraft();
+                if (restoreFocus) status.field.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
+    }
     Component {
         id: ddayFields
         ColumnLayout {
             spacing: 4
             Caption { text: "디데이 이름" }
             OptionField {
+                id: ddayTitleField
                 objectName: "widgetDdayTitle"
                 optionKey: "ddayTitle"
                 Accessible.name: "디데이 이름"
                 placeholderText: "목표일"
                 maximumLength: 40
             }
+            WriteStatus { field: ddayTitleField }
             Caption { text: "목표 날짜" }
             OptionField {
                 id: dateField
@@ -119,6 +203,7 @@ ColumnLayout {
                     return date ? CivilDate.formatIso(date) : null;
                 }
             }
+            WriteStatus { objectName: "widgetDdayDateWriteStatus"; field: dateField }
             Caption {
                 visible: dateField.rejected
                 text: "날짜를 연도-월-일로 입력해 주세요."
@@ -202,12 +287,14 @@ ColumnLayout {
             }
             Caption { text: "습관 이름" }
             OptionField {
+                id: habitTitleField
                 objectName: "widgetHabitTitle"
                 optionKey: "habitTitle"
                 Accessible.name: "습관 이름"
                 placeholderText: "물 마시기"
                 maximumLength: 40
             }
+            WriteStatus { field: habitTitleField }
             Caption { text: "목표 횟수" }
             OptionField {
                 id: goalField
@@ -222,6 +309,7 @@ ColumnLayout {
                     return number >= 1 && number <= 99 ? number : null;
                 }
             }
+            WriteStatus { field: goalField }
             Caption {
                 visible: goalField.rejected
                 text: "목표 횟수를 1~99 사이로 입력해 주세요."

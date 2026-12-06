@@ -53,6 +53,24 @@ TestCase {
         store.finishSave();
     }
 
+    function test_favorite_folders_commit_and_private_profile() {
+        verify(config.setOptions({favoriteFolders: ["/home/Work", "/home/work", "/home/Work/"]}));
+        compare(config.favoriteFolders.length, 0);
+        store.finishSave();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        compare(JSON.parse(store.persistedText).favoriteFolders, ["/home/Work", "/home/work"]);
+        compare(JSON.parse(config.exportCustomization()).settings.favoriteFolders, undefined);
+        verify(config.applyPreset("focus"));
+        flushAll();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        verify(config.setOption("favoriteFolders", ["/home/work"]));
+        store.failSave();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+    }
+
     function test_graphics_quality_persists_and_presets_leave_it_alone() {
         verify(config.setOption("graphicsQuality", "simple"));
         compare(config.editingOptions.graphicsQuality, "simple");

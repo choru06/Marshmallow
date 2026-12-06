@@ -179,4 +179,9 @@ for (const [text, expected] of [["2026. 12. 3.", "2026-12-03"], ["2026/12/3", "2
     check(iso(civilDate.parseInput(text)), expected, "lenient date input " + text);
 for (const text of ["12/02/2026", "02.12.2026", "2026.2.30", "2026-13-1", "2026.12", "", null, 20261203])
     check(civilDate.parseInput(text), null, "reject lenient date input " + text);
+// Calendar selection readout: calendar days (including leap days and DST),
+// no time-of-day or locale-dependent numeric date parsing.
+for (const [from, to, expected] of [["2024-02-28","2024-03-01","2일 후"],["2024-03-01","2024-02-28","2일 전"],["2026-12-31","2027-01-01","1일 후"],["2026-03-07","2026-03-09","2일 후"],["2026-10-31","2026-11-02","2일 후"],["2024-02-29","2024-02-29","오늘"],["0001-01-01","9999-12-31","3652058일 후"],["2025-02-29","2026-01-01",""],[null,"2026-01-01",""],["2026-01-01",null,""]])
+    check(civilDate.relativeDayLabel(parse(from), parse(to)), expected, "relative calendar day " + from + " -> " + to);
+
 console.log(`Civil date arithmetic: ${count} assertions passed (TZ=${process.env.TZ || "system"}).`);

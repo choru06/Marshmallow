@@ -20,6 +20,7 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         entries: root.host.calculationHistory
+        copyText: text => root.host.copyText(text)
         onReuseRequested: (entryId, useAnswer) => {
             if (root.host.reuseCalculation(entryId, useAnswer)) {
                 historyDialog.restoreInputFocus = true
@@ -150,9 +151,9 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         maximumLength: 128
-                        placeholderText: qsTr("예: (128 + 64) × 1.5")
+                        placeholderText: qsTr("예: 1,920 × 1,080")
                         Accessible.name: qsTr("계산할 식")
-                        Accessible.description: qsTr("계산 후 식 끝에서 사칙연산자를 누르면 결과로 이어 계산합니다. 식 중간에서는 원래 식을 수정합니다.")
+                        Accessible.description: qsTr("천 단위 쉼표를 포함한 숫자를 입력할 수 있습니다. 계산 후 식 끝에서 사칙연산자를 누르면 결과로 이어 계산합니다. 식 중간에서는 원래 식을 수정합니다.")
                         onAccepted: root.evaluate()
                         onInputMethodComposingChanged: root.host.setCalculatorComposing(inputMethodComposing)
                         text: root.host.calculator.expression

@@ -354,6 +354,29 @@ Item {
             verify(config.motionCustomized);
             compare(speed.value, config.motionValue("speed"));
         }
+        function test_keyboard_slider_takes_large_steps_ends_and_tells_its_value() {
+            const speed = part("motion-speed");
+            show(speed);
+            speed.forceActiveFocus(Qt.TabFocusReason);
+            verify(speed.Accessible.description.indexOf("1×, 0.5×부터 2×까지") === 0, speed.Accessible.description);
+            verify(speed.Accessible.description.indexOf("모든 전환") > 0, "the explanation stays");
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            settleSettings();
+            fuzzyCompare(config.motionValue("speed"), 1.2, 0.001);
+            keyClick(Qt.Key_End);
+            settleSettings();
+            fuzzyCompare(config.motionValue("speed"), 2, 0.001);
+            keyClick(Qt.Key_PageUp);
+            settleSettings();
+            fuzzyCompare(config.motionValue("speed"), 2, 0.001);
+            keyClick(Qt.Key_Home);
+            settleSettings();
+            fuzzyCompare(config.motionValue("speed"), 0.5, 0.001);
+            fuzzyCompare(speed.value, 0.5, 0.001);
+            verify(speed.visualFocus);
+            const ring = speed.background.children[0];
+            compare(ring.border.width, 2, "keyboard focus is drawn");
+        }
         function test_keyboard_focus_reveals_an_offscreen_control() {
             root.height = 360;
             waitForRendering(studio);
