@@ -122,6 +122,8 @@ impl SizeLimits {
 pub enum SnapSide {
     Left,
     Right,
+    Top,
+    Bottom,
     TopLeft,
     TopRight,
     BottomLeft,
@@ -129,15 +131,19 @@ pub enum SnapSide {
 }
 
 impl SnapSide {
-    fn is_left(self) -> bool {
-        matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
+    fn horizontal_half(self) -> Option<bool> {
+        match self {
+            Self::Top | Self::Bottom => None,
+            Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
+            Self::Right | Self::TopRight | Self::BottomRight => Some(false),
+        }
     }
 
     fn vertical_half(self) -> Option<bool> {
         match self {
             Self::Left | Self::Right => None,
-            Self::TopLeft | Self::TopRight => Some(true),
-            Self::BottomLeft | Self::BottomRight => Some(false),
+            Self::Top | Self::TopLeft | Self::TopRight => Some(true),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
     }
 }
@@ -178,14 +184,15 @@ pub fn snap_rect(
     side: SnapSide,
     limits: SizeLimits,
 ) -> Option<Rectangle<i32, Logical>> {
-    if usable.size.w < 2 || usable.size.h < 1 {
+    if usable.size.w < 1 || usable.size.h < 1 {
         return None;
     }
     let left = usable.size.w / 2;
-    let (x, width) = if side.is_left() {
-        (usable.loc.x, left)
-    } else {
-        (usable.loc.x + left, usable.size.w - left)
+    let (x, width) = match side.horizontal_half() {
+        None => (usable.loc.x, usable.size.w),
+        Some(_) if usable.size.w < 2 => return None,
+        Some(true) => (usable.loc.x, left),
+        Some(false) => (usable.loc.x + left, usable.size.w - left),
     };
     let (y, height) = match side.vertical_half() {
         None => (usable.loc.y, usable.size.h),
@@ -202,7 +209,9 @@ pub fn snap_rect(
 
 /// Physical output edges trigger a drop; the usable rectangle determines
 /// the eventual window geometry. No snap for a click or a short accidental
-/// drag, an off-output pointer, or the centre of the top/bottom edge.
+/// drag or an off-output pointer. On portrait outputs only, the top/bottom
+/// edge centres offer full-width halves; landscape and square outputs keep
+/// their existing free movement there.
 pub fn drag_snap_side(
     output: Rectangle<i32, Logical>,
     start: Point<f64, Logical>,
@@ -241,6 +250,10 @@ pub fn drag_snap_side(
         Some(SnapSide::Left)
     } else if right {
         Some(SnapSide::Right)
+    } else if h > w && top {
+        Some(SnapSide::Top)
+    } else if h > w && bottom {
+        Some(SnapSide::Bottom)
     } else {
         None
     }

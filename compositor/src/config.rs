@@ -222,6 +222,8 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "toggle-desktop" => Action::ToggleDesktop,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
+        "snap-top" => Action::Snap(SnapSide::Top),
+        "snap-bottom" => Action::Snap(SnapSide::Bottom),
         "snap-top-left" => Action::Snap(SnapSide::TopLeft),
         "snap-top-right" => Action::Snap(SnapSide::TopRight),
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
@@ -302,7 +304,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 17] = [
+    let table: [(&str, Action); 19] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -315,6 +317,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+D", Action::ToggleDesktop),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
+        ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
+        ("Super+Alt+Down", Action::Snap(SnapSide::Bottom)),
         ("Super+Shift+Left", Action::Snap(SnapSide::TopLeft)),
         ("Super+Shift+Right", Action::Snap(SnapSide::TopRight)),
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
