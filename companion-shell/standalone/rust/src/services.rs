@@ -146,14 +146,16 @@ fn backlight_value(control: bool) -> Value {
     json!({"brightness":device.as_ref().and_then(|d|brightness_percent(d.current,d.max)),
            "brightnessControl":control && device.is_some()})
 }
-async fn backlight_action(conn: &Connection, req: &RadioRequest) -> (Option<Value>, &'static str) {
+async fn backlight_action(conn: &Connection, req: &RadioRequest, invalidated: &std::cell::Cell<bool>) -> (Option<Value>, &'static str) {
     let result = tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires), async {
         let owner = unique_owner(conn, LOGIN).await.map_err(|_| "unavailable")?.ok_or("unavailable")?;
+        if invalidated.get() { return Err("unavailable"); }
         let device = read_backlight(Path::new(BACKLIGHT_ROOT)).ok_or("target-unavailable")?;
         let raw = brightness_raw(req.level.ok_or("invalid-action")?, device.max);
         if device.current != raw {
             let proxy = Proxy::new(conn, owner.as_str(), "/org/freedesktop/login1/session/self", "org.freedesktop.login1.Session").await.map_err(|_| "unavailable")?;
             if req.expires <= Instant::now() { return Err("expired"); }
+            if invalidated.get() { return Err("unavailable"); }
             let result: zbus::Result<()> = proxy.call("SetBrightness", &("backlight", device.name.as_str(), raw)).await;
             if result.is_err() { return Err("rejected"); }
         }
@@ -668,10 +670,15 @@ async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'s
     Ok(())
 }
 
+#[cfg(test)]
 async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    radio_action_guarded(conn,req,&std::cell::Cell::new(false)).await
+}
+async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std::cell::Cell<bool>)->(Option<Value>,&'static str){
     if req.expires<=Instant::now(){return (None,"expired");}
     let result=tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires),async{
         let owner=unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.ok_or("unavailable")?;
+        if invalidated.get(){return Err("unavailable");}
         let write=set_radio(conn,req,&owner).await;
         // Refresh even when Set is rejected: a partial change is possible.
         let mut value=None;
@@ -699,13 +706,18 @@ async fn radio_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stat
 // Join a scanned network, then report the refreshed state. Unlike
 // radio_action, the join keeps its own deadline so that a failed profile is
 // always deleted before the request expires.
+#[cfg(test)]
 async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'static str){
+    join_action_guarded(conn,req,&std::cell::Cell::new(false)).await
+}
+async fn join_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&std::cell::Cell<bool>)->(Option<Value>,&'static str){
     let Some(target)=req.join.as_ref() else {return (None,"invalid-action");};
     if req.expires<=Instant::now(){return (None,"expired");}
     let owner=match tokio::time::timeout(DEADLINE,unique_owner(conn,NM)).await{
         Ok(Ok(Some(owner)))=>owner,
         _=>return (None,"unavailable"),
     };
+    if invalidated.get(){return (None,"unavailable");}
     let deadline=req.expires.checked_sub(wifi_join::CLEANUP_RESERVE).unwrap_or_else(Instant::now);
     let joined=wifi_join::join(conn,&owner,target,deadline).await;
     let refreshed=tokio::time::timeout(DEADLINE,async{
@@ -718,7 +730,11 @@ async fn join_action(conn:&Connection,req:&RadioRequest)->(Option<Value>,&'stati
         }
         Ok(value)
     }).await;
-    let value=match refreshed{Ok(Ok(value))=>value,Ok(Err(e))=>return (None,e),Err(_)=>None};
+    let value=match refreshed{
+        Ok(Ok(value))=>value,
+        Ok(Err(e))=>return (None,if joined == Err("cleanup-failed") {"cleanup-failed"} else {e}),
+        Err(_)=>None
+    };
     let error=match joined{
         Err(e)=>e,
         Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
@@ -759,9 +775,9 @@ async fn execute_action(conn: &Connection, req: RadioRequest, invalidated: std::
     // Queued commands retain their original deadline, even for backlight.
     let (value,error) = if invalidated.get() { (None,"unavailable") }
         else if req.expires <= Instant::now() { (None,"expired") }
-        else if req.service == BACKLIGHT { backlight_action(conn,&req).await }
-        else if req.join.is_some() { join_action(conn,&req).await }
-        else { radio_action(conn,&req).await };
+        else if req.service == BACKLIGHT { backlight_action(conn,&req,&invalidated).await }
+        else if req.join.is_some() { join_action_guarded(conn,&req,&invalidated).await }
+        else { radio_action_guarded(conn,&req,&invalidated).await };
     (req,value,error)
 }
 
@@ -775,6 +791,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
     let mut actions = ServiceActions::new();
+    let conn = &conn;
     let outcome: Option<()> = async {
     let mut last = BTreeMap::new();
     let mut recovery: BTreeMap<&'static str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
@@ -842,7 +859,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                     publish(&req.reply(false,"expired",None)).ok()?;
                     continue;
                 }
-                match actions.submit(service, req, |req,invalidated| execute_action(&conn,req,invalidated)) {
+                match actions.submit(service, req, |req,invalidated| execute_action(conn,req,invalidated)) {
                     Ok(()) => reads.cancel(service),
                     Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
                 }
@@ -852,7 +869,10 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 let (req,mut value,mut error) = result?;
                 let service = req.service;
                 let completed = actions.complete(service)?;
-                if completed.invalidated { value = None; error = "unconfirmed"; }
+                if completed.invalidated {
+                    value = None;
+                    if error.is_empty() { error = "unconfirmed"; }
+                }
                 let v=record(service,value.clone());
                 if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
                 if let Some(state) = recovery.get_mut(service) {
@@ -861,7 +881,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 }
                 publish(&req.reply(error.is_empty(),error,value.as_ref())).ok()?;
                 if let Some(queued) = completed.queued {
-                    if let Err(req) = actions.submit(service,queued,|req,invalidated| execute_action(&conn,req,invalidated)) {
+                    if let Err(req) = actions.submit(service,queued,|req,invalidated| execute_action(conn,req,invalidated)) {
                         publish(&req.reply(false,"unavailable",None)).ok()?;
                     }
                     if completed.dirty || error == "expired" { actions.mark_dirty(service); }
@@ -939,9 +959,9 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
         }
     }
     while !actions.is_empty() {
-        let Some((req,_,_)) = actions.next().await else { break; };
-        actions.complete(req.service);
-        let _ = publish(&req.reply(false,"unconfirmed",None));
+        let Some((req,_,error)) = actions.next().await else { break; };
+        let _ = actions.complete(req.service);
+        let _ = publish(&req.reply(false,if error.is_empty() {"unconfirmed"} else {error},None));
     }
     outcome
 }
@@ -980,6 +1000,22 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn queued_expiry_and_invalidation_fail_before_bus_mutation() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let request = || RadioRequest::parse(&json!({"version":1,"kind":"device-action","requestId":1,"verb":"brightness","setting":50})).unwrap();
+        let mut expired = request();
+        expired.expires = Instant::now() - Duration::from_secs(1);
+        let (req,value,error) = execute_action(&client,expired,std::rc::Rc::new(std::cell::Cell::new(false))).await;
+        assert_eq!(req.id,1);
+        assert!(value.is_none());
+        assert_eq!(error,"expired");
+        let (_,value,error) = execute_action(&client,request(),std::rc::Rc::new(std::cell::Cell::new(true))).await;
+        assert!(value.is_none());
+        assert_eq!(error,"unavailable");
+    }
+
     #[test]
     fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
         assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
