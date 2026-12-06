@@ -154,6 +154,35 @@ TestCase {
         tryCompare(surface.field, "activeFocus", true);
     }
 
+    function test_error_feedback_keeps_input_fixed_and_respects_motion_preferences() {
+        config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false,
+            motionDistance: 12, motionStrength: 1, fades: true}));
+        control.lock();
+        lock.secure = true;
+        const pose = findChild(surface, "lockErrorTransition");
+        const prompt = findChild(surface, "lockPrompt");
+        const before = surface.field.mapToItem(surface, 0, 0);
+        typeAndSubmit("fixture");
+        pam.ask("Password: ");
+        control.pamMessage();
+        pam.finish();
+        control.pamCompleted("failed");
+        verify(control.messageIsError && lock.locked);
+        verify(pose.running);
+        fuzzyCompare(surface.field.mapToItem(surface, 0, 0).x, before.x, 0.001);
+        fuzzyCompare(surface.field.mapToItem(surface, 0, 0).y, before.y, 0.001);
+        compare(prompt.scale, 1);
+        compare(findChild(surface, "lockMessage").opacity, 1);
+        config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
+        tryCompare(pose, "running", false);
+        compare(pose.poseY, 0);
+        compare(pose.poseScale, 1);
+        verify(!surface.motionAllowed);
+        verify(lock.locked);
+        compare(surface.field.text, "");
+        verify(surface.field.activeFocus);
+    }
+
     function test_success_unlocks() {
         control.lock();
         lock.secure = true;

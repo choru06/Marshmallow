@@ -11,6 +11,22 @@ ColumnLayout {
     required property var theme
     required property var lab
     readonly property var selected: lab.selectedApp || null
+    readonly property string editorKey: selected ? selected.id : ""
+    onEditorKeyChanged: if (editorPose && editorPose.initialized) {
+        if (editorKey) editorPose.replayContinuous();
+        else editorPose.settle();
+    }
+    MotionStyle { id: editorMotion; theme: page.theme; channel: "controls" }
+    MotionTransition {
+        id: editorPose
+        objectName: "appLabEditorTransition"
+        visible: false
+        style: editorMotion
+        animateOnCompleted: false
+        entryX: 0
+        entryY: editorMotion.spatial ? Math.min(8, editorMotion.travel) : 0
+        entryScale: editorMotion.spatial ? 0.96 : 1
+    }
     property bool customizedOnly: false
     readonly property int customizedCount: (lab.apps || []).filter(isCustomized).length
     readonly property var matches: matchingApps(lab.apps || [], search.text, customizedOnly)
@@ -34,31 +50,8 @@ ColumnLayout {
         font.pixelSize: page.theme.typeScale.caption + 1
     }
     // Caveats stay folded; assistive technology still gets them from the button.
-    component Details: ColumnLayout {
-        id: details
-        required property string name
-        required property string body
-        property string about: ""
-        property bool open: false
-        Layout.fillWidth: true
-        spacing: 4
-        TouchButton {
-            objectName: details.name + "Toggle"
-            theme: page.theme
-            plain: true
-            text: details.open ? "자세히 닫기" : "자세히"
-            label: details.about + " " + text
-            Accessible.description: details.body
-            Accessible.checkable: true
-            Accessible.checked: details.open
-            onClicked: details.open = !details.open
-        }
-        Caption {
-            objectName: details.name
-            visible: details.open
-            text: details.body
-        }
-    }
+    component Details: InlineDetails { theme: page.theme }
+
     component Heading: Text {
         Layout.fillWidth: true
         textFormat: Text.PlainText
@@ -292,9 +285,14 @@ ColumnLayout {
     }
     Status { objectName: "appLabMessage"; operations: ["", "list", "detail"] }
     ColumnLayout {
+        objectName: "appLabEditor"
         visible: page.selected !== null
         Layout.fillWidth: true
         spacing: 16
+        opacity: editorPose.fadeAmount
+        transformOrigin: Item.Top
+        scale: editorMotion.spatial ? editorPose.poseScale : 1
+        transform: Translate { y: editorMotion.spatial ? editorPose.poseY : 0 }
         Heading { text: page.selected ? page.selected.name : ""; font.pixelSize: page.theme.typeScale.body + 5 }
         Caption {
             objectName: "appLabSelectedOutsideFilter"

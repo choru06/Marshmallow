@@ -39,11 +39,10 @@ Item {
     signal canceled()
 
     property var opener: null
-    property bool snappingMotion: false
-    property real reveal: confirming ? 1 : 0
-    // Effects are independently monotone; a spatial spring may reverse.
-    property real effectProgress: confirming ? 1 : 0
-    readonly property real shown: Math.max(0, Math.min(1, reveal))
+    readonly property alias transition: exchange
+    readonly property real reveal: exchange.progress
+    readonly property real effectProgress: exchange.effect
+    readonly property real shown: reveal
     readonly property real hiddenScale: 0.95
     readonly property real slide: Math.max(Design.travel, Math.min(24, 2 * motion.travel))
 
@@ -92,34 +91,15 @@ Item {
     Layout.fillWidth: true
     implicitWidth: Math.max(actionRow.implicitWidth, confirmColumn.implicitWidth + 2 * Design.spacing[2])
     implicitHeight: actionRow.implicitHeight + (confirmBar.implicitHeight - actionRow.implicitHeight) * shown
-    clip: reveal > 0 && reveal < 1
+    clip: exchange.clipping
 
-    MotionStyle {
-        id: motion
-        theme: bar.theme
-        channel: "controls"
-        onSignatureChanged: {
-            if (!confirmBar) return;
-            bar.snappingMotion = true;
-            bar.reveal = Qt.binding(() => bar.confirming ? 1 : 0);
-            bar.effectProgress = Qt.binding(() => bar.confirming ? 1 : 0);
-            bar.snappingMotion = false;
-        }
-    }
-    Behavior on effectProgress {
-        enabled: !bar.snappingMotion && motion.fade && motion.duration("fade") > 0
-        NumberAnimation {
-            duration: motion.duration("fade")
-            easing.bezierCurve: motion.fadeCurve(bar.confirming)
-        }
-    }
-    Behavior on reveal {
-        enabled: !bar.snappingMotion && motion.duration("enter") > 0
-        NumberAnimation {
-            duration: motion.duration(bar.confirming ? "enter" : "exit")
-            easing.type: motion.easing(bar.confirming ? "enter" : "exit")
-            easing.bezierCurve: motion.bezierCurve(bar.confirming ? "enter" : "exit")
-        }
+    MotionStyle { id: motion; theme: bar.theme; channel: "controls" }
+    ConfirmationMotion {
+        id: exchange
+        objectName: "inlineConfirmationTransition"
+        style: motion
+        shown: bar.confirming
+        presentationActive: bar.visible
     }
 
     RowLayout {
@@ -129,9 +109,10 @@ Item {
         anchors.right: parent.right
         anchors.top: parent.top
         spacing: bar.spacing
-        visible: !bar.confirming || bar.reveal < 1
+        visible: exchange.normalVisible
+        Accessible.ignored: bar.confirming
         enabled: !bar.confirming
-        opacity: motion.fade ? 1 - bar.effectProgress : 1
+        opacity: motion.fade ? 1 - exchange.effect : 1
         transform: [
             Scale {
                 origin.x: actionRow.width / 2
@@ -151,11 +132,13 @@ Item {
         anchors.top: parent.top
         implicitHeight: confirmColumn.implicitHeight + 2 * Design.spacing[2]
         height: implicitHeight
-        visible: bar.confirming || bar.reveal > 0
+        visible: exchange.confirmationVisible
+        enabled: bar.confirming
+        Accessible.ignored: !bar.confirming
         radius: Math.max(0, Math.min(typeof bar.theme.surfaceRoundness === "number" ? bar.theme.surfaceRoundness : bar.theme.radius,
                                      width / 2, height / 2))
         color: bar.theme.card
-        opacity: motion.fade ? bar.effectProgress : 1
+        opacity: motion.fade ? exchange.effect : 1
         Accessible.role: Accessible.AlertMessage
         Accessible.name: bar.message
         transform: [

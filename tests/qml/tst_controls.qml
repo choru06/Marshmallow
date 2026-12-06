@@ -1136,10 +1136,12 @@ Item {
             mouseClick(disclosure);
             tryCompare(glyph, "rotation", 90);
             tryCompare(drawer, "reveal", 1);
+            tryCompare(drawer, "effectProgress", 1);
             mouseClick(disclosure);
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(glyph.rotation, 0);
             compare(drawer.reveal, 0);
+            compare(drawer.effectProgress, 0);
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
@@ -2232,12 +2234,13 @@ Item {
             verify(!section.visible);
             controls.moreExpanded = true;
             verify(section.visible);
-            const body = section.children[0];
+            const body = findChild(section, "controlsDisclosureBody");
             tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
             verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
             verify(body.transform[1].y < 0, "content slides into place");
             verify(section.height < body.implicitHeight, "height follows the reveal");
-            tryCompare(section, "reveal", 1, 3000);
+            tryCompare(section.transition, "running", false, 3000);
+            compare(section.reveal, 1);
             compare(body.transform[0].xScale, 1);
             compare(body.transform[1].y, 0);
             controls.moreExpanded = false;
@@ -2247,6 +2250,28 @@ Item {
             compare(section.reveal, 1);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
+            compare(section.reveal, 0);
+        }
+        function test_disclosure_reversal_and_hidden_host_settle() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                motionDistance: 12, fades: true, speed: 0.5}));
+            const section = findChild(controls, "moreShortcuts");
+            const pose = section.transition;
+            const body = findChild(section, "controlsDisclosureBody");
+            controls.moreExpanded = true;
+            tryVerify(() => pose.running && section.reveal > 0);
+            controls.moreExpanded = false;
+            verify(!body.enabled);
+            const scale = pose.poseScale;
+            const y = pose.poseY;
+            controls.moreExpanded = true;
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            fuzzyCompare(pose.poseY, y, 0.001);
+            controls.visible = false;
+            compare(pose.running, false);
+            controls.moreExpanded = false;
+            compare(pose.running, false);
+            controls.visible = true;
             compare(section.reveal, 0);
         }
         function test_session_footer_stays_pinned_and_confirms_in_place() {
@@ -2294,6 +2319,46 @@ Item {
             compare(findChild(controls, "confirmStandaloneSuspend").text, "절전");
             verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
             compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reverses_without_restarting_or_enabling_stale_action() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12, fades: true, speed: 0.5}));
+            const footer = findChild(controls, "sessionFooter");
+            const pose = footer.transition;
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            tryVerify(() => pose.running && footer.confirmReveal > 0 && footer.confirmReveal < 1);
+            controls.closeSessionConfirmation(true);
+            verify(!bar.enabled);
+            const old = footer.confirmReveal;
+            controls.openSessionConfirmation("logout", true, button("session_logout"));
+            fuzzyCompare(footer.confirmReveal, old, 0.001);
+            verify(bar.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(footer.confirmReveal, 1);
+            compare(footer.confirmEffect, 1);
+            compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reduced_motion_keeps_identity_geometry() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            const footer = findChild(controls, "sessionFooter");
+            const row = findChild(controls, "sessionRow");
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            compare(footer.confirmReveal, 1);
+            verify(!row.enabled);
+            fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
+            fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
+            tryCompare(footer, "confirmEffect", 1, 500);
+            verify(!row.visible);
+            activate("cancelStandaloneLogout");
+            compare(footer.confirmReveal, 0);
+            tryCompare(footer, "confirmEffect", 0, 500);
+            verify(row.visible && row.enabled);
+            verify(!bar.visible);
         }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];

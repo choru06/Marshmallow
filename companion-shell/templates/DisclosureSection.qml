@@ -35,11 +35,12 @@ MaterialSurface {
     readonly property bool withinCopyBudget: title.trim() === "" || title.trim().split(/\s+/).length <= 3
     signal toggled(bool expanded)
 
-    property bool snappingMotion: false
-    property real reveal: expanded ? 1 : 0
-    // Effects are independently monotone; a spatial spring may reverse.
-    property real effectProgress: expanded ? 1 : 0
-    readonly property real shown: Math.max(0, Math.min(1, reveal))
+    readonly property real reveal: bodyPose.progress
+    // Compatibility values for consumers; lifetime follows the actual
+    // controller, not an opacity endpoint that may remain nonzero.
+    readonly property real effectProgress: bodyPose.retained ? bodyPose.paintOpacity : 0
+    readonly property real shown: reveal
+    readonly property bool presentationActive: bodyPose.retained
     readonly property real collapsedScale: 0.96
     readonly property real slide: Math.min(Design.travel, motion.travel)
 
@@ -74,28 +75,14 @@ MaterialSurface {
         id: motion
         theme: disclosure.theme
         channel: "controls"
-        onSignatureChanged: {
-            if (!bodyClip) return;
-            disclosure.snappingMotion = true;
-            disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
-            disclosure.effectProgress = Qt.binding(() => disclosure.expanded ? 1 : 0);
-            disclosure.snappingMotion = false;
-        }
     }
-    Behavior on effectProgress {
-        enabled: !disclosure.snappingMotion && motion.fade && motion.duration("fade") > 0
-        NumberAnimation {
-            duration: motion.duration("fade")
-            easing.bezierCurve: motion.fadeCurve(disclosure.expanded)
-        }
-    }
-    Behavior on reveal {
-        enabled: !disclosure.snappingMotion && motion.duration("enter") > 0
-        NumberAnimation {
-            duration: motion.duration(disclosure.expanded ? "enter" : "exit")
-            easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")
-            easing.bezierCurve: motion.bezierCurve(disclosure.expanded ? "enter" : "exit")
-        }
+    DisclosureMotion {
+        id: bodyPose
+        objectName: "disclosureTransition"
+        style: motion
+        shown: disclosure.expanded
+        collapsedScale: disclosure.collapsedScale
+        travelLimit: Design.travel
     }
 
     Button {
@@ -110,6 +97,8 @@ MaterialSurface {
         padding: 0
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.Button
+        Accessible.checkable: true
+        Accessible.checked: disclosure.expanded
         Accessible.name: disclosure.title + (disclosure.summary !== "" ? ", " + disclosure.summary : "")
             + ", " + (disclosure.expanded ? "접기" : "펼치기")
         onClicked: disclosure.toggle()
@@ -191,7 +180,7 @@ MaterialSurface {
         anchors.right: parent.right
         anchors.top: headerButton.bottom
         height: (body.implicitHeight + disclosure.padding) * disclosure.shown
-        visible: disclosure.reveal > 0
+        visible: bodyPose.paintVisible
         // A closed or closing body takes neither pointer nor keyboard.
         enabled: disclosure.expanded
         clip: disclosure.shown < 1
@@ -206,16 +195,10 @@ MaterialSurface {
             x: disclosure.padding
             width: parent.width - 2 * disclosure.padding
             spacing: disclosure.spacing
-            opacity: motion.fade ? disclosure.effectProgress : 1
-            transform: [
-                Scale {
-                    origin.x: body.width / 2
-                    origin.y: 0
-                    xScale: motion.spatial ? disclosure.collapsedScale + (1 - disclosure.collapsedScale) * disclosure.reveal : 1
-                    yScale: xScale
-                },
-                Translate { y: motion.spatial ? -(1 - disclosure.reveal) * disclosure.slide : 0 }
-            ]
+            opacity: bodyPose.paintOpacity
+            transformOrigin: Item.Top
+            scale: bodyPose.paintScale
+            transform: Translate { y: bodyPose.paintY }
         }
     }
 }

@@ -1072,52 +1072,55 @@ Item {
         property bool expanded: false
         // Called by focusControl() to open a closed disclosure.
         property var opener: null
-        property bool snappingMotion: false
-        property real reveal: expanded ? 1 : 0
-        readonly property real shown: Math.max(0, Math.min(1, reveal))
-        readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
-        readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
-        readonly property real poseScale: 1 - (1 - reveal) * (1 - hiddenScale)
+        readonly property alias transition: pose
+        readonly property real reveal: pose.progress
+        readonly property real effectProgress: pose.retained ? pose.paintOpacity : 0
+        readonly property real shown: reveal
+        readonly property real poseScale: pose.paintScale
         signal settled()
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * shown
-        visible: expanded || reveal > 0
+        visible: pose.paintVisible
         clip: reveal < 1
-        Behavior on reveal {
-            enabled: motion.spatial && controls.visible && !disclosure.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(disclosure.expanded ? "enter" : "exit")
-                easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(disclosure.expanded ? "enter" : "exit")
-                onRunningChanged: if (!running) {
-                    if (disclosure.expanded) scroller.revealFocus();
-                    disclosure.settled();
-                }
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                disclosure.snappingMotion = true;
-                disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
-                disclosure.snappingMotion = false;
+
+        // A shared transition may stop and restart in the same turn. Deliver
+        // the scroll/focus callback only after the final target has settled,
+        // including when reduced/disabled motion makes the change immediate.
+        onExpandedChanged: if (settleTurn) settleTurn.restart()
+        Timer {
+            id: settleTurn
+            interval: 0
+            onTriggered: {
+                if (pose.running) return;
+                if (disclosure.expanded) scroller.revealFocus();
+                disclosure.settled();
             }
         }
         ColumnLayout {
             id: body
+            objectName: "controlsDisclosureBody"
             width: disclosure.width
             spacing: 6
             enabled: disclosure.expanded
-            opacity: motion.fade ? Math.min(1, disclosure.shown * 2) : 1
+            opacity: pose.paintOpacity
             transform: [
                 Scale {
                     origin.x: body.width / 2
                     origin.y: 0
                     xScale: disclosure.poseScale
-                    yScale: disclosure.poseScale
+                    yScale: xScale
                 },
-                Translate { y: (1 - disclosure.reveal) * disclosure.hiddenShift }
+                Translate { y: pose.paintY }
             ]
+        }
+        DisclosureMotion {
+            id: pose
+            style: motion
+            shown: disclosure.expanded
+            presentationActive: controls.visible
+            collapsedScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
+            travelLimit: Math.min(18, motion.travel / 2)
+            onRunningChanged: if (!running && settleTurn) settleTurn.restart()
         }
     }
 
@@ -3184,7 +3187,8 @@ Item {
                     }
                     // Waits for "더 보기" to finish opening before scrolling.
                     function scrollIntoView() {
-                        if (!scrollPending || !item || !visible || moreSection.reveal < 1) return;
+                        if (!scrollPending || !item || !visible || moreSection.transition.running
+                                || moreSection.reveal < 1) return;
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
@@ -4416,27 +4420,19 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: controls.sessionActions.length > 0
-        property bool snappingMotion: false
-        property real confirmReveal: controls.confirming ? 1 : 0
-        readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
+        readonly property alias transition: sessionExchange
+        readonly property real confirmReveal: sessionExchange.progress
+        readonly property real confirmEffect: sessionExchange.effect
+        readonly property real shown: confirmReveal
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
-        clip: confirmReveal > 0 && confirmReveal < 1
-        Behavior on confirmReveal {
-            enabled: motion.spatial && controls.visible && !sessionFooter.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(controls.confirming ? "enter" : "exit")
-                easing.type: motion.easing(controls.confirming ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(controls.confirming ? "enter" : "exit")
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                sessionFooter.snappingMotion = true;
-                sessionFooter.confirmReveal = Qt.binding(() => controls.confirming ? 1 : 0);
-                sessionFooter.snappingMotion = false;
-            }
+        clip: sessionExchange.clipping
+        ConfirmationMotion {
+            id: sessionExchange
+            objectName: "sessionConfirmationTransition"
+            style: motion
+            shown: controls.confirming
+            presentationActive: controls.visible && sessionFooter.visible
         }
         Rectangle {
             anchors.left: parent.left
@@ -4444,7 +4440,7 @@ Item {
             anchors.top: parent.top
             height: 1
             color: controls.theme.tint
-            opacity: 1 - sessionFooter.shown
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : (controls.confirming ? 0 : 1)
         }
 
         // Leaving the session. Plasma's log out, restart and shut down open its
@@ -4457,16 +4453,18 @@ Item {
             anchors.top: parent.top
             implicitHeight: sessionRowContent.implicitHeight + 6
             height: implicitHeight
-            visible: !controls.confirming || sessionFooter.confirmReveal < 1
+            visible: sessionExchange.normalVisible
+            Accessible.ignored: controls.confirming
             enabled: !controls.confirming
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             transform: [
                 Scale {
                     origin.x: sessionRow.width / 2
                     origin.y: sessionRow.height
-                    xScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: sessionFooter.confirmReveal * 24 }
+                Translate { y: motion.spatial ? sessionFooter.confirmReveal * Math.min(24, 2 * motion.travel) : 0 }
             ]
             RowLayout {
                 id: sessionRowContent
@@ -4528,19 +4526,22 @@ Item {
             anchors.top: parent.top
             implicitHeight: confirmColumn.implicitHeight + 24
             height: implicitHeight
-            visible: controls.confirming || sessionFooter.confirmReveal > 0
+            visible: sessionExchange.confirmationVisible
+            enabled: controls.confirming
+            Accessible.ignored: !controls.confirming
             radius: Math.min(controls.cardRadius, 24)
             color: controls.theme.card
+            opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
             Accessible.name: confirmText.text
             transform: [
                 Scale {
                     origin.x: confirmBar.width / 2
                     origin.y: confirmBar.height
-                    xScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: (1 - sessionFooter.confirmReveal) * Math.max(24, confirmBar.height * 0.6) }
+                Translate { y: motion.spatial ? (1 - sessionFooter.confirmReveal) * Math.min(24, 2 * motion.travel) : 0 }
             ]
             ColumnLayout {
                 id: confirmColumn

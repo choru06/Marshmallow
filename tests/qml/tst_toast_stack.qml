@@ -244,9 +244,30 @@ Item {
         }
         function test_close_hides_popup_and_preserves_history() {
             make(1);
-            const close = findChild(card(0), "notificationClose");
+            const toast = card(0);
+            const close = findChild(toast, "notificationClose");
             verify(close !== null);
             mouseClick(close);
+            verify(toast.dismissing, "button close uses the same departure lifecycle as swiping");
+            compare(root.popupCalls, 0, "the popup stays alive until the departure settles");
+            tryCompare(root, "popupCalls", 1);
+            compare(root.dismissCalls, 0);
+        }
+        function test_close_with_motion_disabled_preserves_history() {
+            popupTheme.motionEnabled = false;
+            make(1);
+            mouseClick(findChild(card(0), "notificationClose"));
+            tryCompare(root, "popupCalls", 1);
+            compare(root.dismissCalls, 0);
+        }
+        function test_close_in_flight_settles_once_on_preference_change() {
+            make(1);
+            const toast = card(0);
+            mouseClick(findChild(toast, "notificationClose"));
+            verify(toast.dismissing);
+            popupTheme.motionEnabled = false;
+            tryCompare(root, "popupCalls", 1);
+            wait(160);
             compare(root.popupCalls, 1);
             compare(root.dismissCalls, 0);
         }

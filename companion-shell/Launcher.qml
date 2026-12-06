@@ -43,23 +43,19 @@ ColumnLayout {
     function queueAppearance() {
         appearanceTurn.restart();
     }
-    function finishMotion() {
+    function finishMotion(preserveCategory) {
         categoryReleaseTurn.stop();
-        categoryEnter.stop();
-        categoryX.stop();
-        categoryKinetic.stop();
-        categoryFade.stop();
+        if (!preserveCategory) {
+            categoryPose.settle();
+            categoryKinetic.stop();
+            gridFrame.categoryGestureOffset = 0;
+        }
         gestureRebound.stop();
-        menuArrival.stop();
         emptyEnter.stop();
         emptyFade.stop();
         emptyArrival = 1;
         emptyEffect = 1;
-        gridFrame.settleOffset = 0;
-        gridFrame.settleY = 0;
-        gridFrame.settleScale = 1;
         gridFrame.restingDrag = 0;
-        gridFrame.opacity = 1;
         appMenu.rest();
         settleAppearances();
     }
@@ -183,26 +179,27 @@ ColumnLayout {
         }
         const gesture = Number.isFinite(velocity);
         const carry = gesture ? gridFrame.dragOffset : 0;
+        const continuing = !gesture && (categoryPose.running || categoryKinetic.running);
         appMenu.close();
-        finishMotion();
+        finishMotion(continuing);
         settingsMode = false;
         category = categories[index][0];
-        if (gesture && launcherMotion.spatial) {
-            // Preserve the full horizontal pose. No unrelated vertical/scale
-            // jump on a swipe; the gesture owns the position.
-            gridFrame.settleOffset = carry;
-            categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
-                Math.min(-28, carry), Math.max(28, carry))]);
-        } else if (enteringSpatial) {
-            gridFrame.settleOffset = direction * Math.max(launcherMotion.entryX, popTravel);
-            gridFrame.settleY = launcherMotion.entryY;
-            gridFrame.settleScale = Math.min(popScale, launcherMotion.entryScale);
-            categoryEnter.restart();
-            categoryX.restart();
-        }
-        if (launcherMotion.fade) {
-            gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
-            categoryFade.restart();
+        if (gesture) {
+            // A committed swipe owns horizontal position and velocity.
+            // Its bounded release remains independent of the entry recipe.
+            categoryPose.gestureEntry = true;
+            if (launcherMotion.spatial) {
+                gridFrame.categoryGestureOffset = carry;
+                categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
+                    Math.min(-28, carry), Math.max(28, carry))]);
+            }
+            if (launcherMotion.fade) categoryPose.replay();
+        } else {
+            categoryPose.gestureEntry = false;
+            categoryPose.direction = direction < 0 ? -1 : 1;
+            // A chip selected during a swipe release keeps that release's
+            // bounded trajectory; otherwise retarget the current vector pose.
+            if (!categoryKinetic.running) categoryPose.replayContinuous();
         }
         queueAppearance();
         Qt.callLater(() => {
@@ -730,75 +727,41 @@ ColumnLayout {
     }
     spacing: 16
 
-    ParallelAnimation {
-        id: categoryEnter
-        NumberAnimation {
-            target: gridFrame
-            property: "settleY"
-            to: 0
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-        NumberAnimation {
-            target: gridFrame
-            property: "settleScale"
-            to: 1
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-    }
-    NumberAnimation {
-        id: categoryFade
-        target: gridFrame
-        property: "opacity"
-        to: 1
-        duration: launcherMotion.duration("fade")
-    }
-    NumberAnimation {
-        id: categoryX
-        target: gridFrame
-        property: "settleOffset"
-        to: 0
-        duration: launcherMotion.duration("enter")
-        easing.type: launcherMotion.easing("enter")
-        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    MotionTransition {
+        id: categoryPose
+        objectName: "launcherCategoryTransition"
+        // A controller must not add a row to the ColumnLayout.
+        visible: false
+        style: launcherMotion
+        animateOnCompleted: false
+        property int direction: 1
+        property bool gestureEntry: false
+        entryX: library.enteringSpatial && !gestureEntry
+            ? direction * Math.max(Math.abs(launcherMotion.entryX), library.popTravel) : 0
+        entryY: library.enteringSpatial && !gestureEntry ? launcherMotion.entryY : 0
+        entryScale: library.enteringSpatial && !gestureEntry ? Math.min(library.popScale, launcherMotion.entryScale) : 1
     }
     KineticDriver {
         id: categoryKinetic
-        onSampled: values => gridFrame.settleOffset = values[0]
+        onSampled: values => gridFrame.categoryGestureOffset = values[0]
     }
     KineticDriver {
         id: gestureRebound
         onSampled: values => gridFrame.restingDrag = values[0]
     }
-    ParallelAnimation {
-        id: menuArrival
-        NumberAnimation {
-            target: appMenu
-            property: "opacity"
-            to: 1
-            duration: launcherMotion.duration("fade")
-        }
-        NumberAnimation {
-            target: appMenu
-            property: "scale"
-            to: 1
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-        }
-        NumberAnimation {
-            target: appMenu
-            property: "lift"
-            to: 0
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-        }
+    MotionTransition {
+        id: menuPose
+        objectName: "launcherMenuTransition"
+        visible: false
+        style: launcherMotion
+        shown: appMenu.presentationOpen
+        animateOnCompleted: false
+        entryX: 0
+        entryY: -library.popTravel
+        entryScale: library.popScale
+        exitX: 0
+        exitY: entryY
+        exitScale: entryScale
     }
 
     // What Enter in the search field runs is told by place, not by a badge:
@@ -970,10 +933,15 @@ ColumnLayout {
         dim: false
         // The resting place, and how far above it the arriving menu still is.
         property real restY: 0
-        property real lift: 0
-        y: restY + lift
+        property bool presentationOpen: false
+        // Native Popup retains modal ownership until exit completes. Paint
+        // follows the shared controller, not the popup's own default fade.
+        readonly property real lift: launcherMotion.spatial ? menuPose.poseY : 0
+        y: Math.max(0, restY + lift)
+        scale: launcherMotion.spatial ? menuPose.poseScale : 1
+        opacity: launcherMotion.fade ? menuPose.fadeAmount : 1
         transformOrigin: Popup.Top
-        function rest() { menuArrival.stop(); opacity = 1; scale = 1; lift = 0; }
+        function rest() { menuPose.settle(); }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
             radius: 20
@@ -982,20 +950,22 @@ ColumnLayout {
             border.color: library.theme.stroke
             SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
         }
-        // A standalone arrival can be settled immediately when preferences change.
+        // Hold the native popup through the shared finite exit. The
+        // controller settles immediately on a recipe/accessibility change.
         enter: Transition {}
-        exit: Transition {}
+        exit: Transition {
+            PauseAnimation {
+                duration: Math.max(menuPose.plannedDuration,
+                    launcherMotion.duration("exit"), launcherMotion.duration("fade"))
+            }
+        }
         onAboutToShow: {
             library.settleAppearances();
-            appMenu.rest();
-            if (!library.popping && !launcherMotion.fade) return;
-            appMenu.opacity = launcherMotion.entryOpacity;
-            appMenu.scale = library.popScale;
-            appMenu.lift = -library.popTravel;
-            menuArrival.restart();
+            presentationOpen = true;
         }
-        onAboutToHide: appMenu.rest()
+        onAboutToHide: presentationOpen = false
         onClosed: {
+            appMenu.rest();
             if (library.menuByKeyboard && library.menuSource)
                 library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
             library.menuSource = null;
@@ -1007,6 +977,7 @@ ColumnLayout {
         }
         AppMenuItem {
             objectName: "openAppAction"
+            enabled: appMenu.presentationOpen
             text: "앱 열기"
             onTriggered: library.launch(library.menuEntry)
         }
@@ -1014,6 +985,7 @@ ColumnLayout {
             objectName: "newWindowAction"
             readonly property bool offered: library.runningId(library.menuEntry) !== ""
             visible: offered
+            enabled: appMenu.presentationOpen
             height: offered ? implicitHeight : 0
             text: "새 창"
             onTriggered: library.launch(library.menuEntry, true)
@@ -1022,13 +994,13 @@ ColumnLayout {
             objectName: "pinAppAction"
             text: library.isPinned(library.menuEntry) ? "앱 바에서 빼기"
                 : library.savedList("pinnedApps").length >= 8 ? "앱 바가 가득 찼습니다 (8/8)" : "앱 바에 고정"
-            enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
+            enabled: appMenu.presentationOpen && (library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8)
             onTriggered: library.togglePin(library.menuEntry)
         }
         AppMenuItem {
             objectName: "desktopShortcutAction"
             visible: typeof library.stateModel.createDesktopShortcut === "function"
-            enabled: !!library.menuEntry
+            enabled: appMenu.presentationOpen && !!library.menuEntry
             text: "바탕 화면에 바로가기"
             onTriggered: if (library.menuEntry) library.stateModel.createDesktopShortcut(library.menuEntry.id)
         }
@@ -1550,9 +1522,11 @@ ColumnLayout {
         Layout.preferredHeight: fitted ? appsHeight : -1
         Layout.maximumHeight: fitted ? appsHeight : Number.POSITIVE_INFINITY
         Layout.minimumHeight: fitted ? Math.min(grid.cellHeight, appsHeight) : 0
-        property real settleOffset: 0
-        property real settleY: 0
-        property real settleScale: 1
+        property real categoryGestureOffset: 0
+        readonly property real settleOffset: launcherMotion.spatial ? categoryPose.poseX + categoryGestureOffset : 0
+        readonly property real settleY: launcherMotion.spatial ? categoryPose.poseY : 0
+        readonly property real settleScale: launcherMotion.spatial ? categoryPose.poseScale : 1
+        opacity: launcherMotion.fade ? 1 - (1 - categoryPose.fadeAmount) * 0.25 : 1
         property real restingDrag: 0
         property real initialDrag: 0
         readonly property var dragResponse: launcherMotion.boundedDragResponse(categorySwipe.translation * 0.25,
@@ -1664,6 +1638,7 @@ ColumnLayout {
                             property: "appearanceOpacity"
                             to: 1
                             duration: launcherMotion.fade ? launcherMotion.duration("fade") : 0
+                            easing.bezierCurve: launcherMotion.fadeCurve(true)
                         }
                     }
                 }
