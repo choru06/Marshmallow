@@ -701,6 +701,7 @@ Item {
         return theme.setOption(key,value);
     }
     property bool infoExpanded: false
+    property bool inputCheckExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
@@ -769,6 +770,7 @@ Item {
         }
     }
     onInfoExpandedChanged: if (!infoExpanded) {
+        inputCheckExpanded = false;
         breakdownAccept = false;
         storageGroupAccept = false;
         storageBreakdown = null;
@@ -3942,6 +3944,23 @@ Item {
                         divider: false
                         Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
                         onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                DisclosureRow {
+                    objectName: "inputCheckToggle"
+                    text: qsTr("키보드·마우스 테스트")
+                    symbol: "input-keyboard"
+                    expanded: controls.inputCheckExpanded
+                    onClicked: controls.inputCheckExpanded = !controls.inputCheckExpanded
+                }
+                Reveal {
+                    expanded: controls.inputCheckExpanded && controls.infoExpanded
+                    opener: () => { controls.inputCheckExpanded = true; }
+                    InputCheckCard {
+                        objectName: "inputCheckCard"
+                        theme: controls.theme
+                        requested: controls.visible && controls.infoExpanded && controls.inputCheckExpanded
                     }
                 }
 
