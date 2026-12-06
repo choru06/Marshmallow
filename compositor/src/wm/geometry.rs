@@ -455,6 +455,33 @@ pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) ->
     None
 }
 
+/// Find the nearest tile by its allocated geometry, not its client's
+/// asynchronously committed buffer size. Refuse stale or incompatible plans,
+/// and require the same plan after swapping hints so later reflows preserve
+/// the requested exchange rather than unexpectedly rearrange the grid.
+pub fn tile_swap_target(
+    usable: Rectangle<i32, Logical>,
+    limits: &[SizeLimits],
+    sides: &[SnapSide],
+    source: usize,
+    direction: FocusDirection,
+) -> Option<usize> {
+    if auto_tile_plan(usable, limits)?.as_slice() != sides {
+        return None;
+    }
+    let origin = snap_rect(usable, *sides.get(source)?, *limits.get(source)?)?;
+    let target = sides.iter().zip(limits).enumerate()
+        .filter(|(index, _)| *index != source)
+        .filter_map(|(index, (&side, &limit))| {
+            let rect = snap_rect(usable, side, limit)?;
+            Some((index, directional_score(origin, rect, direction)?))
+        })
+        .min_by_key(|(_, score)| *score)?.0;
+    let mut swapped = limits.to_vec();
+    swapped.swap(source, target);
+    (auto_tile_plan(usable, &swapped)?.as_slice() == sides).then_some(target)
+}
+
 /// Physical output edges trigger a drop; the usable rectangle determines
 /// the eventual window geometry. No snap for a click or a short accidental
 /// drag or an off-output pointer. On portrait outputs only, the top/bottom
@@ -867,6 +894,40 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn tile_swap_follows_spatial_neighbors_in_all_four_directions() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 4];
+        let plan = auto_tile_plan(area, &limits).unwrap();
+        for (source, direction, expected) in [
+            (0, FocusDirection::Right, Some(1)),
+            (0, FocusDirection::Down, Some(2)),
+            (3, FocusDirection::Left, Some(2)),
+            (3, FocusDirection::Up, Some(1)),
+            (0, FocusDirection::Left, None),
+            (3, FocusDirection::Down, None),
+        ] {
+            assert_eq!(tile_swap_target(area, &limits, &plan, source, direction), expected);
+        }
+        assert_eq!(tile_swap_target(area, &limits, &plan, 4, FocusDirection::Right), None);
+    }
+
+    #[test]
+    fn tile_swap_preserves_cell_shapes_and_rejects_incompatible_hints() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let wide = SizeLimits { min: (450, 0).into(), max: (0, 0).into() };
+        let limits = [normal, normal, normal, wide, normal];
+        let plan = auto_tile_plan(area, &limits).unwrap();
+        assert_eq!(tile_swap_target(area, &limits, &plan, 0, FocusDirection::Down), None);
+        assert_eq!(tile_swap_target(area, &limits, &plan, 3, FocusDirection::Right), Some(4));
+        // A stale layout must not be used as the basis of a transaction.
+        assert_eq!(tile_swap_target(area, &limits, &plan[..4], 0, FocusDirection::Right), None);
+        let mut stale = plan.clone();
+        stale.swap(0, 1);
+        assert_eq!(tile_swap_target(area, &limits, &stale, 0, FocusDirection::Right), None);
     }
 
     #[test]

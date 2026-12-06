@@ -103,6 +103,26 @@ impl<T: Clone + PartialEq> Stack<T> {
         Some(entries.into_iter().map(|entry| entry.item.clone()).collect())
     }
 
+    /// Exchange only stable layout slots, not focus/z-order or visibility.
+    pub fn swap_layout_order(&mut self, first: &T, second: &T) -> bool {
+        let (Some(a), Some(b)) = (self.position(first), self.position(second)) else { return false; };
+        if a == b || !self.is_visible(first) || !self.is_visible(second) {
+            return false;
+        }
+        let order = self.entries[a].layout_order;
+        self.entries[a].layout_order = self.entries[b].layout_order;
+        self.entries[b].layout_order = order;
+        true
+    }
+
+    /// Ordered navigation is independent of Alt+Tab and stops at boundaries.
+    pub fn layout_neighbor(&self, item: &T, next: bool) -> Option<T> {
+        let windows = self.layout_candidates()?;
+        let index = windows.iter().position(|window| window == item)?;
+        let target = if next { index.checked_add(1)? } else { index.checked_sub(1)? };
+        windows.get(target).cloned()
+    }
+
     pub fn workspace_of(&self, item: &T) -> Option<u8> {
         self.position(item).map(|index| self.entries[index].workspace)
     }
@@ -316,6 +336,50 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn swapping_layout_order_does_not_change_z_order_or_minimize_history() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.raise(&1);
+        stack.minimize(&4);
+        let z = visible(&stack);
+        assert!(stack.swap_layout_order(&1, &3));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 2, 1]));
+        assert_eq!(visible(&stack), z);
+        assert_eq!(stack.last_minimized(), Some(&4));
+        assert!(stack.restore(&4));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 2, 1, 4]));
+        assert!(stack.swap_layout_order(&3, &1));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn swap_rejects_hidden_unknown_same_and_other_workspace_windows() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.minimize(&2);
+        stack.move_visible_to_workspace(&3, 2);
+        for target in [1, 2, 3, 99] {
+            assert!(!stack.swap_layout_order(&1, &target));
+        }
+        assert_eq!(stack.layout_candidates(), Some(vec![1]));
+        stack.switch_workspace(2);
+        assert_eq!(stack.layout_candidates(), Some(vec![3]));
+    }
+
+    #[test]
+    fn ordered_focus_stops_at_edges_and_ignores_stacking_changes() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.raise(&1);
+        stack.minimize(&2);
+        stack.swap_layout_order(&1, &4);
+        assert_eq!(stack.layout_neighbor(&4, false), None);
+        assert_eq!(stack.layout_neighbor(&4, true), Some(3));
+        assert_eq!(stack.layout_neighbor(&3, false), Some(4));
+        assert_eq!(stack.layout_neighbor(&3, true), Some(1));
+        assert_eq!(stack.layout_neighbor(&1, true), None);
+        assert_eq!(stack.layout_neighbor(&2, true), None);
+        assert_eq!(stack.layout_neighbor(&99, false), None);
     }
 
     #[test]

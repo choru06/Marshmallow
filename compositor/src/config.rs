@@ -31,6 +31,8 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     FocusDirection(FocusDirection),
+    SwapTile(FocusDirection),
+    FocusTile { next: bool },
     ToggleDesktop,
     Snap(SnapSide),
     RestoreFloating,
@@ -59,6 +61,12 @@ impl Action {
             Action::FocusDirection(FocusDirection::Right) => "focus-right",
             Action::FocusDirection(FocusDirection::Up) => "focus-up",
             Action::FocusDirection(FocusDirection::Down) => "focus-down",
+            Action::SwapTile(FocusDirection::Left) => "swap-tile-left",
+            Action::SwapTile(FocusDirection::Right) => "swap-tile-right",
+            Action::SwapTile(FocusDirection::Up) => "swap-tile-up",
+            Action::SwapTile(FocusDirection::Down) => "swap-tile-down",
+            Action::FocusTile { next: false } => "focus-tile-previous",
+            Action::FocusTile { next: true } => "focus-tile-next",
             Action::ToggleDesktop => "toggle-desktop",
             Action::Snap(SnapSide::Left) => "snap-left",
             Action::Snap(SnapSide::Right) => "snap-right",
@@ -301,6 +309,12 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "focus-right" => Action::FocusDirection(FocusDirection::Right),
         "focus-up" => Action::FocusDirection(FocusDirection::Up),
         "focus-down" => Action::FocusDirection(FocusDirection::Down),
+        "swap-tile-left" => Action::SwapTile(FocusDirection::Left),
+        "swap-tile-right" => Action::SwapTile(FocusDirection::Right),
+        "swap-tile-up" => Action::SwapTile(FocusDirection::Up),
+        "swap-tile-down" => Action::SwapTile(FocusDirection::Down),
+        "focus-tile-previous" => Action::FocusTile { next: false },
+        "focus-tile-next" => Action::FocusTile { next: true },
         "toggle-desktop" => Action::ToggleDesktop,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
@@ -430,7 +444,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 42] = [
+    let table: [(&str, Action); 48] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -444,6 +458,12 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
         ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
         ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
+        ("Super+Alt+Shift+H", Action::SwapTile(FocusDirection::Left)),
+        ("Super+Alt+Shift+J", Action::SwapTile(FocusDirection::Down)),
+        ("Super+Alt+Shift+K", Action::SwapTile(FocusDirection::Up)),
+        ("Super+Alt+Shift+L", Action::SwapTile(FocusDirection::Right)),
+        ("Super+Ctrl+H", Action::FocusTile { next: false }),
+        ("Super+Ctrl+L", Action::FocusTile { next: true }),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
@@ -574,6 +594,28 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn tile_reorder_and_ordered_focus_bindings_are_unique_and_rebindable() {
+        let config = Config::default();
+        for (keys, name, action) in [
+            ("Super+Alt+Shift+H", "swap-tile-left", Action::SwapTile(FocusDirection::Left)),
+            ("Super+Alt+Shift+J", "swap-tile-down", Action::SwapTile(FocusDirection::Down)),
+            ("Super+Alt+Shift+K", "swap-tile-up", Action::SwapTile(FocusDirection::Up)),
+            ("Super+Alt+Shift+L", "swap-tile-right", Action::SwapTile(FocusDirection::Right)),
+            ("Super+Ctrl+H", "focus-tile-previous", Action::FocusTile { next: false }),
+            ("Super+Ctrl+L", "focus-tile-next", Action::FocusTile { next: true }),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(binding_report(&custom), format!("keys\taction\nAlt+F1\t{name}\n"));
+        }
+        for (index, binding) in config.bindings.iter().enumerate() {
+            assert!(!config.bindings[..index].iter().any(|other| other.combo == binding.combo));
+        }
+        assert_eq!(action_for(&config, "Super+Alt+H"), Some(Action::FocusDirection(FocusDirection::Left)));
     }
 
     #[test]

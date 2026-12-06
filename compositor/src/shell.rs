@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -400,6 +400,61 @@ impl State {
             })
             .min_by_key(|(_, score)| *score)
             .map(|(window, _)| window.clone())
+    }
+
+    /// Ordered focus may also navigate a temporarily incompatible grid.
+    pub fn ordered_tile_focus_target(&self, next: bool) -> Option<Window> {
+        if !self.stack.auto_layout_enabled() || !self.can_arrange_workspace() {
+            return None;
+        }
+        let target = self.stack.layout_neighbor(&self.focused_window()?, next)?;
+        self.space.element_location(&target)?;
+        Some(target)
+    }
+
+    pub fn focus_tile(&mut self, next: bool) {
+        if let Some(target) = self.ordered_tile_focus_target(next) {
+            self.activate_window(&target);
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    /// Preflight the current stable plan and both target size hints before
+    /// changing either slot. Ignore clients whose configure is still pending
+    /// by using their compositor-owned placement, not committed buffer size.
+    pub fn tile_swap_targets(&self, direction: FocusDirection) -> Option<(Window, SnapSide, Window, SnapSide)> {
+        if !self.stack.auto_layout_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
+            return None;
+        }
+        let focused = self.focused_window()?;
+        let windows = self.stack.layout_candidates()?;
+        let source = windows.iter().position(|window| window == &focused)?;
+        if windows.iter().any(|window| window.toplevel().is_none()
+            || self.space.element_location(window).is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+            || has_state(window, xdg_toplevel::State::Maximized))
+        {
+            return None;
+        }
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let sides: Vec<_> = windows.iter()
+            .map(|window| with_extra(window, |extra| extra.placement.side()))
+            .collect::<Option<Vec<_>>>()?;
+        let target = tile_swap_target(self.usable_area(), &limits, &sides, source, direction)?;
+        Some((focused, sides[target], windows[target].clone(), sides[source]))
+    }
+
+    pub fn swap_tile(&mut self, direction: FocusDirection) {
+        let Some((first, first_side, second, second_side)) = self.tile_swap_targets(direction) else { return; };
+        if !self.stack.swap_layout_order(&first, &second) {
+            return;
+        }
+        // No event dispatch occurs between preflight and these two applies.
+        // The floating restore memories remain attached to their own clients.
+        self.apply_snap(&first, first_side, None, false);
+        self.apply_snap(&second, second_side, None, false);
+        self.sync_space();
+        self.refresh_workspace_pointer();
     }
 
     pub fn focus_direction(&mut self, direction: FocusDirection) {

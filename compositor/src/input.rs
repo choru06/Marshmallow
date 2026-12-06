@@ -135,6 +135,16 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if let Action::SwapTile(direction) = &binding.action {
+                if state.tile_swap_targets(*direction).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if let Action::FocusTile { next } = &binding.action {
+                if state.ordered_tile_focus_target(*next).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
@@ -216,6 +226,8 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::FocusDirection(direction) => self.focus_direction(direction),
+            Action::SwapTile(direction) => self.swap_tile(direction),
+            Action::FocusTile { next } => self.focus_tile(next),
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::TileVisible(mode) => self.tile_workspace(mode),
             Action::RestoreSnapped => self.restore_snapped_workspace(),
