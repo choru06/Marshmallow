@@ -196,6 +196,39 @@ Context=Applications
         with patch.object(Path, "is_file", readable):
             self.assertEqual(icons.original_icons(), {"good": good.as_uri()})
 
+    def test_index_does_not_recheck_lower_priority_icons(self):
+        winner = self.image(self.user / "icons/hicolor/scalable/apps/editor.svg")
+        alternate = self.image(self.user / "icons/hicolor/scalable/apps/editor.png")
+        smaller = self.image(self.user / "icons/hicolor/32x32/apps/editor.png")
+        system = self.image(self.system / "icons/hicolor/scalable/apps/editor.svg")
+        pixmap = self.image(self.system / "pixmaps/editor.xpm")
+        other = self.image(self.system / "pixmaps/other.png")
+        checked = []
+        is_file = Path.is_file
+
+        def record(path):
+            checked.append(path)
+            return is_file(path)
+
+        with patch.object(Path, "is_file", record):
+            result = icons.original_icons()
+        self.assertEqual(result, {"editor": winner.as_uri(), "other": other.as_uri()})
+        self.assertEqual(checked, [winner, other])
+        for path in (alternate, smaller, system, pixmap):
+            self.assertNotIn(path, checked)
+
+    def test_invalid_high_priority_candidate_does_not_hide_valid_fallback(self):
+        folder = self.user / "icons/hicolor/scalable/apps"
+        folder.mkdir(parents=True)
+        (folder / "editor.svg").symlink_to(folder / "missing.svg")
+        (folder / "viewer.svg").mkdir()
+        editor = self.image(folder / "editor.png")
+        viewer = self.image(self.system / "pixmaps/viewer.png")
+        linked = folder / "linked.svg"
+        linked.symlink_to(editor)
+        self.assertEqual(icons.original_icons(), {
+            "editor": editor.as_uri(), "viewer": viewer.as_uri(), "linked": linked.as_uri()})
+
     def test_bad_desktop_file_does_not_discard_other_apps(self):
         good = self.image(self.home / "good.svg")
         bad = self.desktop("bad.desktop", "")
