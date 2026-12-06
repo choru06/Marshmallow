@@ -699,6 +699,34 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
 }
 
 #[test]
+fn screenshot_refuses_locked_session() {
+    let dir = std::env::temp_dir().join(format!("mm-compositor-locked-shot-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).expect("private screenshot dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let path = dir.join("shot.png");
+    let path_arg = path.to_string_lossy().into_owned();
+    let mut compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "3", "--exit-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let _lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    assert!(!path.exists(), "lock must precede capture");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = compositor.child.try_wait().expect("wait for compositor") {
+            assert!(status.success(), "compositor must exit normally");
+            break;
+        }
+        assert!(Instant::now() < deadline, "compositor did not exit");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!path.exists(), "locked frame must not be exported");
+    assert_eq!(fs::read_dir(&dir).expect("read screenshot dir").count(), 0);
+    fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("screenshot dir");

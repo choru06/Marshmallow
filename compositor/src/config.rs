@@ -23,6 +23,7 @@ use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     CloseWindow,
+    Screenshot,
     Quit,
     Spawn(Vec<String>),
     Minimize,
@@ -212,6 +213,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
     }
     let action = match raw.action.as_str() {
         "close" => Action::CloseWindow,
+        "screenshot" => Action::Screenshot,
         "quit" => Action::Quit,
         "minimize" => Action::Minimize,
         "restore-minimized" => Action::RestoreMinimized,
@@ -304,8 +306,9 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table: [(&str, Action); 20] = [
         ("Super+Q", Action::CloseWindow),
+        ("Print", Action::Screenshot),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
         ("Super+M", Action::Minimize),
@@ -361,6 +364,14 @@ mod tests {
         assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
         assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
         assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn native_screenshot_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Print"), Some(Action::Screenshot));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+S\"\naction = \"screenshot\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+S"), Some(Action::Screenshot));
+        assert_eq!(action_for(&custom, "Print"), None);
     }
 
     #[test]

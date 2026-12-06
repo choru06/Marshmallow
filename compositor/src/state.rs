@@ -145,6 +145,7 @@ pub struct State {
 
     // Rendering
     pub needs_redraw: bool,
+    pub screenshot_job: Option<std::thread::JoinHandle<()>>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
 
@@ -333,6 +334,7 @@ impl State {
             suppressed_keys: Vec::new(),
             idle_inhibitors: HashSet::new(),
             needs_redraw: true,
+            screenshot_job: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             compositor_state,
