@@ -130,6 +130,7 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property var sessionActions: []
+    property var sessionExtras: null
     property var lockRouter: null
     property var audioState: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
@@ -283,6 +284,28 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_power_profile_refuses_busy_output_and_revoked_capability(self):
+        self.enable_native_radios()
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device","service":"power-profiles","ok":True,
+            "value":{"powerProfile":"balanced","powerProfiles":["power-saver","balanced"],"profileControl":True}}))
+        QTest.qWait(10)
+        self.assertTrue(call(self.a, "runAction", "power-profile", "power-saver"))
+        self.assertFalse(call(self.b, "runAction", "power-profile", "power-saver"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        req = json.loads(value(self.daemon, "writes")[-1])
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device-action","service":"power-profiles",
+            "requestId":req["requestId"],"ok":True,"error":"",
+            "value":{"powerProfile":"power-saver","powerProfiles":["power-saver","balanced"],"profileControl":True}}))
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.state.property("powerProfileMessage"), "전원 모드를 변경했습니다.")
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device","service":"power-profiles","ok":False,"value":None}))
+        QTest.qWait(10)
+        self.assertFalse(call(self.b, "runAction", "power-profile", "balanced"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertIn("사용할 수 없습니다", self.state.property("powerProfileMessage"))
 
     def test_plasma_session_actions_are_never_queued_behind_device_work(self):
         call(self.a, "runAction", "brightness", "80")

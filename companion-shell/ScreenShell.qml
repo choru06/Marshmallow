@@ -95,7 +95,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -211,7 +211,8 @@ Scope {
     }
     function pastePrevious(value) {
         if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
-        sessionExtras.copy(value);
+        // Expiry can clear the history while handling this very input.
+        if (sessionExtras.copy(value) === false) return;
         if (!pasteGate.arm(focusReturnKey, value)) {
             showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
             return;
@@ -544,6 +545,8 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    readonly property bool powerProfileBusy: action.running || action.mutationToken !== 0 || actionQueue.length > 0
+        || deviceActionBlocked("power-profile") || (!!sessionExtras && sessionExtras.powerBusy === true)
     signal wifiOpenJoinFinished(bool ok, string message)
     // A secured join's outcome goes to the Wi-Fi list that asked for it; the
     // error code ("wrong-password", …) lets it keep the password form open.
@@ -1178,6 +1181,14 @@ Scope {
         // the gesture. Other queued actions must keep their order.
         if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
     }
+    readonly property bool microphoneSelectionBusy: audioState?.sourceSelectionBusy === true
+    readonly property var microphoneTarget: audioState?.sourceReady === true && !microphoneSelectionBusy
+        ? audioState.source ?? null : null
+    function discardPendingMicLevels() {
+        if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "mic-volume");
+    }
+    onMicrophoneTargetChanged: discardPendingMicLevels()
+    onMicrophoneSelectionBusyChanged: if (microphoneSelectionBusy) discardPendingMicLevels()
     function switchNotifier(toShell) {
         actionMessage = "";
         if (!notificationState) {
@@ -1234,6 +1245,12 @@ Scope {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
+        if (action.verb === "power-profile") {
+            // The daemon validates the observed active profile against the
+            // requested ID. Transport failures may still carry radio wording.
+            deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
+        }
         Qt.callLater(nextAction);
     }
     // Not a runAction verb: an action can wait in actionQueue, and a password
@@ -1261,6 +1278,7 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
+        if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
@@ -1296,6 +1314,26 @@ Scope {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // A power mode choice belongs to the displayed capability and current
+        // gesture, not a delayed queue that could outlive a provider switch.
+        if (verb === "power-profile") {
+            if (action.running || action.mutationToken || actionQueue.length > 0
+                    || deviceActionBlocked(verb) || (!!sessionExtras && sessionExtras.powerBusy === true)) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            const fields = nativeRadio(verb) ? taskMonitor.deviceFields : null;
+            if (!fields || !Array.isArray(fields.powerProfiles) || !fields.powerProfiles.includes(arg)) {
+                actionMessage = "전원 모드를 사용할 수 없습니다. 다시 선택하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            if (fields.powerProfile === arg) return false;
+            deviceState.powerProfileMessage = "";
+            startAction(verb, arg);
+            return true;
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.
@@ -2175,9 +2213,11 @@ Scope {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
-                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
-                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
+                    // One sentence with the charging state ("배터리 42%, 충전 중").
+                    Accessible.name: !visible ? "" : scene.batteryState.spokenSummary
+                        || "배터리 " + scene.batteryState.percent + "%, "
+                            + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
+                                : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink

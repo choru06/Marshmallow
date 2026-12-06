@@ -196,6 +196,26 @@ class CalculationHistoryTests(unittest.TestCase):
                 self.calc.reuse_calculation(row["id"], use_answer)
                 self.assertLessEqual(set(self.calc.state()["expression"]), VISIBLE_CHARS)
 
+    def test_grouped_local_history_reuse_does_not_expand_model_allowlist(self):
+        result = self.evaluate("１，９２０ × １，０８０")
+        self.assertEqual(result["text"], "2073600")
+        row = self.calc.calculation_history()[0]
+        self.assertEqual(row["expression"], "1,920 × 1,080")
+        self.assertEqual(row["answer"], "2073600")
+        self.calc.reuse_calculation(row["id"], False)
+        self.assertEqual(self.calc.evaluate()["text"], "2073600")
+        self.assertEqual(self.calc.calculation_history(), [row])
+        self.calc.reuse_calculation(row["id"], True)
+        self.assertEqual(self.calc.state()["expression"], "2073600")
+        self.assertFalse(self.evaluate("1,2")["ok"])
+        self.assertEqual(self.calc.calculation_history(), [row])
+        session = self.calc.open()["sessionId"]
+        with self.assertRaises(Rejected):
+            self.calc.prepare(session, self.calc.revision, "calculator.preview",
+                              {"expression": "1,920 × 1,080"})
+        self.assertIsNone(self.calc.pending())
+        self.assertNotIn("1,920", str(self.calc.observe(session)))
+
     def test_only_approved_ai_calculation_is_recorded_and_history_stays_private(self):
         self.evaluate("314159+1")
         session = self.calc.open()["sessionId"]

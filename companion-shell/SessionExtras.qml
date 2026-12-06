@@ -38,10 +38,7 @@ Scope {
         running: extras.awakeRequested || extras.recording
         onTriggered: {
             extras.now = Date.now();
-            if (extras.recording && extras.recordingDeadline > 0 && extras.now >= extras.recordingDeadline) {
-                extras.setRecording(false);
-                extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
-            }
+            if (extras.recording) extras.recordingUsable(extras.now);
             if (extras.awakeDeadline > 0 && extras.now >= extras.awakeDeadline) {
                 extras.setAwake(false);
                 extras.awakeMessage = "설정한 시간이 지나 화면 꺼짐 방지를 해제했습니다.";
@@ -57,6 +54,8 @@ Scope {
     property bool powerWatchFailed: false
     property bool powerWatchStopping: false
     property bool powerRefreshPending: false
+    property int powerEpoch: 0
+    property bool powerWriteFeedback: false
 
     function watchPower(owner, wanted) {
         const present = powerViewers.includes(owner);
@@ -64,6 +63,10 @@ Scope {
         else if (!wanted && present) powerViewers = powerViewers.filter(viewer => viewer !== owner);
     }
     onPowerVisibleChanged: {
+        powerEpoch++;
+        power = null;
+        powerMessage = "";
+        powerWriteFeedback = false;
         if (powerVisible) {
             powerWatchFailed = false;
             refreshPower();
@@ -147,9 +150,20 @@ Scope {
             clipboardStart.restart();
         }
     }
+    // A resumed event loop may deliver input or watcher output before the
+    // periodic timer or the helper's CLOCK_BOOTTIME expiry message.
+    function recordingUsable(at = Date.now()) {
+        if (!recording) return false;
+        if (recordingDeadline > 0 && at >= recordingDeadline) {
+            setRecording(false);
+            clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+            return false;
+        }
+        return true;
+    }
     function clearHistory() { clipboardHistory = {pinned: [], recent: []}; }
     function clearConfirmedHistory(expected, keepPinned) {
-        if (!recording || !recordingReady) return false;
+        if (!recordingUsable() || !recordingReady) return false;
         const next = Logic.clearRecorded(clipboardHistory, expected, keepPinned);
         if (next === clipboardHistory) return false;
         clipboardHistory = next;
@@ -157,18 +171,20 @@ Scope {
         return true;
     }
     function togglePin(value) {
-        if (recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
+        if (recordingUsable() && recordingReady) clipboardHistory = Logic.togglePin(clipboardHistory, value);
     }
     function forgetText(value) {
+        if (!recordingUsable()) return;
         clipboardHistory = {
             pinned: clipboardHistory.pinned.filter(item => item !== value),
             recent: clipboardHistory.recent.filter(item => item !== value)
         };
     }
     function copy(value) {
-        if (!recording || !history.includes(value)) return;
+        if (!recordingUsable() || !recordingReady || !history.includes(value)) return false;
         Quickshell.clipboardText = value;
         clipboardMessage = "복사했습니다. 원래 앱에서 붙여넣으세요.";
+        return true;
     }
     Process {
         id: clipboardWatcher
@@ -176,7 +192,7 @@ Scope {
         command: ["python3", "-B", extras.helper, "clipboard-watch", "30"]
         stdout: SplitParser {
             onRead: line => {
-                if (!extras.recording) return;
+                if (!extras.recordingUsable()) return;
                 const value = extras.parse(line);
                 if (value && value.ready === true) {
                     extras.recordingReady = true;
@@ -265,29 +281,47 @@ Scope {
     }
 
     function refreshPower() {
+        if (!powerVisible) return;
         if (powerBusy) {
             powerRefreshPending = true;
             return;
         }
         powerRefreshPending = false;
-        powerRequest.start(["python3", "-B", helper, "power"]);
+        powerRequest.epoch = powerEpoch;
+        powerRequest.target = "";
+        if (!powerRequest.start(["python3", "-B", helper, "power"])) {
+            power = null;
+            powerMessage = "전원 모드를 읽지 못했습니다. 다시 확인하세요.";
+        }
     }
     function choosePower(name) {
-        if (powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return;
+        if (!powerVisible || powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return false;
         powerMessage = "";
-        powerRequest.start(["python3", "-B", helper, "power-set", name]);
+        powerWriteFeedback = true;
+        powerRequest.epoch = powerEpoch;
+        powerRequest.target = name;
+        if (powerRequest.start(["python3", "-B", helper, "power-set", name])) return true;
+        powerMessage = "전원 모드를 변경하지 못했습니다. 다시 시도하세요.";
+        return false;
     }
     BridgeProcess {
         id: powerRequest
         objectName: "powerRequest"
         timeoutMs: 20000
+        property int epoch: -1
+        property string target: ""
         onFinished: result => {
-            if (result && result.ok && Logic.validPower(result.value)) {
-                extras.power = result.value;
-                extras.powerMessage = "";
-            } else {
-                extras.powerMessage = "전원 프로필을 읽거나 변경하지 못했습니다.";
-                extras.power = null;
+            // A read or write from a retired provider/view must not restore
+            // stale options after the last viewer closes or the daemon returns.
+            if (extras.powerVisible && epoch === extras.powerEpoch) {
+                const observed = result && result.ok && Logic.validPower(result.value);
+                extras.power = observed ? result.value : null;
+                if (!observed || (target !== "" && result.value.active !== target))
+                    extras.powerMessage = "전원 모드를 확인하지 못했습니다. 다시 시도하세요.";
+                else if (target !== "")
+                    extras.powerMessage = "전원 모드를 변경했습니다.";
+                else if (!extras.powerWriteFeedback)
+                    extras.powerMessage = "";
             }
             if (extras.powerRefreshPending && extras.powerVisible)
                 Qt.callLater(() => { if (extras.powerVisible && extras.powerRefreshPending) extras.refreshPower(); });

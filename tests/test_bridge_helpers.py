@@ -66,6 +66,65 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertGreater(value["total"], 0)
         self.assertTrue(0 <= value["available"] <= value["total"])
 
+
+    def test_storage_breakdown_counts_allocated_bytes_without_following_links(self):
+        spec = importlib.util.spec_from_file_location("bridge_breakdown", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            home.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "private").write_bytes(b"x" * 65536)
+            work = home / "프로젝트 #1"
+            work.mkdir()
+            first = work / "asset"
+            first.write_bytes(b"x" * 8192)
+            os.link(first, work / "duplicate")
+            (work / "outside").symlink_to(outside, target_is_directory=True)
+            (work / "loop").symlink_to(work, target_is_directory=True)
+            os.mkfifo(work / "pipe")
+            direct = home / "document"
+            direct.write_bytes(b"x" * 4096)
+            result = bridge.home_storage_breakdown(home)
+            self.assertFalse(result["partial"])
+            rows = {(row["kind"],row["name"]):row["bytes"] for row in result["rows"]}
+            self.assertEqual(rows, {("folder","프로젝트 #1"):first.stat().st_blocks*512,
+                                    ("files",""):direct.stat().st_blocks*512})
+            self.assertEqual(first.read_bytes(), b"x"*8192)
+            self.assertEqual((outside/"private").stat().st_size, 65536)
+            self.assertNotIn(str(home), json.dumps(result))
+            limited = bridge.home_storage_breakdown(home,max_entries=1)
+            self.assertTrue(limited["partial"])
+            self.assertEqual(limited["scanned"],1)
+            expired = bridge.home_storage_breakdown(home,seconds=0)
+            self.assertTrue(expired["partial"])
+            self.assertEqual(expired["scanned"],0)
+            root_alias = root / "root-alias"
+            root_alias.symlink_to("/", target_is_directory=True)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.home_storage_breakdown(root_alias)
+
+    def test_storage_breakdown_ranks_only_eight_groups_and_is_explicit(self):
+        spec = importlib.util.spec_from_file_location("bridge_breakdown_rank", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            for index in range(10):
+                directory = home / str(index)
+                directory.mkdir()
+                (directory / "data").write_bytes(b"x" * ((index+1)*4096))
+            with patch.object(bridge.Path,"home",return_value=home):
+                result = bridge.main(["storage-breakdown"])
+            self.assertFalse(result["partial"])
+            self.assertEqual(len(result["rows"]),8)
+            self.assertEqual([row["bytes"] for row in result["rows"]],
+                             sorted([row["bytes"] for row in result["rows"]],reverse=True))
+            self.assertEqual(result["scanned"],20)
+
     def test_file_place_only_resolves_fixed_existing_user_directories(self):
         from urllib.parse import unquote, urlsplit
         reply, calls = self.bridge({}, "file-place", "home")
@@ -189,6 +248,67 @@ class BridgeHelperTests(unittest.TestCase):
         self.assertTrue(calls[0].startswith("gio open file:///"),calls)
         reply, calls = self.bridge({},"open-file-manager")
         self.assertEqual(reply["error"],"file-manager-unavailable")
+
+    def test_external_storage_unmount_requires_identity_and_verified_single_user_mount(self):
+        spec = importlib.util.spec_from_file_location("bridge_external_unmount", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        service = bridge.UDISKS
+        drive_path = "/org/freedesktop/UDisks2/drives/fixture"
+        path = bridge.STORAGE_PREFIX + "sdb1"
+        def field(kind, value):
+            return {"type": kind, "data": value}
+        def mount(value):
+            return list(value.encode()) + [0]
+        drive = {service+".Drive":{"ConnectionBus":field("s","usb"),"Removable":field("b",False),
+                  "MediaAvailable":field("b",True),"Id":field("s","fixture-drive")}}
+        block = {"HintSystem":field("b",False),"HintIgnore":field("b",False),"Drive":field("o",drive_path),
+                 "IdLabel":field("s","USB"),"Id":field("s","fixture-block"),"IdUUID":field("s","fixture-fs"),
+                 "DeviceNumber":field("t",2049)}
+        def listing(points, **override):
+            objects = {drive_path:drive, path:{service+".Block":{**block,**override},
+                       service+".Filesystem":{"MountPoints":field("aay",points)}}}
+            return bridge.external_storage_rows(objects,"test")
+        original = listing([mount("/run/media/test/USB")])
+        row = original["rows"][0]
+        token = row["unmountToken"]
+        self.assertRegex(token, r"^[a-f0-9]{64}$")
+        self.assertNotIn("fixture-fs", json.dumps(original))
+        unmounted = listing([])
+        self.assertEqual(unmounted["rows"][0]["storageIdentity"],row["storageIdentity"])
+        self.assertNotIn("unmountToken",unmounted["rows"][0])
+        for changed in (listing([mount("/run/media/test/USB")],IdUUID=field("s","other")),
+                        listing([mount("/run/media/test/USB2")]), listing([mount("/run/media/other/USB")]),
+                        listing([mount("/run/media/test/USB"),mount("/mnt/second")]),
+                        listing([mount("/run/media/test/USB")],Id=field("s",""))):
+            self.assertNotEqual(changed["rows"][0].get("unmountToken"),token)
+            with patch.object(bridge,"external_storage",return_value=changed), patch.object(bridge,"output") as call:
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.unmount_external_storage("sdb1",token)
+                self.assertEqual(caught.exception.code,"storage-changed")
+                call.assert_not_called()
+        with patch.object(bridge,"external_storage",side_effect=[original,unmounted]), patch.object(bridge,"output") as call:
+            self.assertEqual(bridge.main(["unmount-external-storage","sdb1",token]),unmounted)
+            call.assert_called_once_with(["busctl","--system","--auto-start=no","--allow-interactive-authorization=no",
+                "call",service,path,service+".Filesystem","Unmount","a{sv}","1","auth.no_user_interaction","b","true"],timeout=20)
+        for observed in (original, {"rows":[],"truncated":False}, listing([],IdUUID=field("s","other"))):
+            with patch.object(bridge,"external_storage",side_effect=[original,observed]), patch.object(bridge,"output") as call:
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.unmount_external_storage("sdb1",token)
+                self.assertEqual(caught.exception.code,"storage-unmount-unconfirmed")
+                call.assert_called_once()
+        with patch.object(bridge,"external_storage",return_value=original), \
+             patch.object(bridge,"output",side_effect=subprocess.TimeoutExpired("busctl",20)) as call:
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.unmount_external_storage("sdb1",token)
+            self.assertEqual(caught.exception.code,"storage-unmount-failed")
+            call.assert_called_once()
+        with patch.object(bridge,"external_storage") as read, patch.object(bridge,"output") as call:
+            for device, bad in (("../sdb1",token),("sdb1","bad")):
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.unmount_external_storage(device,bad)
+            read.assert_not_called()
+            call.assert_not_called()
 
     def test_trash_open_uses_only_fixed_virtual_location_and_no_fallback(self):
         for desktop, tools, expected in (

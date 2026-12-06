@@ -6,6 +6,7 @@ import fcntl
 import gettext
 import configparser
 import importlib.util
+import hashlib
 import json
 import os
 import pwd
@@ -590,14 +591,35 @@ def file_place(place):
 
 
 UDISKS = "org.freedesktop.UDisks2"
+STORAGE_PREFIX = "/org/freedesktop/UDisks2/block_devices/"
+
+
+def storage_digest(parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def storage_identity(path, block, drive_path, drive):
+    """Optional identity evidence; never export raw UUIDs or drive identifiers."""
+    def value(fields, key, signature):
+        item = fields.get(key)
+        return item.get("data") if isinstance(item, dict) and item.get("type") == signature else None
+    block_id = value(block, "Id", "s")
+    fs_uuid = value(block, "IdUUID", "s")
+    drive_id = value(drive, "Id", "s")
+    number = value(block, "DeviceNumber", "t")
+    if not all(isinstance(item, str) and 0 < len(item) <= 1024 for item in (block_id, fs_uuid, drive_id)):
+        return None
+    if type(number) is not int or not 0 < number < 2**64:
+        return None
+    return storage_digest([path, drive_path, block_id, fs_uuid, drive_id, number])
 
 
 def external_storage_rows(objects, username):
-    """Translate a UDisks snapshot into user-facing, read-only filesystem rows."""
+    """Translate a UDisks snapshot into bounded filesystem rows and optional action evidence."""
     if not isinstance(objects, dict) or len(objects) > 4096:
         raise ValueError("Invalid storage snapshot")
     rows = []
-    prefix = "/org/freedesktop/UDisks2/block_devices/"
+    prefix = STORAGE_PREFIX
     roots = (Path("/run/media") / username, Path("/media") / username)
 
     def prop(fields, key, signature):
@@ -649,7 +671,14 @@ def external_storage_rows(objects, username):
             safe = not any(unicodedata.category(ch)[0] == "C" for ch in str(folder))
             if not url and safe and any(root in folder.parents for root in roots):
                 url = folder.as_uri()
-        rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
+        row = {"device": device, "label": label, "mounted": bool(points), "url": url}
+        identity = storage_identity(path, block, drive_path, drive)
+        if identity is not None:
+            row["storageIdentity"] = identity
+            # Never unmount a multi-mount filesystem or another user's path.
+            if len(points) == 1 and url:
+                row["unmountToken"] = storage_digest([identity, url])
+        rows.append(row)
     rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
     return {"rows": rows[:32], "truncated": len(rows) > 32}
 
@@ -715,6 +744,33 @@ def open_external_storage(device):
         raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
     return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
                                ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def unmount_external_storage(device, token):
+    """Request one ordinary UDisks filesystem unmount, never force or power off."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    if not row or row.get("unmountToken") != token or not row.get("storageIdentity"):
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    # A single current user's automount was verified by external_storage_rows.
+    # UDisks/Polkit remain responsible for authorization and busy filesystems.
+    # No force option, no privileged fallback, no retry after a timeout.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "--allow-interactive-authorization=no",
+                "call", UDISKS, STORAGE_PREFIX + device, UDISKS + ".Filesystem",
+                "Unmount", "a{sv}", "1", "auth.no_user_interaction", "b", "true"], timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-unmount-failed", "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 장치 상태를 다시 확인하세요.") from error
+    # A method reply alone is not proof that this filesystem is unmounted.
+    try:
+        listing = external_storage()
+    except BridgeError as error:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.") from error
+    observed = next((item for item in listing["rows"] if item["device"] == device), None)
+    if not observed or observed.get("storageIdentity") != row["storageIdentity"] or observed["mounted"]:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.")
+    return listing
 
 
 def open_file_manager():
@@ -806,6 +862,130 @@ def home_storage():
     except (OSError, RuntimeError, ValueError) as error:
         raise BridgeError("storage-unavailable", "저장 공간을 확인하지 못했습니다. 다시 확인하세요.") from error
     return {"total": total, "available": available}
+
+
+def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
+    """Bounded read-only allocated-byte estimate of immediate home groups.
+
+    Use directory descriptors, do not follow symlinks or open file contents.
+    Results are observations, not reclaimable bytes or filesystem totals.
+    """
+    home = Path.home() if home is None else Path(home)
+    if not home.is_absolute() or home == Path("/"):
+        raise BridgeError("storage-unavailable", "홈 폴더를 확인하지 못했습니다.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    deadline = time.monotonic() + seconds
+    scanned = 0
+    partial = False
+    stopped = False
+    seen_dirs = set()
+    rows = []
+
+    def entries(fd):
+        nonlocal scanned, partial, stopped
+        try:
+            with os.scandir(fd) as stream:
+                for entry in stream:
+                    if scanned >= max_entries or time.monotonic() >= deadline:
+                        partial = stopped = True
+                        return
+                    scanned += 1
+                    try:
+                        yield entry.name, entry.stat(follow_symlinks=False)
+                    except OSError:
+                        partial = True
+        except OSError:
+            partial = True
+
+    def allocated(info, seen_files):
+        nonlocal partial
+        identity = (info.st_dev, info.st_ino)
+        if info.st_nlink > 1:
+            if identity in seen_files:
+                return 0
+            seen_files.add(identity)
+        size = info.st_blocks * 512
+        if not 0 <= size <= 2**53 - 1:
+            partial = True
+            return 0
+        return size
+
+    def directory(fd, name, expected, depth, seen_files):
+        nonlocal partial
+        if depth > 24:
+            partial = True
+            return 0
+        child = None
+        try:
+            child = os.open(name, flags, dir_fd=fd)
+            actual = os.fstat(child)
+            identity = (actual.st_dev, actual.st_ino)
+            if identity != (expected.st_dev, expected.st_ino) or identity in seen_dirs:
+                partial = True
+                return 0
+            seen_dirs.add(identity)
+            size = 0
+            for nested, info in entries(child):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    size += allocated(info, seen_files)
+                elif stat.S_ISDIR(info.st_mode):
+                    size += directory(child, nested, info, depth + 1, seen_files)
+                if stopped:
+                    break
+            if size > 2**53 - 1:
+                partial = True
+                return 0
+            return size
+        except OSError:
+            partial = True
+            return 0
+        finally:
+            if child is not None:
+                os.close(child)
+
+    def displayable(name):
+        return (0 < len(name) <= 255 and not any(
+            ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff
+            or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            for c in name))
+
+    try:
+        resolved = home.resolve(strict=True)
+        if resolved == Path("/"):
+            raise ValueError("Refusing filesystem root")
+        root = os.open(resolved, flags)
+        try:
+            info = os.fstat(root)
+            device = info.st_dev
+            seen_dirs.add((device, info.st_ino))
+            direct = 0
+            direct_seen = set()
+            for name, info in entries(root):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    direct += allocated(info, direct_seen)
+                elif stat.S_ISDIR(info.st_mode):
+                    if not displayable(name):
+                        partial = True
+                        continue
+                    size = directory(root, name, info, 1, set())
+                    if size > 0:
+                        rows.append({"kind": "folder", "name": name, "bytes": size})
+                if stopped:
+                    break
+            if 0 < direct <= 2**53 - 1:
+                rows.append({"kind": "files", "name": "", "bytes": direct})
+            elif direct > 2**53 - 1:
+                partial = True
+        finally:
+            os.close(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-unavailable", "폴더별 용량을 확인하지 못했습니다.") from error
+    rows.sort(key=lambda row: (-row["bytes"], row["kind"], row["name"]))
+    return {"rows": rows[:8], "partial": partial, "scanned": scanned}
 
 
 def status(skip=()):
@@ -1429,12 +1609,16 @@ def main(args):
         return default_app_request(args[1], args[2], args[3])
     if args == ["storage"]:
         return home_storage()
+    if args == ["storage-breakdown"]:
+        return home_storage_breakdown()
     if args == ["external-storage"]:
         return external_storage()
     if args == ["open-trash"]:
         return open_trash()
     if len(args) == 2 and args[0] == "open-external-storage":
         return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "unmount-external-storage":
+        return unmount_external_storage(args[1], args[2])
     if args == ["open-file-manager"]:
         return open_file_manager()
     if args == ["status"]:

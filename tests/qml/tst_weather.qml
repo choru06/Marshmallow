@@ -271,6 +271,8 @@ Item {
             compare(findChild(settings, "weatherTemperature").text, "—");
             wait(30);
             verify(!weather.dataValid);
+            compare(network.requests.length, 2, "deferred configure respects the retry deadline");
+            verify(weather.error !== "");
         }
         function test_visibility_refresh_replaces_inflight_request_for_new_location() {
             selectSaved();
@@ -309,6 +311,28 @@ Item {
             network.respond(1, forecast(0, 7));
             verify(weather.dataValid);
             compare(weather.data.temperature, 7);
+        }
+        function test_immediate_location_refresh_loads_only_matching_cache() {
+            memoryCache.saved = {};
+            memoryCache.saves = [];
+            const provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            network.respond(0, forecast(0, 30));
+            const cached = Object.assign({}, provider.data, {temperature: 5});
+            const targetKey = "35.18000,129.07000:부산";
+            memoryCache.saved = ({[targetKey]: cached});
+            provider.latitude = 35.18;
+            provider.longitude = 129.07;
+            provider.locationName = "부산";
+            compare(provider.data, null);
+            compare(provider.locationKey, targetKey);
+            verify(provider.refresh());
+            compare(provider.data.temperature, 5);
+            wait(30);
+            compare(network.requests.length, 2);
+            network.respond(1, {error: true}, 503);
+            compare(provider.data.temperature, 5, "only this city's last reading is retained");
+            verify(provider.stale);
         }
         function test_location_change_and_disabled_weather_abort_and_ignore_old_replies() {
             selectSaved();

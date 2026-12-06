@@ -169,7 +169,7 @@ test('settings namespace is explicit and never exposes executable actions', () =
     assert.equal(logic.settingMatches('야간 모드', {nightLight:true})[0].page, 'nightlight');
     assert.equal(logic.settingMatches('blue light', {nightLight:true})[0].id, 'night-light');
     assert.equal(logic.settingMatches('globalThis.process.exit()', {}).length, 0);
-    assert.equal(logic.settingMatches('', {}).length, 10);
+    assert.equal(logic.settingMatches('', {}).length, logic.settingPages.filter(entry => logic.settingAllowed(entry, {})).length);
     for (const entry of logic.settingPages) {
         assert.equal(typeof entry.page, 'string');
         assert.equal(entry.command, undefined);
@@ -204,7 +204,9 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
+        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -388,6 +390,38 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
     }
+});
+
+test('explicit settings browse returns the entire available closed catalog', () => {
+    const features={standalone:true,brightness:true,nightLight:true,captureReady:true,modules:[]};
+    const all=logic.settingMatches('',features);
+    assert.equal(all.length,logic.settingPages.filter(e=>logic.settingAllowed(e,features)).length);
+    assert.ok(all.length>25);
+    assert.equal(new Set(all.map(e=>e.id)).size,all.length);
+    assert.ok(all.some(e=>e.id==='default-apps'));
+    assert.ok(all.some(e=>e.id==='night-light'));
+    assert.equal(all.some(e=>e.module),false);
+    assert.equal(logic.settingMatches(null,features).length,0);
+    assert.ok(logic.settingSuggestions('저장 공간',features).length<=2);
+});
+test('device settings navigate to fixed existing controls and respect availability', () => {
+    for(const [query,id,target] of [
+        ['저장 공간','home-storage','homeStorageRefresh'],
+        ['disk space','home-storage','homeStorageRefresh'],
+        ['외부 저장 장치','external-storage','externalStorageRefresh'],
+        ['usb drive','external-storage','externalStorageRefresh'],
+        ['최근 파일','recent-files','recentFilesToggle'],
+        ['기기 정보','device-info','deviceInfoToggle'],
+        ['연결 상태 점검','session-diagnostics','standaloneDiagnosticsToggle']
+    ]) {
+        const found=logic.settingMatches(query,{standalone:true}).find(e=>e.id===id);
+        assert.ok(found,query);
+        assert.equal(found.page,'controls');
+        assert.equal(logic.settingFocusTarget(found),target);
+        assert.equal(found.run,undefined);
+    }
+    assert.equal(logic.settingMatches('연결 상태 점검',{}).some(e=>e.id==='session-diagnostics'),false);
+    assert.equal(logic.settingFocusTarget({focusTarget:'externalStorageManager'}),'');
 });
 
 

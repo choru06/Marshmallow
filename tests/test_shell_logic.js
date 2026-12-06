@@ -168,6 +168,27 @@ test('session actions cannot enter the delayed action queue', () => {
         [['brightness', '60'], ['volume', '70']]);
 });
 
+test('changing the microphone discards only pending microphone gain writes', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function discardPendingMicLevels(');
+    const end = source.indexOf('\n    }', start);
+    assert.ok(start >= 0 && end > start);
+    const scope = {actionQueue: [['volume', '20'], ['mic-volume', '80'], ['wifi', 'on'], ['mic-volume', '30'], ['sound', 'mute']]};
+    const original = scope.actionQueue;
+    const discard = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return discardPendingMicLevels;}')(scope);
+    discard();
+    assert.deepEqual(scope.actionQueue, [['volume', '20'], ['wifi', 'on'], ['sound', 'mute']]);
+    assert.equal(original.length, 5);
+    discard();
+    assert.deepEqual(scope.actionQueue, [['volume', '20'], ['wifi', 'on'], ['sound', 'mute']]);
+    assert.match(source, /onMicrophoneTargetChanged: discardPendingMicLevels\(\)/);
+    assert.match(source, /onMicrophoneSelectionBusyChanged: if \(microphoneSelectionBusy\) discardPendingMicLevels\(\)/);
+    const runStart = source.indexOf('    function runAction(');
+    const runEnd = source.indexOf('\n    }', runStart);
+    const run = new Function('scope', 'with (scope) {' + source.slice(runStart, runEnd + 6) + '; return runAction;}')({microphoneSelectionBusy: true});
+    assert.equal(run('mic-volume', '95'), false);
+});
+
 test('production session dispatch refuses busy requests in Plasma and standalone', () => {
     const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
     const start = source.indexOf('    function runAction(');
@@ -181,7 +202,7 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 const pending = busy === 'queue' ? [['volume', '65']] : [];
                 const calls = [];
                 const scope = {
-                    standaloneMode, sessionActions: kinds, actionMessage: '', lockRouter: null, page: '',
+                    standaloneMode, sessionActions: kinds, actionMessage: '', lockRouter: null, page: '', microphoneSelectionBusy: false,
                     action: {running: busy === 'running', mutationToken: busy === 'mutationToken' ? 1 : 0},
                     actionQueue: pending.slice(), deviceState: {mutationBusy: busy === 'shared'},
                     ActionQueue: queue, deviceActionBlocked: () => false,
@@ -212,5 +233,50 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 scope.lockRouter = null;
             }
         }
+    }
+});
+
+test('power profile requests cannot enter the delayed action queue', () => {
+    const pending = [['brightness', '60']];
+    for (const profile of ['power-saver','balanced','performance']) {
+        assert.equal(queue.append([], 'power-profile', profile, 8), null);
+        assert.equal(queue.append(pending, 'power-profile', profile, 8), null);
+    }
+    assert.deepEqual(pending, [['brightness','60']]);
+});
+
+test('production power profile dispatch rejects contention and rechecks live support', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function runAction(');
+    const end = source.indexOf('\n    }', start);
+    const makeRun = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return runAction;}');
+    for (const reason of ['running','token','queue','shared','radio','fallback','revoked','unsupported','already-active']) {
+        const pending = reason === 'queue' ? [['volume','65']] : [];
+        const calls = [];
+        const scope = {
+            standaloneMode:true,sessionActions:[],actionMessage:'',
+            action:{running:reason==='running',mutationToken:reason==='token'?1:0},
+            actionQueue:pending.slice(),deviceState:{mutationBusy:reason==='shared',powerProfileMessage:''},
+            sessionExtras:{powerBusy:reason==='fallback'},
+            deviceActionBlocked:()=>reason==='radio'||reason==='shared',
+            ActionQueue:queue,Qt:{callLater(){}},nextAction(){},
+            startAction(...args){calls.push(args)},nativeRadio:()=>reason!=='revoked',
+            taskMonitor:{deviceFields:{powerProfiles:reason==='unsupported'?['balanced']:['balanced','power-saver'],
+                powerProfile:reason==='already-active'?'power-saver':'balanced'}}
+        };
+        const run = makeRun(scope);
+        assert.equal(run('power-profile','power-saver'),false,reason);
+        assert.deepEqual(scope.actionQueue,pending);
+        assert.deepEqual(calls,[]);
+        scope.action={running:false,mutationToken:0};
+        scope.actionQueue=[];
+        scope.deviceState.mutationBusy=false;
+        scope.sessionExtras.powerBusy=false;
+        scope.deviceActionBlocked=()=>false;
+        scope.nativeRadio=()=>true;
+        scope.taskMonitor.deviceFields={powerProfiles:['balanced','power-saver'],powerProfile:'balanced'};
+        assert.deepEqual(calls,[], 'becoming ready cannot replay a request');
+        assert.equal(run('power-profile','power-saver'),true,reason);
+        assert.deepEqual(calls,[['power-profile','power-saver']]);
     }
 });
