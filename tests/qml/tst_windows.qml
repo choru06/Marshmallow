@@ -436,10 +436,12 @@ Item {
             tryCompare(part("windowGrid"),"count",1);
             page.selectWindowStateFilter("not-minimized");
             tryCompare(part("windowGrid"),"count",1);
+            tryVerify(() => findChild(page, "windowCard-b") !== null);
             compare(part("windowCard-b").windowId,"b");
             page.selectWindowAppFilter("");
             page.selectWindowStateFilter("unknown");
             tryCompare(part("windowGrid"),"count",1);
+            tryVerify(() => findChild(page, "windowCard-c") !== null);
             compare(part("windowCard-c").windowId,"c");
             page.selectWindowAppFilter("blender");
             windowState.windows=[c];
