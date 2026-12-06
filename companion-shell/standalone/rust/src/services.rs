@@ -23,6 +23,9 @@ const SERVICES: [&str; 4] = [NM, BLUEZ, POWER, PPD];
 #[path = "service_reads.rs"]
 mod service_reads;
 use service_reads::ServiceReads;
+#[path = "service_actions.rs"]
+mod service_actions;
+use service_actions::ServiceActions;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -752,6 +755,16 @@ async fn subscribe(conn: &Connection, service: &str) -> zbus::Result<MessageStre
     MessageStream::for_match_rule(rule,conn,Some(128)).await
 }
 
+async fn execute_action(conn: &Connection, req: RadioRequest, invalidated: std::rc::Rc<std::cell::Cell<bool>>) -> (RadioRequest, Option<Value>, &'static str) {
+    // Queued commands retain their original deadline, even for backlight.
+    let (value,error) = if invalidated.get() { (None,"unavailable") }
+        else if req.expires <= Instant::now() { (None,"expired") }
+        else if req.service == BACKLIGHT { backlight_action(conn,&req).await }
+        else if req.join.is_some() { join_action(conn,&req).await }
+        else { radio_action(conn,&req).await };
+    (req,value,error)
+}
+
 async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Receiver<RadioRequest>) -> Option<()> {
     let conn = tokio::time::timeout(DEADLINE,Connection::system()).await.ok()?.ok()?;
     let mut nm = subscribe(&conn,NM).await.ok()?;
@@ -761,6 +774,8 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut login = subscribe(&conn,LOGIN).await.ok()?;
     let rule = MatchRule::builder().msg_type(Type::Signal).sender(BUS).ok()?.interface(BUS).ok()?.member("NameOwnerChanged").ok()?.build();
     let mut owners = MessageStream::for_match_rule(rule,&conn,Some(128)).await.ok()?;
+    let mut actions = ServiceActions::new();
+    let outcome: Option<()> = async {
     let mut last = BTreeMap::new();
     let mut recovery: BTreeMap<&'static str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
     let mut reads = ServiceReads::new();
@@ -779,7 +794,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut previous_cpu = None;
     let mut latest_metrics = Value::Null;
     loop {
-        let next = recovery.iter().filter(|(s,_)| !reads.pending(s)).filter_map(|(_,r)|r.next).min();
+        let next = recovery.iter().filter(|(s,_)| !reads.pending(s) && !actions.active(s)).filter_map(|(_,r)|r.next).min();
         let deadline = next.unwrap_or_else(||tokio::time::Instant::now()+Duration::from_secs(3600));
         let (service,owner_changed) = tokio::select! {
             (service, reading, dirty) = reads.next() => {
@@ -789,7 +804,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if dirty { reads.request(service, || read_service(&conn,service)); }
                 continue;
             }
-            _ = backlight_timer.tick() => {
+            _ = backlight_timer.tick(), if !actions.active(BACKLIGHT) => {
                 let control = matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))));
                 let v = record(BACKLIGHT, Some(backlight_value(control)));
                 if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
@@ -821,15 +836,40 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 continue;
             }
             req = requests.recv() => {
-                let req=req?; reads.cancel(req.service);
-                let (value,error)=if req.service == BACKLIGHT { backlight_action(&conn,&req).await }
-                    else if req.join.is_some() { join_action(&conn,&req).await }
-                    else { radio_action(&conn,&req).await };
-                let v=record(req.service,value.clone());
-                if last.get(req.service)!=Some(&v){publish(&v).ok()?;last.insert(req.service,v);}
-                let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
-                if let Some(state) = recovery.get_mut(req.service) { state.observe(reading,tokio::time::Instant::now()); }
+                let req=req?;
+                let service = req.service;
+                if req.expires <= Instant::now() {
+                    publish(&req.reply(false,"expired",None)).ok()?;
+                    continue;
+                }
+                match actions.submit(service, req, |req,invalidated| execute_action(&conn,req,invalidated)) {
+                    Ok(()) => reads.cancel(service),
+                    Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
+                }
+                continue;
+            }
+            result = actions.next(), if !actions.is_empty() => {
+                let (req,mut value,mut error) = result?;
+                let service = req.service;
+                let completed = actions.complete(service)?;
+                if completed.invalidated { value = None; error = "unconfirmed"; }
+                let v=record(service,value.clone());
+                if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
+                if let Some(state) = recovery.get_mut(service) {
+                    let reading=match value.clone(){Some(v)=>Reading::Ready(v),None=>Reading::Failed};
+                    state.observe(reading,tokio::time::Instant::now());
+                }
                 publish(&req.reply(error.is_empty(),error,value.as_ref())).ok()?;
+                if let Some(queued) = completed.queued {
+                    if let Err(req) = actions.submit(service,queued,|req,invalidated| execute_action(&conn,req,invalidated)) {
+                        publish(&req.reply(false,"unavailable",None)).ok()?;
+                    }
+                    if completed.dirty || error == "expired" { actions.mark_dirty(service); }
+                } else if service == BACKLIGHT {
+                    backlight_timer.reset_immediately();
+                } else if completed.dirty || error == "expired" {
+                    reads.request(service, || read_service(&conn,service));
+                }
                 continue;
             }
             m = nm.next() => { let m = m?.ok()?; if !relevant(NM,&m) {continue;} (NM,false) },
@@ -850,6 +890,13 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 if name == LOGIN {
+                    if actions.active(BACKLIGHT) {
+                        if let Some(req) = actions.invalidate(BACKLIGHT) {
+                            publish(&req.reply(false,"unavailable",None)).ok()?;
+                        }
+                        let v = record(BACKLIGHT,None);
+                        if last.get(BACKLIGHT)!=Some(&v){publish(&v).ok()?;last.insert(BACKLIGHT,v);}
+                    }
                     diagnostic_read = None;
                     let v = diagnostic_record("power-capabilities", normalized_capabilities(false, None, None, None));
                     if last.get("power-capabilities") != Some(&v) { publish(&v).ok()?; last.insert("power-capabilities", v); }
@@ -860,19 +907,43 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 (*service,true)
             }
             _ = tokio::time::sleep_until(deadline), if next.is_some() => {
-                let Some((service,_))=recovery.iter().filter(|(s,r)|!reads.pending(s) && r.next.is_some_and(|t|t<=tokio::time::Instant::now())).min_by_key(|(_,r)|r.next) else {continue;};
+                let Some((service,_))=recovery.iter().filter(|(s,r)|!reads.pending(s) && !actions.active(s) && r.next.is_some_and(|t|t<=tokio::time::Instant::now())).min_by_key(|(_,r)|r.next) else {continue;};
                 (*service,false)
             }
         };
         if owner_changed {
+            if let Some(req) = actions.invalidate(service) {
+                publish(&req.reply(false,"unavailable",None)).ok()?;
+            }
             reads.cancel(service);
             // Invalidate the old owner before a potentially slow new read.
             let v=record(service,None);
             if last.get(service)!=Some(&v){publish(&v).ok()?;last.insert(service,v);}
             *recovery.get_mut(service)?=Recovery::default();
         }
-        reads.request(service, || read_service(&conn,service));
+        if !actions.mark_dirty(service) {
+            reads.request(service, || read_service(&conn,service));
+        }
     }
+    }.await;
+    // Lost observation session: reject queued mutations, but allow started
+    // operations to finish bounded verification/cleanup before reconnect.
+    if !actions.is_empty() {
+        for service in SERVICES.into_iter().chain([BACKLIGHT]) {
+            let _ = publish(&record(service,None));
+        }
+    }
+    for service in [NM, BLUEZ, PPD, BACKLIGHT] {
+        if let Some(req) = actions.invalidate(service) {
+            let _ = publish(&req.reply(false,"unavailable",None));
+        }
+    }
+    while !actions.is_empty() {
+        let Some((req,_,_)) = actions.next().await else { break; };
+        actions.complete(req.service);
+        let _ = publish(&req.reply(false,"unconfirmed",None));
+    }
+    outcome
 }
 
 pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<RadioRequest>) {
