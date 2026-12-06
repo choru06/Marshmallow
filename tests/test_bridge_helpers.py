@@ -246,14 +246,10 @@ class BridgeHelperTests(unittest.TestCase):
              patch.object(bridge.shutil,"which",side_effect=tools.get), \
              patch.dict(os.environ,{"XDG_CURRENT_DESKTOP":"niri"}), \
              patch.object(bridge.os.path,"ismount",return_value=True) as ismount, \
-             patch.object(bridge.subprocess,"run") as run:
+             patch.object(bridge,"handoff_file_manager") as run:
             self.assertEqual(bridge.main(["open-external-storage","sdb1"]),{"requested":True})
             ismount.assert_called_once_with(Path("/run/media/test/USB #1"))
-            command, = run.call_args.args
-            self.assertEqual(command,["/usr/bin/gio","open","file:///run/media/test/USB%20%231"])
-            self.assertTrue(run.call_args.kwargs["start_new_session"])
-            for stream in ("stdin","stdout","stderr"):
-                self.assertIs(run.call_args.kwargs[stream],subprocess.DEVNULL)
+            run.assert_called_once_with(["/usr/bin/gio","open","file:///run/media/test/USB%20%231"])
             run.reset_mock()
             for device in ("sdb2","sdb9"):
                 with self.assertRaises(bridge.BridgeError) as caught:
@@ -420,6 +416,34 @@ class BridgeHelperTests(unittest.TestCase):
         reply, calls = self.bridge({"gio":"exit 0"},"open-trash","/etc/passwd")
         self.assertFalse(reply["ok"])
         self.assertEqual(calls,[])
+
+    def test_long_lived_file_manager_survives_bridge_reply(self):
+        # Unlike a launcher that forks a background app and exits, this
+        # executable itself remains alive until after the bridge has replied.
+        for tool, desktop in (("gio", "niri"), ("kioclient6", "KDE")):
+            for action in ("open-trash", "open-file-manager"):
+                with self.subTest(tool=tool, action=action), tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    fake(root, tool,
+                         'i=0; while [ ! -e "$FIXTURE/release" ] && [ "$i" -lt 100 ]; do '
+                         '/bin/sleep .1; i=$((i+1)); done\n'
+                         '[ -e "$FIXTURE/release" ] && : > "$FIXTURE/done"')
+                    env = {"PATH": folder, "HOME": folder, "LANG": "C",
+                           "XDG_CURRENT_DESKTOP": desktop, "FIXTURE": folder}
+                    started = time.monotonic()
+                    try:
+                        reply = subprocess.run([sys.executable, "-B", str(BRIDGE), action],
+                                               env=env, capture_output=True, text=True, timeout=12)
+                        elapsed = time.monotonic() - started
+                    finally:
+                        (root / "release").touch()
+                    deadline = time.monotonic() + 3
+                    while not (root / "done").exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertTrue((root / "done").exists(), "opener was terminated before completion")
+                    self.assertEqual(reply.returncode, 0, reply.stdout)
+                    self.assertEqual(json.loads(reply.stdout), {"ok": True, "value": {"requested": True}})
+                    self.assertLess(elapsed, 5, "reply must not wait for the file manager to exit")
 
     def test_slow_tools_are_probed_side_by_side(self):
         # Two tools that each take 3 s: sequential probing took 6 s or more.

@@ -785,6 +785,12 @@ def external_storage():
         raise BridgeError("storage-unavailable", "외부 저장 장치를 확인하지 못했습니다. 파일 관리자에서 확인하세요.") from error
 
 
+def handoff_file_manager(command):
+    # Import lazily: most bridge requests never open a file manager.
+    from capture import handoff_opener
+    handoff_opener(command)
+
+
 def launch_file_manager(kio_uri, gio_uri, unavailable, failed):
     """Hand one fixed URI to the file manager; never execute the target itself."""
     desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").casefold().split(":")
@@ -799,11 +805,7 @@ def launch_file_manager(kio_uri, gio_uri, unavailable, failed):
     else:
         raise BridgeError(*unavailable)
     try:
-        # The launcher hands the URL to a file manager that outlives it. Give it
-        # no pipe of ours: an inherited one would keep this call waiting until
-        # that file manager exits, and report a folder that did open as failed.
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, start_new_session=True, check=True, timeout=6)
+        handoff_file_manager(command)
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError(*failed) from error
     return {"requested": True}
