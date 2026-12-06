@@ -70,7 +70,10 @@ pub fn place_new_window(
         candidate = Point::from((candidate.x + CASCADE_STEP, candidate.y + CASCADE_STEP));
         if candidate.x > max.x || candidate.y > max.y {
             // Wrap to the top-left corner of the usable area and keep cascading.
-            candidate = usable.loc + Point::from((CASCADE_STEP / 2, CASCADE_STEP / 2));
+            candidate = Point::from((
+                (usable.loc.x + CASCADE_STEP / 2).min(max.x),
+                (usable.loc.y + CASCADE_STEP / 2).min(max.y),
+            ));
         }
     }
     centred
@@ -167,7 +170,29 @@ pub fn directional_score(
     Some((gap > 0, forward + lateral, lateral))
 }
 
-/// Half- or quarter-screen placements within the current usable area.
+/// Contiguous spans of three equal (up to one logical pixel) partitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThirdSpan {
+    First,
+    Middle,
+    Last,
+    FirstTwo,
+    LastTwo,
+}
+
+impl ThirdSpan {
+    fn bounds(self) -> (i64, i64) {
+        match self {
+            Self::First => (0, 1),
+            Self::Middle => (1, 2),
+            Self::Last => (2, 3),
+            Self::FirstTwo => (0, 2),
+            Self::LastTwo => (1, 3),
+        }
+    }
+}
+
+/// Half-, quarter- or third-screen placements within the current usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
     Left,
@@ -178,12 +203,14 @@ pub enum SnapSide {
     TopRight,
     BottomLeft,
     BottomRight,
+    Columns(ThirdSpan),
+    Rows(ThirdSpan),
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom => None,
+            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -191,7 +218,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right => None,
+            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -227,6 +254,18 @@ impl PlacementMemory {
     }
 }
 
+/// Shared boundaries guarantee that adjacent thirds cover the entire axis.
+/// Use a wider integer for multiplication and reject unrepresentable origins.
+fn third_axis(origin: i32, length: i32, span: ThirdSpan) -> Option<(i32, i32)> {
+    if length < 3 {
+        return None;
+    }
+    let (start, end) = span.bounds();
+    let start = i64::from(length) * start / 3;
+    let end = i64::from(length) * end / 3;
+    Some((i32::try_from(i64::from(origin) + start).ok()?, i32::try_from(end - start).ok()?))
+}
+
 /// A strict split: do not overlap adjacent regions or violate client size hints.
 /// Right and bottom get the spare pixel when dimensions are odd.
 pub fn snap_rect(
@@ -236,6 +275,22 @@ pub fn snap_rect(
 ) -> Option<Rectangle<i32, Logical>> {
     if usable.size.w < 1 || usable.size.h < 1 {
         return None;
+    }
+    if let SnapSide::Columns(span) | SnapSide::Rows(span) = side {
+        let (x, width, y, height) = match side {
+            SnapSide::Columns(_) => {
+                let (x, width) = third_axis(usable.loc.x, usable.size.w, span)?;
+                (x, width, usable.loc.y, usable.size.h)
+            }
+            SnapSide::Rows(_) => {
+                let (y, height) = third_axis(usable.loc.y, usable.size.h, span)?;
+                (usable.loc.x, usable.size.w, y, height)
+            }
+            _ => return None,
+        };
+        let size = limits.clamp(width, height);
+        return (size.w == width && size.h == height)
+            .then(|| Rectangle::new((x, y).into(), size));
     }
     let left = usable.size.w / 2;
     let (x, width) = match side.horizontal_half() {
@@ -655,6 +710,71 @@ mod tests {
         let limits = SizeLimits::default();
         assert_eq!(snap_rect(rect(-20, 30, 800, 500), SnapSide::Right, limits), Some(rect(380, 30, 400, 500)));
         assert_eq!(snap_rect(rect(-20, 60, 1200, 900), SnapSide::Right, limits), Some(rect(580, 60, 600, 900)));
+    }
+
+    #[test]
+    fn thirds_partition_both_axes_without_gaps_and_preserve_origin() {
+        use ThirdSpan::*;
+        let area = rect(-30, 40, 1001, 701);
+        let limits = SizeLimits::default();
+        for (span, column, row) in [
+            (First, rect(-30, 40, 333, 701), rect(-30, 40, 1001, 233)),
+            (Middle, rect(303, 40, 334, 701), rect(-30, 273, 1001, 234)),
+            (Last, rect(637, 40, 334, 701), rect(-30, 507, 1001, 234)),
+            (FirstTwo, rect(-30, 40, 667, 701), rect(-30, 40, 1001, 467)),
+            (LastTwo, rect(303, 40, 668, 701), rect(-30, 273, 1001, 468)),
+        ] {
+            assert_eq!(snap_rect(area, SnapSide::Columns(span), limits), Some(column));
+            assert_eq!(snap_rect(area, SnapSide::Rows(span), limits), Some(row));
+        }
+    }
+
+    #[test]
+    fn thirds_reject_tiny_outputs_and_incompatible_client_limits() {
+        use ThirdSpan::*;
+        let limits = SizeLimits::default();
+        assert_eq!(snap_rect(rect(0, 0, 2, 600), SnapSide::Columns(FirstTwo), limits), None);
+        assert_eq!(snap_rect(rect(0, 0, 600, 2), SnapSide::Rows(Last), limits), None);
+        let limits = SizeLimits { min: (400, 400).into(), max: (0, 0).into() };
+        let area = rect(0, 0, 900, 900);
+        assert_eq!(snap_rect(area, SnapSide::Columns(First), limits), None);
+        assert_eq!(snap_rect(area, SnapSide::Rows(Middle), limits), None);
+        assert!(snap_rect(area, SnapSide::Columns(LastTwo), limits).is_some());
+        assert!(snap_rect(area, SnapSide::Rows(FirstTwo), limits).is_some());
+        let max = SizeLimits { min: (0, 0).into(), max: (500, 0).into() };
+        assert_eq!(snap_rect(area, SnapSide::Columns(FirstTwo), max), None);
+    }
+
+    #[test]
+    fn thirds_preserve_original_floating_geometry_across_placements() {
+        let original = rect(30, 60, 300, 200);
+        let area = rect(-10, 40, 900, 600);
+        let mut memory = PlacementMemory::default();
+        let mut current = original;
+        for side in [
+            SnapSide::Left,
+            SnapSide::Columns(ThirdSpan::FirstTwo),
+            SnapSide::Rows(ThirdSpan::Middle),
+            SnapSide::BottomRight,
+        ] {
+            memory.enter(Some(current), Some(side));
+            current = snap_rect(area, side, SizeLimits::default()).unwrap();
+        }
+        assert_eq!(memory.restore(), Some(original));
+    }
+
+    #[test]
+    fn cascade_never_leaves_a_tight_usable_area() {
+        let usable = rect(-20, 40, 500, 300);
+        for size in [(500, 300), (495, 290), (500, 200), (400, 300)] {
+            let mut occupied = Vec::new();
+            for _ in 0..10 {
+                let next = place_new_window(usable, size.into(), &occupied);
+                assert!(next.x >= -20 && next.y >= 40);
+                assert!(next.x + size.0 <= 480 && next.y + size.1 <= 340);
+                occupied.push(next);
+            }
+        }
     }
 
     #[test]

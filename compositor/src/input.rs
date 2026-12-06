@@ -149,6 +149,18 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::AdjacentWorkspace { next, move_window } = &binding.action {
+                if !state.can_toggle_desktop() || state.stack.adjacent_workspace(*next).is_none()
+                    || (*move_window && state.focused_window().is_none())
+                {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::LastWorkspace
+                && (!state.can_toggle_desktop() || state.stack.last_workspace().is_none())
+            {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -196,6 +208,20 @@ impl State {
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
+            Action::AdjacentWorkspace { next, move_window } => {
+                if let Some(workspace) = self.stack.adjacent_workspace(next) {
+                    if move_window {
+                        self.move_focused_to_workspace(workspace);
+                    } else {
+                        self.switch_workspace(workspace);
+                    }
+                }
+            }
+            Action::LastWorkspace => {
+                if let Some(workspace) = self.stack.last_workspace() {
+                    self.switch_workspace(workspace);
+                }
+            }
             Action::Snap(side) => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

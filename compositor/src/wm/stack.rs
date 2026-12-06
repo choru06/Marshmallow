@@ -19,6 +19,7 @@ pub const WORKSPACE_COUNT: u8 = 9;
 pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     active_workspace: u8,
+    last_workspace: Option<u8>,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
@@ -37,6 +38,7 @@ impl<T> Default for Stack<T> {
         Self {
             entries: Vec::new(),
             active_workspace: 1,
+            last_workspace: None,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
         }
@@ -56,6 +58,19 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.active_workspace
     }
 
+    /// The last successfully left workspace, not the last moved window.
+    pub fn last_workspace(&self) -> Option<u8> {
+        self.last_workspace
+    }
+
+    pub fn adjacent_workspace(&self, next: bool) -> Option<u8> {
+        if next {
+            (self.active_workspace < WORKSPACE_COUNT).then(|| self.active_workspace + 1)
+        } else {
+            (self.active_workspace > 1).then(|| self.active_workspace - 1)
+        }
+    }
+
     pub fn workspace_of(&self, item: &T) -> Option<u8> {
         self.position(item).map(|index| self.entries[index].workspace)
     }
@@ -72,6 +87,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.active_workspace {
             return false;
         }
+        self.last_workspace = Some(self.active_workspace);
         self.active_workspace = workspace;
         true
     }
@@ -266,6 +282,43 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn adjacent_workspaces_stop_at_boundaries_and_history_tracks_successful_switches() {
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.adjacent_workspace(false), None);
+        assert_eq!(stack.adjacent_workspace(true), Some(2));
+        assert_eq!(stack.last_workspace(), None);
+        assert!(stack.switch_workspace(2));
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert_eq!(stack.adjacent_workspace(false), Some(1));
+        assert_eq!(stack.adjacent_workspace(true), Some(3));
+        assert!(!stack.switch_workspace(2));
+        assert!(!stack.switch_workspace(0));
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.adjacent_workspace(true), None);
+        assert_eq!(stack.last_workspace(), Some(2));
+        assert!(stack.switch_workspace(stack.last_workspace().unwrap()));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(stack.last_workspace(), Some(9));
+        assert!(stack.switch_workspace(stack.last_workspace().unwrap()));
+        assert_eq!(stack.active_workspace(), 9);
+    }
+
+    #[test]
+    fn moving_to_adjacent_workspace_does_not_change_switch_history() {
+        let mut stack = stack_of(&[1, 2]);
+        assert!(stack.switch_workspace(2));
+        stack.push(3);
+        assert!(stack.move_visible_to_workspace(&3, stack.adjacent_workspace(true).unwrap()));
+        assert_eq!(stack.workspace_of(&3), Some(3));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert!(visible(&stack).is_empty());
+        assert!(stack.switch_workspace(3));
+        assert_eq!(visible(&stack), vec![3]);
     }
 
     #[test]

@@ -16,7 +16,11 @@ autostart = [
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
+# Super+Alt+1..5 snap to left/center/right third, left/right two thirds.
+# Super+Ctrl+1..5 snap to top/middle/bottom third, top/bottom two thirds.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
+# Super+Alt+Page_Up/Page_Down switch adjacent workspace; add Shift to move only.
+# Super+grave switches back to the last workspace.
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true

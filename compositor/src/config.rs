@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FocusDirection, SnapSide}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FocusDirection, SnapSide, ThirdSpan}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub enum Action {
     RestoreFloating,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
+    AdjacentWorkspace { next: bool, move_window: bool },
+    LastWorkspace,
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -233,6 +235,21 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "snap-top-right" => Action::Snap(SnapSide::TopRight),
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
         "snap-bottom-right" => Action::Snap(SnapSide::BottomRight),
+        "snap-column-first" => Action::Snap(SnapSide::Columns(ThirdSpan::First)),
+        "snap-column-middle" => Action::Snap(SnapSide::Columns(ThirdSpan::Middle)),
+        "snap-column-last" => Action::Snap(SnapSide::Columns(ThirdSpan::Last)),
+        "snap-column-first-two" => Action::Snap(SnapSide::Columns(ThirdSpan::FirstTwo)),
+        "snap-column-last-two" => Action::Snap(SnapSide::Columns(ThirdSpan::LastTwo)),
+        "snap-row-first" => Action::Snap(SnapSide::Rows(ThirdSpan::First)),
+        "snap-row-middle" => Action::Snap(SnapSide::Rows(ThirdSpan::Middle)),
+        "snap-row-last" => Action::Snap(SnapSide::Rows(ThirdSpan::Last)),
+        "snap-row-first-two" => Action::Snap(SnapSide::Rows(ThirdSpan::FirstTwo)),
+        "snap-row-last-two" => Action::Snap(SnapSide::Rows(ThirdSpan::LastTwo)),
+        "workspace-previous" => Action::AdjacentWorkspace { next: false, move_window: false },
+        "workspace-next" => Action::AdjacentWorkspace { next: true, move_window: false },
+        "move-to-workspace-previous" => Action::AdjacentWorkspace { next: false, move_window: true },
+        "move-to-workspace-next" => Action::AdjacentWorkspace { next: true, move_window: true },
+        "workspace-last" => Action::LastWorkspace,
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
@@ -309,7 +326,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 23] = [
+    let table: [(&str, Action); 38] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -332,6 +349,21 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Shift+Right", Action::Snap(SnapSide::TopRight)),
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
+        ("Super+Alt+1", Action::Snap(SnapSide::Columns(ThirdSpan::First))),
+        ("Super+Alt+2", Action::Snap(SnapSide::Columns(ThirdSpan::Middle))),
+        ("Super+Alt+3", Action::Snap(SnapSide::Columns(ThirdSpan::Last))),
+        ("Super+Alt+4", Action::Snap(SnapSide::Columns(ThirdSpan::FirstTwo))),
+        ("Super+Alt+5", Action::Snap(SnapSide::Columns(ThirdSpan::LastTwo))),
+        ("Super+Ctrl+1", Action::Snap(SnapSide::Rows(ThirdSpan::First))),
+        ("Super+Ctrl+2", Action::Snap(SnapSide::Rows(ThirdSpan::Middle))),
+        ("Super+Ctrl+3", Action::Snap(SnapSide::Rows(ThirdSpan::Last))),
+        ("Super+Ctrl+4", Action::Snap(SnapSide::Rows(ThirdSpan::FirstTwo))),
+        ("Super+Ctrl+5", Action::Snap(SnapSide::Rows(ThirdSpan::LastTwo))),
+        ("Super+Alt+Page_Up", Action::AdjacentWorkspace { next: false, move_window: false }),
+        ("Super+Alt+Page_Down", Action::AdjacentWorkspace { next: true, move_window: false }),
+        ("Super+Alt+Shift+Page_Up", Action::AdjacentWorkspace { next: false, move_window: true }),
+        ("Super+Alt+Shift+Page_Down", Action::AdjacentWorkspace { next: true, move_window: true }),
+        ("Super+grave", Action::LastWorkspace),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -406,6 +438,34 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn thirds_bindings_and_relative_workspaces_are_configurable() {
+        let config = Config::default();
+        for (index, span) in [ThirdSpan::First, ThirdSpan::Middle, ThirdSpan::Last,
+                              ThirdSpan::FirstTwo, ThirdSpan::LastTwo].into_iter().enumerate() {
+            assert_eq!(action_for(&config, &format!("Super+Alt+{}", index + 1)),
+                       Some(Action::Snap(SnapSide::Columns(span))));
+            assert_eq!(action_for(&config, &format!("Super+Ctrl+{}", index + 1)),
+                       Some(Action::Snap(SnapSide::Rows(span))));
+        }
+        for (keys, name, action) in [
+            ("Super+Alt+Page_Up", "workspace-previous", Action::AdjacentWorkspace { next: false, move_window: false }),
+            ("Super+Alt+Page_Down", "workspace-next", Action::AdjacentWorkspace { next: true, move_window: false }),
+            ("Super+Alt+Shift+Page_Up", "move-to-workspace-previous", Action::AdjacentWorkspace { next: false, move_window: true }),
+            ("Super+Alt+Shift+Page_Down", "move-to-workspace-next", Action::AdjacentWorkspace { next: true, move_window: true }),
+            ("Super+grave", "workspace-last", Action::LastWorkspace),
+            ("Super+Alt+2", "snap-column-middle", Action::Snap(SnapSide::Columns(ThirdSpan::Middle))),
+            ("Super+Ctrl+5", "snap-row-last-two", Action::Snap(SnapSide::Rows(ThirdSpan::LastTwo))),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, keys), None);
+        }
+        assert_eq!(action_for(&config, "Super+2"), Some(Action::SwitchWorkspace(2)));
+        assert_eq!(action_for(&config, "Super+Shift+2"), Some(Action::MoveToWorkspace(2)));
     }
 
     #[test]
