@@ -42,6 +42,7 @@ const DEADLINE: Duration = Duration::from_secs(4);
 mod wifi_join;
 
 const BACKLIGHT: &str = "backlight";
+const ACTION_SERVICES: [&str; 4] = [NM, BLUEZ, PPD, BACKLIGHT];
 const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
 // Linux reports guest time inside user/nice; only the first eight counters
@@ -519,6 +520,12 @@ pub struct RadioRequest {
     join: Option<wifi_join::JoinTarget>,
 }
 
+// The shell may submit one request per independent service before the
+// worker is scheduled. Keep the ingress bounded without dropping that burst.
+pub fn radio_channel() -> (mpsc::Sender<RadioRequest>, mpsc::Receiver<RadioRequest>) {
+    mpsc::channel(ACTION_SERVICES.len())
+}
+
 impl RadioRequest {
     pub fn parse(v: &Value) -> Option<Self> {
         if v["version"] != 1 || v["kind"] != "device-action" || v.as_object()?.len()!=5 {return None;}
@@ -983,7 +990,7 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
             let _ = publish(&record(service,None));
         }
     }
-    for service in [NM, BLUEZ, PPD, BACKLIGHT] {
+    for service in ACTION_SERVICES {
         if let Some(req) = actions.invalidate(service) {
             let _ = publish(&req.reply(false,"unavailable",None));
         }
@@ -1030,6 +1037,37 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingress_accepts_one_request_per_service_without_worker_poll_and_is_bounded() {
+        use tokio::sync::mpsc::error::TrySendError;
+        let (tx, mut rx) = radio_channel();
+        let request = |id, verb, setting: Value| RadioRequest::parse(&json!({
+            "version":1, "kind":"device-action", "requestId":id,
+            "verb":verb, "setting":setting
+        })).unwrap();
+        // Deliberately do not poll the receiver until all four requests have
+        // arrived, as can happen when the stdin thread runs first.
+        for (id, verb, setting) in [
+            (1, "wifi", json!("on")),
+            (2, "bluetooth", json!("off")),
+            (3, "power-profile", json!("balanced")),
+            (4, "brightness", json!(70)),
+        ] {
+            assert!(tx.try_send(request(id, verb, setting)).is_ok());
+        }
+        assert!(matches!(tx.try_send(request(5, "brightness", json!(80))),
+                         Err(TrySendError::Full(_))));
+        for (index, service) in ACTION_SERVICES.into_iter().enumerate() {
+            let req = rx.try_recv().unwrap();
+            assert_eq!(req.id, index as u64 + 1);
+            assert_eq!(req.service, service);
+        }
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        assert!(tx.try_send(request(6, "brightness", json!(80))).is_ok());
+        assert_eq!(rx.try_recv().unwrap().id, 6);
+    }
+
     #[tokio::test(flavor="current_thread")]
     async fn queued_expiry_and_invalidation_fail_before_bus_mutation() {
         let bus = PrivateBus::start();
