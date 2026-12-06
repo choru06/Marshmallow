@@ -53,6 +53,8 @@ Item {
     readonly property var privacyState: stateModel.privacyState || null
     readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    // Object identity matters: PipeWire can reuse a node's numeric id.
+    readonly property var microphoneTarget: liveMic && !sourceSelectionBusy ? microphoneState.source ?? null : null
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
     readonly property real micLevel: {
@@ -2281,6 +2283,7 @@ Item {
                 LevelBar {
                     objectName: "micVolumeSlider"
                     theme: controls.theme
+                    targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
@@ -2289,7 +2292,8 @@ Item {
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
                     onSettled: level => {
-                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                        if (visible && enabled && !controls.sourceSelectionBusy)
+                            controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
                 GridLayout {

@@ -2006,6 +2006,39 @@ Item {
             scene.device = {mic: {available: true, muted: false}};
             verify(!bar.visible, "an older helper with no level must not invent a reading");
         }
+        function test_microphone_gain_does_not_follow_an_old_gesture_to_a_new_source() {
+            controls.width = 620;
+            scene.audioState = pipewire;
+            // Different nodes may even have the same numeric id after unplug.
+            const first = {id: 10};
+            const second = {id: 10};
+            pipewire.source = first;
+            pipewire.sourceReady = true;
+            pipewire.micPercent = 45;
+            const bar = findChild(controls, "micVolumeSlider");
+            tryVerify(() => bar.visible && bar.enabled);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(bar.value, 50);
+            verify(bar.awaitingEcho);
+            const count = scene.actions.length;
+            pipewire.source = second;
+            compare(bar.value, 45, "same reading on a different source discards the old optimistic value");
+            verify(!bar.awaitingEcho);
+            const y = bar.height - 24;
+            mousePress(bar, bar.width - 20, y);
+            verify(bar.held);
+            pipewire.source = first;
+            pipewire.micPercent = 25;
+            compare(bar.held, false);
+            mouseRelease(bar, bar.width - 20, y);
+            compare(scene.actions.length, count, "the old release must not change the new microphone");
+            compare(bar.value, 25);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions.length, count + 1);
+            compare(scene.actions[count], {action: "mic-volume", value: "30"});
+        }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
             scene.device = {mic: {available: true, muted: true},
