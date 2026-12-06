@@ -297,3 +297,25 @@ PreserveAspectCrop, 밉맵 및 cache:false(GIF 전체 프레임 캐시 비활성
 ```sh
 python3 -B tests/shell_components.py --require-runtime --suite settings --suite island --suite ambient_motion
 ```
+
+## 창 전환기 초기 UI 생성 지연 및 MRU 인덱싱
+
+독립 세션의 각 NativeSwitcher는 로그인 직후에도 최근 사용 창 순서(MRU)를
+추적하므로 상태 객체 및 전환 모션은 유지한다. 단, 숨겨진 전환 패널의
+FocusScope, 재질, ListView, 레이블 등은 첫 Alt+Tab/Super+Tab 호출 시
+동기적으로 생성한다. 첫 호출의 포커스/선택 스크롤을 onLoaded에서 처리하며,
+다시 열 때는 기존 패널과 스크롤 뷰를 재사용한다. 닫기 애니메이션의
+수명과 키보드 포커스는 기존 경로를 보존한다. 초기 객체 생성 감소와
+첫 호출 지연 사이의 절충이므로 두 시간 모두 실측한다.
+
+최근 창 추적에서 live ID membership은 Set으로, MRU 순위는 Map으로
+조회한다. 열린 전환기에서 닫힌/교체된 창을 제거할 때 ID와 appId를 한 번
+인덱싱한다. 이전과 같은 첫 순위, 동일 ID+appId 조건 및 선택 해제 정책을
+유지한다. 중복 ID에서도 기존 any-match 의미를 보존한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite native_switcher
+python3 -B tests/shell_smoke.py --require-runtime --latency-report
+```
+
+GPU와 전체 콜드 스타트, 실제 첫 Alt+Tab 시간은 별도 검증한다.
