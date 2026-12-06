@@ -16,7 +16,7 @@ ToolPage {
     readonly property string selectedRange: input.inputMethodComposing ? ""
         : input.text.substring(input.selectionStart, input.selectionEnd)
     readonly property bool hasSelection: selectedRange.length > 0
-    readonly property var selectionStats: hasSelection ? TextTools.count(selectedRange) : null
+    readonly property var selectionStats: TextTools.count(selectedRange)
 
     function statsDetail(stats) {
         return "공백 제외 " + stats.nonSpace + "자 · 단어 " + stats.words
