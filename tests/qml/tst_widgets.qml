@@ -54,7 +54,16 @@ Item {
         property int queuedHabitCount: -1
         property bool holdHabitWrites: false
         property bool settingsWritable: true
-        readonly property bool optionsSaving: queuedHabitCount >= 0
+        property var queuedDdayDate: null
+        property bool holdDdayWrites: false
+        readonly property bool optionsSaving: queuedHabitCount >= 0 || queuedDdayDate !== null
+        function finishDdayWrite(ok) {
+            const value = queuedDdayDate;
+            if (ok) ddayDate = value;
+            queuedDdayDate = null;
+            if (ok) optionsSaved({ddayDate: value});
+            else optionsSaveFailed();
+        }
         property bool refuseHabitWrite: false
         signal optionsSaved(var snapshot)
         signal optionsSaveFailed()
@@ -72,7 +81,7 @@ Item {
             widgetSize: widgetSize, widgetPosition: "top-left", widgetClockFormat: widgetClockFormat,
             widgetShowMascot: widgetShowMascot, calendarWeekStart: "system", tasksShowCompleted: false,
             focusMinutes: focusMinutes, breakMinutes: breakMinutes,
-            ddayTitle: ddayTitle, ddayDate: ddayDate, habitTitle: habitTitle, habitGoal: habitGoal,
+            ddayTitle: ddayTitle, ddayDate: queuedDdayDate === null ? ddayDate : queuedDdayDate, habitTitle: habitTitle, habitGoal: habitGoal,
             habitCount: queuedHabitCount >= 0 ? queuedHabitCount : habitCount
         })
         function fontAxes(weight) { return {}; }
@@ -80,7 +89,8 @@ Item {
         function widgetName(key) { return key; }
         function setOption(key, value) {
             if (key === "habitCount" && (!settingsWritable || refuseHabitWrite)) return false;
-            if (key === "habitCount" && holdHabitWrites) queuedHabitCount = value;
+            if (key === "ddayDate" && holdDdayWrites) queuedDdayDate = value;
+            else if (key === "habitCount" && holdHabitWrites) queuedHabitCount = value;
             else theme[key] = value;
             return true;
         }
@@ -286,6 +296,8 @@ Item {
             theme.widgetOrder = newIds;
             theme.widgetSize = "comfortable";
             theme.pinnedApps = [];
+            theme.queuedDdayDate = null;
+            theme.holdDdayWrites = false;
             theme.ddayDate = "";
             theme.ddayTitle = "목표일";
             theme.habitTitle = "물 마시기";
@@ -668,6 +680,91 @@ Item {
             compare(theme.habitCount, 0);
             compare(theme.habitTitle, "걷기");
             compare(theme.habitGoal, 20);
+        }
+        function test_widget_option_draft_survives_failed_write_and_external_change() {
+            theme.ddayDate = "2026-12-02";
+            theme.holdDdayWrites = true;
+            showCards(["dday"]);
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const date = findChild(settings, "widgetDdayDate");
+            const status = findChild(settings, "widgetDdayDateWriteStatus");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2028/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.submitting && date.readOnly);
+            compare(theme.queuedDdayDate, "2028-02-29");
+            compare(date.text, "2028/2/29");
+            compare(status.text, "저장 중…");
+            theme.finishDdayWrite(false);
+            tryVerify(() => !date.submitting);
+            compare(theme.ddayDate, "2026-12-02");
+            compare(date.text, "2028/2/29");
+            verify(date.dirty && status.text.includes("저장하지 못했습니다"));
+            date.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            theme.finishDdayWrite(true);
+            tryVerify(() => !date.dirty && !date.submitting);
+            compare(date.text, "2028-02-29");
+            verify(!status.visible);
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2030-01-01") keyClick(key);
+            theme.ddayDate = "2029-12-31";
+            verify(date.conflicted);
+            keyClick(Qt.Key_Return);
+            compare(theme.queuedDdayDate, null);
+            compare(date.text, "2030-01-01");
+            const reload = findChild(settings, "widgetDdayDateReload");
+            verify(reload.visible && reload.width >= 48 && reload.height >= 48);
+            reload.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(date.text, "2029-12-31");
+            verify(date.activeFocus);
+            verify(!date.dirty && !date.conflicted && !status.visible);
+        }
+        function test_widget_rejected_idle_draft_follows_external_change_but_failed_write_stays() {
+            showCards(["dday"]);
+            theme.ddayDate = "2028-02-29";
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            verify(settings !== null);
+            const date = findChild(settings, "widgetDdayDate");
+            const title = findChild(settings, "widgetDdayTitle");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.rejected);
+            title.forceActiveFocus();
+            theme.setOption("ddayDate", "2030-01-01");
+            tryCompare(date, "text", "2030-01-01");
+            verify(!date.dirty && !date.rejected);
+            date.forceActiveFocus();
+            date.selectAll();
+            keyClick("2");
+            theme.setOption("ddayDate", "2031-01-01");
+            compare(date.text, "2");
+            verify(date.conflicted);
+            keyClick(Qt.Key_Escape);
+            compare(date.text, "2031-01-01");
+
+            theme.holdDdayWrites = true;
+            date.selectAll();
+            for (const key of "2032-02-29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            title.forceActiveFocus();
+            theme.finishDdayWrite(false);
+            tryVerify(() => !date.submitting && date.saveError !== "");
+            theme.ddayDate = "2033-01-01";
+            compare(date.text, "2032-02-29");
+            verify(date.dirty && date.conflicted);
+            date.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(date.text, "2033-01-01");
+            verify(!date.dirty && !date.conflicted);
         }
         function test_settings_show_inline_fields_and_save_valid_values() {
             showCards(["dday", "habit"]);
