@@ -188,7 +188,7 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         let imported = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer().import_dmabuf(&dmabuf, None).is_ok(),
-            Backend::Headless(_) => false,
+            Backend::Headless(backend) => backend.import_dmabuf(&dmabuf),
         };
         if imported {
             let _ = notifier.successful::<State>();

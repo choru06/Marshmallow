@@ -31,3 +31,19 @@ cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
 ```
 
 시험은 실제 Wayland 클라이언트의 색상 변경 commit 3회, frame callback 및 정상 종료를 검증합니다. scanout 경로 자체에서 page flip completion 및 plane framebuffer 일치를 검사하며 오류 시 서버를 종료합니다. 테스트 실행 계정에는 해당 VKMS 장치 접근 및 KMS 권한이 필요합니다. 수동 시험이므로 기본 CI에서 건너뜁니다. 이 단계의 live scanout은 calloop의 DRM fd readiness 이벤트로 completion을 처리합니다. 한 번에 한 프레임만 in-flight이며 3초 watchdog timeout에서 안전 종료합니다. wp_presentation은 해당 제출의 feedback만 보관했다가 완료 시 전달하고, 커널이 monotonic timestamp를 지원하면 이를 사용하며 그렇지 않으면 compositor monotonic clock으로 대체합니다. VKMS는 물리 하드웨어가 아니므로 HW_CLOCK/HW_COMPLETION은 주장하지 않습니다. 통합 시험은 presentation sequence 증가도 검사합니다. 별도의 --verify-vkms 진단 명령은 여전히 동기 방식입니다. libseat/libinput/GBM/EGL 및 하드웨어 cursor는 아직 미지원입니다.
+
+## 독립 EGL/GLES 오프스크린 렌더러
+
+기본 `--backend headless`는 기존 Pixman CPU 합성입니다. `--headless-gles`를 추가하면 호스트 Wayland/X11 창 없이 독립 EGL context 및 GPU renderbuffer로 동일한 Wayland scene을 합성합니다. 기본 EGL 장치는 Mesa surfaceless 플랫폼이 선택하며 소프트웨어 렌더링일 수 있습니다. 실제 render node를 지정하려면 `--render-node /dev/dri/renderD128`을 추가합니다(실제 장치 경로로 바꿔 사용). 일치하지 않거나 초기화할 수 없으면 오류로 종료하고 몰래 CPU로 fallback하지 않습니다.
+
+```sh
+marshmallow-compositor --backend headless --headless-gles --no-autostart --exit-after 3 --screenshot /tmp/mm-gles.png --screenshot-after 1
+```
+
+EGL이 지원하는 dma-buf import format이 있는 경우에만 해당 global을 광고하며 실제 GPU import 성공 여부에 따라 수락합니다. render node를 확인하면 기본 feedback을 함께 등록합니다. `--vkms-output PATH CONNECTOR`와 함께 사용하면 EGL 합성 결과를 RGBA8로 읽고 XRGB8888로 변환한 뒤 기존 비동기 KMS flip 경로에 전달합니다. VKMS는 계속 전용 비활성 가상 장치만 허용합니다. 이 경로는 GPU readback을 포함하므로 GBM zero-copy나 물리 모니터 출력이 아닙니다.
+
+Mesa 소프트웨어 EGL로 실제 Wayland 앱/레이어를 합성하고 PNG의 색상과 상하 방향을 검사하는 CI:
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless cargo test --locked --manifest-path compositor/Cargo.toml --test headless gles_screenshot_shows_window_contents -- --ignored --exact
+```
+실제 물리 render node와 VKMS를 조합한 검증은 전용 VM 또는 테스트 장치에서 별도 수행해야 합니다. EGL 초기화의 두 unsafe 호출은 Smithay display 소유권 및 이벤트 루프 단일 스레드 context 사용이라는 안전 조건을 좁은 함수에서만 허용합니다.

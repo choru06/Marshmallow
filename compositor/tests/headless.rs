@@ -95,7 +95,7 @@ impl Compositor {
         fs::create_dir_all(&runtime_dir).expect("create runtime dir");
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
         let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
-        let child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
             .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
             .args(["--exit-after", "60"])
@@ -109,6 +109,10 @@ impl Compositor {
         let socket = runtime_dir.join("wayland-test");
         let deadline = Instant::now() + TIMEOUT;
         while !socket.exists() {
+            if let Some(status) = child.try_wait().expect("poll compositor startup") {
+                let _ = fs::remove_dir_all(&runtime_dir);
+                panic!("compositor exited before socket appeared: {status}");
+            }
             assert!(Instant::now() < deadline, "compositor socket did not appear");
             thread::sleep(Duration::from_millis(20));
         }
@@ -728,12 +732,25 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
 
 #[test]
 fn screenshot_shows_window_contents() {
-    let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
+    assert_scene_pixels(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; enabled in the dedicated Mesa CI step"]
+fn gles_screenshot_shows_window_contents() {
+    assert_scene_pixels(&["--headless-gles"]);
+}
+
+fn assert_scene_pixels(renderer_args: &[&str]) {
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}-{id}", std::process::id()));
     fs::create_dir_all(&dir).expect("screenshot dir");
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "1.5"]);
+    let mut args = vec!["--screenshot", &path_arg, "--screenshot-after", "1.5"];
+    args.extend_from_slice(renderer_args);
+    let compositor = Compositor::start(&args);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 

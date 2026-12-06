@@ -17,7 +17,7 @@ use smithay::{
     desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
-        pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Monotonic, Point},
@@ -57,6 +57,7 @@ impl Backend {
         match self {
             Self::Winit(_) => "winit",
             Self::Headless(backend) if backend.is_vkms() => "vkms",
+            Self::Headless(backend) if backend.is_gles() => "headless-gles",
             Self::Headless(_) => "headless",
         }
     }
@@ -268,9 +269,7 @@ impl State {
             Backend::Winit(backend) => {
                 render::capture_png::<_, GlesRenderbuffer>(backend.renderer(), &scene, path)
             }
-            Backend::Headless(backend) => {
-                render::capture_png::<_, Image<'static, 'static>>(backend.renderer(), &scene, path)
-            }
+            Backend::Headless(backend) => backend.capture(&scene, path),
         };
         match result {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "screenshot written"),

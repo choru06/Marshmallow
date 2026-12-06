@@ -119,8 +119,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         BackendKind::Headless => {
             let (backend, output) = match &options.vkms_output {
-                Some((path, connector)) => backend::headless::init_vkms(path, connector)?,
-                None => backend::headless::init(options.size)?,
+                Some((path, connector)) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref())?,
+                None => backend::headless::init(options.size, options.headless_gles, options.render_node.as_deref())?,
             };
             (Backend::Headless(backend), output)
         }

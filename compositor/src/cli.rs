@@ -11,7 +11,9 @@ usage: marshmallow-compositor [options]
   --config PATH              config file (default: $XDG_CONFIG_HOME/marshmallow/compositor.toml)
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
-  --vkms-output PATH CONNECTOR  experimental headless CPU scanout on unused VKMS only
+  --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
+  --headless-gles            render headless scenes with offscreen EGL/GLES
+  --render-node PATH         select an exact EGL DRM render node (requires --headless-gles)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
@@ -37,6 +39,8 @@ pub struct Options {
     pub socket: Option<String>,
     pub size: (i32, i32),
     pub vkms_output: Option<(PathBuf, String)>,
+    pub headless_gles: bool,
+    pub render_node: Option<PathBuf>,
     pub spawn: Vec<String>,
     pub autostart: bool,
     pub exit_after: Option<Duration>,
@@ -52,6 +56,8 @@ impl Default for Options {
             socket: None,
             size: (1280, 800),
             vkms_output: None,
+            headless_gles: false,
+            render_node: None,
             spawn: Vec::new(),
             autostart: true,
             exit_after: None,
@@ -136,6 +142,8 @@ where
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--headless-gles" => options.headless_gles = true,
+            "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
             "--spawn" => options.spawn.push(value(&arg)?),
             "--no-autostart" => options.autostart = false,
             "--exit-after" => options.exit_after = Some(seconds(&value(&arg)?)?),
@@ -146,6 +154,12 @@ where
     }
     if options.vkms_output.is_some() && (options.backend != BackendKind::Headless || options.autostart) {
         return Err("--vkms-output requires --backend headless --no-autostart".into());
+    }
+    if options.headless_gles && options.backend != BackendKind::Headless {
+        return Err("--headless-gles requires --backend headless".into());
+    }
+    if options.render_node.is_some() && !options.headless_gles {
+        return Err("--render-node requires --headless-gles".into());
     }
     Ok(Command::Run(options))
 }
@@ -218,6 +232,15 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn gles_requires_headless_and_render_node_requires_gles() {
+        assert!(run(&["--headless-gles"]).is_err());
+        assert!(run(&["--backend", "headless", "--render-node", "/dev/dri/renderD128"]).is_err());
+        assert_eq!(run(&["--backend", "headless", "--headless-gles", "--render-node", "/dev/dri/renderD128"]).map(|o| o.render_node),
+            Ok(Some(PathBuf::from("/dev/dri/renderD128"))));
+        assert!(run(&["--backend", "headless", "--headless-gles"]).unwrap().headless_gles);
     }
 
     #[test]

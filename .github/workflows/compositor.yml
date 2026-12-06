@@ -29,6 +29,13 @@ jobs:
       - run: cargo build --locked --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
+      - name: Install Mesa software EGL
+        run: sudo apt-get install -y --no-install-recommends libegl-mesa0 libgl1-mesa-dri
+      - name: Offscreen GLES Wayland pixel regression
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          EGL_PLATFORM: surfaceless
+        run: cargo test --locked --manifest-path compositor/Cargo.toml --test headless gles_screenshot_shows_window_contents -- --ignored --exact
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

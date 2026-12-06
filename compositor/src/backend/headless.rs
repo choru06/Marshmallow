@@ -5,14 +5,15 @@
 //! GPU. There is no input device; clients still get a seat with keyboard,
 //! pointer and touch capabilities.
 
-use std::time::{Duration, Instant};
+use std::{path::Path, time::{Duration, Instant}};
 
 use smithay::{
     backend::{
-        allocator::Fourcc,
+        allocator::{dmabuf::Dmabuf, Fourcc},
+        egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDevice, EGLDisplay},
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, pixman::PixmanRenderer,
-            Bind, ExportMem, ImportMemWl, Offscreen,
+            gles::{GlesRenderbuffer, GlesRenderer}, Bind, ExportMem, ImportAll, ImportDma, ImportMemWl, Offscreen, Renderer, Texture,
         },
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -23,7 +24,8 @@ use smithay::{
         },
         pixman::Image,
     },
-    utils::{Rectangle, Size, Transform},
+    utils::{Physical, Rectangle, Size, Transform},
+    wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
 use super::{Backend, PendingPresentation};
@@ -32,9 +34,14 @@ use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
+/// The target is declared before the renderer so GPU storage is dropped first.
+enum RenderTarget {
+    Pixman { image: Image<'static, 'static>, renderer: PixmanRenderer },
+    Gles { image: GlesRenderbuffer, renderer: GlesRenderer },
+}
+
 pub struct HeadlessBackend {
-    renderer: PixmanRenderer,
-    target: Image<'static, 'static>,
+    target: RenderTarget,
     damage_tracker: OutputDamageTracker,
     vkms: Option<VkmsOutput>,
     pub(super) pending_presentation: Option<PendingPresentation>,
@@ -71,8 +78,22 @@ impl HeadlessBackend {
         }
     }
 
-    pub fn renderer(&mut self) -> &mut PixmanRenderer {
-        &mut self.renderer
+    pub fn is_gles(&self) -> bool {
+        matches!(&self.target, RenderTarget::Gles { .. })
+    }
+
+    pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
+        match &mut self.target {
+            RenderTarget::Gles { renderer, .. } => renderer.import_dmabuf(dmabuf, None).is_ok(),
+            RenderTarget::Pixman { .. } => false,
+        }
+    }
+
+    pub fn capture(&mut self, scene: &render::Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::capture_png::<_, Image<'static, 'static>>(renderer, scene, path),
+            RenderTarget::Gles { renderer, .. } => render::capture_png::<_, GlesRenderbuffer>(renderer, scene, path),
+        }
     }
 
     pub fn reset_damage(&mut self, output: &Output) {
@@ -80,50 +101,106 @@ impl HeadlessBackend {
     }
 
     pub fn render(&mut self, scene: &render::Scene<'_>, force_redraw: bool) -> Result<Option<RenderElementStates>, String> {
-        let elements = render::scene_elements(&mut self.renderer, scene);
-        let mut framebuffer = self
-            .renderer
-            .bind(&mut self.target)
-            .map_err(|err| err.to_string())?;
-        let result = self
-            .damage_tracker
-            .render_output(&mut self.renderer, &mut framebuffer, if force_redraw { 0 } else { 1 }, &elements, scene.clear_color())
-            .map_err(|err| format!("{err:?}"))?;
-        if result.damage.is_none() {
-            return Ok(None);
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, image } =>
+                render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, false),
+            RenderTarget::Gles { renderer, image } =>
+                render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, true),
         }
-        let states = result.states;
-        if let Some(vkms) = &mut self.vkms {
-            // A persistent CPU staging target keeps damage history intact.
-            // Copy into the inactive KMS buffer; only reuse the old front
-            // buffer after a matching completion event.
-            let size = scene.output.current_mode().ok_or("missing VKMS mode")?.size;
-            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
-            let mapping = self.renderer.copy_framebuffer(&framebuffer, region, Fourcc::Xrgb8888)
-                .map_err(|err| err.to_string())?;
-            let pixels = self.renderer.map_texture(&mapping).map_err(|err| err.to_string())?;
-            vkms.present(pixels).map_err(|err| err.to_string())?;
-        }
-        Ok(Some(states))
     }
 }
 
-pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
-    init_output(size, REFRESH_MILLIHERTZ, None)
+fn render_target<R, T>(
+    renderer: &mut R, target: &mut T, tracker: &mut OutputDamageTracker,
+    vkms: Option<&mut VkmsOutput>, scene: &render::Scene<'_>, force_redraw: bool, rgba_readback: bool,
+) -> Result<Option<RenderElementStates>, String>
+where
+    R: Renderer + ImportAll + Bind<T> + ExportMem,
+    R::TextureId: Clone + Texture + 'static,
+{
+    let elements = render::scene_elements(renderer, scene);
+    let mut framebuffer = renderer.bind(target).map_err(|err| err.to_string())?;
+    let result = tracker.render_output(renderer, &mut framebuffer, if force_redraw { 0 } else { 1 },
+        &elements, scene.clear_color()).map_err(|err| format!("{err:?}"))?;
+    if result.damage.is_none() {
+        return Ok(None);
+    }
+    let states = result.states;
+    if let Some(vkms) = vkms {
+        let size = scene.output.current_mode().ok_or("missing VKMS mode")?.size;
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        // GLES supports portable RGBA8 readback, not XRGB8888 readback on
+        // every implementation. Offscreen Normal transform matches capture_png.
+        let format = if rgba_readback { Fourcc::Abgr8888 } else { Fourcc::Xrgb8888 };
+        let mapping = renderer.copy_framebuffer(&framebuffer, region, format).map_err(|err| err.to_string())?;
+        let pixels = renderer.map_texture(&mapping).map_err(|err| err.to_string())?;
+        if rgba_readback {
+            let xrgb = rgba_to_xrgb(pixels)?;
+            vkms.present(&xrgb).map_err(|err| err.to_string())?;
+        } else {
+            vkms.present(pixels).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(Some(states))
 }
 
-pub fn init_vkms(path: &std::path::Path, connector: &str) -> Result<(HeadlessBackend, Output), String> {
+/// DRM XRGB8888 is little-endian B,G,R,X; GLES RGBA8 returns R,G,B,A.
+/// Alpha has already been composited against the opaque desktop background.
+fn rgba_to_xrgb(pixels: &[u8]) -> Result<Vec<u8>, String> {
+    if pixels.len() % 4 != 0 {
+        return Err("incomplete RGBA pixel".into());
+    }
+    let mut result = Vec::with_capacity(pixels.len());
+    for pixel in pixels.chunks_exact(4) {
+        result.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xff]);
+    }
+    Ok(result)
+}
+
+// This process owns the EGL display through Smithay only; no other code can
+// terminate it. A new unshared EGL context is created and used exclusively on
+// the compositor event-loop thread. Never move this renderer across threads.
+// These two Smithay constructors require unsafe to express those invariants.
+#[allow(unsafe_code)]
+fn create_gles(render_node: Option<&Path>) -> Result<GlesRenderer, String> {
+    let display = if let Some(path) = render_node {
+        let requested = path.canonicalize().map_err(|err| format!("render node {}: {err}", path.display()))?;
+        let device = EGLDevice::enumerate().map_err(|err| err.to_string())?
+            .find(|device| device.render_device_path().ok().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&requested))
+            .ok_or_else(|| format!("no EGL device matches {}", requested.display()))?;
+        // SAFETY: this process uses only Smithay-owned EGL display handles.
+        unsafe { EGLDisplay::new(device) }.map_err(|err| err.to_string())?
+    } else {
+        // SAFETY: same exclusive ownership, on Mesa surfaceless platform.
+        unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.map_err(|err| err.to_string())?
+    };
+    let context = EGLContext::new(&display).map_err(|err| err.to_string())?;
+    // SAFETY: fresh context, never current on another thread.
+    unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())
+}
+
+pub fn init(size: (i32, i32), gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+    init_output(size, REFRESH_MILLIHERTZ, None, gles, render_node)
+}
+
+pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
     let vkms = VkmsOutput::open(path, connector).map_err(|err| err.to_string())?;
     let (size, refresh) = vkms.mode();
-    init_output(size, refresh, Some(vkms))
+    init_output(size, refresh, Some(vkms), gles, render_node)
 }
 
-fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>) -> Result<(HeadlessBackend, Output), String> {
-    let mut renderer = PixmanRenderer::new().map_err(|err| err.to_string())?;
-    let size: Size<i32, smithay::utils::Physical> = size.into();
-    let target = renderer
-        .create_buffer(Fourcc::Argb8888, size.to_logical(1).to_buffer(1, Transform::Normal))
-        .map_err(|err| err.to_string())?;
+fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+    let size: Size<i32, Physical> = size.into();
+    let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
+    let target = if gles {
+        let mut renderer = create_gles(render_node)?;
+        let image = renderer.create_buffer(Fourcc::Abgr8888, buffer_size).map_err(|err| err.to_string())?;
+        RenderTarget::Gles { image, renderer }
+    } else {
+        let mut renderer = PixmanRenderer::new().map_err(|err| err.to_string())?;
+        let image = renderer.create_buffer(Fourcc::Argb8888, buffer_size).map_err(|err| err.to_string())?;
+        RenderTarget::Pixman { image, renderer }
+    };
     let mode = Mode {
         size,
         refresh,
@@ -134,7 +211,12 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>) -> Resu
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Marshmallow".into(),
-            model: if vkms.is_some() { "VKMS CPU scanout" } else { "Headless" }.into(),
+            model: match (vkms.is_some(), gles) {
+                (true, true) => "VKMS GLES readback",
+                (true, false) => "VKMS CPU scanout",
+                (false, true) => "Headless GLES",
+                (false, false) => "Headless",
+            }.into(),
         },
     );
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
@@ -142,7 +224,6 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>) -> Resu
     let damage_tracker = OutputDamageTracker::from_output(&output);
     Ok((
         HeadlessBackend {
-            renderer,
             target,
             damage_tracker,
             interval: if vkms.is_some() { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) } else { FRAME_INTERVAL },
@@ -159,7 +240,22 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
     let Backend::Headless(backend) = &mut state.backend else {
         return Err("not a headless backend".into());
     };
-    state.shm_state.update_formats(backend.renderer.shm_formats());
+    match &mut backend.target {
+        RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
+        RenderTarget::Gles { renderer, .. } => {
+            state.shm_state.update_formats(renderer.shm_formats());
+            let formats = renderer.dmabuf_formats();
+            if !formats.is_empty() {
+                let node = EGLDevice::device_for_display(renderer.egl_context().display())
+                    .and_then(|device| device.try_get_render_node()).ok().flatten();
+                let global = match node.and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
+                    Some(feedback) => state.dmabuf_state.create_global_with_default_feedback::<State>(&state.display_handle, &feedback),
+                    None => state.dmabuf_state.create_global::<State>(&state.display_handle, formats),
+                };
+                state.dmabuf_global = Some(global);
+            }
+        }
+    }
     let interval = backend.interval;
     if let Some(vkms) = &backend.vkms {
         let file = vkms.event_file().map_err(|err| err.to_string())?;
@@ -181,4 +277,17 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
         })
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rgba_to_xrgb;
+
+    #[test]
+    fn rgba_readback_converts_channels_and_rejects_partial_pixels() {
+        assert_eq!(rgba_to_xrgb(&[255, 0, 0, 255, 0, 0, 255, 128]).unwrap(),
+            [0, 0, 255, 255, 255, 0, 0, 255]);
+        assert!(rgba_to_xrgb(&[1, 2, 3]).is_err());
+        assert!(rgba_to_xrgb(&[]).unwrap().is_empty());
+    }
 }
