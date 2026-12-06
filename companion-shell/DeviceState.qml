@@ -107,7 +107,7 @@ Scope {
         wifiList: item => Array.isArray(item) && item.every(profile => object(profile)
             && typeof profile.name === "string" && profile.name.length > 0 && typeof profile.active === "boolean"
             && (profile.disconnectId === undefined || (profile.active === true && typeof profile.disconnectId === "string"
-                && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/.test(profile.disconnectId)))),
+                && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}@[1-9][0-9]{0,19}$/.test(profile.disconnectId)))),
         dnd: item => item === null || (object(item) && typeof item.enabled === "boolean"),
         bluetooth: item => item === null || (object(item) && typeof item.enabled === "boolean"),
         btDevices: item => Array.isArray(item) && item.every(device => object(device)

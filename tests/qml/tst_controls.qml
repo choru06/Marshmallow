@@ -24,6 +24,7 @@ Item {
         property var device: null
         property var batteryState: null
         property var deviceState: ({mutationBusy: false})
+        property string wifiDisconnecting: ""
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -177,6 +178,7 @@ Item {
             scene.actionMessage = "";
             scene.device = null;
             scene.deviceState = {mutationBusy: false};
+            scene.wifiDisconnecting = "";
             scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
@@ -284,6 +286,28 @@ Item {
             compare(countdown.total, 125);
             verify(!countdown.startSeconds(1), "a stale input cannot replace an active countdown");
             countdown.cancel();
+        }
+        function test_repeat_completed_timer_by_keyboard_on_narrow_sheet() {
+            verify(countdown.startSeconds(125));
+            countdown.tick(countdown.endsAt);
+            tryVerify(() => button("timerRepeat").visible);
+            const repeat = button("timerRepeat");
+            compare(repeat.text, "02:05 다시");
+            verify(repeat.height >= 48);
+            const point = repeat.mapToItem(controls, 0, 0);
+            verify(point.x >= 0 && point.x + repeat.width <= controls.width + 1);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(countdown.running);
+            compare(countdown.total, 125);
+            verify(!countdown.focus && !countdown.rest);
+            verify(!repeat.visible);
+            tryVerify(() => button("timerPause").activeFocus);
+            countdown.cancel();
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            verify(!repeat.visible);
+            verify(button("breakNext").visible);
         }
         function test_completion_confirmation_and_configured_break() {
             countdown.startFocus(5);
@@ -508,7 +532,7 @@ Item {
             compare(scene.actions[3], {action: "wifi", value: "off"}, "a connected tile still switches");
         }
         function test_standalone_wifi_can_disconnect_without_switching_the_radio_off() {
-            const id = "11111111-1111-1111-1111-111111111111";
+            const id = "11111111-1111-1111-1111-111111111111@7";
             scene.standaloneMode = true;
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
                             wifiList: [{name: "우리 집", active: true, disconnectId: id},
@@ -520,10 +544,19 @@ Item {
             verify(!disconnect.enabled);
             scene.deviceState = {mutationBusy: false};
             verify(disconnect.enabled);
+            scene.deviceState = {mutationBusy: false, stale: true};
+            verify(!disconnect.enabled);
+            scene.deviceState = {mutationBusy: false, stale: false};
             disconnect.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             compare(scene.actions[1], {action: "wifi-disconnect", value: id});
             compare(scene.actions.length, 2);
+            scene.wifiDisconnecting = id;
+            scene.deviceState = {mutationBusy: true};
+            compare(disconnect.text, "해제 중…");
+            verify(!disconnect.enabled);
+            scene.wifiDisconnecting = "";
+            scene.deviceState = {mutationBusy: false};
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
                             wifiList: [{name: "우리 집", active: false}, {name: "작업실", active: false}]};
             verify(!findChild(controls, "wifiDisconnect_" + id));
@@ -739,6 +772,35 @@ Item {
             activate("wifiNearby_" + saved.bssid);
             compare(scene.actions[scene.actions.length - 1], {action: "wifi-connect", value: "Saved"});
             compare(scene.secureJoins.length, joins);
+        }
+        function test_same_name_different_security_does_not_join_saved_profile_by_name() {
+            const personal = {name: "Campus", bssid: "00:11:22:33:44:66", signal: 50, open: false, security: "personal", active: false};
+            const enterprise = {name: "Campus", bssid: "00:11:22:33:44:77", signal: 95, open: false, security: "enterprise", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Campus", active: false}]};
+            activate("wifiSettings");
+            scanNearby([enterprise, personal]);
+            const first = button("wifiNearby_" + enterprise.bssid);
+            const second = button("wifiNearby_" + personal.bssid);
+            verify(first.status.includes("보안 방식 확인 필요"));
+            verify(second.status.includes("보안 방식 확인 필요"));
+            const before = scene.actions.length;
+            activate("wifiNearby_" + enterprise.bssid);
+            compare(scene.actions.length, before);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiNearby_" + personal.bssid);
+            compare(scene.actions.length, before);
+            compare(scene.secureJoins.length, 0);
+            // Without a saved profile the distinct personal row still allows
+            // its explicit BSSID-bound password form; enterprise does not.
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiNearby_" + enterprise.bssid);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            activate("wifiNearby_" + personal.bssid);
+            tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
+            compare(controls.secureJoinTarget.bssid, personal.bssid);
         }
         function test_secured_wifi_form_closes_with_the_drawer() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
@@ -1107,9 +1169,20 @@ Item {
             compare(idleLease.mode,"screen");
             verify(!idleLease.start(30));
             verify(!findChild(idleLease,"idleInhibitWorker").running);
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("화면 유휴 억제"));
+            idleLease.tickScreen(idleLease.screenDeadline-60001);
+            compare(idleLease.remainingMinutes,2);
+            idleLease.tickScreen(idleLease.screenDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("약 1분 남음"));
+            const previousTick=idleLease.lastScreenTick;
+            idleLease.tickScreen(previousTick-120000);
+            compare(idleLease.remainingMinutes,1,"backward clock change preserves remaining time");
             idleLease.tickScreen(idleLease.screenDeadline);
             verify(!idleLease.screenRequested);
             compare(idleLease.phase,"idle");
+            compare(idleLease.remainingMinutes,0);
             verify(idleLease.startScreen(30));
             idleLease.screenAvailable=false;
             compare(idleLease.phase,"idle");
@@ -1132,6 +1205,17 @@ Item {
             compare(idleLease.phase,"starting");
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
             compare(idleLease.phase,"active");
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("시스템 유휴 억제"));
+            idleLease.tickSystem(idleLease.systemDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.lastSystemTick-120000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.systemDeadline);
+            compare(idleLease.remainingMinutes,0);
+            compare(idleLease.phase,"active","local estimate cannot assert the helper released its FD");
+            verify(findChild(controls,"keepAwakeStatus").text.includes("해제 확인 중"));
+            verify(worker.running);
             activate("keepAwakeOff");
             compare(idleLease.phase,"stopping");
             verify(worker.sentSignals.includes(15));

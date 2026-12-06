@@ -95,7 +95,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -495,8 +495,13 @@ Scope {
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
         const pending = theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps) ? theme.editingOptions.pinnedApps : theme.pinnedApps;
-        const pins = (pending || []).slice();
+        let pins = (pending || []).slice();
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
+        // A pin whose app is no longer installed has no dock icon to unpin, so
+        // it must not hold one of the eight places against a visible app.
+        const known = Artwork.AppIcons.entries || {};
+        if (at < 0 && pins.length >= 8 && Object.keys(known).length > 0)
+            pins = pins.filter(id => !!known[String(id).toLowerCase()]);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {
@@ -539,6 +544,7 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    property string wifiDisconnecting: ""
     signal wifiOpenJoinFinished(bool ok, string message)
     // A secured join's outcome goes to the Wi-Fi list that asked for it; the
     // error code ("wrong-password", …) lets it keep the password form open.
@@ -1295,12 +1301,17 @@ Scope {
         // A disconnect refers to a currently observed active connection. Do
         // not replay it after a different device operation or a reconnect.
         if (verb === "wifi-disconnect") {
-            if (!standaloneMode || action.running || action.mutationToken || actionQueue.length > 0
-                    || deviceActionBlocked(verb)) {
+            if (!standaloneMode || deviceState.stale || !device?.wifiList?.some(row => row.active === true && row.disconnectId === arg)) {
+                actionMessage = "선택한 Wi-Fi 연결을 다시 확인하세요.";
+                showNotice(actionMessage);
+                return false;
+            }
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 showNotice(actionMessage);
                 return false;
             }
+            wifiDisconnecting = arg;
             showNotice("Wi-Fi 연결을 해제하고 있습니다.");
             startAction(verb, arg);
             return true;
@@ -1572,6 +1583,7 @@ Scope {
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
+            if (verb === "wifi-disconnect") scene.wifiDisconnecting = "";
             if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
         }
