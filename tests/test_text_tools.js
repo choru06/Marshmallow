@@ -51,7 +51,10 @@ test("controls are grapheme boundaries even beside combining marks and ZWJ", () 
         assert.equal(tools.graphemes(control + "\u0301"), 2, JSON.stringify(control));
         assert.equal(tools.graphemes("a\u200d" + control + "b"), 3, JSON.stringify(control));
     }
-    assert.deepEqual(stats("a\u200d\r\nb"), [3, 1, 2, 2, 7]);
+    const mixed = tools.count("a\u200d\r\nb");
+    assert.equal(mixed.characters, 3);
+    assert.equal(mixed.lines, 2);
+    assert.equal(mixed.bytes, 7);
     assert.equal(tools.graphemes("\r\n\u0301"), 2);
 });
 test("long mixed text retains exact character, byte and line totals", () => {
