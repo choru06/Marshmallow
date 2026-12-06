@@ -144,7 +144,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         state.begin_recording(path, seconds)?;
         info!(path = %path.display(), seconds, "experimental native recording requested");
         handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
-            let _ = state.tick_recording();
+            let _ = state.tick_recording(|| true);
             if state.recording.is_some() {
                 TimeoutAction::ToDuration(Duration::from_millis(20))
             } else {

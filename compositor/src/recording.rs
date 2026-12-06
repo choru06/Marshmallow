@@ -373,8 +373,12 @@ impl Recording {
         }
     }
 
+    pub fn completion_ready(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.is_finished())
+    }
+
     pub fn complete(&mut self) -> Option<io::Result<PathBuf>> {
-        if !self.worker.as_ref().is_some_and(|worker| worker.is_finished()) {
+        if !self.completion_ready() {
             return None;
         }
         let worker = self.worker.take()?;

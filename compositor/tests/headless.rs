@@ -7,7 +7,7 @@
 
 use std::{
     fs::{self, File},
-    io::Write as _,
+    io::{BufRead as _, BufReader, Write as _},
     os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -724,6 +724,50 @@ fn screenshot_refuses_locked_session() {
     assert!(!path.exists(), "locked frame must not be exported");
     assert_eq!(fs::read_dir(&dir).expect("read screenshot dir").count(), 0);
     fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn native_recording_control_never_starts_without_keyboard_approval() {
+    let compositor = Compositor::start(&["--record-control"]);
+    let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "record control socket unavailable");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let mut stream = UnixStream::connect(&path).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.write_all(b"R").unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "selecting\n");
+    // R cannot confirm its own request; an invalid repeated request must
+    // terminate the lease rather than start the encoder.
+    stream.write_all(b"R").unwrap();
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "error\n");
+
+    let mut stream = UnixStream::connect(&path).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.write_all(b"R").unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "selecting\n");
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    line.clear();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "cancelled\n");
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut client).expect("unlock");
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0);
 }
 
 #[test]

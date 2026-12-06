@@ -151,7 +151,7 @@ impl Control {
         if self.lease.is_none() {
             if state.recording.is_some() {
                 Self::abort(state);
-                let _ = state.tick_recording();
+                let _ = state.tick_recording(|| false);
                 return;
             }
             if let Ok((stream, _)) = self.listener.accept() {
@@ -208,7 +208,7 @@ impl Control {
             self.lease = Some(lease);
             return;
         }
-        if let Some(result) = state.tick_recording() {
+        if let Some(result) = state.tick_recording(|| matches!(lease.command(), Ok(None | Some(b'S')))) {
             if lease.phase != Phase::Stopping && !lease.reply("stopping") { return; }
             match result {
                 Ok(path) => {
