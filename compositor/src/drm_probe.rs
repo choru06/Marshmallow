@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stage 1 groundwork: read-only DRM topology and connector/CRTC planning.
-//! No master acquisition, connector force-probe, modeset, or device changes.
+//! The opt-in TEST_ONLY path allocates temporary kernel objects, but never
+//! applies a mode or explicitly acquires DRM master.
 
 use std::{
     fs::File,
@@ -9,7 +10,12 @@ use std::{
     path::Path,
 };
 
-use smithay::reexports::drm::{self, control::{connector, Device as ControlDevice, ModeFlags, ModeTypeFlags}};
+use smithay::reexports::drm::{
+    self, buffer::DrmFourcc,
+    control::{atomic::AtomicModeReq, connector, plane, property, AtomicCommitFlags,
+        Device as ControlDevice, ModeFlags, ModeTypeFlags, PlaneType, ResourceHandle},
+    ClientCapability, Device as BasicDevice,
+};
 
 struct ProbeDevice(File);
 
@@ -172,6 +178,145 @@ pub fn probe(path: &Path) -> io::Result<()> {
             None => println!("  {name} -> no available CRTC"),
         }
     }
+    Ok(())
+}
+
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn property_handle<H: ResourceHandle>(device: &ProbeDevice, object: H, name: &str) -> io::Result<property::Handle> {
+    for (&id, _) in device.get_properties(object)?.iter() {
+        if device.get_property(id)?.name().to_bytes() == name.as_bytes() {
+            return Ok(id);
+        }
+    }
+    Err(invalid(format!("missing atomic property {name} on object {}", Into::<u32>::into(object))))
+}
+
+fn is_primary(device: &ProbeDevice, handle: plane::Handle) -> io::Result<bool> {
+    for (&id, &value) in device.get_properties(handle)?.iter() {
+        if device.get_property(id)?.name().to_bytes() == b"type" {
+            return Ok(value == PlaneType::Primary as u64);
+        }
+    }
+    Ok(false)
+}
+
+/// Tests a single connector's recommended mode and an XRGB8888 primary
+/// framebuffer against the kernel's atomic constraints. It never applies
+/// the request. The caller needs the normal permissions for atomic KMS;
+/// failure (including lack of DRM master) is reported, not bypassed.
+pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
+    let device = ProbeDevice(File::options().read(true).write(true).open(path)?);
+    // Per-file capability negotiation; no explicit DRM master acquisition.
+    device.set_client_capability(ClientCapability::Atomic, true)?;
+    let resources = device.resource_handles()?;
+    let mut target = None;
+    let mut occupied = Vec::new();
+    let mut other_crtcs = Vec::new();
+    for &handle in resources.connectors() {
+        let info = device.get_connector(handle, false)?;
+        let current = match info.current_encoder() {
+            Some(encoder) => device.get_encoder(encoder)?.crtc(),
+            None => None,
+        };
+        if let Some(crtc) = current {
+            occupied.push(crtc);
+        }
+        if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
+            target = Some((info, current));
+        } else if let Some(crtc) = current {
+            other_crtcs.push(crtc);
+        }
+    }
+    let (info, current) = target.ok_or_else(|| invalid(format!("unknown connector {name}")))?;
+    if info.state() != connector::State::Connected {
+        return Err(invalid("connector is not connected"));
+    }
+    let valid_modes: Vec<_> = info.modes().iter().filter_map(|mode| {
+        ModeCandidate::from_drm(mode).map(|candidate| (mode, candidate))
+    }).collect();
+    let candidates: Vec<_> = valid_modes.iter().map(|(_, candidate)| *candidate).collect();
+    let index = choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?;
+    let (mode, candidate) = valid_modes[index];
+    // Limit memory allocated by this diagnostic even for malformed EDIDs.
+    if u64::from(candidate.width) * u64::from(candidate.height) > 64 * 1024 * 1024 {
+        return Err(invalid("test framebuffer exceeds the 64-megapixel diagnostic limit"));
+    }
+
+    let mut possible = Vec::new();
+    for &encoder in info.encoders() {
+        possible.extend(resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs()));
+    }
+    // Do not plan to take a CRTC already serving another connector.
+    let mut selected = current.filter(|crtc| possible.contains(crtc) && !other_crtcs.contains(crtc));
+    if selected.is_none() {
+        for &crtc in &possible {
+            if !occupied.contains(&crtc) && device.get_crtc(crtc)?.mode().is_none() {
+                selected = Some(crtc);
+                break;
+            }
+        }
+    }
+    let crtc = selected.ok_or_else(|| invalid("no unshared compatible CRTC"))?;
+    let mut primary = None;
+    for handle in device.plane_handles()? {
+        let plane = device.get_plane(handle)?;
+        if plane.crtc().is_some_and(|owner| owner != crtc)
+            || !resources.filter_crtcs(plane.possible_crtcs()).contains(&crtc)
+            || !plane.formats().contains(&(DrmFourcc::Xrgb8888 as u32))
+            || !is_primary(&device, handle)?
+        {
+            continue;
+        }
+        primary = Some(handle);
+        if plane.crtc() == Some(crtc) {
+            break;
+        }
+    }
+    let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
+    let size = (u32::from(candidate.width), u32::from(candidate.height));
+    let buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+    let result = (|| {
+        let framebuffer = device.add_framebuffer(&buffer, 24, 32)?;
+        let result = (|| {
+            let blob = device.create_property_blob(mode)?;
+            let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
+            let result = (|| {
+                let mut request = AtomicModeReq::new();
+                add_property(&device, &mut request, info.handle(), "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+                add_property(&device, &mut request, crtc, "MODE_ID", blob)?;
+                add_property(&device, &mut request, crtc, "ACTIVE", property::Value::Boolean(true))?;
+                add_property(&device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
+                add_property(&device, &mut request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+                for (name, value) in [
+                    ("SRC_X", 0), ("SRC_Y", 0),
+                    ("SRC_W", u64::from(size.0) << 16), ("SRC_H", u64::from(size.1) << 16),
+                    ("CRTC_W", u64::from(size.0)), ("CRTC_H", u64::from(size.1)),
+                ] {
+                    add_property(&device, &mut request, plane, name, property::Value::UnsignedRange(value))?;
+                }
+                for name in ["CRTC_X", "CRTC_Y"] {
+                    add_property(&device, &mut request, plane, name, property::Value::SignedRange(0))?;
+                }
+                device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
+            })();
+            result.and(device.destroy_property_blob(blob_id))
+        })();
+        result.and(device.destroy_framebuffer(framebuffer))
+    })();
+    result.and(device.destroy_dumb_buffer(buffer))?;
+    println!("Atomic TEST_ONLY passed: {name} {}x{} @ {}.{:03} Hz, {crtc:?}, {plane:?} (not applied)",
+        size.0, size.1, candidate.refresh / 1000, candidate.refresh % 1000);
+    Ok(())
+}
+
+fn add_property<H: ResourceHandle>(
+    device: &ProbeDevice, request: &mut AtomicModeReq, object: H, name: &str, value: property::Value<'_>,
+) -> io::Result<()> {
+    request.add_property(object, property_handle(device, object, name)?, value);
     Ok(())
 }
 

@@ -17,6 +17,7 @@ usage: marshmallow-compositor [options]
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
   --probe-drm PATH           inspect a DRM primary node without modesetting, then exit
+  --test-drm PATH CONNECTOR  test atomic KMS configuration without applying it
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -60,6 +61,7 @@ impl Default for Options {
 pub enum Command {
     Run(Options),
     ProbeDrm(PathBuf),
+    TestDrm(PathBuf, String),
     Help,
     Version,
 }
@@ -116,6 +118,7 @@ where
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--probe-drm" => return Ok(Command::ProbeDrm(PathBuf::from(value(&arg)?))),
+            "--test-drm" => return Ok(Command::TestDrm(PathBuf::from(value(&arg)?), value(&arg)?)),
             "--backend" => {
                 options.backend = match value(&arg)?.as_str() {
                     "winit" => BackendKind::Winit,
@@ -205,6 +208,15 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn drm_test_requires_an_explicit_connector() {
+        assert_eq!(
+            parse(["--test-drm", "/dev/dri/card0", "DP-1"].iter().map(OsString::from)),
+            Ok(Command::TestDrm(PathBuf::from("/dev/dri/card0"), "DP-1".into()))
+        );
+        assert!(parse(["--test-drm", "/dev/dri/card0"].iter().map(OsString::from)).is_err());
     }
 
     #[test]
