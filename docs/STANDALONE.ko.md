@@ -113,6 +113,10 @@ Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 
 
 Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 Spectacle이 설치돼 있으면 기존 Spectacle 경로를 사용한다. 독립 세션에서의 실제 캡처는 검증이 필요하다.
 
+## 전용 컴포지터 (개발 중)
+
+어댑터 방식과 별도로 마시멜로 전용 Smithay 컴포지터 `compositor/`를 만들고 있습니다. 0단계는 중첩(winit)·headless로만 실행하며, 셸은 기존 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(표준 `ext-foreign-toplevel-list`, 창 목록 읽기 전용)로 그 위에서 동작합니다. 컴포지터만 GPL-3.0-or-later입니다. 구조·프로토콜·실행 방법·단계별 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
+
 ## 후보 선택 정책
 
 Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키면 Qt/C++ 보조 프로세스, KWin 스크립트 또는 compositor 플러그인도 가능하다. 기존 Hyprland/Niri 지원을 유지하며 KWin/Wayfire/Labwc를 비교한다. 기능 및 실측 기준은 docs/COMPOSITOR-EVALUATION.ko.md에 정의한다. 최종 후보는 실제 기기 검증 후 결정한다.

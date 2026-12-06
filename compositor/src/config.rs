@@ -406,6 +406,15 @@ mod tests {
     }
 
     #[test]
+    fn shipped_example_config_parses() {
+        let config = parse(include_str!("../compositor.example.toml"));
+        assert_eq!(
+            config.ok().and_then(|c| action_for(&c, "Ctrl+Alt+BackSpace")),
+            Some(Action::Quit)
+        );
+    }
+
+    #[test]
     fn keyboard_section_is_parsed() {
         let config = parse(
             r#"
