@@ -165,3 +165,22 @@ cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml private_bu
 첫 테스트는 느린 조회를 명시적으로 보류하여 나머지 세 응답이 독립적으로
 도착하는지 검사한다. 두 번째는 격리된 D-Bus에서 소유자 등록/해제와
 허용된 세션 서비스 상태를 검사한다. 물리 장치의 응답 지연은 별도 실측한다.
+
+## 출력 수에 독립적인 기능 탐색
+
+셸 시작 시 capabilities 브리지 요청을 ScreenShell마다 실행하는 대신
+ShellRoot의 CapabilityMonitor 한 곳에서 실행한다. 출력이 N개이면
+초기 실행 수는 N회에서 1회로 감소하며, 출력 추가/제거도 이미 완료한
+탐색 결과를 버리지 않는다. 모든 출력은 동일한 상태를 바인딩으로 읽는다.
+기존 Plasma 기능 병합, standalone 세션 권한의 실패 시 폐기, 재시도 지수
+백오프와 명시적 새로 고침은 유지한다. 공통 BridgeProcess의 종료 및
+JSON 검증을 거치므로 실패한 프로세스의 ok:true 출력은 수용하지 않는다.
+
+```sh
+node --test tests/test_shell_logic.js
+python3 -B tests/shell_components.py --require-runtime --suite capability_monitor
+python3 -B tests/shell_smoke.py --require-runtime --latency-report
+```
+
+두 출력에서 초기 브리지 호출 수 2→1, 네 출력에서 4→1이다.
+이는 초기 호출 수에 대한 구조적 계산으로 셸 실제 시작 시간 개선율이 아니다.

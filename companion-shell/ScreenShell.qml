@@ -21,6 +21,7 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    required property var capabilityMonitor
     property var startupReveal: null
     function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
@@ -79,18 +80,18 @@ Scope {
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
         if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
-    property var shortcuts: []
-    property string homeAction: ""
-    property var modules: []
+    readonly property var shortcuts: capabilityMonitor.state.shortcuts
+    readonly property string homeAction: capabilityMonitor.state.homeAction
+    readonly property var modules: capabilityMonitor.state.modules
     // The bridge's verified session actions, plus "lock" (and "suspend" with
     // the bridge's permission) when the Marshmallow lock is the provider.
-    property var bridgeSessionActions: []
-    property bool nativeSuspendReady: false
+    readonly property var bridgeSessionActions: capabilityMonitor.state.session
+    readonly property bool nativeSuspendReady: capabilityMonitor.state.nativeSuspend
     // standalone/LockRouter.qml, shared by every output (standalone only).
     property var lockRouter: null
     readonly property bool nativeLockEffective: standaloneMode && !!lockRouter && lockRouter.nativeEffective === true
     property var sessionActions: StandaloneLogic.lockSessionActions(bridgeSessionActions, nativeLockEffective, nativeSuspendReady)
-    property bool captureReady: false
+    readonly property bool captureReady: capabilityMonitor.state.capture
     property bool calendarOpen: false
     property var captureTool: null
     property var remoteTool: null
@@ -190,10 +191,11 @@ Scope {
             else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
-    property bool pairingVerified: false
+    readonly property bool pairingVerified: capabilityMonitor.state.pairing
+        && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin")
     property bool pairingRequested: false
     property string initialQuery: ""
-    property bool windowStateModule: false
+    readonly property bool windowStateModule: capabilityMonitor.state.windowState
     required property var shellFocus
     required property var shellTimer
     required property var deviceState
@@ -500,7 +502,7 @@ Scope {
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
-    property bool notificationModule: false
+    readonly property bool notificationModule: capabilityMonitor.state.notifications
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
@@ -1634,70 +1636,14 @@ Scope {
         }
     }
 
-    // KDE services can still be starting when the shell starts at login.
-    // Until the shortcuts are known, ask again a little later each time, and
-    // when a sheet opens. A later answer never turns a found feature off.
-    property bool capabilitiesComplete: false
-    property int capabilityAttempts: 0
-    // Waits before each retry while a probe is pending, growing to a minute.
-    readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
+    // Capabilities are session-wide. Each output reads the same snapshot,
+    // while explicit refresh and standalone control-center opens still probe.
+    readonly property bool capabilitiesComplete: capabilityMonitor.state.complete
     function probeCapabilities() {
-        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
-        if (capabilitiesComplete) capabilityAttempts = 0;
-        capabilityAttempts += 1;
-        capabilityProbe.running = true;
+        capabilityMonitor.probe(standaloneMode && page === "controls");
     }
-    // An explicit "check again" probes even after a complete answer. A probe
-    // already running may predate the change, so another one follows it.
-    property bool capabilityRefreshQueued: false
     function refreshCapabilities() {
-        capabilityRetry.stop();
-        capabilityAttempts = 0;
-        if (capabilityProbe.running) {
-            capabilityRefreshQueued = true;
-            return;
-        }
-        capabilityAttempts = 1;
-        capabilityProbe.running = true;
-    }
-    property var capabilityState: ({})
-    function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
-        capabilityState = known;
-        shortcuts = known.shortcuts;
-        homeAction = known.homeAction;
-        modules = known.modules;
-        bridgeSessionActions = known.session;
-        nativeSuspendReady = known.nativeSuspend === true;
-        captureReady = known.capture;
-        if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
-        windowStateModule = known.windowState;
-        notificationModule = known.notifications;
-        capabilitiesComplete = known.complete;
-    }
-    function capabilityProbeEnded() {
-        if (capabilityRefreshQueued && !capabilityProbe.running) {
-            capabilityRefreshQueued = false;
-            refreshCapabilities();
-            return;
-        }
-        if (capabilitiesComplete || capabilityProbe.running) return;
-        if (capabilityAttempts <= capabilityBackoff.length) {
-            capabilityRetry.interval = capabilityBackoff[capabilityAttempts - 1];
-            capabilityRetry.restart();
-        }
-    }
-    Timer { id: capabilityRetry; onTriggered: scene.probeCapabilities() }
-    Process {
-        id: capabilityProbe
-        command: ["python3", scene.helper, "capabilities"]
-        Component.onCompleted: scene.probeCapabilities()
-        // The answer and the exit can arrive in either order.
-        onRunningChanged: if (!running) Qt.callLater(scene.capabilityProbeEnded)
-        stdout: StdioCollector {
-            onStreamFinished: scene.applyCapabilities(text)
-        }
+        capabilityMonitor.refresh();
     }
     Process {
         id: readWindows
