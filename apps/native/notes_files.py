@@ -23,6 +23,12 @@ def publish_new_file(path):
         os.unlink(temporary)
 
 
+def _read_stamp(info):
+    # Ignore atime: reading the file may update it. ctime also detects
+    # same-size edits that preserve the original modification time.
+    return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def read_regular_file(path, max_bytes, invalid_code, limit_code):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
@@ -33,11 +39,11 @@ def read_regular_file(path, max_bytes, invalid_code, limit_code):
             raise NotesError(limit_code)
         raw = source.read(max_bytes + 1)
         after = os.fstat(source.fileno())
-        if len(raw) > max_bytes or after.st_size > max_bytes:
-            raise NotesError(limit_code)
-        # Reject an observation changed by a concurrent writer, before the
-        # caller parses or commits it. Reading may legitimately change atime.
-        if (info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
-                after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-            raise NotesError(invalid_code)
+    if len(raw) > max_bytes or after.st_size > max_bytes:
+        raise NotesError(limit_code)
+    # Reject a moving source before parsing or inserting any notes. Use the
+    # same opened descriptor, not a fresh lookup of the path. This detects
+    # observed changes; it does not provide a filesystem snapshot.
+    if _read_stamp(info) != _read_stamp(after):
+        raise NotesError("import-file-changed")
     return raw

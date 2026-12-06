@@ -67,6 +67,7 @@ Item {
             passiveItem.status = 0;
             passiveItem.menus = 0;
             extraItem.status = 1;
+            extraItem.title = "Audio Player";
             extraItem.activations = 0;
         }
         function test_search_includes_passive_and_preserves_toggle_preference() {
@@ -105,6 +106,53 @@ Item {
             compare(field.activeFocus, true);
             compare(tray.shown.length, 3);
             compare(tray.showPassive, true);
+        }
+        function test_long_titles_are_searchable_and_read_in_full() {
+            failOnWarning(/.*/);
+            const original = extraItem.title;
+            extraItem.title = "Audio Player " + "x".repeat(90) + " 고유한이름";
+            const tray = createTemporaryObject(component, root, {entries: [activeItem, extraItem]});
+            verify(tray !== null);
+            const field = findChild(tray, "traySearch");
+            const action = findChild(tray, "trayActivate-extra");
+            verify(action !== null);
+            verify(action.text.length <= 80, "keep the existing display budget");
+            compare(action.Accessible.name, extraItem.title);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "고유한이름 ＰＬＡＹＥＲ";
+            compare(tray.shown.length, 1);
+            compare(tray.shown[0], extraItem);
+            compare(findChild(tray, "trayActivate-extra"), action);
+            keyClick(Qt.Key_Down);
+            verify(action.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(extraItem.activations, 1);
+            extraItem.title = original;
+            compare(tray.shown.length, 0, "live title changes update search");
+            verify(field.activeFocus);
+        }
+        function test_duplicate_entries_do_not_inflate_status_counts() {
+            failOnWarning(/.*/);
+            activeItem.status = 2;
+            const tray = createTemporaryObject(component, root, {
+                entries: [activeItem, passiveItem, activeItem, passiveItem, null, extraItem]
+            });
+            verify(tray !== null);
+            compare(tray.attentionCount, 1);
+            compare(tray.passiveCount, 1);
+            compare(tray.shown.length, 2);
+            compare(tray.shown[0], activeItem);
+            const action = findChild(tray, "trayActivate-active");
+            const toggle = findChild(tray, "trayPassiveToggle");
+            compare(toggle.text, "대기 중인 앱 1개 표시");
+            toggle.clicked();
+            compare(tray.shown.length, 3);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            tray.entries = [activeItem, extraItem, passiveItem];
+            compare(findChild(tray, "trayActivate-active"), action);
+            verify(action.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(activeItem.activations, 1);
         }
         function test_arrow_navigation_preserves_identity_and_never_activates() {
             failOnWarning(/.*/);

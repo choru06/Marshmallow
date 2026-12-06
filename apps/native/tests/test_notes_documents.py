@@ -146,7 +146,7 @@ class NotesFileReadTests(unittest.TestCase):
                     # Even an editor preserving mtime must not hide a write.
                     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
-                with change_during_read(change), self.assertRaisesRegex(NotesError, "invalid-document"):
+                with change_during_read(change), self.assertRaisesRegex(NotesError, "import-file-changed"):
                     import_document(self.store, path)
                 self.assertEqual([row["id"] for row in self.store.list()], [existing["id"]])
                 self.assertEqual(self.store.get(existing["id"]), existing)
@@ -166,7 +166,7 @@ class NotesFileReadTests(unittest.TestCase):
         self.assertNotEqual(original, replacement)
         self.assertEqual(len(original), len(replacement))
         with change_during_read(lambda: path.write_bytes(replacement)), \
-                self.assertRaisesRegex(NotesError, "invalid-backup"):
+                self.assertRaisesRegex(NotesError, "import-file-changed"):
             import_notes(other, path)
         self.assertEqual([row["id"] for row in other.list()], [existing["id"]])
         self.assertEqual(other.get(existing["id"]), existing)

@@ -764,6 +764,38 @@ Item {
             verify(!retry.strong);
             findChild(weather, "weatherOfflineRetry").stop();
         }
+        function test_manual_refresh_keeps_keyboard_focus_and_blocks_duplicate_requests() {
+            selectSaved();
+            network.respond(0, forecast(0, 3));
+            const refresh = activate("weatherRefresh");
+            compare(network.requests.length, 2);
+            verify(weather.loading);
+            verify(refresh.enabled && refresh.activeFocus);
+            compare(refresh.Accessible.name, "날씨를 새로 받는 중");
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Space);
+            compare(network.requests.length, 2);
+            network.respond(1, forecast(61, 5));
+            verify(refresh.activeFocus);
+            compare(refresh.Accessible.name, "날씨 새로 고침");
+            compare(weather.data.temperature, 5);
+            keyClick(Qt.Key_Return);
+            compare(network.requests.length, 3);
+            network.respond(2, {error: true}, 503);
+            verify(refresh.activeFocus);
+            compare(refresh.Accessible.name, "날씨 새로 고침");
+            verify(findChild(settings, "weatherRetry").visible);
+            findChild(weather, "weatherOfflineRetry").stop();
+            keyClick(Qt.Key_Space);
+            compare(network.requests.length, 4);
+            network.respond(3, forecast(0, 7));
+            verify(refresh.activeFocus);
+            compare(weather.data.temperature, 7);
+            config.applyOptions(config.normalized({weatherEnabled: false, weatherLocationName: "서울",
+                weatherLatitude: 37.566, weatherLongitude: 126.978, animationsEnabled: false}));
+            verify(!refresh.enabled);
+            compare(network.requests.length, 4);
+        }
         function test_widget_says_how_long_ago_it_updated_and_speaks_one_sentence() {
             selectSaved();
             network.respond(0, forecast(0, 3));

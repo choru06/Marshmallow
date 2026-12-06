@@ -609,6 +609,31 @@ Item {
             tryCompare(card,"busy",false);
             compare(opened,"");
         }
+        function test_pdf_preview_is_explicit_and_identifies_first_page() {
+            card.requested = true;
+            const first = {id:key, name:"계약서.PDF", folder:"/home/user/Work", canOpen:true};
+            reply({ok:true,value:{rows:[first]}});
+            tryCompare(card,"busy",false);
+            const button = findChild(card,"recentPreview_" + key);
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            verify(card.previewValue === null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-2),["preview",key]);
+            reply({ok:true,value:{id:key,kind:"pdf",width:2,height:1,
+                png:"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP8z8Dwn4GBgQEADQUCAOAHawIAAAAASUVORK5CYII="}});
+            tryCompare(card,"busy",false);
+            const thumbnail = findChild(card,"recentPreviewImage_" + key);
+            tryVerify(() => thumbnail.visible);
+            tryCompare(thumbnail,"status",Image.Ready);
+            compare(findChild(card,"recentPreviewStatus_" + key).text,"첫 페이지");
+            keyClick(Qt.Key_Escape);
+            verify(card.previewValue === null);
+            verify(!thumbnail.visible);
+            compare(String(thumbnail.source),"");
+            compare(opened,"");
+            compare(copied,"");
+        }
         function test_reveal_in_file_manager_is_explicit_and_never_uses_file_opener() {
             card.requested = true;
             const first = row(true);

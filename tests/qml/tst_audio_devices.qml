@@ -42,9 +42,10 @@ Item {
         return nodeFixture.createObject(root, fields);
     }
     readonly property var speaker: node({id: 40, name: "alsa_output.pci-0000_00_1f.3.analog-stereo", description: "내장 오디오 아날로그 스테레오",
-        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci"}})
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci", "object.serial":"140",
+            "audio.position":"[ FL, FR ]", "audio.channels":"2"}})
     readonly property var hdmi: node({id: 41, name: "alsa_output.pci-0000_01_00.1.hdmi-stereo", description: "HDMI / DisplayPort 1 출력",
-        properties: {"media.class": "Audio/Sink", "device.api": "alsa"}, audio: hdmiAudio})
+        properties: {"media.class": "Audio/Sink", "device.api": "alsa", "object.serial":"141"}, audio: hdmiAudio})
     readonly property var buds: node({id: 42, name: "bluez_output.AA_BB_CC_DD_EE_FF.1", description: "무선 이어폰", audio: budsAudio})
     readonly property var nullSink: node({id: 43, name: "easyeffects_sink", description: "Easy Effects Sink",
         properties: {"media.class": "Audio/Sink", "factory.name": "support.null-audio-sink"}})
@@ -85,6 +86,8 @@ Item {
             state.clear(false);
             state.outputMessage = "";
             state.inputMessage = "";
+            speakerAudio.muted = false;
+            speakerAudio.volume = 0.5;
             playerAudio.volume = 0.8;
             playerAudio.muted = false;
             micAudio.volume = 0.4;
@@ -149,6 +152,60 @@ Item {
             tryVerify(() => state.inputRequest === null, 1000);
             verify(state.inputMessage.indexOf("마이크가 바뀌지") >= 0, state.inputMessage);
             verify(state.outputMessage.includes("무선 이어폰"), "input failure does not erase output failure");
+        }
+
+        function test_speaker_test_requires_observed_target_and_stops_on_change() {
+            live();
+            const panel=createTemporaryObject(panelComponent,root);
+            panel.width=260;
+            const card=findChild(panel,"speakerTestCard");
+            const left=findChild(card,"speakerTestLeft");
+            const worker=findChild(card,"speakerTestWorker");
+            verify(!worker.running);
+            tryVerify(()=>left.visible && left.enabled && left.height>=48);
+            const both=findChild(card,"speakerTestBoth");
+            both.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(both.held);
+            Pipewire.defaultAudioSink=root.hdmi;
+            keyRelease(Qt.Key_Space);
+            verify(!worker.running,"a held button cannot follow a new output");
+            Pipewire.defaultAudioSink=root.speaker;
+            verify(card.start("left"));
+            compare(worker.command.slice(-2),["140","left"]);
+            verify(!card.start("right"));
+            speakerAudio.muted=true;
+            tryCompare(card,"cancelled",true);
+            verify(worker.sentSignals.includes(15));
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!card.message.includes("재생 요청이 끝났습니다"));
+            speakerAudio.muted=false;
+            verify(card.start("right"));
+            Pipewire.defaultAudioSink=root.hdmi;
+            tryCompare(card,"cancelled",true);
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!left.visible);
+            verify(!card.start("left"));
+            both.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(card.busy);
+            tryVerify(()=>findChild(card,"speakerTestStop").activeFocus);
+            compare(worker.command.slice(-2),["141","both"]);
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.message.includes("실제로 소리가 들렸는지"));
+            tryVerify(()=>both.activeFocus);
+            verify(card.start("both"));
+            panel.enabled=false;
+            tryCompare(card,"cancelled",true);
+            worker.running=false;
+            worker.exited(0,0);
+            compare(card.message,"");
+            compare(Pipewire.preferredDefaultAudioSink,null);
+            compare(speakerAudio.volume,0.5);
+            verify(!speakerAudio.muted);
         }
 
         function test_unplug_or_pipewire_loss_while_waiting() {

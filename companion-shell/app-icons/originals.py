@@ -124,13 +124,18 @@ def collect(folder, icons):
     for path in files:
         if path.suffix.lower() not in {".svg", ".svgz", ".png", ".xpm"}:
             continue
+        # Traversal already follows theme, directory and format priority.
+        # Only a successfully indexed icon shadows lower-priority candidates.
+        key = path.stem
+        if key in icons:
+            continue
         try:
             if not path.is_file():
                 continue
             url = path.as_uri()
         except (OSError, ValueError):
             continue
-        icons.setdefault(path.stem, url)
+        icons[key] = url
 
 
 def read_desktop_entry(desktop):
