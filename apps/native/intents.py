@@ -19,9 +19,10 @@ class Rejected(ValueError):
 
 
 HISTORY_LIMIT = 20
-# The visible calculator grammar; anything else is rejected from model input
-# and never offered back for reuse from the local history.
+# Keep the existing model-input allowlist separate from local calculator history.
+# Only successfully evaluated, normalized user input reaches the history.
 VISIBLE_CHARS = frozenset("0123456789.eE+-*/()% ×÷−")
+HISTORY_CHARS = VISIBLE_CHARS | frozenset(",")
 
 
 class CalculatorSession:
@@ -60,7 +61,7 @@ class CalculatorSession:
         # Store the equivalent visible form so reuse cannot reinsert e.g.
         # full-width digits or tabs that the intent allowlist would reject.
         expression = " ".join(unicodedata.normalize("NFKC", self._expression).split())
-        if (not 1 <= len(expression) <= MAX_INPUT or not set(expression) <= VISIBLE_CHARS
+        if (not 1 <= len(expression) <= MAX_INPUT or not set(expression) <= HISTORY_CHARS
                 or not set(self._answer) <= VISIBLE_CHARS):
             return
         for index, entry in enumerate(self._calculations):

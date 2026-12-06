@@ -369,17 +369,54 @@ Item {
             snapMode: Slider.SnapAlways
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.definition.label
-            Accessible.description: row.definition.description
+            // The value comes first so a screen reader says what is set, then what it does.
+            Accessible.description: studio.formatValue(value, row.definition.unit) + ", "
+                + studio.formatValue(from, row.definition.unit) + "부터 "
+                + studio.formatValue(to, row.definition.unit) + "까지"
+                + (row.definition.description ? ". " + row.definition.description : "")
             onPressedChanged: if (!pressed) row.commit()
             onMoved: if (!pressed) row.commit()
-            background: Rectangle {
-                x: slider.leftPadding
-                y: (slider.height - height) / 2
-                width: slider.availableWidth
-                height: 6
-                radius: 3
-                color: studio.theme.tint
-                Rectangle { width: slider.visualPosition * parent.width; height: parent.height; radius: 3; color: studio.theme.berry }
+            // Shift+arrow and Page Up/Down take about a tenth of the range;
+            // Home and End go to the ends. Plain arrows stay with the slider.
+            readonly property real largeStep: stepSize * Math.max(2, Math.round((to - from) / stepSize / 10))
+            Keys.onPressed: event => {
+                const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+                if ((event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) !== Qt.NoModifier) return;
+                const forward = mirrored ? Qt.Key_Left : Qt.Key_Right;
+                const back = mirrored ? Qt.Key_Right : Qt.Key_Left;
+                let target = NaN;
+                if (event.key === Qt.Key_Home && !shift) target = from;
+                else if (event.key === Qt.Key_End && !shift) target = to;
+                else if (event.key === Qt.Key_PageUp || shift && (event.key === forward || event.key === Qt.Key_Up)) target = value + largeStep;
+                else if (event.key === Qt.Key_PageDown || shift && (event.key === back || event.key === Qt.Key_Down)) target = value - largeStep;
+                if (isNaN(target)) return;
+                event.accepted = true;
+                if (pressed) return;
+                target = Math.max(from, Math.min(to, from + Math.round((target - from) / stepSize) * stepSize));
+                if (Math.abs(target - value) <= 0.0001) return;
+                value = target;
+                row.commit();
+            }
+            background: Item {
+                Rectangle {
+                    // Keyboard focus ring; the thumb alone changes too little to see.
+                    anchors.fill: parent
+                    anchors.leftMargin: -6
+                    anchors.rightMargin: -6
+                    radius: 12
+                    color: "transparent"
+                    border.width: slider.visualFocus ? 2 : 0
+                    border.color: studio.theme.berry
+                }
+                Rectangle {
+                    x: slider.leftPadding
+                    y: (slider.height - height) / 2
+                    width: slider.availableWidth
+                    height: 6
+                    radius: 3
+                    color: studio.theme.tint
+                    Rectangle { width: slider.visualPosition * parent.width; height: parent.height; radius: 3; color: studio.theme.berry }
+                }
             }
             handle: Rectangle {
                 x: slider.leftPadding + slider.visualPosition * (slider.availableWidth - width)
