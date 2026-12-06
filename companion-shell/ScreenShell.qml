@@ -485,11 +485,15 @@ Scope {
         for (const id of runningIds) add(id, false);
         return rows;
     }
-    // One launcher for the whole output: the library page uses it too, so a
-    // launch still being prepared outlives the sheet it was started from.
+    // One feedback endpoint for this output and its library. The root owns
+    // the execution queue, so neither closing a sheet nor removing an output
+    // interrupts an already accepted request. Isolated scenes use a local queue.
+    property var sharedAppLauncher: null
     property alias appLauncher: pinnedLauncher
     AppLaunch.AppLauncher {
         id: pinnedLauncher
+        sharedLauncher: scene.sharedAppLauncher
+        visibleAppIds: scene.runningIds
         dark: scene.theme.isDark === true
         onLaunchFailed: (appId, appName, message) => scene.handleLaunchFailure(appId, appName, message)
     }
@@ -532,8 +536,8 @@ Scope {
                 : !!windowState.item && windowState.item.activateApp(row.running);
             if (shown) return;
         }
-        scene.trackFirstLaunch(row,source);
         const entry = row.entry;
+        if (!pinnedLauncher.hasPendingProfile(entry.id)) scene.trackFirstLaunch(row,source);
         scene.trackLaunch(entry.id, entry.name, () => scene.launchPinned({entry: entry, pinned: row.pinned, running: ""}, null));
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
     }
@@ -665,6 +669,13 @@ Scope {
     function trackLaunch(appId, name, retry) {
         const id = String(appId || "").toLowerCase();
         if (!id || appIsRunning(id)) return false;
+        if (pinnedLauncher.hasPendingProfile(appId)) {
+            // A second output may ask for the same launch; do not create a
+            // second window observation, retry action or animation anchor.
+            if (!pendingLaunch) showNotice(quotedAppName(name || appId)
+                + (pinnedLauncher.profileWindowWaitRemaining(appId) > 0 ? " 창을 기다리는 중…" : " 실행 준비 중…"));
+            return false;
+        }
         const label = String(name || appId);
         pendingLaunch = {id: id, desktopId: String(appId), name: label, retry: retry || null,
                          notice: quotedAppName(label) + " 여는 중…"};
@@ -697,11 +708,20 @@ Scope {
         else
             showNotice(detail);
     }
+    function handleLaunchUnknown(appId, appName) {
+        const desktopId = String(appId || "");
+        if (!desktopId) return;
+        if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
+        if (pendingLaunch && pendingLaunch.desktopId === desktopId) cancelLaunchFeedback();
+        // A lost reply is not proof that the application failed to start.
+        if (!appIsRunning(desktopId))
+            showNotice(quotedAppName(appName || desktopId) + ": 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+    }
     function settleLaunch() {
         if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
     }
     function retryLaunch(request) {
-        if (!request || appIsRunning(request.id)) return;
+        if (!request || appIsRunning(request.id) || pinnedLauncher.hasPendingProfile(request.desktopId || request.id)) return;
         if (typeof request.retry === "function") {
             request.retry();
             return;
@@ -718,13 +738,27 @@ Scope {
         repeat: false
         onTriggered: {
             const request = scene.pendingLaunch;
-            scene.pendingLaunch = null;
             if (!request) return;
+            if (!scene.appIsRunning(request.id) && pinnedLauncher.hasPendingProfile(request.desktopId)) {
+                // The helper is still preparing the app; absence of a window
+                // is not a failed launch. The transport owns its deadline.
+                // Avoid another full ten-second interval if the timer fires
+                // slightly before the shared observation reservation expires.
+                launchFeedback.interval = 1000;
+                launchFeedback.restart();
+                if (!scene.islandNotice || scene.islandNotice === request.notice)
+                    scene.showNotice(request.notice);
+                return;
+            }
+            scene.pendingLaunch = null;
             if (scene.appIsRunning(request.id)) {
                 if (scene.islandNotice === request.notice) scene.islandNotice = "";
                 return;
             }
-            scene.showNotice(scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다",
+            const message = request.accepted
+                ? scene.quotedAppName(request.name) + " 창을 확인하지 못했습니다. 열린 창을 확인해 주세요."
+                : scene.quotedAppName(request.name) + scene.subjectParticle(request.name) + " 열리지 않았습니다";
+            scene.showNotice(message,
                              {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
         }
     }
@@ -732,6 +766,20 @@ Scope {
         target: scene
         ignoreUnknownSignals: true
         function onRunningIdsChanged() { scene.settleLaunch(); }
+    }
+    Connections {
+        target: pinnedLauncher
+        function onLaunchOutcomeUnknown(appId, appName) { scene.handleLaunchUnknown(appId, appName); }
+        function onProfileLaunchAccepted(appId) {
+            if (scene.pendingLaunch && scene.pendingLaunch.desktopId === appId) {
+                const request = scene.pendingLaunch;
+                const notice = scene.quotedAppName(request.name) + " 창을 기다리는 중…";
+                scene.pendingLaunch = Object.assign({}, request, {accepted: true, notice: notice});
+                if (scene.islandNotice === request.notice) scene.showNotice(notice);
+                launchFeedback.interval = Math.max(1000, scene.launchFeedbackTimeout);
+                launchFeedback.restart(); // Give the new window its full observation interval.
+            }
+        }
     }
     // Moves a pinned app one place toward the start (-1) or the end (+1).
     function movePinned(entry, step) {
