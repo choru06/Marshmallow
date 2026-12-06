@@ -169,30 +169,35 @@ class NotesStore:
         tag_key = search_key(normalize_tags(tag))
         # Match every distinct word, in any order, across title and body.
         terms = tuple(dict.fromkeys(search_key(query).split()))
-        # Browsing either list needs metadata only. In particular, do not
-        # materialize potentially large private bodies in SQLite's sorter.
-        columns = "id,title,revision,updated,trashed,pinned,tags" + (",body" if terms else "")
-        rows = self.db.execute(
-            f"SELECT {columns} FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
-            (int(trashed), MAX_NOTES + 1))
-        found = []
-        for count, row in enumerate(rows, 1):
-            if count > MAX_NOTES:
+        # Sort only metadata, even for text searches. Read a body only if
+        # the tag matches and at least one term is absent from the title.
+        # Keep both stages in the same read snapshot, including the last row.
+        self.db.execute("SAVEPOINT notes_list")
+        try:
+            rows = self.db.execute(
+                "SELECT id,title,revision,updated,trashed,pinned,tags FROM notes "
+                "WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
+                (int(trashed), MAX_NOTES + 1)).fetchall()
+            if len(rows) > MAX_NOTES:
                 raise NotesError("limit")
-            note = dict(row)
-            if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
-                continue
-            if not terms:
-                found.append(note)
-                continue
-            body = note.pop("body")
-            title = search_key(note["title"])
-            missing = [term for term in terms if term not in title]
-            if missing:
-                body_key = search_key(body)
-                if not all(term in body_key for term in missing):
+            found = []
+            for row in rows:
+                note = dict(row)
+                if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
                     continue
-            found.append(note)
+                if terms:
+                    title = search_key(note["title"])
+                    missing = [term for term in terms if term not in title]
+                    if missing:
+                        body = self.db.execute("SELECT body FROM notes WHERE id=?", (note["id"],)).fetchone()[0]
+                        body_key = search_key(body)
+                        if not all(term in body_key for term in missing):
+                            continue
+                found.append(note)
+        finally:
+            # Read-only savepoint: release on failures without disturbing an
+            # outer transaction, if any.
+            self.db.execute("RELEASE notes_list")
         if sort == "oldest":
             found.sort(key=lambda note: (note["updated"], note["id"]))
         elif sort == "title":

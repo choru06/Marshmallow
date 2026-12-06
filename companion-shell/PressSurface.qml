@@ -38,11 +38,12 @@ MaterialSurface {
     }
 
     readonly property bool animatePress: motion.spatial
-    readonly property bool rippleEnabled: animatePress && motion.resolved.pressRipple > 0
+    readonly property real rippleStrength: motion.resolved?.pressRipple ?? 0
+    readonly property bool rippleEnabled: animatePress && rippleStrength > 0
     property real ripplePhase: 1
     readonly property bool rippleRunning: rippleMotion.running
     readonly property var ripplePose: Motion.rippleGeometry(width, height, radius, pull.contactPosition.x,
-        pull.contactPosition.y, ripplePhase, motion.resolved.pressRipple)
+        pull.contactPosition.y, ripplePhase, rippleStrength)
     function stopRipple() { if (rippleMotion) rippleMotion.stop(); ripplePhase = 1; }
     function startRipple() {
         if (!rippleEnabled || pull.suppressed || !visible || !enabled) return;

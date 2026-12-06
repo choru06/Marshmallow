@@ -34,3 +34,39 @@ test("checks actual observed destination, not dispatch acceptance",()=>{
     assert.equal(logic.observed(p.entries[0],first),true);
     assert.equal(logic.observed(p.entries[0],{...first,windows:[{...a,appId:"other"},b]}),false);
 });
+
+test("three slots retain independent checkpoints and reject invalid slot indices",()=>{
+    const one=logic.capture(first);
+    const changed={...first,windows:[{...a,workspaceRef:b.workspaceRef},b]};
+    const two=logic.capture(changed);
+    const empty=[null,null,null];
+    const saved=logic.replaceSlot(logic.replaceSlot(empty,0,one),1,two);
+    assert.deepEqual(plain(empty),[null,null,null]);
+    assert.deepEqual(plain(saved),plain([one,two,null]));
+    assert.deepEqual(plain(logic.plan(saved[0],changed)),plain([one.entries[0]]));
+    assert.deepEqual(plain(logic.plan(saved[1],changed)),[]);
+    for(const index of [-1,3,0.5,"1",null]) assert.equal(logic.replaceSlot(saved,index,null),saved);
+    assert.deepEqual(plain(logic.replaceSlot(saved,0,null)),plain([null,two,null]));
+    assert.equal(saved[0],one);
+});
+test("only invalid checkpoints are cleared, including unselected slots",()=>{
+    const one=logic.capture(first);
+    const two=logic.capture({...first,windows:[a]});
+    const saved=[one,two,null];
+    assert.equal(logic.retainSlots(saved,first),saved);
+    const after={...first,windows:[a]};
+    const retained=logic.retainSlots(saved,after);
+    assert.deepEqual(plain(retained),plain([null,two,null]));
+    assert.equal(logic.retainSlots(retained,first),retained,"a vanished ID never resurrects a checkpoint");
+    assert.deepEqual(plain(logic.retainSlots(saved,{...first,sessionEpoch:4})),[null,null,null]);
+    assert.deepEqual(plain(logic.retainSlots(saved,null)),[null,null,null]);
+});
+test("slot summary reports saved and changed window counts without altering checkpoint",()=>{
+    const one=logic.capture(first);
+    const changed={...first,windows:[{...a,workspaceRef:b.workspaceRef},b]};
+    assert.deepEqual(plain(logic.slotSummary(one,changed)),{saved:2,changed:1});
+    assert.deepEqual(plain(logic.slotSummary(one,first)),{saved:2,changed:0});
+    assert.deepEqual(plain(logic.slotSummary(null,first)),{saved:0,changed:0});
+    assert.deepEqual(plain(logic.slotSummary(one,{...first,windows:[a]})),{saved:2,changed:null});
+    assert.deepEqual(plain(logic.plan(one,first)),[]);
+});

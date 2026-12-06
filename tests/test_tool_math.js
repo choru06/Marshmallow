@@ -348,6 +348,35 @@ test("opacity composes on the background before luminance without rounding its c
     assert.equal(tint.compositeRgb.join(","), "0,63.75,191.25");
     assert.equal(tint.compositeHex, "#0040BF");
 });
+test("normalized and linear sRGB are distinct, bounded and round-trip all byte channels", () => {
+    const gray = math.colorChannels("#808080");
+    assert.equal(gray.ok,true);
+    assert.equal(gray.srgbText,"0.50196078, 0.50196078, 0.50196078");
+    assert.equal(gray.linearText,"0.21586050, 0.21586050, 0.21586050");
+    assert.equal(math.colorChannels("#000").linearText,"0.00000000, 0.00000000, 0.00000000");
+    assert.equal(math.colorChannels("#fff").srgbText,"1.00000000, 1.00000000, 1.00000000");
+    assert.equal(math.colorChannels("#ff0000").linearText,"1.00000000, 0.00000000, 0.00000000");
+    for (const invalid of ["","#12345678","oops",null,{},256,"rgb(18, 52, 86)"])
+        assert.equal(math.colorChannels(invalid).ok,false);
+    let previous = -1;
+    for (let byte=0;byte<=255;byte++) {
+        const channels = math.colorChannels(math.rgbColor(byte,byte,byte).hex);
+        const srgb = Number(channels.srgbText.split(", ")[0]);
+        const linear = Number(channels.linearText.split(", ")[0]);
+        near(srgb,byte/255,5.1e-9);
+        const reference = byte <= 10 ? byte/(255*12.92) : ((byte/255+0.055)/1.055)**2.4;
+        near(linear,reference,5.1e-9);
+        assert.ok(linear>previous);
+        previous=linear;
+        const encoded = linear<=0.0031308 ? linear*12.92 : 1.055*linear**(1/2.4)-0.055;
+        assert.equal(Math.round(encoded*255),byte);
+        assert.equal(Math.round(srgb*255),byte);
+        near(math.luminance([byte,byte,byte]),reference);
+    }
+    const color=math.colorChannels("#123456");
+    assert.equal(color.srgbText,"0.07058824, 0.20392157, 0.33725490");
+    assert.ok(color.linear[0]<color.linear[1] && color.linear[1]<color.linear[2]);
+});
 test("rounded contrast boundaries disclose why the displayed target still fails", () => {
     for (const [hex, threshold, classification, display] of [
         ["#0BA980", 3, "large", "3.00:1"], ["#008580", 4.5, "aa", "4.50:1"], ["#0C6080", 7, "aaa", "7.00:1"]]) {

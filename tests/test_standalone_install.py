@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -46,7 +47,7 @@ class StandaloneInstallTests(unittest.TestCase):
                 self.write(name + "/fixture", "fixture\n")
             elif name not in ("touch_session.py", "manage.py"):
                 self.write(name, "fixture\n")
-        for name in ("touch_session.py", "manage.py"):
+        for name in ("touch_session.py", "manage.py", "touch_rollback.py"):
             shutil.copy2(ROOT / name, self.source / name)
         shutil.copy2(ROOT / "apps/__init__.py", self.source / "apps/__init__.py")
         shutil.copytree(ROOT / "apps/native", self.source / "apps/native",
@@ -296,6 +297,87 @@ class StandaloneInstallTests(unittest.TestCase):
                 self.cli("install", "--standalone", "--apply", option, code=2)
         self.cli("update", "--standalone", "--apply", "--restart", code=2)
         self.assertFalse(self.data.exists())
+
+    def test_checkpoint_and_rollback_preserve_settings_and_launcher(self):
+        import touch_rollback
+        self.build()
+        self.cli("install", "--standalone", "--task-manager", "--apply")
+        binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
+        self.config.mkdir(exist_ok=True)
+        settings = self.config / "marshmallow-touch.json"
+        settings.write_bytes(b'{"schemaVersion":5,"memo":"keep"}')
+        entry = self.standalone.task_manager
+        entry_before = session.signature(entry)
+        old = session.recorded(session.signature(self.standalone.bundle))
+        self.assertEqual(json.loads(self.cli("recovery-status", "--standalone").stdout)["next"], "checkpoint")
+        self.cli("checkpoint", "--standalone")
+        target = touch_rollback.target(self.standalone)
+        self.assertFalse(target.exists())
+        self.cli("checkpoint", "--standalone", "--apply")
+        self.build("daemon-v2")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(binary.read_text(), "daemon-v2")
+        self.assertEqual(json.loads(self.cli("recovery-status", "--standalone").stdout)["next"], "rollback-preview")
+        plan = json.loads(self.cli("rollback", "--standalone").stdout)
+        self.cli("rollback", "--standalone", "--apply", code=2)
+        self.cli("rollback", "--standalone", "--apply", "--rollback-token", "0"*64, code=1)
+        self.cli("rollback", "--apply", "--rollback-token", plan["token"], installed=True, code=1)
+        self.cli("rollback", "--standalone", "--apply", "--rollback-token", plan["token"])
+        self.assertEqual(session.recorded(session.signature(self.standalone.bundle)), old)
+        self.assertEqual(binary.read_text(), "daemon-v1\n")
+        self.assertEqual(session.signature(entry), entry_before)
+        self.assertEqual(settings.read_bytes(), b'{"schemaVersion":5,"memo":"keep"}')
+        self.assertTrue(target.is_dir())
+        self.assertFalse(self.standalone.journal.exists())
+        self.assertEqual(json.loads(self.cli("recovery-status", "--standalone").stdout)["checkpoint"], "identical")
+        self.cli("remove", "--standalone", "--apply")
+        self.assertTrue(target.is_dir())
+
+    def test_rollback_transaction_failure_restores_current_installation(self):
+        import touch_rollback
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        self.cli("checkpoint", "--standalone", "--apply")
+        self.build("daemon-v2")
+        self.cli("update", "--standalone", "--apply")
+        before = session.recorded(session.signature(self.standalone.bundle))
+        receipt = self.standalone.receipt.read_bytes()
+        plan = json.loads(self.cli("rollback", "--standalone").stdout)
+        stage = session.stage_item
+        failed = False
+        def fail_once(source, dest, item, strict=True):
+            nonlocal failed
+            if dest == self.standalone.bundle and not failed:
+                failed = True
+                raise OSError("fixture interrupted replacement")
+            return stage(source, dest, item, strict)
+        with mock.patch.object(session, "SOURCE", self.source), session.locks(self.standalone, True):
+            with mock.patch.object(session, "stage_item", side_effect=fail_once):
+                with self.assertRaises(OSError):
+                    touch_rollback.rollback(session, self.standalone, apply=True, token=plan["token"])
+        self.assertTrue(failed)
+        self.assertEqual(session.recorded(session.signature(self.standalone.bundle)), before)
+        self.assertEqual(self.standalone.receipt.read_bytes(), receipt)
+        self.assertFalse(self.standalone.journal.exists())
+        self.assertTrue(touch_rollback.target(self.standalone).is_dir())
+
+    def test_recovery_status_refuses_damaged_journal_and_bundle_drift(self):
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        self.cli("checkpoint", "--standalone", "--apply")
+        self.standalone.journal.write_text("bad json")
+        result = json.loads(self.cli("recovery-status", "--standalone").stdout)
+        self.assertEqual(result["journal"], "invalid")
+        self.assertEqual(result["next"], "inspect")
+        self.cli("rollback", "--standalone", code=1)
+        self.assertEqual(self.standalone.journal.read_text(), "bad json")
+        self.standalone.journal.unlink()
+        binary = self.standalone.bundle / "companion-shell/bin/marshmallow-daemon"
+        binary.write_text("personal change")
+        result = json.loads(self.cli("recovery-status", "--standalone").stdout)
+        self.assertEqual(result["installation"], "invalid")
+        self.cli("rollback", "--standalone", code=1)
+        self.assertEqual(binary.read_text(), "personal change")
 
     def test_recovery_hint_selects_independent_receipt(self):
         self.assertIn("--standalone", session.recovery_hint(self.standalone))
