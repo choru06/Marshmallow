@@ -556,6 +556,7 @@ Item {
         onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
     // Standalone night light; hidden under Plasma and KWin, which have their own.
     readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
         && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
@@ -668,6 +669,7 @@ Item {
     property bool infoExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool autoLockExpanded: false
     property bool systemTimeExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
@@ -893,6 +895,7 @@ Item {
         infoExpanded = false;
         startupAppsExpanded = false;
         recentFilesExpanded = false;
+        autoLockExpanded = false;
         systemTimeExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
@@ -3348,6 +3351,25 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: autoLockToggle
+                objectName: "autoLockToggle"
+                visible: controls.autoLock !== null
+                text: qsTr("자동 잠금")
+                label: text
+                symbol: "lock"
+                expanded: controls.autoLockExpanded
+                onClicked: controls.autoLockExpanded = !controls.autoLockExpanded
+            }
+            Reveal {
+                expanded: controls.autoLockExpanded && autoLockToggle.visible
+                opener: () => { controls.autoLockExpanded = true; }
+                AutoLockCard {
+                    theme: controls.theme
+                    policy: controls.autoLock
                 }
             }
 

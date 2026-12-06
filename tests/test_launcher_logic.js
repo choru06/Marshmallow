@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -500,6 +500,17 @@ test('device settings navigate to fixed existing controls and respect availabili
     });
 }
 
+
+test('automatic lock settings are navigation only and require managed standalone support', () => {
+    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
+        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
 
 test('system time search only navigates to the standalone setting', () => {
     for (const word of ['날짜와 시간','시간대','자동 시간 동기화','date and time','timezone','ntp']) {
