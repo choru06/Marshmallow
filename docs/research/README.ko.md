@@ -55,10 +55,16 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [47 D-Bus owner signal](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | 실제 private bus NameOwnerChanged 4개 수신 | SYS-E01–03: typed stream, late reply/reconnect, 실제 서비스 |
 | [48 Apple 장인정신 마이크로디테일 연구](APPLE-CRAFT-MICRODETAILS-STUDY.ko.md) | 셸·네이티브 앱 마이크로인터랙션·접근성·타이포 비교 분석 | 모션·재질·입력·접근성 세부 다듬기 후보 |
 | [49 OS 접근성·인체공학 벤치마크](OS-ACCESSIBILITY-AND-ERGONOMICS-BENCHMARK.ko.md) | 주요 OS 접근성·레이아웃·키보드·터치 벤치마크 대조 | AC-01/UX-01~04 및 MallowKit·셸 접근성 점검 참고 |
+| [50 EGL readback 기준선](EGL-READBACK-BASELINE-20261207.ko.md) | 실제 Mesa software EGL 3해상도 RGBA readback/방향 확인, 12회 timing | GPU-R01–04: #432 실제 stage timing, physical GPU/GBM |
+| [51 VKMS presentation·lock epoch](VKMS-PRESENTATION-STATE-RESEARCH.ko.md) | #424 실제 Rust 정적 대조, 독립 모델 2380전이/163상태 | VKMS-R01–04: 통합 및 실제 page flip/lock/hotplug |
+| [52 파일 descriptor handoff](FILE-OPEN-DESCRIPTOR-HANDOFF.ko.md) | #442 실제 소스 정적 비교, O_PATH 실제 inode 교체/링크 시험 | FILE-H01–04: Qt/Portal 외부 앱 handoff |
+| [53 최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 병합 확인, 관심 PR 9개 경로 교집합과 head CI 비교 | 최신 stack 통합 및 실제 회귀 |
+
+> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
 
 > **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 9차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 10차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
