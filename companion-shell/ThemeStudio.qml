@@ -14,13 +14,14 @@ ColumnLayout {
     readonly property var options: theme.editingOptions
     property string mode: "recipes"
     property string recipeFilter: "all"
+    readonly property string recipeQuery: recipeSearch ? recipeSearch.text : ""
     property int galleryLimit: 8
     readonly property var galleryCategories: [{id: "all", name: "모두"}]
         .concat(theme.categoryCatalog).concat([{id: "favorites", name: "즐겨찾기"}])
     // Stable scalar dependencies avoid rebuilding every recipe card on a slider
     // edit or on the pending -> saved transition of an unrelated setting.
     readonly property string favoriteThemeKey: (options.favoriteThemes || []).join("|")
-    readonly property var filteredRecipes: {
+    readonly property var categoryRecipes: {
         if (recipeFilter === "all") return theme.themeRecipes;
         if (recipeFilter === "favorites") {
             const favorites = favoriteThemeKey.split("|");
@@ -28,6 +29,7 @@ ColumnLayout {
         }
         return theme.themeRecipes.filter(recipe => recipe.category === recipeFilter);
     }
+    readonly property var filteredRecipes: ThemeCatalog.searchRecipes(categoryRecipes, recipeQuery)
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
     readonly property bool hasTranslucentSurface: !options.reduceTransparency && [options.material].concat(Object.values(options.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
@@ -62,6 +64,7 @@ ColumnLayout {
     }
     spacing: 18
     onRecipeFilterChanged: galleryLimit = 8
+    onRecipeQueryChanged: galleryLimit = 8
 
     function catalogueName(catalogue, value) {
         for (const item of catalogue) if (item.id === value) return item.name;
@@ -436,6 +439,37 @@ ColumnLayout {
         visible: studio.mode === "recipes"
         Layout.fillWidth: true
         spacing: 12
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            ToolField {
+                id: recipeSearch
+                objectName: "themeRecipeSearch"
+                theme: studio.theme
+                label: "테마 이름, 재질, 장식 검색"
+                placeholderText: "테마 검색"
+                maximumLength: 120
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Escape && !inputMethodComposing && text.length) {
+                        clear();
+                        event.accepted = true;
+                    }
+                }
+            }
+            TouchButton {
+                objectName: "themeRecipeSearchClear"
+                theme: studio.theme
+                Layout.preferredWidth: 48
+                baseHeight: 48
+                text: "×"
+                label: "테마 검색어 지우기"
+                visible: recipeSearch.text.length > 0
+                onClicked: {
+                    recipeSearch.forceActiveFocus(Qt.TabFocusReason);
+                    recipeSearch.clear();
+                }
+            }
+        }
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
@@ -481,9 +515,15 @@ ColumnLayout {
             }
         }
         Caption {
+            objectName: "themeGalleryCount"
+            visible: studio.recipeQuery.trim() !== "" && studio.filteredRecipes.length > 0
+            text: "검색 결과 " + studio.filteredRecipes.length + "개"
+        }
+        Caption {
             objectName: "themeGalleryEmpty"
             visible: studio.filteredRecipes.length === 0
-            text: "카드의 ♡로 즐겨찾기"
+            text: studio.recipeQuery.trim() !== "" ? "검색한 테마가 없습니다. 검색어 또는 분류를 바꿔 보세요."
+                : studio.recipeFilter === "favorites" ? "카드의 ♡로 즐겨찾기" : "이 분류에 테마가 없습니다."
         }
         GridLayout {
             Layout.fillWidth: true

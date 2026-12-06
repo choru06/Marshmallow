@@ -120,6 +120,65 @@ Item {
             verify(!paste.pending);
             verify(!paste.worker.running);
         }
+        function test_paste_gate_cancels_immediately_and_never_resumes_after_restore() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            paste.allowed = true;
+            paste.shellFocused = true;
+            Quickshell.clipboardText = "old";
+            verify(paste.arm("123", "old"));
+            Quickshell.clipboardText = "other";
+            verify(!paste.pending);
+            verify(paste.message.includes("클립보드가 바뀌어"));
+            Quickshell.clipboardText = "old";
+            paste.shellFocused = false;
+            paste.activeKey = "123";
+            verify(!paste.worker.running);
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(paste.arm("123", "old"));
+            Quickshell.clipboardText = "";
+            verify(!paste.pending);
+            Quickshell.clipboardText = "old";
+            paste.activeKey = "123";
+            paste.shellFocused = false;
+            verify(!paste.worker.running);
+        }
+        function test_paste_gate_observed_changes_after_focus_loss() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            paste.allowed = true;
+            paste.shellFocused = true;
+            Quickshell.clipboardText = "old";
+            verify(paste.arm("123", "old"));
+            paste.shellFocused = false;
+            Quickshell.clipboardText = "";
+            verify(paste.pending, "Wayland may temporarily hide clipboard data");
+            Quickshell.clipboardText = "new";
+            verify(!paste.pending, "a different readable value invalidates the request");
+            Quickshell.clipboardText = "old";
+            paste.activeKey = "123";
+            verify(!paste.worker.running);
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(paste.arm("123", "old"));
+            paste.shellFocused = false;
+            Quickshell.clipboardText = "";
+            verify(paste.pending);
+            paste.activeKey = "123";
+            verify(!paste.pending, "the final comparison still fails closed");
+            verify(!paste.worker.running);
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            Quickshell.clipboardText = "old";
+            verify(paste.arm("123", "old"));
+            paste.shellFocused = false;
+            Quickshell.clipboardText = "";
+            Quickshell.clipboardText = "old";
+            verify(paste.pending);
+            paste.activeKey = "123";
+            verify(paste.worker.running, "a readable matching clipboard passes the existing final gate");
+        }
         function test_paste_gate_cancels_on_focus_or_clipboard_change() {
             const paste = createTemporaryObject(gate, root);
             paste.allowed = true;

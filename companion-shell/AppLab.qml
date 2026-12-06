@@ -27,9 +27,17 @@ ColumnLayout {
         entryY: editorMotion.spatial ? Math.min(8, editorMotion.travel) : 0
         entryScale: editorMotion.spatial ? 0.96 : 1
     }
-    readonly property var matches: {
-        const query = search.text.trim().toLocaleLowerCase();
-        return (lab.apps || []).filter(app => !query || [app.name, app.id, app.genericName || ""].join(" ").toLocaleLowerCase().includes(query));
+    property bool customizedOnly: false
+    readonly property int customizedCount: (lab.apps || []).filter(isCustomized).length
+    readonly property var matches: matchingApps(lab.apps || [], search.text, customizedOnly)
+    function isCustomized(app) {
+        return !!app && (!!app.profile || !!app.iconOverride);
+    }
+    function matchingApps(apps, query, onlyCustomized) {
+        const normalize = value => String(value).normalize("NFKC").toLowerCase();
+        const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+        return apps.filter(app => (!onlyCustomized || isCustomized(app))
+            && terms.every(term => normalize([app.name, app.id, app.genericName || ""].join(" ")).includes(term)));
     }
     spacing: 16
 
@@ -107,6 +115,21 @@ ColumnLayout {
             onClicked: page.lab.refresh()
         }
     }
+    TouchButton {
+        objectName: "appLabCustomizedOnly"
+        theme: page.theme
+        Layout.fillWidth: true
+        text: (page.customizedOnly ? "✓ 꾸민 앱만" : "꾸민 앱만 보기") + " (" + page.customizedCount + ")"
+        accent: page.customizedOnly
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: page.customizedOnly
+        onClicked: {
+            page.customizedOnly = !page.customizedOnly;
+            appList.currentIndex = page.matches.length ? 0 : -1;
+            if (page.matches.length) appList.positionViewAtIndex(0, ListView.Beginning);
+        }
+    }
     Rectangle {
         Layout.fillWidth: true
         objectName: "appLabListFrame"
@@ -145,7 +168,8 @@ ColumnLayout {
                 focusPolicy: Qt.StrongFocus
                 activeFocusOnTab: index === appList.currentIndex
                 Accessible.name: modelData.name
-                Accessible.description: modelData.id
+                Accessible.description: [modelData.id, modelData.iconOverride ? "아이콘 적용됨" : "",
+                    modelData.profile ? "외형 설정 저장됨" : ""].filter(Boolean).join(", ")
                 Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: page.lab.selectedId === modelData.id
@@ -219,8 +243,10 @@ ColumnLayout {
                         Text {
                             Layout.fillWidth: true
                             // The desktop id is noise for people; show what kind of app it is.
-                            visible: text !== "" && text !== appRow.modelData.name
-                            text: appRow.modelData.genericName || ""
+                            visible: text !== ""
+                            text: [appRow.modelData.genericName !== appRow.modelData.name ? appRow.modelData.genericName || "" : "",
+                                appRow.modelData.iconOverride ? "아이콘 적용" : "",
+                                appRow.modelData.profile ? "외형 저장" : ""].filter(Boolean).join(" · ")
                             textFormat: Text.PlainText
                             elide: Text.ElideRight
                             color: page.theme.secondary
@@ -235,7 +261,10 @@ ColumnLayout {
             anchors.centerIn: parent
             width: parent.width - 24
             visible: page.matches.length === 0
-            text: page.lab.busy ? "앱 목록을 읽고 있습니다…" : search.text.trim() ? "검색한 앱이 없습니다." : "표시할 앱이 없습니다. 목록을 새로 고쳐 주세요."
+            objectName: "appLabEmpty"
+            text: page.lab.busy ? "앱 목록을 읽고 있습니다…" : search.text.trim() ? "검색한 앱이 없습니다."
+                : page.customizedOnly ? "아직 꾸민 앱이 없습니다. 전체 앱에서 선택하세요."
+                : "표시할 앱이 없습니다. 목록을 새로 고쳐 주세요."
             textFormat: Text.PlainText
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
@@ -265,6 +294,11 @@ ColumnLayout {
         scale: editorMotion.spatial ? editorPose.poseScale : 1
         transform: Translate { y: editorMotion.spatial ? editorPose.poseY : 0 }
         Heading { text: page.selected ? page.selected.name : ""; font.pixelSize: page.theme.typeScale.body + 5 }
+        Caption {
+            objectName: "appLabSelectedOutsideFilter"
+            visible: page.customizedOnly && !!page.selected && !page.matches.some(app => app.id === page.selected.id)
+            text: "선택한 앱은 현재 목록에 없지만 편집 내용은 유지됩니다."
+        }
         GridLayout {
             Layout.fillWidth: true
             columns: width >= 620 ? 2 : 1

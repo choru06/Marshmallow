@@ -66,7 +66,10 @@ Item {
         return null;
     }
     readonly property bool profileMatchesServer: !!currentProfile && currentProfile.server === serverText.trim()
+    readonly property bool hasStoredSecret: profileMatchesServer
+        && (currentProfile.hasStoredSecret === true || currentProfile.hasSecret === true)
     readonly property bool hasSavedSecret: profileMatchesServer && currentProfile.hasSecret === true
+        && currentProfile.username === usernameText.trim() && usernameText.trim() !== ""
 
     readonly property var targetMonitorObj: {
         if (selectedMonitor) {
@@ -190,7 +193,7 @@ Item {
         pendingDelete = "";
         deleteTimeout.stop();
         if (action === "profile") remoteState.deleteProfile(selectedProfileId);
-        else if (action === "password" && hasSavedSecret) remoteState.clearSecret(currentProfile.server);
+        else if (action === "password" && hasStoredSecret) remoteState.clearSecret(currentProfile.server);
     }
 
     function showValidationError(message) {
@@ -232,6 +235,7 @@ Item {
     }
 
     onServerTextChanged: pendingDelete = ""
+    onUsernameTextChanged: pendingDelete = ""
     onVisibleChanged: {
         if (visible) Qt.callLater(revealError);
         else pendingDelete = "";
@@ -727,7 +731,7 @@ Item {
                         }
                         TouchButton {
                             objectName: "remoteClearSecret"
-                            visible: panel.hasSavedSecret
+                            visible: panel.hasStoredSecret
                             theme: panel.theme
                             baseHeight: 44
                             plain: !strong

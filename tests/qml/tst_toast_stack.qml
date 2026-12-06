@@ -46,6 +46,7 @@ Item {
     QtObject {
         id: center
         property var popups: []
+        property var arrivalOrder: ({})
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function forgetPopup(note) {
@@ -110,6 +111,7 @@ Item {
             root.dismissCalls = 0;
             root.popupCalls = 0;
             center.popups = [];
+            center.arrivalOrder = ({});
             scene.firstScreen = true;
             scene.toastOutput = undefined;
         }
@@ -380,6 +382,30 @@ Item {
             compare(center.popups[0], arriving, "only the earlier popup expired");
             const survivor = card(0);
             verify(survivor.note === arriving);
+        }
+        function test_replacement_refreshes_only_its_own_reading_window() {
+            output.height = 700;
+            popupTheme.motionEnabled = false;
+            make(2);
+            mouseMove(stack.contentItem, stack.width - 2, stack.height - 2);
+            const first = card(0), second = card(1);
+            const firstExpiry = findChild(first, "notificationExpiry");
+            const secondExpiry = findChild(second, "notificationExpiry");
+            tryCompare(firstExpiry, "running", true);
+            tryCompare(secondExpiry, "running", true);
+            center.arrivalOrder = ({[first.note.id]: 1, [second.note.id]: 2});
+            firstExpiry.interval = 1000;
+            secondExpiry.interval = 1000;
+            firstExpiry.restart();
+            secondExpiry.restart();
+            wait(600);
+            first.note.summary = "새 메시지";
+            center.arrivalOrder = Object.assign({}, center.arrivalOrder, {[first.note.id]: 3});
+            tryCompare(root, "popupCalls", 1, 700);
+            compare(center.popups.length, 1);
+            verify(center.popups[0] === first.note, "the unchanged sibling expires first");
+            compare(card(0), first, "replacement reuses the visible delegate");
+            tryCompare(root, "popupCalls", 2, 1500);
         }
         function test_dismissal_keeps_other_cards_mid_swipe() {
             make(3, {urgency: 2});

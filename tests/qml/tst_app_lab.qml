@@ -77,6 +77,7 @@ Item {
             changed.clear();
             scroll.width = 780;
             scroll.height = 860;
+            page.customizedOnly = false;
             findChild(page, "appLabSearch").text = "";
             lab.refresh();
             helper.reply({ok: true, apps: [app("example.paint"), app("example.files")]});
@@ -171,6 +172,70 @@ Item {
             verify(lab.profileSupported);
             compare(lab.profileDraft.engine, "qt");
             verify(!helper.requests.some(request => request.op === "launch"));
+        }
+        function test_customized_filter_search_and_saved_status() {
+            const icon = app("example.paint");
+            icon.iconOverride = true;
+            const styled = app("example.files");
+            styled.profile = profile();
+            const plain = app("example.plain");
+            plain.name = "기본 앱";
+            lab.apps = [icon, styled, plain];
+            compare(page.customizedCount, 2);
+            const filter = activate("appLabCustomizedOnly");
+            verify(filter.Accessible.checked);
+            compare(page.matches.map(item => item.id), ["example.paint", "example.files"]);
+            const search = findChild(page, "appLabSearch");
+            search.text = "ＥＸＡＭＰＬＥ 한글";
+            compare(page.matches.length, 2);
+            search.text = "files 한글";
+            compare(page.matches.map(item => item.id), ["example.files"]);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(helper.request.appId, "example.files");
+            helper.reply(detail(profile(), false));
+            wait(20);
+            verify(lab.hasProfile);
+            lab.changeProfile("radius", 24);
+            compare(page.customizedCount, 2, "an unsaved draft does not change the applied count");
+            verify(lab.resetProfile());
+            helper.reply({ok: false, message: "원복 실패"});
+            compare(page.customizedCount, 2);
+            verify(lab.resetProfile());
+            helper.reply(detail(null, false));
+            compare(page.customizedCount, 1);
+            compare(page.matches.length, 0);
+            verify(findChild(page, "appLabSelectedOutsideFilter").visible);
+            compare(lab.selectedId, "example.files");
+            verify(!lab.hasProfile);
+            activate("appLabCustomizedOnly");
+            compare(page.matches.map(item => item.id), ["example.files"]);
+            verify(!findChild(page, "appLabSelectedOutsideFilter").visible);
+        }
+        function test_customized_filter_empty_and_icon_only_reset() {
+            const filter = activate("appLabCustomizedOnly");
+            compare(page.matches.length, 0);
+            verify(findChild(page, "appLabEmpty").text.includes("아직 꾸민 앱이 없습니다"));
+            activate("appLabCustomizedOnly");
+            choose();
+            lab.changeProfile("radius", 24);
+            compare(page.customizedCount, 0, "draft is not a committed override");
+            lab.previewIcons();
+            helper.reply({ok: true, app: app(), previews: previews(false)});
+            verify(lab.applyIcon("badge"));
+            helper.reply(detail(null, true));
+            compare(page.customizedCount, 1);
+            activate("appLabCustomizedOnly");
+            compare(page.matches.map(item => item.id), ["example.paint"]);
+            verify(lab.resetIcon());
+            helper.reply(detail(null, false));
+            compare(page.customizedCount, 0);
+            compare(page.matches.length, 0);
+            compare(lab.selectedId, "example.paint");
+            verify(lab.profileDirty, "the icon reset did not discard the unsaved profile");
+            activate("appLabCustomizedOnly");
+            verify(!filter.Accessible.checked);
+            compare(page.matches.length, 2);
         }
         function test_preview_selection_uses_the_opaque_token_and_can_restore() {
             choose();

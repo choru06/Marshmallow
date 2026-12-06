@@ -207,6 +207,27 @@ Item {
             verify(!mockRemote.active);
         }
 
+        function test_changed_account_requires_a_password_but_keeps_clear_action() {
+            create(panelComponent);
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            verify(!widget.hasSavedSecret);
+            verify(child("remoteClearSecret").visible);
+            widget.submitConnect();
+            verify(!mockRemote.active);
+            compare(mockRemote.calls.length, 0);
+            verify(mockRemote.errorMessage.includes("비밀번호"));
+            widget.usernameText = "tester";
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            widget.passwordText = "new password";
+            widget.submitConnect();
+            verify(mockRemote.active);
+            const call = mockRemote.calls.find(c => c.fn === "connect");
+            compare(call.profile.username, "other-user");
+            compare(call.password, "new password");
+        }
+
         function test_surface_opens_remote_page_with_title_and_dark_theme() {
             sampleTheme.isDark = true;
             create(surfaceComponent);
