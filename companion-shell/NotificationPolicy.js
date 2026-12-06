@@ -207,3 +207,12 @@ function filterHistory(entries, app, terms, unreadOnly, order, readOrder) {
         && matchesSearch(entry.searchText, terms)
         && (!unreadOnly || (readOrder != null && isUnread(entry.note, order, readOrder))));
 }
+
+// A search acknowledgement must never broaden to the entire app/history
+// when the query is empty. Only current unread delivery snapshots are eligible.
+function unreadActionTargets(entries, app, searchOpen, query, order, readOrder) {
+    if (readOrder == null) return [];
+    const terms = searchOpen ? searchTerms(query) : [];
+    if (searchOpen && !terms.length) return [];
+    return clearTargets(filterHistory(entries, app, terms, true, order, readOrder), "", order);
+}
