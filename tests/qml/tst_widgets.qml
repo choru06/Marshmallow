@@ -123,8 +123,12 @@ Item {
         function openPage(page) { if (refuse) return false; openedPage = page; return true; }
         function launchPinned(row, source) { launched = row; }
     }
+    QtObject { id: widgetPlayerA }
+    QtObject { id: widgetPlayerB }
     QtObject {
         id: media
+        property var player: widgetPlayerA
+        property string trackKey: "track:1"
         property bool present: true
         property bool playing: true
         property string title: "오후의 음악"
@@ -133,9 +137,11 @@ Item {
         property bool canToggle: true
         property bool canNext: true
         property int toggles: 0
+        property int previousCalls: 0
+        property int nextCalls: 0
         function toggle() { playing = !playing; toggles += 1; }
-        function previous() {}
-        function next() {}
+        function previous() { previousCalls++; }
+        function next() { nextCalls++; }
     }
     ScrollView {
         id: viewport
@@ -954,7 +960,13 @@ Item {
             media.present = true;
             media.playing = true;
             media.canToggle = true;
+            media.canPrevious = true;
+            media.canNext = true;
+            media.player = widgetPlayerA;
+            media.trackKey = "track:1";
             media.toggles = 0;
+            media.previousCalls = 0;
+            media.nextCalls = 0;
             viewport.width = 360;
             viewport.height = 740;
             viewport.contentItem.contentY = 0;
@@ -1096,6 +1108,48 @@ Item {
             media.canToggle = false;
             mouseClick(toggle);
             compare(media.toggles, 1);
+        }
+        function test_widget_transport_ignores_stale_press_and_accepts_fresh_input() {
+            theme.widgetEnabled = ["media"];
+            wait(20);
+            const previous = findChild(board, "widgetMediaPrevious");
+            const toggle = findChild(board, "widgetMediaToggle");
+            const next = findChild(board, "widgetMediaNext");
+            for (const button of [previous, toggle, next]) {
+                verify(button.width >= 48 && button.height >= 48);
+                verify(findChild(button, "mediaActionGuard") !== null);
+                compare(button.action, null);
+            }
+            const guard = findChild(next, "mediaActionGuard");
+            mousePress(next);
+            verify(guard.held);
+            media.trackKey = "track:2";
+            verify(guard.invalidated);
+            mouseRelease(next);
+            compare(media.nextCalls, 0);
+
+            mousePress(previous);
+            media.player = widgetPlayerB;
+            wait(0);
+            media.player = widgetPlayerA;
+            wait(0);
+            mouseRelease(previous);
+            compare(media.previousCalls, 0);
+
+            mousePress(toggle);
+            media.playing = false;
+            mouseRelease(toggle);
+            compare(media.toggles, 0);
+            compare(media.playing, false);
+            mouseClick(next);
+            compare(media.nextCalls, 1);
+            previous.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(media.previousCalls, 1);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(media.toggles, 1);
+            compare(media.playing, true);
         }
         function test_narrow_short_viewport_scrolls_to_all_four_widgets() {
             theme.widgetEnabled = ["clock", "timer", "memo", "media"];
