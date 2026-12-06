@@ -181,3 +181,11 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 기존 AMD/Intel DRM 클라이언트 카드와 구분된 NVIDIA 카드. 일반 갱신 시 상세 제거. PCI 표기 및 드라이버 유형, SM/메모리 인터페이스/인코딩/디코딩/프레임버퍼 표시. JPEG/OFA는 백엔드에만 보관. 실기 검증 후 확장.
 - 검증: 구현 전 import 실패, 일반 사용자 프로세스 suite 55/55 + 런처 7/7 총 62/62 통과. 신규 7개는 파싱/열 순서/미확인/중복/매핑 변경/선택 외 데이터 제외/namespace/identity/명령 실패 검증. Qt 명시 호출/일반 조회 미호출/초기화 테스트 추가, 로컬 Qt 부재로 미실행. 실제 NVIDIA/Wayland 검증 별도.
 - 참고: https://docs.nvidia.com/deploy/nvidia-smi/ (Process Monitoring), https://lists.openwall.net/netdev/2025/06/06/48 (Linux root namespace inode).
+
+## 15. OS-09/OS-35 후속: Intel 장치 전체 엔진 및 전용 VRAM
+
+- 명시적 Intel 상세 1회 조회, 기존 worker 사용. 최대 Intel 4장치/장치당 32엔진/8192B DRM query, Linux 64-bit x86_64/aarch64. 일반 갱신은 PMU/DRM 상세 미호출. 별도 외부 프로그램/권한 상승/커널 설정 변경 없음. 장치 PCI·vendor·driver·sysfs dev 및 character device 일치 검증, no-follow, 마지막 장치 재검증.
+- i915의 sysfs *-busy/ns PMU와 Xe engine topology DRM query 및 검증된 config format. Xe active/total을 같은 perf group으로 관측, 350ms 표본. 시간 running/enabled 불일치·counter 역행·분모 0·범위 오류는 미확인. 물리 엔진별 %만 표시, 임의 합산 없음. 커널 I/O hard deadline은 보장하지 않음.
+- DRM_IOCTL_I915_QUERY MEMORY_REGIONS 및 DRM_IOCTL_XE_DEVICE_QUERY MEM_REGIONS, 크기/개수/region 중복 검증, 로컬 전용 VRAM 용량 및 비영 사용량. i915 unallocated==total 또는 Xe used==0은 권한 masking과 실제 유휴를 구분할 수 없어 사용량 미확인. 통합 GPU의 공유 RAM 제외. 실제 권한으로 조회하며 권한 변경 없음.
+- 검증: 신규 9개 fixture/mock 테스트 및 이전 62개, 총 71/71 일반 사용자 통과. 로컬 C DRM 헤더 ABI ioctl/크기 일치 확인(64-bit x86). Qt 회귀 추가 미실행. 실기 및 커널별 PMU/DRM 권한 검증 후 정식 지원 판단.
+- 참고: https://docs.kernel.org/gpu/driver-uapi.html ; https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/c7decec2f2d2ab0366567f9e30c0e1418cece43f/drivers/gpu/drm/xe/xe_pmu.c ; https://lore-kernel.gnuweeb.org/intel-xe/174041400920.1650351.15152944628977682911@b555e5b46a47/t/ .

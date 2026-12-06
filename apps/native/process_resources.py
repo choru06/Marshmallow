@@ -2,6 +2,7 @@
 import os
 import re
 from .process_gpu import pci_key, query_nvidia
+from .process_intel import query_intel
 from pathlib import Path
 
 MAX_GPUS = 16
@@ -77,7 +78,7 @@ def _hex(path):
     return text if re.fullmatch(r'0x[0-9a-f]{4}', text) else ''
 
 
-def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False):
+def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     try:
         cards = []
         with os.scandir(root) as entries:
@@ -90,6 +91,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False):
         return {'status': 'unavailable', 'devices': []}
     devices = []
     nvidia_rows = None
+    intel_count = 0
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
         device = root/card/'device'
         vendor, product = _hex(device/'vendor'), _hex(device/'device')
@@ -118,17 +120,22 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False):
                 clock = _number(root/card/'gt_act_freq_mhz', 10000)
         elif vendor == '0x8086' and driver == 'xe':
             clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
-        devices.append({'card': card, 'vendor': vendor, 'device': product,
-                        'clockMHz': clock,
-                        'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total})
+        row = {'card': card, 'vendor': vendor, 'device': product,
+               'clockMHz': clock, 'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total}
+        if intel and vendor == '0x8086' and driver in ('i915', 'xe') and intel_count < 4:
+            intel_count += 1
+            details = query_intel(root, card, driver)
+            row.update(details)
+            row['intelSampled'] = True
+        devices.append(row)
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 
 
-def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False):
+def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     return {'cpuPercent': cpu_usage(before, read_cpu(proc_root)),
             'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
-            'gpu': read_gpus(drm_root, nvidia=nvidia)}
+            'gpu': read_gpus(drm_root, nvidia=nvidia, intel=intel)}
 
 
 def append_history(history, resources, stamp):

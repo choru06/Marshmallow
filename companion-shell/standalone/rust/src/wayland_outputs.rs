@@ -71,6 +71,7 @@ struct Feed {
     outputs:BTreeMap<u32,(wl_output::WlOutput,OutputState)>,
     legacy:BTreeSet<u32>,
     idle_managers:BTreeSet<u32>,
+    idle_notifiers:BTreeSet<u32>,
     seen_v4:bool,
     failed:bool,
 }
@@ -90,7 +91,12 @@ impl Dispatch<wl_registry::WlRegistry,()> for Feed {
                 if s.idle_managers.len()>=128 {s.failed=true;return;}
                 s.idle_managers.insert(name);
             }
+            wl_registry::Event::Global{name,interface,version} if interface=="ext_idle_notifier_v1" && version>=1 => {
+                if s.idle_notifiers.len()>=128 {s.failed=true;return;}
+                s.idle_notifiers.insert(name);
+            }
             wl_registry::Event::GlobalRemove{name} => {
+                s.idle_notifiers.remove(&name);
                 s.idle_managers.remove(&name);
                 s.legacy.remove(&name);
                 if let Some((output,_))=s.outputs.remove(&name) {output.release();}
@@ -129,6 +135,7 @@ pub fn stream_displays(mut emit:impl FnMut(&Value)->io::Result<()>)->io::Result<
         if state.failed{return Err(invalid());}
         let mut next=display_record(state.outputs.values().map(|(_,output)|output),state.seen_v4 && state.legacy.is_empty());
         next["idleInhibitAvailable"]=json!(!state.idle_managers.is_empty());
+        next["idleNotifyAvailable"]=json!(!state.idle_notifiers.is_empty());
         if last.as_ref()!=Some(&next) {
             emit(&next)?;
             last=Some(next);

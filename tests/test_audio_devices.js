@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamIconKeys, percent})');
+    + ' kindSymbol, streamLabel, streamIconKeys, percent, liveNode, adjustableNode})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -81,4 +81,32 @@ test('a level is read only from a bound node', () => {
     assert.equal(logic.percent(node(1, {audio: {volume: NaN}})), -1);
     assert.equal(logic.percent(node(1, {audio: null})), -1);
     assert.equal(logic.percent(null), -1);
+});
+
+
+test('a live device is identified by object identity, never by its recycled numeric id', () => {
+    const original = node(7);
+    const replacement = node(7);
+    assert.equal(logic.liveNode([replacement], original), false);
+    assert.equal(logic.liveNode([replacement], replacement), true);
+    assert.equal(logic.liveNode([null], null), false);
+    assert.equal(logic.liveNode(null, original), false);
+});
+
+test('volume and mute are restricted to the live default microphone or playback stream', () => {
+    const mic = node(1, {isSink:false});
+    const virtualMic = node(2, {isSink:false, properties:{'media.class':'Audio/Source/Virtual'}});
+    const stream = node(3, {isStream:true, isSink:false});
+    const capture = node(4, {isStream:true, isSink:true});
+    const output = node(5);
+    const unbound = node(6, {isStream:true, isSink:false, ready:false});
+    const monitor = node(7, {isStream:true, isSink:false, properties:{'stream.monitor':true}});
+    const nodes = [mic, virtualMic, stream, capture, output, unbound, monitor];
+    for (const allowed of [mic, stream])
+        assert.equal(logic.adjustableNode(true,nodes,mic,allowed),true);
+    assert.equal(logic.adjustableNode(true,nodes,virtualMic,virtualMic),true);
+    for (const denied of [virtualMic,capture,output,unbound,monitor,node(3,{isStream:true,isSink:false}),null])
+        assert.equal(logic.adjustableNode(true,nodes,mic,denied),false);
+    assert.equal(logic.adjustableNode(false,nodes,mic,mic),false);
+    assert.equal(logic.adjustableNode(true,[stream],mic,mic),false);
 });

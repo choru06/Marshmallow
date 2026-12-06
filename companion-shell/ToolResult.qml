@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "design.js" as Design
 
 Rectangle {
     id: result
@@ -13,14 +14,14 @@ Rectangle {
     property string copyValue: value
     signal copyRequested(string text)
     Layout.fillWidth: true
-    implicitHeight: content.implicitHeight + 32
+    implicitHeight: content.implicitHeight + 2 * Design.spacing[3]
     color: theme.card
-    radius: 20
+    radius: Math.max(0, Math.min(theme.surfaceRoundness ?? theme.radius ?? Design.radius, width / 2, height / 2))
     ColumnLayout {
         id: content
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+        anchors.margins: Design.spacing[3]
+        spacing: Design.spacing[2]
         Text {
             objectName: "toolResultText"
             Layout.fillWidth: true
@@ -33,7 +34,7 @@ Rectangle {
             font.family: result.theme.fontFamily
             font.variableAxes: result.theme.fontAxes(result.valid ? Font.Bold : Font.Normal)
             font.weight: result.valid ? Font.Bold : Font.Normal
-            font.pixelSize: result.valid ? 28 : result.theme.typeScale.control
+            font.pixelSize: result.valid ? Math.round((result.theme.typeScale.section ?? Design.typeScale.section) * 7 / 6) : result.theme.typeScale.control
             Accessible.name: result.valid ? "결과 " + text : text
         }
         ToolLabel { theme: result.theme; visible: result.valid && text !== ""; text: result.detail }

@@ -145,7 +145,7 @@ function decodeInputMethods(value) {
             || !(value.current===null || (valid(value.current) && value.configured.includes(value.current)))) return null;
     return {current:value.current,configured:value.configured.slice()};
 }
-function diagnosticRows(v) {
+function diagnosticRows(v, includeInputMethods = true) {
     if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
             || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
             || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
@@ -161,7 +161,7 @@ function diagnosticRows(v) {
         rows.push({label:({portal:"Desktop Portal",fcitx5:"Fcitx5",screensaver:"ScreenSaver"})[name],value:stateLabels[v.services[name]]});
     }
     // Optional, independently validated Fcitx controller observation.
-    const ime=decodeInputMethods(v.inputMethods);
+    const ime=includeInputMethods ? decodeInputMethods(v.inputMethods) : null;
     if (ime) {
         rows.push({label:"Fcitx5 현재 입력기",value:ime.current || "확인 안 됨"});
         rows.push({label:"현재 그룹 입력기",value:String(ime.configured.length)+"개"});
@@ -189,6 +189,24 @@ function diagnosticRows(v) {
         rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
     }
     return rows;
+}
+// Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.
+function diagnosticOwnershipRows(owners) {
+    const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
+    return [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]].map(([name,label]) => {
+        const status = owners && owners[name];
+        return {label:label, value:typeof status === "string" && Object.prototype.hasOwnProperty.call(labels,status)
+            ? labels[status] : labels.unknown};
+    });
+}
+// Shared report deliberately omits even validated, user-configurable engine IDs.
+// Only fixed labels and validated observation values are serialized.
+function diagnosticReport(value) {
+    if (!value || typeof value !== "object") return "";
+    const rows = diagnosticRows(value, false);
+    if (!rows) return "";
+    return ["마시멜로 연결 상태 점검", "관측된 상태이며 실제 동작을 보장하지 않습니다."].concat(
+        rows.concat(diagnosticOwnershipRows(value.ownership)).map(row=>row.label+": "+row.value)).join("\n");
 }
 function screenLayout(screens) {
     const rows=[], names=new Set();
@@ -795,6 +813,22 @@ function lockClockFormat(choice) { return choice === "12h" ? "AP h:mm" : "HH:mm"
 function lockWeatherSummary(data, label, temperature) {
     if (!data || typeof label !== "string" || !label) return "";
     return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
+}
+
+// This metadata only describes generated bindings; it never registers or
+// executes a shortcut. Older profiles still show their original defaults.
+function profileShortcutMap(raw) {
+    const defaults={apps:"Super+A",windows:"Super+W",controls:"Super+C",dock:"Super+D",
+        notifications:"Super+N",island:"Super+I",lock:"Super+L",files:"Super+E",clipboard:"Super+V"};
+    if (typeof raw!=="string" || raw.length>2048 || !raw) return defaults;
+    try {
+        const value=JSON.parse(raw), keys=Object.keys(defaults);
+        if (!value || typeof value!=="object" || Array.isArray(value) || Object.keys(value).length!==keys.length) return defaults;
+        if (!keys.every(key=>Object.prototype.hasOwnProperty.call(value,key) && typeof value[key]==="string"
+                && (Object.values(defaults).includes(value[key]) || /^Super\+Ctrl\+[A-Z]$/.test(value[key])))) return defaults;
+        if (new Set(keys.map(key=>value[key])).size!==keys.length) return defaults;
+        return Object.fromEntries(keys.map(key=>[key,value[key]]));
+    } catch (_) { return defaults; }
 }
 
 // Staging never invents a setting. Omit unchanged options (including an

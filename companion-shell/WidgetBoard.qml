@@ -46,6 +46,7 @@ FocusScope {
     property var placements: ({})
     property real boardHeight: 0
     property bool layoutPending: false
+    property bool layoutReady: false
     // Last measured heights per card in each size; a compacted board decides
     // with the comfortable heights so it cannot flip back and forth.
     property var comfortableHeights: ({})
@@ -60,7 +61,9 @@ FocusScope {
         onSignatureChanged: board.settleCards()
     }
     readonly property bool canReflow: presentationActive && visible && widgetMotion.spatial && widgetMotion.resolved.widgetReflow > 0
+    readonly property bool canEnter: presentationActive && visible && (canReflow || widgetMotion.fade)
     onCanReflowChanged: if (!canReflow) settleCards()
+    onCanEnterChanged: if (!canEnter) settleCards()
     ListModel { id: cardModel }
     // A keyed model preserves live card instances and their local state while
     // user order changes. Only disabled widgets are actually destroyed.
@@ -152,11 +155,20 @@ FocusScope {
         const extentWidth = fitting ? implicitWidth : width;
         for (let i = 0; i < cards.count; ++i) {
             const card = cards.itemAt(i);
-            if (!card || !card.place || !card.item) continue;
+            if (!card || !card.item) continue;
+            if (!card.place) { card.settle(); continue; }
             const old = before[card.modelData];
-            if (old && canReflow) card.relocate(old, extentWidth, boardHeight);
-            else card.settle();
+            if (old) {
+                if (canReflow) card.relocate(old, extentWidth, boardHeight);
+                else card.settleReflow();
+            } else {
+                card.settle();
+                // The first layout belongs to StartupReveal. Only newly
+                // shown cards after it get an independent entry.
+                if (layoutReady && canEnter) card.enter();
+            }
         }
+        layoutReady = true;
     }
     onWidgetIdsChanged: syncCards()
     onFittingChanged: scheduleLayout()
@@ -270,10 +282,21 @@ FocusScope {
                 property real scaleDepth: 0
                 property real reflowScale: 1
                 // Paint and input share the transform, not a detached ghost.
-                scale: widgetMotion.spatial ? reflowScale : 1
-                transform: Translate { x: card.offsetX; y: card.offsetY }
+                // Clamp combined entry/reflow translation inside the native
+                // board, including when the output changes size mid-entry.
+                readonly property bool entering: arrival.running
+                readonly property real entryOffsetY: board.canReflow
+                    ? Math.max(-y - offsetY, Math.min(Math.max(0, board.boardHeight - height) - y - offsetY, arrival.poseY)) : 0
+                scale: widgetMotion.spatial ? Math.max(0.94, Math.min(1, reflowScale * arrival.poseScale)) : 1
+                opacity: widgetMotion.fade ? Math.max(0, Math.min(1, arrival.fadeAmount)) : 1
+                transform: Translate { x: card.offsetX; y: card.offsetY + card.entryOffsetY }
                 function currentVelocity() { return reflow.currentVelocities(); }
+                function enter() { if (arrival.initialized) arrival.replayContinuous(); }
                 function settle() {
+                    if (arrival) arrival.settle();
+                    settleReflow();
+                }
+                function settleReflow() {
                     reflow.stop();
                     offsetX = 0;
                     offsetY = 0;
@@ -291,7 +314,7 @@ FocusScope {
                     const dx = Motion.reflowOffset(old.x, x, width, extentWidth, strength);
                     const dy = Motion.reflowOffset(old.y, y, item.implicitHeight, extentHeight, strength);
                     const time = widgetMotion.duration("settle");
-                    if (Math.abs(dx) + Math.abs(dy) < 0.01 || time <= 0) { settle(); return; }
+                    if (Math.abs(dx) + Math.abs(dy) < 0.01 || time <= 0) { settleReflow(); return; }
                     const maxX = Math.max(0, extentWidth - width) - x;
                     const maxY = Math.max(0, extentHeight - item.implicitHeight) - y;
                     // Retarget from the visible pose; a clamped axis loses only
@@ -301,7 +324,7 @@ FocusScope {
                     const vy = Math.abs(old.y - y - dy) < 0.01
                         ? Motion.boundedPoseVelocity(dy, old.velocity[1] || 0, -y, maxY) : 0;
                     const recipe = Object.assign({}, widgetMotion.resolved, {gestureMomentum: 1});
-                    scaleStart = old.scale;
+                    scaleStart = old.scale / Math.max(0.94, Math.min(1, arrival.poseScale));
                     scaleDepth = 0.025 * Math.min(1, Math.hypot(dx, dy) / 48);
                     reflow.start([
                         Motion.limitKineticPlan(Motion.kineticPlan(Motion.axisRecipe(recipe, "x"), dx, 0, vx, time, "settle"), -x, maxX, 1),
@@ -316,6 +339,25 @@ FocusScope {
                         card.reflowScale = p >= 1 ? 1 : Math.max(0.94, Math.min(1,
                             1 + (card.scaleStart - 1) * (1 - p) - card.scaleDepth * Math.sin(Math.PI * p)));
                     }
+                }
+                MotionTransition {
+                    id: arrival
+                    objectName: "widgetEntry-" + card.modelData
+                    visible: false
+                    style: widgetMotion
+                    presentationActive: board.canEnter && card.place !== null
+                    animateOnCompleted: false
+                    entryX: 0
+                    // Pick an inward direction when the preferred anchor
+                    // has no room; an exactly fitting single card may only scale.
+                    readonly property real roomAbove: Math.max(0, card.y)
+                    readonly property real roomBelow: Math.max(0, board.boardHeight - card.y - card.height)
+                    readonly property real distance: Math.min(8, widgetMotion.travel)
+                    entryY: !board.canReflow ? 0
+                        : board.alignBottom
+                            ? (roomAbove > 0 ? -Math.min(distance, roomAbove) : Math.min(distance, roomBelow))
+                            : (roomBelow > 0 ? Math.min(distance, roomBelow) : -Math.min(distance, roomAbove))
+                    entryScale: board.canReflow ? 0.96 : 1
                 }
                 readonly property var place: board.placements[modelData] || null
                 // A card that cannot fit whole is left out, never drawn cut off.

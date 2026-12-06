@@ -83,6 +83,8 @@ function buildIndex(applications) {
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
             latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
+            koreanName: koreanSpelling(nameWords.join("")),
+            koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
             nameInitials: initials(name),
             searchInitials: initials(search),
@@ -142,6 +144,28 @@ function oneTypo(query, word) {
     if (query.length < 5) return false;
     return delta === 1 ? query.slice(at) === word.slice(at + 1)
         : query.slice(at + 1) === word.slice(at);
+}
+
+// Compare decomposed Hangul jamo, not whole syllables: a single vowel or
+// final-consonant mistake can change an entire displayed syllable. Require
+// three syllables to avoid guessing very short names; bound input and index.
+function koreanSpelling(text) {
+    return /^[가-힣]{3,32}$/.test(text) ? text.normalize("NFD") : "";
+}
+
+function recoverKoreanApps(index, query, category) {
+    if (!/^[가-힣]+(?:\s+[가-힣]+)*$/.test(query)) return [];
+    const spelling = koreanSpelling(query.replace(/\s+/g, ""));
+    if (!spelling) return [];
+    const whole = [], words = [];
+    for (const record of index) {
+        if (category && !record.categories.includes(category)) continue;
+        if (record.koreanName && oneTypo(spelling, record.koreanName))
+            whole.push({entry: record.entry, tier: 18});
+        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            words.push({entry: record.entry, tier: 19});
+    }
+    return whole.concat(words).slice(0, 5);
 }
 
 // Only when regular search found nothing: recover a Korean name typed in the
@@ -231,7 +255,9 @@ function ranked(index, text, category, recover = true) {
     const found = [].concat.apply([], groups);
     if (found.length || !recover) return found;
     const forms = recoverNameForms(index, query, category);
-    return forms.length ? forms : recoverApps(index, query, category);
+    if (forms.length) return forms;
+    const korean = recoverKoreanApps(index, query, category);
+    return korean.length ? korean : recoverApps(index, query, category);
 }
 
 function matches(index, text, category) {
@@ -342,6 +368,7 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
+    {id:"auto-lock", name:"자동 잠금", keywords:["자동 잠금","화면 잠금","유휴 잠금","잠금 시간","auto lock","automatic lock","screen lock","idle lock"], page:"controls", hint:"제어 센터 · 자동 잠금", feature:"autoLock", focusTarget:"autoLockToggle"},
     {id:"system-time", name:"날짜와 시간", keywords:["날짜와 시간","날짜 설정","시간 설정","시간대","표준시","자동 시간 동기화","시간 동기화","date and time","time zone","timezone","ntp","time synchronization"], page:"controls", hint:"제어 센터 · 날짜와 시간", feature:"standalone", focusTarget:"systemTimeToggle"},
     {id:"home-storage", name:"저장 공간", keywords:["저장 용량","디스크 공간","남은 용량","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
     {id:"external-storage", name:"외부 저장 장치", keywords:["usb","외장 하드","이동식 디스크","usb drive","removable drive","external storage"], page:"controls", hint:"제어 센터 · 기기 정보 · 외부 저장 장치", focusTarget:"externalStorageRefresh"},
@@ -350,6 +377,7 @@ var settingPages = [
     {id:"session-diagnostics", name:"연결 상태 점검", keywords:["시스템 진단","세션 진단","diagnostics","session diagnostics"], page:"controls", hint:"제어 센터 · 기기 정보 · 연결 상태 점검", feature:"standalone", focusTarget:"standaloneDiagnosticsToggle"},
     {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
     {id:"magnifier", name:"화면 돋보기", keywords:["화면 확대","돋보기","화면 배율 확대","magnifier","magnification","screen zoom"], page:"controls", hint:"제어 센터 · 화면 돋보기", feature:"magnifier", focusTarget:"magnifierToggle"},
+    {id:"auto-power", name:"자동 전원 모드", keywords:["자동 전원 모드","배터리 절전","전원 연결","전원 모드","power profile","automatic power mode","battery saver","power policy"], page:"controls", hint:"제어 센터 · 전원 모드", feature:"autoPower", focusTarget:"autoPowerModeToggle"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
     {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
 ];
@@ -440,7 +468,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "systemTimeToggle", "startupAppsToggle",
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
@@ -518,6 +546,20 @@ function validRecentUri(uri) {
         return path.startsWith("/") && !path.startsWith("//") && !path.split("/").includes("..")
             && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
     } catch (_) { return false; }
+}
+
+// A recent-history deletion is bound to the exact list the user confirmed.
+function sameRecentApps(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+        && a.every((id,index) => id === b[index]);
+}
+// While a privacy change is in flight, stop recording if either snapshot says no.
+function recentRecordingAllowed(saved, pending) {
+    return saved !== false && pending !== false;
+}
+function recordRecentApp(ids, id) {
+    if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return ids;
+    return [id].concat(ids.filter(value => value !== id)).slice(0,7);
 }
 
 // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase

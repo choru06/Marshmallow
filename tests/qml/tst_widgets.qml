@@ -995,6 +995,26 @@ Item {
             compare(timer.scale, 1);
             compare(timer.y, 0);
         }
+        function test_new_widget_entry_is_bounded_and_stops_when_covered() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            theme.motionOverrides = {ambientFactor: 2};
+            theme.widgetEnabled = ["clock", "timer", "memo"];
+            const card = findChild(board, "widget-memo");
+            verify(card !== null);
+            tryVerify(() => card.visible && card.entering);
+            verify(card.scale <= 1 && card.scale >= 0.94);
+            verify(card.y + card.offsetY + card.entryOffsetY >= -0.01);
+            verify(card.y + card.offsetY + card.entryOffsetY + card.height <= board.boardHeight + 0.01);
+            board.presentationActive = false;
+            compare(card.entering, false);
+            compare(card.opacity, 1);
+            compare(card.scale, 1);
+            board.presentationActive = true;
+            compare(card.entering, false, "revealing the desktop does not replay existing widgets");
+            theme.fades = false;
+        }
         function test_visibility_and_reordering_follow_settings() {
             compare(board.widgetIds.join(","), "clock,timer");
             theme.widgetEnabled = ["clock", "timer", "memo", "media"];

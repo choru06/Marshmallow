@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "templates" as Templates
 
 ColumnLayout {
     id: library
@@ -43,23 +44,19 @@ ColumnLayout {
     function queueAppearance() {
         appearanceTurn.restart();
     }
-    function finishMotion() {
+    function finishMotion(preserveCategory) {
         categoryReleaseTurn.stop();
-        categoryEnter.stop();
-        categoryX.stop();
-        categoryKinetic.stop();
-        categoryFade.stop();
+        if (!preserveCategory) {
+            categoryPose.settle();
+            categoryKinetic.stop();
+            gridFrame.categoryGestureOffset = 0;
+        }
         gestureRebound.stop();
-        menuArrival.stop();
         emptyEnter.stop();
         emptyFade.stop();
         emptyArrival = 1;
         emptyEffect = 1;
-        gridFrame.settleOffset = 0;
-        gridFrame.settleY = 0;
-        gridFrame.settleScale = 1;
         gridFrame.restingDrag = 0;
-        gridFrame.opacity = 1;
         appMenu.rest();
         settleAppearances();
     }
@@ -183,26 +180,27 @@ ColumnLayout {
         }
         const gesture = Number.isFinite(velocity);
         const carry = gesture ? gridFrame.dragOffset : 0;
+        const continuing = !gesture && (categoryPose.running || categoryKinetic.running);
         appMenu.close();
-        finishMotion();
+        finishMotion(continuing);
         settingsMode = false;
         category = categories[index][0];
-        if (gesture && launcherMotion.spatial) {
-            // Preserve the full horizontal pose. No unrelated vertical/scale
-            // jump on a swipe; the gesture owns the position.
-            gridFrame.settleOffset = carry;
-            categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
-                Math.min(-28, carry), Math.max(28, carry))]);
-        } else if (enteringSpatial) {
-            gridFrame.settleOffset = direction * Math.max(launcherMotion.entryX, popTravel);
-            gridFrame.settleY = launcherMotion.entryY;
-            gridFrame.settleScale = Math.min(popScale, launcherMotion.entryScale);
-            categoryEnter.restart();
-            categoryX.restart();
-        }
-        if (launcherMotion.fade) {
-            gridFrame.opacity = 1 - (1 - launcherMotion.entryOpacity) * 0.25;
-            categoryFade.restart();
+        if (gesture) {
+            // A committed swipe owns horizontal position and velocity.
+            // Its bounded release remains independent of the entry recipe.
+            categoryPose.gestureEntry = true;
+            if (launcherMotion.spatial) {
+                gridFrame.categoryGestureOffset = carry;
+                categoryKinetic.start([launcherMotion.boundedGesturePlan(carry, 0, velocity, "settle",
+                    Math.min(-28, carry), Math.max(28, carry))]);
+            }
+            if (launcherMotion.fade) categoryPose.replay();
+        } else {
+            categoryPose.gestureEntry = false;
+            categoryPose.direction = direction < 0 ? -1 : 1;
+            // A chip selected during a swipe release keeps that release's
+            // bounded trajectory; otherwise retarget the current vector pose.
+            if (!categoryKinetic.running) categoryPose.replayContinuous();
         }
         queueAppearance();
         Qt.callLater(() => {
@@ -241,10 +239,38 @@ ColumnLayout {
         }
     }
     // The last few apps opened from here, newest first.
+    readonly property bool recentRecording: Logic.recentRecordingAllowed(theme.recentAppsRecording,
+        theme.editingOptions ? theme.editingOptions.recentAppsRecording : undefined)
+    readonly property var recentIds: savedList("recentApps")
+    readonly property bool recentHistoryWritable: theme.settingsWritable !== false
+        && theme.settingsLoaded !== false && theme.savingSettings !== true
+    property var recentClearTarget: null
+    property bool recentDisableRequested: false
+    onRecentIdsChanged: if (recentClearTarget && !Logic.sameRecentApps(recentClearTarget,recentIds))
+        recentConfirm.cancelConfirmation()
+    onRecentRecordingChanged: if (recentClearTarget) recentConfirm.cancelConfirmation()
+    onRecentHistoryWritableChanged: if (!recentHistoryWritable && recentClearTarget) recentConfirm.cancelConfirmation()
+    onBrowsingChanged: if (!browsing && recentClearTarget) recentConfirm.cancelConfirmation()
+    function requestRecentClear(disable, source) {
+        if (!recentHistoryWritable || !recentRecording || (!disable && !recentIds.length)) return;
+        recentClearTarget = recentIds.slice();
+        recentDisableRequested = disable;
+        recentConfirm.ask(source);
+    }
+    function applyRecentClear() {
+        const target = recentClearTarget;
+        const disable = recentDisableRequested;
+        recentClearTarget = null;
+        if (!recentHistoryWritable || !recentRecording || !Logic.sameRecentApps(target,recentIds)) return false;
+        const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
+        search.forceActiveFocus(Qt.TabFocusReason);
+        return accepted !== false;
+    }
     readonly property var recents: {
+        if (!recentRecording) return [];
         const lookup = Object.create(null);
         for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return (library.savedList("recentApps")).map(id => lookup[id]).filter(Boolean);
+        return library.recentIds.map(id => lookup[id]).filter(Boolean);
     }
     // Recents and pins are edited from the newest requested list (Config's
     // editingOptions), so two quick launches or pins never drop the first one.
@@ -256,10 +282,13 @@ ColumnLayout {
     readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
         && Number.isFinite(stateModel.device.brightness)
     readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
+        autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
         magnifier: stateModel.magnifierAvailable === true,
+        autoPower: stateModel.standaloneMode === true && !!stateModel.powerPolicy
+            && (stateModel.powerPolicy.available === true || stateModel.theme.autoPowerMode === true),
         modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
     // The scene reads devices only while a page showing them is open, so the
     // first search asks once whether there is a brightness control at all.
@@ -639,10 +668,10 @@ ColumnLayout {
         const shown = running === "" ? "gone" : activateRunning(entry, running);
         if (shown === "refused") return;
         if (shown === "gone") startApp(entry);
-        if (/^[\w.-]{1,120}$/.test(entry.id)) {
-            const recent = savedList("recentApps").filter(id => id !== entry.id);
-            recent.unshift(entry.id);
-            theme.setOption("recentApps", recent.slice(0, 7));
+        if (recentRecording) {
+            const ids = savedList("recentApps");
+            const next = Logic.recordRecentApp(ids, entry.id);
+            if (next !== ids && !Logic.sameRecentApps(ids,next)) theme.setOption("recentApps", next);
         }
         stateModel.page = "";
     }
@@ -730,75 +759,41 @@ ColumnLayout {
     }
     spacing: 16
 
-    ParallelAnimation {
-        id: categoryEnter
-        NumberAnimation {
-            target: gridFrame
-            property: "settleY"
-            to: 0
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-        NumberAnimation {
-            target: gridFrame
-            property: "settleScale"
-            to: 1
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-            easing.overshoot: launcherMotion.overshoot
-        }
-    }
-    NumberAnimation {
-        id: categoryFade
-        target: gridFrame
-        property: "opacity"
-        to: 1
-        duration: launcherMotion.duration("fade")
-    }
-    NumberAnimation {
-        id: categoryX
-        target: gridFrame
-        property: "settleOffset"
-        to: 0
-        duration: launcherMotion.duration("enter")
-        easing.type: launcherMotion.easing("enter")
-        easing.bezierCurve: launcherMotion.bezierCurve("enter")
+    MotionTransition {
+        id: categoryPose
+        objectName: "launcherCategoryTransition"
+        // A controller must not add a row to the ColumnLayout.
+        visible: false
+        style: launcherMotion
+        animateOnCompleted: false
+        property int direction: 1
+        property bool gestureEntry: false
+        entryX: library.enteringSpatial && !gestureEntry
+            ? direction * Math.max(Math.abs(launcherMotion.entryX), library.popTravel) : 0
+        entryY: library.enteringSpatial && !gestureEntry ? launcherMotion.entryY : 0
+        entryScale: library.enteringSpatial && !gestureEntry ? Math.min(library.popScale, launcherMotion.entryScale) : 1
     }
     KineticDriver {
         id: categoryKinetic
-        onSampled: values => gridFrame.settleOffset = values[0]
+        onSampled: values => gridFrame.categoryGestureOffset = values[0]
     }
     KineticDriver {
         id: gestureRebound
         onSampled: values => gridFrame.restingDrag = values[0]
     }
-    ParallelAnimation {
-        id: menuArrival
-        NumberAnimation {
-            target: appMenu
-            property: "opacity"
-            to: 1
-            duration: launcherMotion.duration("fade")
-        }
-        NumberAnimation {
-            target: appMenu
-            property: "scale"
-            to: 1
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-        }
-        NumberAnimation {
-            target: appMenu
-            property: "lift"
-            to: 0
-            duration: launcherMotion.duration("enter")
-            easing.type: launcherMotion.easing("enter")
-            easing.bezierCurve: launcherMotion.bezierCurve("enter")
-        }
+    MotionTransition {
+        id: menuPose
+        objectName: "launcherMenuTransition"
+        visible: false
+        style: launcherMotion
+        shown: appMenu.presentationOpen
+        animateOnCompleted: false
+        entryX: 0
+        entryY: -library.popTravel
+        entryScale: library.popScale
+        exitX: 0
+        exitY: entryY
+        exitScale: entryScale
     }
 
     // What Enter in the search field runs is told by place, not by a badge:
@@ -970,10 +965,15 @@ ColumnLayout {
         dim: false
         // The resting place, and how far above it the arriving menu still is.
         property real restY: 0
-        property real lift: 0
-        y: restY + lift
+        property bool presentationOpen: false
+        // Native Popup retains modal ownership until exit completes. Paint
+        // follows the shared controller, not the popup's own default fade.
+        readonly property real lift: launcherMotion.spatial ? menuPose.poseY : 0
+        y: Math.max(0, restY + lift)
+        scale: launcherMotion.spatial ? menuPose.poseScale : 1
+        opacity: launcherMotion.fade ? menuPose.fadeAmount : 1
         transformOrigin: Popup.Top
-        function rest() { menuArrival.stop(); opacity = 1; scale = 1; lift = 0; }
+        function rest() { menuPose.settle(); }
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         background: Rectangle {
             radius: 20
@@ -982,20 +982,22 @@ ColumnLayout {
             border.color: library.theme.stroke
             SurfaceShadow { anchors.fill: parent; z: -1; dark: library.theme.isDark; cornerRadius: 20 }
         }
-        // A standalone arrival can be settled immediately when preferences change.
+        // Hold the native popup through the shared finite exit. The
+        // controller settles immediately on a recipe/accessibility change.
         enter: Transition {}
-        exit: Transition {}
+        exit: Transition {
+            PauseAnimation {
+                duration: Math.max(menuPose.plannedDuration,
+                    launcherMotion.duration("exit"), launcherMotion.duration("fade"))
+            }
+        }
         onAboutToShow: {
             library.settleAppearances();
-            appMenu.rest();
-            if (!library.popping && !launcherMotion.fade) return;
-            appMenu.opacity = launcherMotion.entryOpacity;
-            appMenu.scale = library.popScale;
-            appMenu.lift = -library.popTravel;
-            menuArrival.restart();
+            presentationOpen = true;
         }
-        onAboutToHide: appMenu.rest()
+        onAboutToHide: presentationOpen = false
         onClosed: {
+            appMenu.rest();
             if (library.menuByKeyboard && library.menuSource)
                 library.menuSource.forceActiveFocus(Qt.PopupFocusReason);
             library.menuSource = null;
@@ -1007,6 +1009,7 @@ ColumnLayout {
         }
         AppMenuItem {
             objectName: "openAppAction"
+            enabled: appMenu.presentationOpen
             text: "앱 열기"
             onTriggered: library.launch(library.menuEntry)
         }
@@ -1014,6 +1017,7 @@ ColumnLayout {
             objectName: "newWindowAction"
             readonly property bool offered: library.runningId(library.menuEntry) !== ""
             visible: offered
+            enabled: appMenu.presentationOpen
             height: offered ? implicitHeight : 0
             text: "새 창"
             onTriggered: library.launch(library.menuEntry, true)
@@ -1022,13 +1026,13 @@ ColumnLayout {
             objectName: "pinAppAction"
             text: library.isPinned(library.menuEntry) ? "앱 바에서 빼기"
                 : library.savedList("pinnedApps").length >= 8 ? "앱 바가 가득 찼습니다 (8/8)" : "앱 바에 고정"
-            enabled: library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8
+            enabled: appMenu.presentationOpen && (library.isPinned(library.menuEntry) || library.savedList("pinnedApps").length < 8)
             onTriggered: library.togglePin(library.menuEntry)
         }
         AppMenuItem {
             objectName: "desktopShortcutAction"
             visible: typeof library.stateModel.createDesktopShortcut === "function"
-            enabled: !!library.menuEntry
+            enabled: appMenu.presentationOpen && !!library.menuEntry
             text: "바탕 화면에 바로가기"
             onTriggered: if (library.menuEntry) library.stateModel.createDesktopShortcut(library.menuEntry.id)
         }
@@ -1405,19 +1409,57 @@ ColumnLayout {
     }
     ColumnLayout {
         Layout.fillWidth: true
-        visible: library.browsing && library.recents.length > 0
+        visible: library.browsing
         spacing: 8
-        Text {
-            Layout.leftMargin: 4
-            text: "최근"
-            color: library.theme.secondary
-            font.family: library.theme.fontFamily
-            font.variableAxes: library.theme.fontAxes(Font.Normal)
-            font.pixelSize: library.theme.typeScale.caption + 1
-            Accessible.role: Accessible.Heading
+        Templates.InlineConfirmBar {
+            id: recentConfirm
+            objectName: "recentAppsConfirmation"
+            Layout.minimumHeight: implicitHeight
+            theme: library.theme
+            timeoutMs: 10000
+            message: library.recentDisableRequested
+                ? "최근 앱 기록을 끄고 기존 기록을 지웁니다."
+                : "최근 앱 기록 " + (library.recentClearTarget ? library.recentClearTarget.length : 0) + "개를 지웁니다."
+            confirmText: library.recentDisableRequested ? "기록 끄기" : "지우기"
+            onCanceled: library.recentClearTarget = null
+            onConfirmed: library.applyRecentClear()
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 4
+                text: library.recentRecording ? "최근 앱" : "최근 앱 기록 꺼짐"
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.caption + 1
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Heading
+            }
+            TouchButton {
+                objectName: "recentAppsClear"
+                theme: library.theme
+                plain: true
+                visible: library.recentRecording && library.recentIds.length > 0
+                enabled: library.recentHistoryWritable
+                text: "지우기"
+                label: "최근 앱 기록 모두 지우기"
+                onClicked: library.requestRecentClear(false,this)
+            }
+            TouchButton {
+                objectName: "recentAppsRecording"
+                theme: library.theme
+                plain: true
+                enabled: library.recentHistoryWritable
+                text: library.recentRecording ? "기록 끄기" : "기록 켜기"
+                label: library.recentRecording ? "최근 앱 기록 끄기" : "최근 앱 기록 켜기"
+                onClicked: {
+                    if (library.recentRecording) library.requestRecentClear(true,this);
+                    else library.theme.setOption("recentAppsRecording",true);
+                }
+            }
         }
         Rectangle {
             Layout.fillWidth: true
+            visible: library.recents.length > 0
             implicitHeight: 104
             radius: 24
             color: library.theme.card
@@ -1550,9 +1592,11 @@ ColumnLayout {
         Layout.preferredHeight: fitted ? appsHeight : -1
         Layout.maximumHeight: fitted ? appsHeight : Number.POSITIVE_INFINITY
         Layout.minimumHeight: fitted ? Math.min(grid.cellHeight, appsHeight) : 0
-        property real settleOffset: 0
-        property real settleY: 0
-        property real settleScale: 1
+        property real categoryGestureOffset: 0
+        readonly property real settleOffset: launcherMotion.spatial ? categoryPose.poseX + categoryGestureOffset : 0
+        readonly property real settleY: launcherMotion.spatial ? categoryPose.poseY : 0
+        readonly property real settleScale: launcherMotion.spatial ? categoryPose.poseScale : 1
+        opacity: launcherMotion.fade ? 1 - (1 - categoryPose.fadeAmount) * 0.25 : 1
         property real restingDrag: 0
         property real initialDrag: 0
         readonly property var dragResponse: launcherMotion.boundedDragResponse(categorySwipe.translation * 0.25,
@@ -1664,6 +1708,7 @@ ColumnLayout {
                             property: "appearanceOpacity"
                             to: 1
                             duration: launcherMotion.fade ? launcherMotion.duration("fade") : 0
+                            easing.bezierCurve: launcherMotion.fadeCurve(true)
                         }
                     }
                 }

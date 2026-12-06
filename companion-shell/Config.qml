@@ -49,6 +49,7 @@ Scope {
     property bool touchGesturesEnabled: true
     property var pinnedApps: defaultPinned
     property var recentApps: []
+    property bool recentAppsRecording: true
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
@@ -91,6 +92,8 @@ Scope {
     property string lockProvider: "swaylock"
     property int focusMinutes: 25
     property int breakMinutes: 5
+    property bool autoPowerMode: false
+    property int autoLockMinutes: 0
     property bool islandEnabled: true
     property bool islandShowMedia: true
     property bool islandShowTimer: true

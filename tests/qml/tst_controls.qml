@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 import "../../companion-shell/standalone" as Standalone
 
@@ -13,6 +14,12 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component {
+        id: autoLockFixture
+        Standalone.AutoLockState {
+            monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+        }
+    }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
@@ -39,6 +46,7 @@ Item {
         property bool magnifierAvailable: false
         property bool startupAppsAvailable: false
         property var idleInhibit: null
+        property var autoLockState: null
         property var nightLight: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
@@ -153,6 +161,8 @@ Item {
             scene.startupAppsAvailable = false;
             controls.startupAppsExpanded = false;
             scene.idleInhibit = null;
+            scene.autoLockState = null;
+            controls.autoLockExpanded = false;
             scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
@@ -178,6 +188,8 @@ Item {
             scene.sessionExtras = null;
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
+            controls.diagnosticReport = "";
+            controls.diagnosticAccept = false;
             controls.diagnosticMessage = "";
             // A saved-network or nearby join left pending by an earlier case
             // would otherwise disable every Wi-Fi row in the next one.
@@ -1130,10 +1142,12 @@ Item {
             mouseClick(disclosure);
             tryCompare(glyph, "rotation", 90);
             tryCompare(drawer, "reveal", 1);
+            tryCompare(drawer, "effectProgress", 1);
             mouseClick(disclosure);
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(glyph.rotation, 0);
             compare(drawer.reveal, 0);
+            compare(drawer.effectProgress, 0);
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
@@ -1720,6 +1734,28 @@ Item {
             verify(controls.diagnosticRows.some(row=>row.label==="시스템 트레이" && row.value==="외부 서비스 사용 중"));
             verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
+            const copy=findChild(controls,"standaloneDiagnosticsCopy");
+            tryVerify(()=>copy.enabled && copy.width>=48 && copy.height>=48);
+            Quickshell.clipboardText="기존 클립보드";
+            activate("standaloneDiagnosticsCopy");
+            verify(Quickshell.clipboardText.includes("컴포지터: niri"));
+            verify(!Quickshell.clipboardText.includes("hangul"));
+            verify(!Quickshell.clipboardText.includes("keyboard-us"));
+            verify(controls.diagnosticMessage.includes("복사"));
+            activate("standaloneDiagnosticsRefresh");
+            verify(!copy.enabled);
+            verify(!controls.copyDiagnostics());
+            controls.infoExpanded=false;
+            compare(controls.diagnosticReport,"");
+            controls.infoExpanded=true;
+            activate("standaloneDiagnosticsToggle");
+            // The old request cannot become the new opening's report.
+            finishRequest(request,value);
+            compare(controls.diagnosticReport,"");
+            verify(!copy.enabled);
+            activate("standaloneDiagnosticsRefresh");
+            finishRequest(request,value);
+            verify(copy.enabled);
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
             compare(scene.actions.length,0);
@@ -1732,6 +1768,58 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+        }
+        function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            const local = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.lifecycle = local;
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const request = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.available);
+            verify(!policy.watching,"default off");
+            scene.standaloneMode = true;
+            scene.autoLockState = policy;
+            verify(controls.focusControl("autoLockToggle"));
+            verify(!request.running);
+            policy.minutes = 5;
+            tryVerify(() => policy.watching && grace.running);
+            const monitor = findChild(policy,"autoLockMonitorFixture");
+            verify(monitor !== null);
+            compare(monitor.timeout,300);
+            monitor.isIdle = true;
+            verify(!request.running,"old idle cannot immediately lock");
+            grace.triggered();
+            tryVerify(() => request.running);
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            finishRequest(request,{requested:true,alreadyLocked:false});
+            verify(!policy.considerLock(),"same idle period never retries");
+            monitor.isIdle = false;
+            monitor.isIdle = true;
+            tryVerify(() => request.running);
+            finishRequest(request,{requested:false,alreadyLocked:true});
+            policy.inhibited = true;
+            verify(!policy.watching);
+            verify(!monitor.enabled);
+            policy.inhibited = false;
+            verify(policy.watching);
+            verify(!policy.gracePassed);
+            verify(!request.running);
+            policy.lifecycle = {active:false,preparingForSleep:false,lockedHint:false};
+            verify(!policy.watching);
+            grace.triggered();
+            verify(!request.running);
+            policy.lifecycle = local;
+            tryVerify(() => probe.running);
+            policy.protocolAvailable = false;
+            finishRequest(probe,{available:true});
+            verify(!policy.available);
+            verify(!request.running);
+            scene.autoLockState = null;
         }
         function test_native_power_observations_fail_closed() {
             scene.standaloneMode = true;
@@ -2219,12 +2307,13 @@ Item {
             verify(!section.visible);
             controls.moreExpanded = true;
             verify(section.visible);
-            const body = section.children[0];
+            const body = findChild(section, "controlsDisclosureBody");
             tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
             verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
             verify(body.transform[1].y < 0, "content slides into place");
             verify(section.height < body.implicitHeight, "height follows the reveal");
-            tryCompare(section, "reveal", 1, 3000);
+            tryCompare(section.transition, "running", false, 3000);
+            compare(section.reveal, 1);
             compare(body.transform[0].xScale, 1);
             compare(body.transform[1].y, 0);
             controls.moreExpanded = false;
@@ -2234,6 +2323,28 @@ Item {
             compare(section.reveal, 1);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
+            compare(section.reveal, 0);
+        }
+        function test_disclosure_reversal_and_hidden_host_settle() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                motionDistance: 12, fades: true, speed: 0.5}));
+            const section = findChild(controls, "moreShortcuts");
+            const pose = section.transition;
+            const body = findChild(section, "controlsDisclosureBody");
+            controls.moreExpanded = true;
+            tryVerify(() => pose.running && section.reveal > 0);
+            controls.moreExpanded = false;
+            verify(!body.enabled);
+            const scale = pose.poseScale;
+            const y = pose.poseY;
+            controls.moreExpanded = true;
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            fuzzyCompare(pose.poseY, y, 0.001);
+            controls.visible = false;
+            compare(pose.running, false);
+            controls.moreExpanded = false;
+            compare(pose.running, false);
+            controls.visible = true;
             compare(section.reveal, 0);
         }
         function test_session_footer_stays_pinned_and_confirms_in_place() {
@@ -2281,6 +2392,46 @@ Item {
             compare(findChild(controls, "confirmStandaloneSuspend").text, "절전");
             verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
             compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reverses_without_restarting_or_enabling_stale_action() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12, fades: true, speed: 0.5}));
+            const footer = findChild(controls, "sessionFooter");
+            const pose = footer.transition;
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            tryVerify(() => pose.running && footer.confirmReveal > 0 && footer.confirmReveal < 1);
+            controls.closeSessionConfirmation(true);
+            verify(!bar.enabled);
+            const old = footer.confirmReveal;
+            controls.openSessionConfirmation("logout", true, button("session_logout"));
+            fuzzyCompare(footer.confirmReveal, old, 0.001);
+            verify(bar.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(footer.confirmReveal, 1);
+            compare(footer.confirmEffect, 1);
+            compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reduced_motion_keeps_identity_geometry() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            const footer = findChild(controls, "sessionFooter");
+            const row = findChild(controls, "sessionRow");
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            compare(footer.confirmReveal, 1);
+            verify(!row.enabled);
+            fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
+            fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
+            tryCompare(footer, "confirmEffect", 1, 500);
+            verify(!row.visible);
+            activate("cancelStandaloneLogout");
+            compare(footer.confirmReveal, 0);
+            tryCompare(footer, "confirmEffect", 0, 500);
+            verify(row.visible && row.enabled);
+            verify(!bar.visible);
         }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];

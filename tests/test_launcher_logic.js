@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -500,6 +500,43 @@ test('device settings navigate to fixed existing controls and respect availabili
     });
 }
 
+test('recent app history compares snapshots and respects the committed and pending privacy choice', () => {
+    assert.equal(logic.sameRecentApps(['firefox','kate'], ['firefox','kate']), true);
+    assert.equal(logic.sameRecentApps(['firefox','kate'], ['kate','firefox']), false);
+    assert.equal(logic.sameRecentApps(['firefox'], ['firefox','kate']), false);
+    assert.equal(logic.sameRecentApps(null, []), false);
+    assert.equal(logic.recentRecordingAllowed(true, true), true);
+    assert.equal(logic.recentRecordingAllowed(true, false), false);
+    assert.equal(logic.recentRecordingAllowed(false, true), false);
+    assert.equal(logic.recentRecordingAllowed(false, false), false);
+    assert.equal(logic.recentRecordingAllowed(undefined, undefined), true);
+    assert.deepEqual(Array.from(logic.recordRecentApp(['kate','firefox'], 'firefox')), ['firefox','kate']);
+    assert.deepEqual(Array.from(logic.recordRecentApp(['kate'], 'bad/id')), ['kate']);
+    assert.equal(logic.recordRecentApp(['a','b','c','d','e','f','g'], 'h').length, 7);
+});
+
+
+test('automatic power mode search only navigates when the setting can be used', () => {
+    for (const word of ['자동 전원 모드','배터리 절전','전원 연결','power policy','battery saver']) {
+        assert.equal(logic.settingMatches(word, {}).some(row => row.id === 'auto-power'), false);
+        const row = logic.settingMatches(word, {autoPower:true}).find(row => row.id === 'auto-power');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
+    }
+});
+
+test('automatic lock settings are navigation only and require managed standalone support', () => {
+    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
+        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
 
 test('screen magnifier search is capability gated and only navigates', () => {
     for (const word of ['화면 확대','돋보기','magnifier','magnification','screen zoom']) {
@@ -547,4 +584,47 @@ test('explicit window search shares the window finder and preserves distinct doc
     assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], title:'changed'}), false);
     assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], appId:'other'}), false);
     assert.equal(logic.sameWindowTarget(rows[0], null), false);
+});
+
+
+test('Korean app names recover a single jamo typo only after ordinary search fails', () => {
+    const index = logic.buildIndex([
+        {id:'blender',name:'블렌더',categories:['Graphics']},
+        {id:'chat',name:'카카오톡',categories:['Network']},
+        {id:'sys',name:'시스템 설정',categories:['Settings']},
+        {id:'paint',name:'컬러 페인트',categories:['Graphics']},
+        {id:'hidden',name:'블랜더',noDisplay:true},
+        {id:'metadata',name:'Other',keywords:['블렌더','게산기']},
+        {id:'calc',name:'계산기',categories:['Utility']}
+    ]);
+    for (const [query,id] of [['블랜더','blender'],['카카옹톡','chat'],
+            ['카카오토','chat'],['시스탬 설정','sys'],['패인트','paint'],
+            ['블랜더'.normalize('NFD'),'blender']]) {
+        const results = logic.ranked(index,query,'');
+        assert.equal(results[0]?.entry.id,id,query);
+        assert.ok(results[0].tier > 1,query);
+        assert.equal(new Set(ids(results.map(result => result.entry))).size,results.length);
+    }
+    assert.deepEqual(ids(logic.matches(index,'게산기','')),['metadata']);
+    assert.deepEqual(ids(logic.matches(index,'블랜더','Network')),[]);
+    assert.deepEqual(ids(logic.ranked(index,'블랜더','',false).map(result => result.entry)),[]);
+    for (const query of ['블렘다','블랜더!','블랜','블랜더 1','블랜더 app','계산키 명령'])
+        assert.deepEqual(ids(logic.matches(index,query,'')),[],query);
+});
+
+test('Korean typo recovery ranks a whole name before a word and remains bounded', () => {
+    const index = logic.buildIndex([
+        {id:'word',name:'가나다 도구'},
+        {id:'whole',name:'가나다'},
+        ...['카','나','다','바','사','아','자'].map((syllable,i) => ({id:'other'+i,name:syllable+'나타'}))
+    ]);
+    const result = logic.ranked(index,'가나타','');
+    assert.equal(result.length,5);
+    assert.equal(result[0].entry.id,'whole');
+    assert.ok(result.every(row => row.tier > 1));
+    assert.equal(new Set(result.map(row => row.entry.id)).size,5);
+    const two = logic.buildIndex([{id:'word',name:'가나다 도구'},{id:'whole',name:'가나다'}]);
+    assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
+    const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
+    assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });

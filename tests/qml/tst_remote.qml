@@ -96,6 +96,10 @@ Item {
             mockRemote.statusText = "";
             mockRemote.calls = [];
             sampleTheme.isDark = false;
+            sampleTheme.motionEnabled = false;
+            sampleTheme.reducedMotion = true;
+            sampleTheme.fades = false;
+            sampleTheme.travel = 0;
             sampleState.page = "remote";
         }
 
@@ -136,6 +140,36 @@ Item {
                 const top = error.mapToItem(scroller, 0, 0).y;
                 return error.visible && top >= 0 && top + error.height <= scroller.height + 1;
             });
+        }
+
+        function test_connection_phase_motion_does_not_change_protocol_or_form() {
+            sampleTheme.motionEnabled = true;
+            sampleTheme.reducedMotion = false;
+            sampleTheme.fades = true;
+            sampleTheme.travel = 12;
+            create(panelComponent);
+            const pose = child("remoteHeroTransition");
+            const strip = child("remoteShortcutReveal");
+            const field = child("remoteServerField");
+            const server = field.text;
+            verify(child("remoteRefresh").height >= 48);
+            mockRemote.phase = "client-running";
+            tryVerify(() => pose.running && strip.visible);
+            verify(child("remoteHeroDisconnect").height >= 48);
+            compare(field.text, server);
+            compare(mockRemote.calls.filter(c => c.fn === "connect").length, 0);
+            mockRemote.phase = "idle";
+            verify(!strip.enabled);
+            mockRemote.phase = "client-running";
+            sampleTheme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(pose.poseScale, 1);
+            compare(pose.poseY, 0);
+            compare(strip.progress, 1);
+            mockRemote.phase = "idle";
+            compare(strip.progress, 0);
+            compare(field.text, server);
+            compare(mockRemote.calls.filter(c => c.fn === "disconnect").length, 0);
         }
 
         function test_loads_profile_adjusts_hdr_brightness_and_connects() {

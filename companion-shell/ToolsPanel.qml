@@ -93,34 +93,72 @@ ColumnLayout {
         }
     }
     MotionStyle { id: tabMotion; theme: tools.theme; channel: "controls" }
-    MotionTransition {
-        id: tabEntry
-        objectName: "toolsTabTransition"
-        // This is a controller, not an extra ColumnLayout row.
-        visible: false
-        style: tabMotion
-        animateOnCompleted: false
-        entryScale: tabMotion.spatial ? 0.96 : 1
-        entryX: 0
-        entryY: Math.min(10, tabMotion.travel)
+    // Keep each form alive and retarget its current painted pose on reversal.
+    component ToolPane: Item {
+        id: pane
+        required property int index
+        required property Component form
+        readonly property bool selected: tools.currentIndex === index
+        readonly property alias transition: entry
+        objectName: "toolsPane_" + tools.tabs[index][0]
+        anchors.fill: parent
+        visible: selected || entry.running
+        enabled: selected
+        z: selected ? 1 : 0
+        opacity: entry.fadeAmount
+        transformOrigin: Item.Top
+        scale: tabMotion.spatial ? entry.poseScale : 1
+        transform: Translate { y: tabMotion.spatial ? entry.poseY : 0 }
+        Loader { anchors.fill: parent; sourceComponent: pane.form }
+        MotionTransition {
+            id: entry
+            style: tabMotion
+            shown: pane.selected
+            animateOnCompleted: false
+            entryScale: tabMotion.spatial ? 0.96 : 1
+            entryX: 0
+            entryY: Math.min(10, tabMotion.travel)
+            exitX: 0
+            exitY: entryY
+            exitScale: entryScale
+        }
     }
-    StackLayout {
+    Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        currentIndex: tools.currentIndex
-        onCurrentIndexChanged: if (tabEntry.initialized) tabEntry.replay()
-        transformOrigin: Item.Top
-        scale: tabMotion.spatial ? tabEntry.poseScale : 1
-        opacity: tabEntry.fadeAmount
-        transform: Translate { y: tabMotion.spatial ? tabEntry.poseY : 0 }
-        UnitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
-        RatioTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
-        ColorTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
-        DateCalculator { theme: tools.theme; today: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
-        TextCountTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
-        WorldClockTool { theme: tools.theme; now: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
-        SplitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
-        RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
+        clip: true
+        ToolPane {
+            index: 0
+            form: Component { UnitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 1
+            form: Component { RatioTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 2
+            form: Component { ColorTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 3
+            form: Component { DateCalculator { theme: tools.theme; today: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 4
+            form: Component { TextCountTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 5
+            form: Component { WorldClockTool { theme: tools.theme; now: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 6
+            form: Component { SplitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
+        ToolPane {
+            index: 7
+            form: Component { RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
+        }
     }
     ToolLabel {
         objectName: "toolsCopyMessage"

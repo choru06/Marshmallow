@@ -3,16 +3,17 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "design.js" as Design
 
 ComboBox {
     id: choice
     required property var theme
     property string label: ""
     Layout.fillWidth: true
-    implicitHeight: 52
+    implicitHeight: Design.touchTarget + Design.spacing[0]
     implicitWidth: 160
-    leftPadding: 14
-    rightPadding: 36
+    leftPadding: Design.spacing[2]
+    rightPadding: Design.spacing[5] + Design.spacing[0]
     textRole: "label"
     valueRole: "id"
     Accessible.name: label
@@ -27,7 +28,7 @@ ComboBox {
         font.pixelSize: choice.theme.typeScale.control
     }
     indicator: Text {
-        x: choice.width - width - 14
+        x: choice.width - width - Design.spacing[2]
         anchors.verticalCenter: parent.verticalCenter
         text: "⌄"
         color: choice.theme.berry
@@ -36,7 +37,7 @@ ComboBox {
         Accessible.ignored: true
     }
     background: Rectangle {
-        radius: 14
+        radius: Math.max(0, Math.min(choice.theme.radius ?? Design.radius, width / 2, height / 2))
         color: choice.down ? choice.theme.pressed : choice.theme.card
         border.color: choice.activeFocus ? choice.theme.berry : choice.theme.stroke
         border.width: choice.activeFocus ? 2 : 1
@@ -46,7 +47,7 @@ ComboBox {
         required property var modelData
         required property int index
         width: choice.width
-        height: 52
+        height: Design.touchTarget + Design.spacing[0]
         highlighted: choice.highlightedIndex === index
         contentItem: Text {
             text: option.modelData.label
@@ -61,11 +62,11 @@ ComboBox {
         background: Rectangle { color: option.highlighted ? choice.theme.tint : choice.theme.paper }
     }
     popup: Popup {
-        y: choice.height + 4
+        y: choice.height + Design.spacing[0]
         width: choice.width
-        padding: 4
-        implicitHeight: Math.min(contentItem.implicitHeight + 8, 280,
-                                 choice.Window.window ? Math.max(52, choice.Window.window.height - 16) : 280)
+        padding: Design.spacing[0]
+        implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding, 280,
+                                 choice.Window.window ? Math.max(choice.implicitHeight, choice.Window.window.height - Design.spacing[3]) : 280)
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight
@@ -74,6 +75,10 @@ ComboBox {
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator {}
         }
-        background: Rectangle { radius: 14; color: choice.theme.paper; border.color: choice.theme.stroke }
+        background: Rectangle {
+            radius: Math.max(0, Math.min(choice.theme.radius ?? Design.radius, width / 2, height / 2))
+            color: choice.theme.paper
+            border.color: choice.theme.stroke
+        }
     }
 }

@@ -231,6 +231,45 @@ class SessionProfileTests(unittest.TestCase):
         for chord, direction in [("Alt+Tab", "next"), ("Super+Shift+Tab", "previous"), ("Alt+Shift+Tab", "previous")]:
             self.assertIn(f"    {chord} {{ spawn " + " ".join(map(json.dumps, [*ipc, "switcher", direction])) + "; }", niri)
 
+
+    def test_custom_shortcuts_render_all_supported_profiles_and_metadata(self):
+        overrides = ["apps=super+ctrl+k", "controls=Super+Ctrl+J"]
+        with tempfile.TemporaryDirectory(prefix="mm-shortcuts-") as folder:
+            for backend, fmt, name, chord in (
+                ("wayfire", "lua", "wayfire.ini", "<super> <ctrl> KEY_K"),
+                ("labwc", "lua", "labwc/rc.xml", 'key="W-C-k"'),
+                ("hyprland", "conf", "hyprland.conf", "bind = SUPER CTRL, K, exec,"),
+                ("hyprland", "lua", "hyprland.lua", 'hl.bind("SUPER + CTRL + K"'),
+                ("niri", "lua", "niri.kdl", "Super+Ctrl+K { spawn"),
+            ):
+                dest = Path(folder) / (backend + "-" + fmt)
+                profile.generate(backend, dest, ROOT, fmt, shortcuts=overrides)
+                data = json.loads((dest / "profile.json").read_text())
+                self.assertEqual(data["shortcuts"]["apps"], "Super+Ctrl+K")
+                self.assertEqual(data["shortcuts"]["controls"], "Super+Ctrl+J")
+                self.assertEqual(data["shortcuts"]["lock"], "Super+L")
+                config = (dest / name).read_text()
+                self.assertIn(chord, config)
+                self.assertIn("toggleApps", config)
+                shell = (dest / "shell.sh").read_text()
+                self.assertIn("MARSHMALLOW_PROFILE_KEYMAP=", shell)
+                self.assertIn('"apps":"Super+Ctrl+K"', shell)
+                subprocess.run(["/bin/sh", "-n", str(dest / "shell.sh")], check=True)
+
+    def test_shortcut_validation_is_atomic_and_preserves_reserved_bindings(self):
+        with tempfile.TemporaryDirectory(prefix="mm-invalid-shortcuts-") as folder:
+            dest = Path(folder) / "new"
+            for overrides in (["apps=Super+C"], ["apps=Super+Ctrl+K", "dock=Super+Ctrl+K"],
+                              ["apps=Super+Shift+S"], ["apps=Alt+Tab"], ["apps=Super+Ctrl+K;exec"],
+                              ["unknown=Super+Ctrl+K"], ["apps=Super+Ctrl+K", "apps=Super+Ctrl+J"]):
+                with self.assertRaises(ValueError):
+                    profile.generate("niri", dest, ROOT, shortcuts=overrides)
+                self.assertFalse(dest.exists())
+            with self.assertRaises(ValueError):
+                profile.generate("kwin", dest, ROOT, shortcuts=["apps=Super+Ctrl+K"])
+            self.assertFalse(dest.exists())
+            self.assertEqual(profile.shortcut_map(["apps=Super+C", "controls=Super+A"])["apps"], "Super+C")
+
     def test_refuses_paths_that_can_change_config_grammar(self):
         with tempfile.TemporaryDirectory(prefix="mm-profile-") as folder:
             parent = Path(folder)

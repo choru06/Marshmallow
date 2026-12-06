@@ -292,6 +292,35 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(read_gpu.call_count, 1)
         self.assertEqual(self.warnings, [])
 
+    def test_intel_resource_detail_button(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"gpu": {"status": "ok", "devices": [
+                        {"card": "card0", "vendor": "0x8086", "intelSampled": len(calls) > 1,
+                         "engines": [{"name": "rcs0", "percent": 0.0}] if len(calls) > 1 else [],
+                         "vramUsedBytes": None, "vramTotalBytes": 1048576}]}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.click("openResources")
+        QTest.qWait(50)
+        button = self.item("refreshIntel")
+        self.assertTrue(button.property("visible"))
+        self.host.refreshIntel()
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.host.resources["gpu"]["devices"][0]["engines"][0]["percent"], 0.0)
+        self.assertIsNone(self.host.resources["gpu"]["devices"][0]["vramUsedBytes"])
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(self.warnings, [])
+
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,

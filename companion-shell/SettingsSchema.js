@@ -32,7 +32,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -350,6 +350,9 @@ function normalize(data, design) {
         lockProvider: choice(data.lockProvider, lockProviders, "swaylock"),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
+        autoPowerMode: flag(data.autoPowerMode, false),
+        // A security policy is private, not part of exported appearance presets.
+        autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),
         islandEnabled: flag(data.islandEnabled, true),
         islandShowMedia: flag(data.islandShowMedia, true),
         islandShowTimer: flag(data.islandShowTimer, true),
@@ -365,7 +368,9 @@ function normalize(data, design) {
         startHintShown: flag(data.startHintShown, false),
         timerSession: timerSession(data.timerSession),
         pinnedApps: appIds(data.pinnedApps, ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"], 8),
-        recentApps: appIds(data.recentApps, [], 7),
+        // Private local preference, deliberately excluded from profileKeys.
+        recentAppsRecording: flag(data.recentAppsRecording, true),
+        recentApps: data.recentAppsRecording === false ? [] : appIds(data.recentApps, [], 7),
         fontChoice: font,
         textScale: bounded(data.textScale, 1, 0.9, 1.3),
         useSystemFont: font === "system",
