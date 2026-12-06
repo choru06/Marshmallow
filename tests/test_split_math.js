@@ -152,7 +152,7 @@ test("exact allocation covers the total without collecting surplus", () => {
     ]) {
         const r = split.exactBill(total, people);
         assert.equal(r.ok,true);
-        assert.deepEqual(r.groups.map(g=>[g.people,g.share]),groups);
+        assert.deepEqual(Array.from(r.groups, g => [g.people, g.share]), groups);
         assert.equal(r.groups.reduce((n,g)=>n+g.people,0),Number(people));
         assert.equal(r.groups.reduce((n,g)=>n+g.people*g.share,0),Number(total));
         assert.ok(r.groups[0].share-r.groups[r.groups.length-1].share<=1);
