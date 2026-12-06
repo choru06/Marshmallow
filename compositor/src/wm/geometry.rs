@@ -312,6 +312,38 @@ pub fn snap_rect(
     Some(Rectangle::new((x, y).into(), size))
 }
 
+/// An explicit one-shot arrangement of the visible workspace, not a persistent
+/// tiling tree. The first item is the topmost/focused window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileMode {
+    Balanced,
+    MainStack,
+}
+
+/// Plan the entire layout before any window state is modified. Every client
+/// must accept its allocated rectangle; otherwise the whole request is a no-op.
+pub fn tile_plan(
+    usable: Rectangle<i32, Logical>,
+    limits: &[SizeLimits],
+    mode: TileMode,
+) -> Option<Vec<SnapSide>> {
+    use SnapSide::*;
+    let portrait = usable.size.h > usable.size.w;
+    let sides: &[SnapSide] = match (limits.len(), mode, portrait) {
+        (2, _, false) => &[Left, Right],
+        (2, _, true) => &[Top, Bottom],
+        (3, TileMode::Balanced, false) => &[Columns(ThirdSpan::First), Columns(ThirdSpan::Middle), Columns(ThirdSpan::Last)],
+        (3, TileMode::Balanced, true) => &[Rows(ThirdSpan::First), Rows(ThirdSpan::Middle), Rows(ThirdSpan::Last)],
+        (3, TileMode::MainStack, false) => &[Left, TopRight, BottomRight],
+        (3, TileMode::MainStack, true) => &[Top, BottomLeft, BottomRight],
+        (4, TileMode::Balanced, _) => &[TopLeft, TopRight, BottomLeft, BottomRight],
+        _ => return None,
+    };
+    sides.iter().zip(limits)
+        .all(|(&side, &limit)| snap_rect(usable, side, limit).is_some())
+        .then(|| sides.to_vec())
+}
+
 /// Physical output edges trigger a drop; the usable rectangle determines
 /// the eventual window geometry. No snap for a click or a short accidental
 /// drag or an off-output pointer. On portrait outputs only, the top/bottom
@@ -710,6 +742,75 @@ mod tests {
         let limits = SizeLimits::default();
         assert_eq!(snap_rect(rect(-20, 30, 800, 500), SnapSide::Right, limits), Some(rect(380, 30, 400, 500)));
         assert_eq!(snap_rect(rect(-20, 60, 1200, 900), SnapSide::Right, limits), Some(rect(580, 60, 600, 900)));
+    }
+
+    #[test]
+    fn balanced_layout_adapts_to_count_and_output_orientation() {
+        use SnapSide::*;
+        let wide = rect(-50, 40, 1001, 701);
+        let tall = rect(0, 40, 701, 1001);
+        let limits = [SizeLimits::default(); 4];
+        assert_eq!(tile_plan(wide, &limits[..2], TileMode::Balanced), Some(vec![Left, Right]));
+        assert_eq!(tile_plan(tall, &limits[..2], TileMode::Balanced), Some(vec![Top, Bottom]));
+        assert_eq!(tile_plan(wide, &limits[..3], TileMode::Balanced),
+                   Some(vec![Columns(ThirdSpan::First), Columns(ThirdSpan::Middle), Columns(ThirdSpan::Last)]));
+        assert_eq!(tile_plan(tall, &limits[..3], TileMode::Balanced),
+                   Some(vec![Rows(ThirdSpan::First), Rows(ThirdSpan::Middle), Rows(ThirdSpan::Last)]));
+        assert_eq!(tile_plan(wide, &limits, TileMode::Balanced), Some(vec![TopLeft, TopRight, BottomLeft, BottomRight]));
+        assert_eq!(tile_plan(tall, &limits, TileMode::Balanced), Some(vec![TopLeft, TopRight, BottomLeft, BottomRight]));
+    }
+
+    #[test]
+    fn main_stack_prioritizes_first_window_and_respects_orientation() {
+        use SnapSide::*;
+        let limits = [SizeLimits::default(); 3];
+        assert_eq!(tile_plan(rect(0, 0, 1000, 700), &limits, TileMode::MainStack),
+                   Some(vec![Left, TopRight, BottomRight]));
+        assert_eq!(tile_plan(rect(0, 0, 700, 1000), &limits, TileMode::MainStack),
+                   Some(vec![Top, BottomLeft, BottomRight]));
+        assert_eq!(tile_plan(rect(0, 0, 700, 1000), &limits[..2], TileMode::MainStack),
+                   Some(vec![Top, Bottom]));
+    }
+
+    #[test]
+    fn layout_plan_is_all_or_nothing_and_rejects_unsupported_counts() {
+        let area = rect(0, 0, 900, 600);
+        let default = SizeLimits::default();
+        let limits = [default; 5];
+        assert_eq!(tile_plan(area, &[], TileMode::Balanced), None);
+        assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+        assert_eq!(tile_plan(area, &limits, TileMode::Balanced), None);
+        assert_eq!(tile_plan(area, &limits[..4], TileMode::MainStack), None);
+        let restricted = SizeLimits { min: (400, 0).into(), max: (0, 0).into() };
+        assert_eq!(tile_plan(area, &[default, default, restricted], TileMode::Balanced), None);
+        assert!(tile_plan(area, &[restricted, default, default], TileMode::MainStack).is_some());
+        assert_eq!(tile_plan(rect(0, 0, 1, 100), &limits[..4], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn all_layout_rectangles_cover_usable_area_without_overlap() {
+        for area in [rect(-100, 40, 1001, 701), rect(30, -50, 701, 1001)] {
+            for (mode, count) in [
+                (TileMode::Balanced, 2), (TileMode::Balanced, 3),
+                (TileMode::Balanced, 4), (TileMode::MainStack, 3),
+            ] {
+                let limits = vec![SizeLimits::default(); count];
+                let plan = tile_plan(area, &limits, mode).unwrap();
+                let rects: Vec<_> = plan.into_iter().map(|side| snap_rect(area, side, SizeLimits::default()).unwrap()).collect();
+                let mut sum = 0;
+                for (index, r) in rects.iter().enumerate() {
+                    assert!(r.loc.x >= area.loc.x && r.loc.y >= area.loc.y);
+                    assert!(r.loc.x + r.size.w <= area.loc.x + area.size.w);
+                    assert!(r.loc.y + r.size.h <= area.loc.y + area.size.h);
+                    sum += r.size.w * r.size.h;
+                    for other in &rects[..index] {
+                        assert!(r.loc.x + r.size.w <= other.loc.x || other.loc.x + other.size.w <= r.loc.x
+                             || r.loc.y + r.size.h <= other.loc.y || other.loc.y + other.size.h <= r.loc.y);
+                    }
+                }
+                assert_eq!(sum, area.size.w * area.size.h);
+            }
+        }
     }
 
     #[test]

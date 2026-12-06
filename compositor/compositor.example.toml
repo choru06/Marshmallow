@@ -21,6 +21,8 @@ autostart = [
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
 # Super+Alt+Page_Up/Page_Down switch adjacent workspace; add Shift to move only.
 # Super+grave switches back to the last workspace.
+# Super+Alt+T balances 2–4 visible windows; Super+Ctrl+T main + stack (2–3).
+# Super+Alt+R restores every snapped window on the active workspace.
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true

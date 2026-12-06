@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, FocusDirection, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -594,32 +594,95 @@ impl State {
             .or_else(|| self.window_geometry_for_restore(window))
     }
 
+    /// Workspace arrangements are keyboard-only and never steal a lock,
+    /// layer, fullscreen or active grab. Hidden windows are not candidates.
+    fn can_arrange_workspace(&self) -> bool {
+        self.can_toggle_desktop()
+            && !self.seat.keyboard_shortcuts_inhibited()
+            && self.focused_window().is_some()
+            && self.top_fullscreen_window().is_none()
+    }
+
+    pub fn workspace_tile_targets(&self, mode: TileMode) -> Option<Vec<(Window, SnapSide)>> {
+        if !self.can_arrange_workspace() {
+            return None;
+        }
+        let windows: Vec<_> = self.stack.visible_bottom_to_top().rev().take(5).cloned().collect();
+        if windows.iter().any(|window| window.toplevel().is_none()
+            || self.space.element_geometry(window).is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen))
+        {
+            return None;
+        }
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let sides = tile_plan(self.usable_area(), &limits, mode)?;
+        Some(windows.into_iter().zip(sides).collect())
+    }
+
+    pub fn tile_workspace(&mut self, mode: TileMode) {
+        let Some(targets) = self.workspace_tile_targets(mode) else { return; };
+        let mut changed = false;
+        for (window, side) in targets {
+            // Repeating the layout must not unsnap windows already in place.
+            changed |= self.apply_snap(&window, side, None, false);
+        }
+        if changed {
+            self.sync_space();
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    pub fn can_restore_snapped(&self) -> bool {
+        self.can_arrange_workspace()
+            && self.stack.visible_bottom_to_top().any(|window| self.is_snapped(window))
+    }
+
+    pub fn restore_snapped_workspace(&mut self) {
+        if !self.can_restore_snapped() {
+            return;
+        }
+        let windows: Vec<_> = self.stack.visible_bottom_to_top()
+            .filter(|window| self.is_snapped(window)).cloned().collect();
+        for window in windows {
+            self.unsnap_window(&window);
+        }
+        self.sync_space();
+        self.refresh_workspace_pointer();
+    }
+
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        self.apply_snap(window, side, None);
+        if self.apply_snap(window, side, None, true) {
+            self.sync_space();
+        }
     }
 
     pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
-            self.apply_snap(window, side, Some(original));
+            if self.apply_snap(window, side, Some(original), true) {
+                self.sync_space();
+            }
         }
     }
 
-    fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+    /// Apply one validated placement; the caller synchronizes stacking once
+    /// after the whole batch. Individual shortcuts still toggle the same side.
+    fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>, toggle_same: bool) -> bool {
         if self.lock.is_locked() || !self.stack.is_visible(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
-            return;
+            return false;
         }
         let previous = with_extra(window, |extra| extra.placement.side());
         if previous == Some(side) {
-            self.unsnap_window(window);
-            self.sync_space();
-            return;
+            if toggle_same {
+                self.unsnap_window(window);
+            }
+            return toggle_same;
         }
         let Some(rect) = snap_rect(self.usable_area(), side, window_size_limits(window)) else {
-            return;
+            return false;
         };
-        let Some(toplevel) = window.toplevel() else { return; };
+        let Some(toplevel) = window.toplevel() else { return false; };
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
@@ -631,7 +694,7 @@ impl State {
         });
         self.move_or_remember(window, rect.loc);
         toplevel.send_pending_configure();
-        self.sync_space();
+        true
     }
 
     fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {

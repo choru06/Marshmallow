@@ -161,6 +161,14 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::TileVisible(mode) = &binding.action {
+                if state.workspace_tile_targets(*mode).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::RestoreSnapped && !state.can_restore_snapped() {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -206,6 +214,8 @@ impl State {
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::FocusDirection(direction) => self.focus_direction(direction),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::TileVisible(mode) => self.tile_workspace(mode),
+            Action::RestoreSnapped => self.restore_snapped_workspace(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::AdjacentWorkspace { next, move_window } => {

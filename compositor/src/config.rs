@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FocusDirection, SnapSide, ThirdSpan}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FocusDirection, SnapSide, ThirdSpan, TileMode}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub enum Action {
     MoveToWorkspace(u8),
     AdjacentWorkspace { next: bool, move_window: bool },
     LastWorkspace,
+    TileVisible(TileMode),
+    RestoreSnapped,
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -250,6 +252,9 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "move-to-workspace-previous" => Action::AdjacentWorkspace { next: false, move_window: true },
         "move-to-workspace-next" => Action::AdjacentWorkspace { next: true, move_window: true },
         "workspace-last" => Action::LastWorkspace,
+        "tile-visible" => Action::TileVisible(TileMode::Balanced),
+        "tile-main-stack" => Action::TileVisible(TileMode::MainStack),
+        "restore-snapped" => Action::RestoreSnapped,
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
@@ -326,7 +331,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 38] = [
+    let table: [(&str, Action); 41] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -364,6 +369,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+Shift+Page_Up", Action::AdjacentWorkspace { next: false, move_window: true }),
         ("Super+Alt+Shift+Page_Down", Action::AdjacentWorkspace { next: true, move_window: true }),
         ("Super+grave", Action::LastWorkspace),
+        ("Super+Alt+T", Action::TileVisible(TileMode::Balanced)),
+        ("Super+Ctrl+T", Action::TileVisible(TileMode::MainStack)),
+        ("Super+Alt+R", Action::RestoreSnapped),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -438,6 +446,23 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn automatic_layout_actions_are_configurable_and_keep_existing_bindings() {
+        let config = Config::default();
+        for (keys, name, action) in [
+            ("Super+Alt+T", "tile-visible", Action::TileVisible(TileMode::Balanced)),
+            ("Super+Ctrl+T", "tile-main-stack", Action::TileVisible(TileMode::MainStack)),
+            ("Super+Alt+R", "restore-snapped", Action::RestoreSnapped),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(action_for(&custom, keys), None);
+        }
+        assert_eq!(action_for(&config, "Super+Down"), Some(Action::RestoreFloating));
+        assert_eq!(action_for(&config, "Super+Alt+1"), Some(Action::Snap(SnapSide::Columns(ThirdSpan::First))));
     }
 
     #[test]
