@@ -300,3 +300,11 @@ test('read action scopes to matching unread deliveries and never broadens an emp
     assert.equal(next[4],4);
     assert.equal(notes.length,5);
 });
+
+test('temporary quiet uses a bounded absolute deadline and rounds remaining minutes up', () => {
+    for (const [until, now, expected] of [
+        [3600000, 0, 60], [3600000, 1, 60], [3600000, 60000, 59],
+        [3600000, 3599999, 1], [3600000, 3600000, 0], [3600000, 3600001, 0],
+        [3600000, -1, 0], [0, 0, 0], [NaN, 0, 0], [3600000, NaN, 0],
+    ]) assert.equal(policy.temporaryQuietMinutes(until, now), expected);
+});

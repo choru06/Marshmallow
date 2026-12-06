@@ -509,7 +509,7 @@ Scope {
     readonly property var sound: device ? device.sound : null
     // The live PipeWire reading wins; the bridge's snapshot only stands in for it.
     readonly property bool soundMuted: liveVolume ? liveVolume.muted === true : !!sound && sound.muted === true
-    readonly property bool quiet: notify ? theme.doNotDisturb === true
+    readonly property bool quiet: notify ? (theme.doNotDisturb === true || notify.effectiveQuiet === true)
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
