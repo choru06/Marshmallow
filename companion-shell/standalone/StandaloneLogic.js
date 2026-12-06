@@ -540,6 +540,20 @@ const wifiJoinMessages = {
     unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
     "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
 };
+// The daemon verifies the exact raw backlight level; coarse hardware need
+// not report the requested percentage exactly. Validate the observed state.
+function backlightResult(record) {
+    if (!record || record.version !== 1 || record.kind !== "device-action" || record.service !== "backlight"
+            || typeof record.ok !== "boolean" || typeof record.error !== "string" || record.ok !== (record.error === "")) return null;
+    const v = record.value;
+    if (v === null) return record.ok ? null : {ok:false,value:null,message:"화면 밝기를 변경하지 못했습니다."};
+    if (!v || typeof v !== "object" || Array.isArray(v) || typeof v.brightnessControl !== "boolean"
+            || !(v.brightness === null || (Number.isInteger(v.brightness) && v.brightness >= 0 && v.brightness <= 100))) return null;
+    if (record.ok && (v.brightness === null || !v.brightnessControl)) return null;
+    return {ok:record.ok,value:{brightness:v.brightness,brightnessControl:v.brightnessControl},
+            message:record.ok ? "" : "화면 밝기를 변경하지 못했습니다."};
+}
+
 function radioResult(record, verb, setting) {
     const service = radioService(verb);
     if (!service || !record || record.version !== 1 || record.kind !== "device-action" || record.service !== service || typeof record.ok !== "boolean" || !validDeviceSetting(verb,setting)) return null;
