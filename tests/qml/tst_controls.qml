@@ -156,6 +156,7 @@ Item {
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
+            controls.systemTimeExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.accessibilityExpanded = false;
@@ -1541,6 +1542,59 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
+            const request = findChild(controls, "systemTimeRequest");
+            const card = findChild(controls, "systemTimeCard");
+            const worker = findChild(request, "bridgeWorker");
+            const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};
+            verify(!controls.focusControl("systemTimeToggle"));
+            scene.standaloneMode = true;
+            verify(controls.focusControl("systemTimeToggle"));
+            verify(!request.running);
+            activate("systemTimeToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["time-settings"]);
+            finishRequest(request, state);
+            compare(card.snapshot.zone,"UTC");
+            compare(findChild(controls,"systemTimeNtpStatus").text,"켜짐");
+            verify(!button("systemTimeApply").enabled);
+            const search = findChild(controls,"systemTimeZoneSearch");
+            search.text = "Seoul";
+            compare(card.visibleZones,["Asia/Seoul"]);
+            card.chosen = "Asia/Seoul";
+            verify(!request.running);
+            activate("systemTimeApply");
+            compare(worker.command.slice(-4),["time-settings","zone","Asia/Seoul","UTC"]);
+            verify(!button("systemTimeApply").enabled);
+            finishRequest(request,state);
+            compare(card.snapshot.zone,"UTC");
+            verify(!card.message.includes("변경했습니다"));
+            card.chosen = "Asia/Seoul";
+            activate("systemTimeApply");
+            const changed = Object.assign({},state,{zone:"Asia/Seoul"});
+            finishRequest(request,changed);
+            compare(card.snapshot.zone,"Asia/Seoul");
+            verify(card.message.includes("변경했습니다"));
+            activate("systemTimeNtp");
+            compare(worker.command.slice(-4),["time-settings","ntp","off","on"]);
+            finishRequest(request,Object.assign({},changed,{ntp:false}));
+            compare(findChild(controls,"systemTimeNtpStatus").text,"꺼짐");
+            activate("systemTimeRefresh");
+            controls.systemTimeExpanded = false;
+            controls.systemTimeExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:state});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,Object.assign({},changed,{canNtp:false,ntp:false}));
+            verify(!button("systemTimeNtp").enabled);
+            activate("systemTimeRefresh");
+            finishRequest(request,Object.assign({},changed,{zones:["UTC","UTC"]}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;

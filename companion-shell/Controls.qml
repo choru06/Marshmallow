@@ -668,6 +668,7 @@ Item {
     property bool infoExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool systemTimeExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -892,6 +893,7 @@ Item {
         infoExpanded = false;
         startupAppsExpanded = false;
         recentFilesExpanded = false;
+        systemTimeExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -3322,6 +3324,26 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: systemTimeToggle
+                objectName: "systemTimeToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("날짜와 시간")
+                label: text
+                symbol: "calendar"
+                expanded: controls.systemTimeExpanded
+                onClicked: controls.systemTimeExpanded = !controls.systemTimeExpanded
+            }
+            Reveal {
+                expanded: controls.systemTimeExpanded && systemTimeToggle.visible
+                opener: () => { controls.systemTimeExpanded = true; }
+                SystemTimeCard {
+                    objectName: "systemTimeCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.systemTimeExpanded && systemTimeToggle.visible
                 }
             }
 

@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -499,6 +499,18 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+
+test('system time search only navigates to the standalone setting', () => {
+    for (const word of ['날짜와 시간','시간대','자동 시간 동기화','date and time','timezone','ntp']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'system-time'), false);
+        const row = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'system-time');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'systemTimeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'system-time'), word);
+    }
+});
 
 test('explicit window search shares the window finder and preserves distinct documents', () => {
     const rows = [
