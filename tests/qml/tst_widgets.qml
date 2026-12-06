@@ -333,6 +333,9 @@ Item {
             verify(reader !== null && reader.active);
             const height = button.height;
             button.resetHistory();
+            const cpuCanvas = findChild(button, "systemSparkline_cpu");
+            const ramCanvas = findChild(button, "systemSparkline_memory");
+            verify(cpuCanvas && ramCanvas);
             scene.deviceState = {systemMetrics: {cpuPercent: 20, memPercent: 40}};
             compare(button.cpuHistory.length, 0, "fallback is a display value, not a timed sample");
             reader.sampled({cpuPercent: 20, memPercent: 40}, 1000);
@@ -348,6 +351,10 @@ Item {
             compare(button.memoryHistory.join(","), "50", "long sampling gap breaks the trend");
             reader.sampled({cpuPercent: 70, memPercent: 50}, 23000);
             compare(button.cpuHistory.join(","), "80,70");
+            compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "CPU canvas survives all samples");
+            compare(findChild(button, "systemSparkline_memory"), ramCanvas, "RAM canvas survives all samples");
+            compare(cpuCanvas.samples.join(","), "80,70");
+            compare(ramCanvas.samples.join(","), "50,50");
             compare(button.Accessible.description, "CPU 최근 1분 최저 70%, 최고 80%, RAM 최근 1분 최저 50%, 최고 50%");
             board.presentationActive = false;
             verify(!reader.active);
@@ -356,6 +363,8 @@ Item {
             compare(button.Accessible.description, "");
             board.presentationActive = true;
             verify(reader.active);
+            compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "pause does not recreate CPU canvas");
+            compare(findChild(button, "systemSparkline_memory"), ramCanvas, "pause does not recreate RAM canvas");
             compare(button.height, height);
         }
         function test_system_reader_emits_even_when_display_value_is_unchanged() {

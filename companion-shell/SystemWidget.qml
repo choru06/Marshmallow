@@ -77,24 +77,31 @@ TouchButton {
             }
         }
         Repeater {
-            model: [{name: "cpu", samples: widget.cpuHistory}, {name: "memory", samples: widget.memoryHistory}]
-            // Drawn only when its samples change and while the widget is shown.
+            // Stable series identities: updating the histories must not
+            // rebuild the two Canvas delegates or their rendering resources.
+            model: ["cpu", "memory"]
             Canvas {
                 id: spark
-                required property var modelData
-                readonly property var samples: modelData.samples
-                objectName: "systemSparkline_" + modelData.name
+                required property string modelData
+                readonly property var samples: modelData === "cpu" ? widget.cpuHistory : widget.memoryHistory
+                readonly property color lineColor: widget.theme.secondary
+                objectName: "systemSparkline_" + modelData
                 visible: samples.length >= 2
                 width: 40
                 height: widget.theme.typeScale.control
                 renderStrategy: Canvas.Cooperative
-                onSamplesChanged: if (visible && widget.visible) requestPaint()
-                onVisibleChanged: if (visible) requestPaint()
+                function repaintVisible() { if (available && visible && widget.visible) requestPaint(); }
+                onSamplesChanged: repaintVisible()
+                onVisibleChanged: repaintVisible()
+                onAvailableChanged: repaintVisible()
+                onLineColorChanged: repaintVisible()
+                onWidthChanged: repaintVisible()
+                onHeightChanged: repaintVisible()
                 onPaint: {
                     const context = getContext("2d");
                     context.reset();
                     if (samples.length < 2) return;
-                    context.strokeStyle = widget.theme.secondary;
+                    context.strokeStyle = lineColor;
                     context.lineWidth = 1.5;
                     context.lineJoin = "round";
                     context.beginPath();
