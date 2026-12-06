@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+// One recording lease across every output. No restart or automatic retries.
+Scope {
+    id: recording
+    property bool allowed: false
+    property string phase: "idle"
+    readonly property bool busy: phase !== "idle" || worker.running
+    readonly property bool stoppable: busy && phase !== "stopping" && !exitSeen && worker.running
+    readonly property string statusLabel: phase === "recording" ? "녹화 중"
+        : phase === "stopping" ? "녹화 종료 중" : busy ? "녹화 준비" : ""
+    property string message: ""
+    property string lastPath: ""
+    property int elapsed: 0
+    property double startedAt: 0
+    readonly property string elapsedLabel: String(Math.floor(elapsed / 60)).padStart(2, "0")
+        + ":" + String(elapsed % 60).padStart(2, "0")
+    property var terminal: null
+    property bool aborting: false
+    property bool exitSeen: false
+    property int exitCode: -1
+    property int exitStatus: -1
+    property int generation: 0
+    onAllowedChanged: if (!allowed && busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.")
+
+    function start() {
+        if (!allowed || busy) return false;
+        generation++;
+        terminal=null;
+        aborting=false;
+        exitSeen=false;
+        exitCode=-1;
+        exitStatus=-1;
+        elapsed=0;
+        startedAt=0;
+        phase="selecting";
+        message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
+        worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
+        worker.running=true;
+        startup.restart();
+        preparation.interval=285000;
+        preparation.restart();
+        return true;
+    }
+    function stop() {
+        if (!stoppable) return false;
+        phase="stopping";
+        message="녹화를 종료하고 있습니다.";
+        preparation.stop();
+        worker.signal(2);
+        shutdown.restart();
+        return true;
+    }
+    function abort(reason) {
+        if (!busy || aborting) return false;
+        aborting=true;
+        phase="stopping";
+        message=reason;
+        preparation.stop();
+        if (worker.running) {
+            worker.signal(15);
+            shutdown.restart();
+        }
+        return true;
+    }
+    function validPath(path) {
+        if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
+                || /[\x00-\x1f\x7f]/.test(path)) return false;
+        const parts=path.split("/");
+        return parts.length>=3 && parts.slice(1).every(part=>part && part!=="." && part!=="..")
+            && parts[parts.length-2]==="Recordings"
+            && /^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(parts[parts.length-1]);
+    }
+    function accept(line) {
+        if (!busy || terminal || aborting || typeof line!=="string" || line.length>8192) return;
+        let value;
+        try { value=JSON.parse(line); } catch (_) { return; }
+        if (!value || Array.isArray(value) || typeof value!=="object") return;
+        if (value.phase==="connecting" && phase==="selecting") {
+            phase="connecting";
+            message="녹화 연결 중";
+            preparation.interval=30000;
+            preparation.restart();
+        } else if (value.phase==="recording" && phase==="connecting") {
+            phase="recording";
+            startedAt=Date.now();
+            preparation.stop();
+            message="녹화 중 · 소리 없음";
+        } else if (value.phase==="stopping" && ["connecting","recording","stopping"].includes(phase)) {
+            phase="stopping";
+            preparation.stop();
+            message="녹화 영상을 저장하고 있습니다.";
+            shutdown.restart();
+        } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path)) {
+            terminal={phase:"saved",path:value.path};
+        } else if (value.phase==="cancelled") {
+            terminal={phase:"cancelled"};
+        } else if (value.phase==="error") {
+            terminal={phase:"error",message:typeof value.message==="string" ? value.message.slice(0,256) : ""};
+        }
+        // Keep the lease until exit, even when a terminal line arrives first.
+        if (terminal) {
+            phase="stopping";
+            preparation.stop();
+            if (!exitSeen) shutdown.restart();
+        }
+    }
+    function finish(ticket) {
+        if (ticket!==generation || worker.running || phase==="idle") return;
+        startup.stop(); preparation.stop(); shutdown.stop(); drain.stop();
+        if (!aborting) {
+            if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
+                lastPath=terminal.path;
+                message="녹화 영상을 저장했습니다.";
+            } else if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="cancelled") {
+                message="녹화를 취소했습니다.";
+            } else {
+                message=terminal && terminal.phase==="error" && terminal.message
+                    ? terminal.message : "녹화를 확인하지 못했습니다. 저장 폴더를 확인하세요.";
+            }
+        }
+        terminal=null;
+        phase="idle";
+        startedAt=0;
+    }
+    function openFolder() {
+        if (busy || !validPath(lastPath)) return false;
+        Quickshell.execDetached(["xdg-open", lastPath.slice(0,lastPath.lastIndexOf("/"))]);
+        return true;
+    }
+    function copyPath() {
+        if (busy || !validPath(lastPath)) return false;
+        Quickshell.clipboardText=lastPath;
+        message="영상 경로를 복사했습니다.";
+        return true;
+    }
+    Process {
+        id: worker
+        objectName: "recordingWorker"
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => recording.accept(line) }
+        onExited: (code,status) => {
+            if (recording.phase==="idle") return;
+            recording.exitSeen=true;
+            recording.exitCode=code;
+            recording.exitStatus=status;
+            startup.stop(); preparation.stop(); shutdown.stop();
+            drain.ticket=recording.generation;
+            drain.restart();
+        }
+    }
+    Timer {
+        id: startup
+        interval:1000
+        onTriggered: if (recording.busy && !worker.running && !recording.exitSeen)
+            recording.finish(recording.generation)
+    }
+    Timer {
+        id: preparation
+        onTriggered: recording.abort("녹화 준비 시간이 초과되었습니다.")
+    }
+    Timer {
+        id: shutdown
+        interval:35000
+        onTriggered: if (worker.running) {
+            recording.aborting=true;
+            recording.message="녹화 종료 시간이 초과되었습니다. 저장 폴더를 확인하세요.";
+            worker.signal(9);
+        }
+    }
+    Timer {
+        id: drain
+        property int ticket: 0
+        interval:500
+        onTriggered: recording.finish(ticket)
+    }
+    Timer {
+        interval:1000
+        repeat:true
+        running:recording.phase==="recording"
+        onTriggered: recording.elapsed=Math.min(1800,Math.max(recording.elapsed,
+            Math.floor((Date.now()-recording.startedAt)/1000)))
+    }
+    Component.onDestruction: if (worker.running) worker.signal(15)
+}

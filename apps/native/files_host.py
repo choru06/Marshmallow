@@ -7,14 +7,18 @@ from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
 from .files import scan_directory, filter_rows
+from .files_image_preview import load_preview
+from .files_places import PlacesStore, places_path
 
 
 class FilesHost(AppHost):
     snapshotChanged = Signal()
     pathChanged = Signal()
     busyChanged = Signal()
+    previewChanged = Signal()
+    placesChanged = Signal()
 
-    def __init__(self, *args, files_home=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._snapshot = {'path': '', 'parent': '', 'rows': [], 'skipped': 0, 'limited': False}
@@ -27,10 +31,68 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._preview = {}
+        self._preview_future = None
+        self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
+        self._preview_poll = QTimer(self)
+        self._preview_poll.setInterval(30)
+        self._preview_poll.timeout.connect(self._finish_preview)
+        self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
+        self._favorites = []
+        self._places_error = ''
+        self.reloadPlaces()
+
+    @Property('QVariantList', notify=placesChanged)
+    def favorites(self):
+        return [{'path': path, 'name': Path(path).name or '/'} for path in self._favorites]
+
+    @Property(str, notify=placesChanged)
+    def placesError(self):
+        return self._places_error
+
+    @Property(bool, notify=placesChanged)
+    def currentFavorite(self):
+        return self.currentPath in self._favorites
+
+    @Slot()
+    def reloadPlaces(self):
+        try:
+            self._favorites = self._places.list()
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 읽지 못했습니다. 기존 설정은 변경하지 않습니다.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    def _set_favorite(self, path, present):
+        if self._closed or self.busy:
+            return
+        try:
+            self._favorites = self._places.set(path, present)
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 저장하지 못했습니다. 최대 32개와 저장소 권한을 확인하세요.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    @Slot()
+    def toggleCurrentFavorite(self):
+        if self.currentPath:
+            self._set_favorite(self.currentPath, not self.currentFavorite)
+
+    @Slot(str)
+    def removeFavorite(self, path):
+        if path in self._favorites:
+            self._set_favorite(path, False)
+
+    @Slot(str)
+    def openFavorite(self, path):
+        if path in self._favorites:
+            self._start(path)
 
     @Property(str, constant=True)
     def homePath(self):
@@ -75,6 +137,7 @@ class FilesHost(AppHost):
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
+        self.cancelPreview()
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._error = ''
@@ -109,6 +172,7 @@ class FilesHost(AppHost):
             self._rows = filter_rows(result['rows'], self._query, self._hidden)
             if previous != self.currentPath:
                 self.pathChanged.emit()
+                self.placesChanged.emit()
         self.snapshotChanged.emit()
         self.busyChanged.emit()
 
@@ -163,11 +227,59 @@ class FilesHost(AppHost):
         QGuiApplication.clipboard().setText(path)
         return True
 
+    @Property('QVariantMap', notify=previewChanged)
+    def preview(self):
+        return self._preview
+
+    @Property(bool, notify=previewChanged)
+    def previewBusy(self):
+        return self._preview_future is not None
+
+    @Slot(str, result=bool)
+    def requestPreview(self, path):
+        if self._closed or self.busy or self.previewBusy:
+            return False
+        row = next((row for row in self._rows
+                    if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
+        expected = self._snapshot.get('identities', {}).get(path)
+        if row is None or expected is None:
+            return False
+        self._preview_wanted = True
+        self._preview = {'kind': 'loading', 'name': row['name']}
+        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
+    def _finish_preview(self):
+        if self._preview_future is None or not self._preview_future.done():
+            return
+        future, self._preview_future = self._preview_future, None
+        self._preview_poll.stop()
+        if self._preview_wanted and not self._closed:
+            name = self._preview['name']
+            try:
+                self._preview = dict(future.result(), name=name)
+            except (OSError, ValueError, RuntimeError):
+                self._preview = {'kind': 'error', 'name': name,
+                                 'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+        self.previewChanged.emit()
+
+    @Slot()
+    def cancelPreview(self):
+        self._preview_wanted = False
+        if self._preview:
+            self._preview = {}
+            self.previewChanged.emit()
+        # Keep the in-flight future until it finishes; no unbounded queue.
+
     @Slot()
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
             self._poll.stop()
+            self._preview_poll.stop()
+            self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):

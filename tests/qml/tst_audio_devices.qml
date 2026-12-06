@@ -51,7 +51,7 @@ Item {
         properties: {"media.class": "Audio/Sink", "factory.name": "support.null-audio-sink"}})
     readonly property var monitor: node({id: 44, name: "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor", isSink: false})
     readonly property var mic: node({id: 50, name: "alsa_input.usb-Mic-00.mono-fallback", description: "USB 마이크", isSink: false,
-        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.bus": "usb"}, audio: micAudio})
+        properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.bus": "usb", "object.serial":"150"}, audio: micAudio})
     readonly property var headset: node({id: 51, name: "alsa_input.pci.headset-mono", description: "헤드셋 마이크", isSink: false,
         properties: {"media.class": "Audio/Source", "device.api": "alsa", "device.form-factor": "headset"}, audio: headsetAudio})
     readonly property var virtualSource: node({id: 52, name: "rnnoise_source", description: "Noise Canceling source", isSink: false,
@@ -139,6 +139,55 @@ Item {
             compare(state.inputRequest, null);
         }
 
+        function test_microphone_test_is_explicit_bounded_and_never_switches_target() {
+            live();
+            const panel = createTemporaryObject(panelComponent,root);
+            const card = findChild(panel,"microphoneTestCard");
+            const toggle = findChild(card,"microphoneTestToggle");
+            const worker = findChild(card,"microphoneTestWorker");
+            verify(!worker.running);
+            verify(!toggle.enabled,"muted microphone must not be enabled automatically");
+            micAudio.muted=false;
+            tryVerify(()=>toggle.enabled && toggle.height>=48);
+            verify(card.start());
+            compare(worker.command.slice(-2),["150",String(card.runId)]);
+            const firstRun=String(card.runId);
+            function report(record, run) {
+                worker.stdout.read(JSON.stringify(Object.assign({},record,{run:run || String(card.runId)})));
+            }
+            verify(!card.hasSample);
+            report({event:"level",peak:0});
+            verify(card.hasSample);
+            report({event:"level",peak:62});
+            compare(card.maximum,62);
+            report({event:"level",peak:200});
+            compare(card.peak,62);
+            report({event:"end",reason:"finished"});
+            worker.running=false;
+            worker.exited(0,0);
+            verify(card.message.includes("62%"));
+            verify(card.start());
+            report({event:"level",peak:99},firstRun);
+            verify(!card.hasSample,"late prior-run samples are ignored");
+            Pipewire.defaultAudioSource=root.headset;
+            tryCompare(card,"accepting",false);
+            verify(worker.sentSignals.includes(15));
+            report({event:"level",peak:90});
+            verify(!card.hasSample);
+            worker.running=false;
+            worker.exited(0,0);
+            Pipewire.defaultAudioSource=root.mic;
+            verify(card.start());
+            panel.microphoneTestRequested=false;
+            tryCompare(card,"accepting",false);
+            compare(card.maximum,0);
+            compare(card.message,"");
+            worker.running=false;
+            worker.exited(0,0);
+            compare(Pipewire.preferredDefaultAudioSource,null);
+            compare(micAudio.volume,0.4);
+            verify(!micAudio.muted);
+        }
         function test_unanswered_choice_fails_honestly() {
             live();
             state.verifyTimeout = 60;

@@ -37,7 +37,10 @@ ColumnLayout {
     // Home and End jump to the start and the end of the track, like the arrows
     // move by the seek step: one edit that commits on release of the key.
     function jumpTo(seconds) {
-        if (!seekable || !enabled) return false;
+        // A keyboard jump is a new gesture, not permission to commit a
+        // pointer (or another key) edit that has not been released yet.
+        if (!seekable || !enabled || !visible || !durationKnown || editing
+                || seek.pressed || !Number.isFinite(seconds)) return false;
         beginEdit();
         draftPosition = Math.max(0, Math.min(duration, seconds));
         movedDuringEdit = true;
@@ -54,6 +57,13 @@ ColumnLayout {
         editing = true;
         interacted();
     }
+    function cancelEdit() {
+        if (!editing) return false;
+        // Keep the edit invalid until release so subsequent pointer moves
+        // cannot start a new gesture with the same still-held press.
+        invalidated = true;
+        return true;
+    }
     function finishEdit() {
         if (!editing) return;
         const commit = !invalidated && movedDuringEdit && seekable && enabled && visible
@@ -65,21 +75,26 @@ ColumnLayout {
         if (commit && typeof media.seekTo === "function") media.seekTo(destination, key);
         interacted();
     }
-    onCurrentTrackKeyChanged: if (editing) invalidated = true
-    onMediaChanged: if (editing) invalidated = true
-    onSeekableChanged: if (editing && !seekable) invalidated = true
+    onCurrentTrackKeyChanged: cancelEdit()
+    onMediaChanged: cancelEdit()
+    onSeekableChanged: if (!seekable) cancelEdit()
     onVisibleChanged: if (!visible) {
-        if (editing) invalidated = true;
+        cancelEdit();
         syncPaintedPosition(true);
         syncKnob(true);
     }
-    onEnabledChanged: if (!enabled && editing) invalidated = true
+    onEnabledChanged: if (!enabled) cancelEdit()
+    onInvalidatedChanged: if (editing && invalidated) syncPaintedPosition(true)
+    onPlayheadChanged: if (editing && invalidated) syncPaintedPosition(true)
+    onDurationChanged: if (editing && invalidated) syncPaintedPosition(true)
 
     // The fill and knob share one painted position. Actual input and spoken
     // values continue to use the slider and follow a drag without interpolation.
     function syncPaintedPosition(immediate) {
         if (!paintReady) return;
-        const target = seek.position;
+        const target = editing && invalidated
+            ? (durationKnown ? Math.max(0, Math.min(1, playhead / duration)) : 0)
+            : seek.position;
         if (immediate || seek.pressed || !visible || !seekMotion.spatial || !positionMotion.duration) {
             positionMotion.stop();
             paintedPosition = target;
@@ -145,14 +160,32 @@ ColumnLayout {
         focusPolicy: Qt.StrongFocus
         Accessible.name: "재생 위치"
         Accessible.description: progress.spokenValue + ", "
-            + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동"
+            + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동, Escape로 이동 취소"
                        : "이 플레이어는 재생 위치 이동을 지원하지 않습니다")
         Keys.onPressed: event => {
+            if (event.key === Qt.Key_Escape && progress.editing && !event.modifiers) {
+                event.accepted = progress.cancelEdit();
+                return;
+            }
             if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) {
                 event.accepted = false;
                 return;
             }
-            event.accepted = progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
+            if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                event.accepted = false;
+                return;
+            }
+            // Consume the key even while a drag is active; do not let a
+            // held Home/End key send repeated absolute seek requests.
+            event.accepted = true;
+            if (!event.isAutoRepeat) progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
+        }
+        Keys.onReleased: event => {
+            if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
+                    && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                event.accepted = true;
+            else if (event.key === Qt.Key_Escape && progress.editing && progress.invalidated && !event.modifiers)
+                event.accepted = true;
         }
         Binding {
             target: seek
@@ -171,13 +204,16 @@ ColumnLayout {
         onPositionChanged: progress.syncPaintedPosition(false)
         onMoved: {
             progress.beginEdit();
+            if (progress.invalidated) return;
             progress.draftPosition = value;
             progress.movedDuringEdit = true;
             if (!pressed) progress.finishEdit();
         }
-        onActiveFocusChanged: if (activeFocus) {
-            progress.interacted();
-            progress.controlFocused(seek);
+        onActiveFocusChanged: {
+            if (activeFocus) {
+                progress.interacted();
+                progress.controlFocused(seek);
+            } else progress.cancelEdit();
         }
         background: Item {
             Rectangle {

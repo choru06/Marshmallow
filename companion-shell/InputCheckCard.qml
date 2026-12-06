@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import "InputCheckLogic.js" as Logic
+
+ColumnLayout {
+    id: card
+    required property var theme
+    property bool requested: false
+    property bool armed: false
+    property var observation: Logic.fresh()
+    readonly property bool testing: requested && visible && enabled && armed
+    spacing: 8
+    Layout.fillWidth: true
+    onRequestedChanged: if (!requested) stop()
+    onVisibleChanged: if (!visible) stop()
+    onEnabledChanged: if (!enabled) stop()
+
+    function stop() {
+        armed = false;
+        observation = Logic.fresh();
+        if (testPad && testPad.activeFocus) testPad.focus = false;
+    }
+    function start() {
+        if (!requested || !visible || !enabled || !testPad) return false;
+        observation = Logic.fresh();
+        armed = true;
+        testPad.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
+    function keyId(key) {
+        switch (key) {
+        case Qt.Key_A: return "a";
+        case Qt.Key_Left: return "left";
+        case Qt.Key_Right: return "right";
+        case Qt.Key_Up: return "up";
+        case Qt.Key_Down: return "down";
+        case Qt.Key_Space: return "space";
+        case Qt.Key_Return:
+        case Qt.Key_Enter: return "enter";
+        case Qt.Key_Backspace: return "backspace";
+        case Qt.Key_Shift: return "shift";
+        case Qt.Key_Control: return "ctrl";
+        case Qt.Key_Alt: return "alt";
+        default: return "";
+        }
+    }
+    function handleKey(event,down) {
+        event.accepted = false;
+        if (!testing || !testPad.activeFocus) return;
+        const id = keyId(event.key);
+        if (!id) return;
+        if (!down) {
+            if (!observation.held.includes(id)) return;
+            observation = Logic.keyUp(observation,id,event.isAutoRepeat);
+            event.accepted = true;
+            return;
+        }
+        // Keep shortcuts and navigation outside the fixed test keys intact.
+        const mods = event.modifiers & ~Qt.KeypadModifier;
+        const permitted = id === "shift" ? Qt.ShiftModifier
+            : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
+        if ((mods & ~permitted) !== 0) return;
+        observation = Logic.keyDown(observation,id,event.isAutoRepeat);
+        event.accepted = true;
+    }
+    function recordClick(button) {
+        if (!testing) return;
+        const id = button === Qt.LeftButton ? "left-click" : button === Qt.RightButton ? "right-click"
+            : button === Qt.MiddleButton ? "middle-click" : "";
+        observation = Logic.observePointer(observation,id);
+    }
+    function recordWheel(event) {
+        event.accepted = false;
+        if (!testing) return;
+        const directions = Logic.wheelDirections(event.angleDelta.x,event.angleDelta.y,event.pixelDelta.x,event.pixelDelta.y);
+        if (!directions.length) return;
+        for (const id of directions) observation = Logic.observePointer(observation,id);
+        event.accepted = true;
+    }
+
+    ToolLabel {
+        theme: card.theme
+        text: qsTr("테스트 영역에서 지정된 키를 누르거나 마우스를 클릭·스크롤해 보세요. 전달된 입력만 확인하며, 결과는 저장하지 않습니다.")
+    }
+    TouchButton {
+        id: startButton
+        objectName: "inputCheckStart"
+        theme: card.theme
+        Layout.fillWidth: true
+        accent: !card.testing
+        text: card.testing ? qsTr("테스트 끝내기") : qsTr("입력 테스트 시작")
+        onClicked: {
+            if (card.testing) card.stop();
+            else card.start();
+        }
+    }
+    Rectangle {
+        id: testPad
+        objectName: "inputCheckPad"
+        Layout.fillWidth: true
+        implicitHeight: Math.max(96, instructions.implicitHeight + 24)
+        visible: card.testing
+        enabled: card.testing
+        activeFocusOnTab: card.testing
+        radius: Math.min(card.theme.radius, height/2)
+        color: card.theme.paper
+        border.color: activeFocus ? card.theme.berry : card.theme.stroke
+        border.width: activeFocus ? 2 : 1
+        Accessible.role: Accessible.Client
+        Accessible.name: qsTr("입력 테스트 영역")
+        Accessible.description: instructions.text
+        Accessible.focusable: true
+        onActiveFocusChanged: if (!activeFocus) card.observation = Logic.releaseKeys(card.observation)
+        Keys.onPressed: event => card.handleKey(event,true)
+        Keys.onReleased: event => card.handleKey(event,false)
+        Text {
+            id: instructions
+            anchors.centerIn: parent
+            width: Math.max(1,parent.width-24)
+            text: testPad.activeFocus ? qsTr("여기에 키 입력 · 클릭 · 스크롤")
+                : qsTr("키보드 테스트를 계속하려면 이 영역에 포커스를 두세요.")
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            font.family: card.theme.fontFamily
+            font.pixelSize: card.theme.typeScale.control
+            color: card.theme.ink
+            Accessible.ignored: true
+        }
+        MouseArea {
+            objectName: "inputCheckPointer"
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
+            onClicked: event => {
+                testPad.forceActiveFocus(Qt.MouseFocusReason);
+                card.recordClick(event.button);
+            }
+            onWheel: event => card.recordWheel(event)
+        }
+    }
+    ToolLabel {
+        objectName: "inputCheckSummary"
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("키 %1/%2 · 포인터 %3/%4 확인").arg(card.observation.seen.length)
+            .arg(Logic.keys.length).arg(card.observation.pointer.length).arg(Logic.pointer.length)
+        Accessible.role: Accessible.StaticText
+    }
+    ToolLabel {
+        theme: card.theme
+        heading: true
+        visible: card.testing
+        text: qsTr("키보드")
+    }
+    GridLayout {
+        Layout.fillWidth: true
+        visible: card.testing
+        columns: width >= 460 && card.theme.typeScale.control <= 18 ? 3 : 2
+        uniformCellWidths: true
+        rowSpacing: 4
+        columnSpacing: 4
+        Repeater {
+            model: [{id:"a",label:"A"},{id:"left",label:"←"},{id:"right",label:"→"},
+                {id:"up",label:"↑"},{id:"down",label:"↓"},{id:"space",label:"Space"},
+                {id:"enter",label:"Enter"},{id:"backspace",label:"Backspace"},{id:"shift",label:"Shift"},
+                {id:"ctrl",label:"Ctrl"},{id:"alt",label:"Alt"}]
+            Rectangle {
+                required property var modelData
+                objectName: "inputCheckKey-"+modelData.id
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: keyLabel.implicitHeight + 12
+                readonly property bool held: card.observation.held.includes(modelData.id)
+                readonly property bool seen: card.observation.seen.includes(modelData.id)
+                radius: Math.min(card.theme.radius, height/2)
+                color: held ? card.theme.tint : card.theme.card
+                border.color: seen ? card.theme.berry : card.theme.stroke
+                border.width: held ? 2 : 1
+                Accessible.role: Accessible.StaticText
+                Accessible.name: keyLabel.text
+                Text {
+                    id: keyLabel
+                    width: Math.max(1,parent.width-12)
+                    anchors.centerIn: parent
+                    text: parent.modelData.label + " · " + (parent.held ? qsTr("눌림") : parent.seen ? qsTr("확인") : qsTr("미확인"))
+                    wrapMode: Text.WrapAnywhere
+                    font.family: card.theme.fontFamily
+                    font.pixelSize: card.theme.typeScale.caption
+                    color: card.theme.ink
+                    Accessible.ignored: true
+                }
+            }
+        }
+    }
+    ToolLabel {
+        theme: card.theme
+        heading: true
+        visible: card.testing
+        text: qsTr("마우스·스크롤")
+    }
+    Repeater {
+        model: [{id:"left-click",label:qsTr("왼쪽 클릭")},{id:"right-click",label:qsTr("오른쪽 클릭")},
+            {id:"middle-click",label:qsTr("가운데 클릭")},{id:"wheel-up",label:qsTr("위로 스크롤")},
+            {id:"wheel-down",label:qsTr("아래로 스크롤")},{id:"wheel-left",label:qsTr("왼쪽으로 스크롤")},
+            {id:"wheel-right",label:qsTr("오른쪽으로 스크롤")}]
+        ToolLabel {
+            required property var modelData
+            objectName: "inputCheckPointer-"+modelData.id
+            theme: card.theme
+            visible: card.testing
+            text: modelData.label + " · " + (card.observation.pointer.includes(modelData.id) ? qsTr("확인") : qsTr("미확인"))
+        }
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("미확인은 고장을 뜻하지 않습니다. 운영체제 단축키, 입력기, 터치패드 및 장치 종류에 따라 일부 입력은 전달되지 않을 수 있습니다. Tab으로 영역을 벗어나거나 Esc로 제어 센터를 닫을 수 있습니다.")
+    }
+    TouchButton {
+        objectName: "inputCheckReset"
+        theme: card.theme
+        Layout.fillWidth: true
+        visible: card.testing
+        plain: true
+        text: qsTr("결과 초기화")
+        onClicked: card.start()
+    }
+}

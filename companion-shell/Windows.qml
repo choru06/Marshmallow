@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "LauncherLogic.js" as Logic
+import "ListSync.js" as ListSync
 import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
@@ -368,29 +369,41 @@ Item {
             Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames);
         const rows = Standalone.windowAppStateFilterRows(scoped, windowAppFilter, windowStateFilter)
             .filter(row => matchesFilter(row));
-        let lostFocusAt = -1;
-        for (let i = windowModel.count - 1; i >= 0; --i) {
-            const id = windowModel.get(i).windowId;
-            if (!rows.some(row => String(row.id) === id)) {
-                const card = cardAt(i);
-                if (card && card.hasKeyboard) lostFocusAt = i;
-                windowModel.remove(i);
-            }
+        const selectedId = list.currentIndex >= 0 && list.currentIndex < windowModel.count
+            ? windowModel.get(list.currentIndex).windowId : "";
+        const selectedCard = cardAt(list.currentIndex);
+        const keyboardControl = selectedCard ? selectedCard.keyboardControl : null;
+        const keys = [];
+        const values = Object.create(null);
+        for (const item of rows) {
+            const id = String(item.id);
+            if (Object.prototype.hasOwnProperty.call(values, id)) continue;
+            keys.push(id);
+            values[id] = {caption: String(item.title || ""),
+                iconName: String(item.icon || ""), appId: String(item.appId || ""),
+                minimized: item.minimized === true, workspaceName: Standalone.workspaceLabel(item,workspaceRows),
+                outputName: Standalone.windowOutputName(item,outputNames)};
         }
-        for (let i = 0; i < rows.length; ++i) {
-            const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
-                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows),
-                         outputName: Standalone.windowOutputName(rows[i],outputNames)};
-            let at = -1;
-            for (let j = i; j < windowModel.count && at < 0; ++j)
-                if (windowModel.get(j).windowId === row.windowId) at = j;
-            if (at < 0) {
-                windowModel.insert(i, row);
-            } else {
-                if (at !== i) windowModel.move(at, i, 1);
-                windowModel.set(i, row);
-            }
+        let lostFocusAt = -1;
+        const wanted = new Set(keys);
+        for (let i = windowModel.count - 1; i >= 0; --i) {
+            if (wanted.has(windowModel.get(i).windowId)) continue;
+            const card = cardAt(i);
+            if (card && card.hasKeyboard) lostFocusAt = i;
+        }
+        // The shared keyed patch minimizes moves and writes only changed roles.
+        // A surviving selection belongs to its window, not its old grid index.
+        ListSync.syncKeyed(windowModel, "windowId", keys, values);
+        const selectedIndex = selectedId ? keys.indexOf(selectedId) : -1;
+        if (selectedIndex >= 0) {
+            if (list.currentIndex !== selectedIndex) list.currentIndex = selectedIndex;
+            // GridView can temporarily move focus to its own item during an
+            // index change. Restore the exact control from the surviving card.
+            if (keyboardControl) Qt.callLater(() => {
+                if (page.visible && list.activeFocus && list.currentIndex >= 0
+                        && cardAt(list.currentIndex) === selectedCard && !keyboardControl.activeFocus)
+                    keyboardControl.forceActiveFocus(Qt.TabFocusReason);
+            });
         }
         // The focused window closed: the keyboard moves to the one that took its place.
         if (lostFocusAt >= 0 && windowModel.count > 0) {
@@ -761,6 +774,7 @@ Item {
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
                 readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
+                readonly property Item keyboardControl: row.activeFocus ? row : closeButton.activeFocus ? closeButton : null
                 function focusRow(reason) { row.forceActiveFocus(reason); }
                 width: list.cellWidth
                 height: list.cellHeight

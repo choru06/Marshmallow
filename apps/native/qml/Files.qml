@@ -9,11 +9,39 @@ MallowWindow {
     width: 840
     height: 620
     property bool gridMode: false
+    readonly property bool widePlaces: width >= 800
+    property bool placesOpen: false
+    readonly property bool showingCompactPlaces: !widePlaces && placesOpen
+    function togglePlaces() {
+        if (widePlaces) return
+        placesOpen = !placesOpen
+        if (placesOpen) {
+            host.reloadPlaces()
+            placesHome.forceActiveFocus()
+        } else listing.forceActiveFocus()
+    }
+    function returnToFiles() {
+        if (!widePlaces) {
+            placesOpen = false
+            listing.forceActiveFocus()
+        }
+    }
+    onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    function activateCurrent() {
-        if (listing.currentItem && !host.busy)
+    readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
+        && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    function showPreview() {
+        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+            previewDialog.targetPath = selectedPath
+            previewDialog.open()
+        }
+    }
+    function activateCurrent(previewFile) {
+        if (!listing.currentItem || host.busy) return
+        if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
+        else if (previewFile) showPreview()
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -25,6 +53,74 @@ MallowWindow {
         interval: 2000
         onTriggered: root.copyStatus = ""
     }
+    MallowConfirmDialog {
+        id: previewDialog
+        objectName: "filesPreviewDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        property string targetPath: ""
+        width: Math.min(680, parent.width - 32)
+        height: Math.min(580, parent.height - 32)
+        title: qsTr("빠른 미리보기")
+        cancelText: qsTr("닫기")
+        confirmationText: qsTr("경로 복사")
+        onAccepted: root.host.copyEntryPath(targetPath)
+        onClosed: {
+            root.host.cancelPreview()
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.preview.name || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesPreviewStatus"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
+                    : root.host.preview.kind === "error" ? root.host.preview.message
+                    : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
+                    : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
+            }
+            ScrollView {
+                visible: root.host.preview.kind === "text"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                MallowTextArea {
+                    objectName: "filesPreviewText"
+                    theme: root.theme
+                    readOnly: true
+                    textFormat: TextEdit.PlainText
+                    text: root.host.preview.text || ""
+                    Accessible.name: qsTr("읽기 전용 파일 미리보기")
+                }
+            }
+            Image {
+                objectName: "filesPreviewImage"
+                readonly property bool previewReady: status === Image.Ready
+                visible: root.host.preview.kind === "image"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                fillMode: Image.PreserveAspectFit
+                source: root.host.preview.source || ""
+                cache: false
+                Accessible.name: qsTr("이미지 미리보기")
+            }
+            Item {
+                Layout.fillHeight: true
+                visible: root.host.preview.kind !== "text" && root.host.preview.kind !== "image"
+            }
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -33,6 +129,7 @@ MallowWindow {
             pathField.text = root.host.currentPath
             listing.currentIndex = -1
             listing.positionViewAtBeginning()
+            root.returnToFiles()
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
@@ -41,16 +138,18 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        onActivated: { pathField.forceActiveFocus(); pathField.selectAll() }
+        enabled: !previewDialog.visible
+        onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        onActivated: { searchField.forceActiveFocus(); searchField.selectAll() }
+        enabled: !previewDialog.visible
+        onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
-    Shortcut { sequence: "F5"; enabled: !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -65,11 +164,19 @@ MallowWindow {
                 Layout.fillWidth: true
             }
             MallowButton {
+                objectName: "filesPlaces"
+                theme: root.theme
+                visible: !root.widePlaces
+                text: root.placesOpen ? qsTr("파일") : qsTr("장소")
+                Accessible.name: root.placesOpen ? qsTr("파일 목록으로 돌아가기") : qsTr("빠른 이동 장소 보기")
+                onClicked: root.togglePlaces()
+            }
+            MallowButton {
                 objectName: "filesHome"
                 theme: root.theme
                 text: qsTr("홈")
                 enabled: !root.host.busy
-                onClicked: root.host.goHome()
+                onClicked: { root.returnToFiles(); root.host.goHome() }
             }
             MallowButton {
                 objectName: "filesRefresh"
@@ -87,7 +194,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -95,7 +202,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -103,7 +210,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -167,146 +274,304 @@ MallowWindow {
             Accessible.role: Accessible.AlertMessage
             Layout.fillWidth: true
         }
-        MallowCard {
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 8
-                spacing: 4
-                MallowLabel {
-                    theme: root.theme
-                    Layout.fillWidth: true
-                    visible: root.host.currentPath.length > 0
-                    text: root.host.currentPath
-                    color: root.theme.muted
-                    font.pixelSize: root.theme.caption
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideMiddle
-                    Accessible.name: qsTr("현재 폴더: %1").arg(text)
-                }
-                MallowLabel {
-                    theme: root.theme
-                    Layout.fillWidth: true
-                    visible: root.host.limited || root.host.skipped > 0
-                    text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
-                        + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
-                }
-                GridView {
-                    id: listing
-                    objectName: "filesListing"
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
+            spacing: 8
+            MallowCard {
+                id: placesCard
+                objectName: "filesPlacesPanel"
+                theme: root.theme
+                visible: root.widePlaces || root.placesOpen
+                enabled: visible
+                Accessible.ignored: !visible
+                Layout.fillWidth: !root.widePlaces
+                Layout.preferredWidth: root.widePlaces ? 228 : 0
+                Layout.fillHeight: true
+                ScrollView {
+                    id: placesScroll
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    contentWidth: availableWidth
                     clip: true
-                    enabled: !root.host.busy
-                    activeFocusOnTab: true
-                    keyNavigationEnabled: true
-                    model: root.host.rows
-                    cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
-                    cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
-                    Accessible.name: qsTr("파일 및 폴더")
-                    Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 엽니다.")
-                    ScrollBar.vertical: ScrollBar {}
-                    Keys.onPressed: event => {
-                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
-                                && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
-                            event.accepted = true
-                            if (!event.isAutoRepeat) root.activateCurrent()
+                    ColumnLayout {
+                        width: placesScroll.availableWidth
+                        height: implicitHeight
+                        spacing: 4
+                        MallowLabel {
+                            theme: root.theme
+                            heading: true
+                            text: qsTr("빠른 이동")
+                            Layout.fillWidth: true
                         }
-                    }
-                    delegate: MallowButton {
-                        id: entry
-                        required property var modelData
-                        required property int index
-                        objectName: "fileEntry" + index
-                        theme: root.theme
-                        width: listing.cellWidth - 4
-                        height: listing.cellHeight - 4
-                        focusPolicy: Qt.NoFocus
-                        text: modelData.name
-                        primary: GridView.isCurrentItem
-                        Accessible.name: modelData.name
-                        Accessible.description: metadata
-                        readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
-                            : modelData.kind === "link" ? qsTr("심볼릭 링크")
-                            : modelData.kind === "file" ? qsTr("파일 · %1 B").arg(modelData.size)
-                            : qsTr("특수 항목")
-                        readonly property color ink: down && enabled ? pressedInk : restingInk
-                        onClicked: {
-                            listing.currentIndex = index
-                            listing.forceActiveFocus()
-                            root.activateCurrent()
+                        MallowButton {
+                            id: placesHome
+                            objectName: "placesHome"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("홈 폴더")
+                            primary: root.host.currentPath === root.host.homePath
+                            enabled: !root.host.busy
+                            onClicked: { root.returnToFiles(); root.host.goHome() }
                         }
-                        contentItem: GridLayout {
-                            columns: root.gridMode ? 1 : 2
-                            rowSpacing: 3
-                            columnSpacing: 10
-                            transform: Translate { y: entry.paintedY }
-                            Item {
-                                Layout.preferredWidth: 36
-                                Layout.preferredHeight: 32
-                                Layout.alignment: root.gridMode ? Qt.AlignHCenter : Qt.AlignVCenter
-                                Accessible.ignored: true
-                                Rectangle {
-                                    visible: entry.modelData.kind === "directory"
-                                    x: 3; y: 2; width: 15; height: 9
-                                    radius: 3; color: entry.ink
-                                }
-                                Rectangle {
-                                    x: entry.modelData.kind === "directory" ? 1 : 7
-                                    y: entry.modelData.kind === "directory" ? 7 : 1
-                                    width: entry.modelData.kind === "directory" ? 34 : 22
-                                    height: entry.modelData.kind === "directory" ? 22 : 29
-                                    radius: 4
-                                    color: "transparent"
-                                    border.width: 2
-                                    border.color: entry.ink
-                                }
-                            }
-                            ColumnLayout {
+                        MallowButton {
+                            objectName: "placesRoot"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("파일 시스템 /")
+                            primary: root.host.currentPath === "/"
+                            enabled: !root.host.busy
+                            onClicked: { root.returnToFiles(); root.host.openDirectory("/") }
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            text: qsTr("즐겨찾기")
+                            heading: true
+                            Layout.fillWidth: true
+                        }
+                        MallowButton {
+                            objectName: "filesToggleFavorite"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.host.currentFavorite ? qsTr("현재 폴더 해제") : qsTr("현재 폴더 추가")
+                            Accessible.name: root.host.currentFavorite ? qsTr("현재 폴더 즐겨찾기 해제") : qsTr("현재 폴더 즐겨찾기 추가")
+                            enabled: !root.host.busy && root.host.currentPath.length > 0
+                            onClicked: root.host.toggleCurrentFavorite()
+                        }
+                        Repeater {
+                            model: root.host.favorites
+                            delegate: RowLayout {
+                                id: favoriteRow
+                                required property var modelData
+                                required property int index
                                 Layout.fillWidth: true
-                                spacing: 2
-                                Text {
+                                spacing: 4
+                                MallowButton {
+                                    id: favoriteButton
+                                    objectName: "favoriteOpen" + favoriteRow.index
+                                    theme: root.theme
                                     Layout.fillWidth: true
-                                    text: entry.modelData.name
-                                    textFormat: Text.PlainText
-                                    color: entry.ink
-                                    font: entry.font
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                    text: favoriteRow.modelData.name
+                                    primary: root.host.currentPath === favoriteRow.modelData.path
+                                    enabled: !root.host.busy
+                                    Accessible.name: favoriteRow.modelData.name
+                                    Accessible.description: favoriteRow.modelData.path
+                                    contentItem: ColumnLayout {
+                                            spacing: 2
+                                            transform: Translate { y: favoriteButton.paintedY }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: favoriteRow.modelData.name
+                                                color: favoriteButton.down && favoriteButton.enabled ? favoriteButton.pressedInk : favoriteButton.restingInk
+                                                font: favoriteButton.font
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: favoriteRow.modelData.path
+                                                color: favoriteButton.down && favoriteButton.enabled ? favoriteButton.pressedInk : favoriteButton.restingInk
+                                                font.family: favoriteButton.font.family
+                                                font.pixelSize: root.theme.caption
+                                                elide: Text.ElideMiddle
+                                            }
+                                        }
+                                    onClicked: {
+                                        root.returnToFiles()
+                                        root.host.openFavorite(favoriteRow.modelData.path)
+                                    }
                                 }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: entry.metadata
-                                    textFormat: Text.PlainText
-                                    color: entry.ink
-                                    font.family: entry.font.family
-                                    font.pixelSize: root.theme.caption
-                                    elide: Text.ElideRight
-                                    horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                MallowButton {
+                                    objectName: "favoriteRemove" + favoriteRow.index
+                                    theme: root.theme
+                                    text: "×"
+                                    Accessible.name: qsTr("%1 즐겨찾기 해제").arg(favoriteRow.modelData.path)
+                                    enabled: !root.host.busy
+                                    onClicked: {
+                                        placesHome.forceActiveFocus()
+                                        root.host.removeFavorite(favoriteRow.modelData.path)
+                                    }
                                 }
                             }
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            visible: root.host.favorites.length === 0
+                            text: qsTr("자주 쓰는 폴더를 추가하세요.")
+                        }
+                        MallowButton {
+                            objectName: "filesReloadPlaces"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("즐겨찾기 새로고침")
+                            onClicked: root.host.reloadPlaces()
                         }
                     }
                 }
-                MallowLabel {
-                    theme: root.theme
-                    Layout.fillWidth: true
-                    visible: root.host.busy || listing.count === 0
-                    text: root.host.busy ? qsTr("폴더를 읽는 중…")
-                        : searchField.text.length ? qsTr("검색 결과가 없습니다.")
-                        : qsTr("표시할 항목이 없습니다.")
+            }
+            MallowCard {
+                theme: root.theme
+                visible: !root.showingCompactPlaces
+                enabled: visible
+                Accessible.ignored: !visible
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 4
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.host.currentPath.length > 0
+                        text: root.host.currentPath
+                        color: root.theme.muted
+                        font.pixelSize: root.theme.caption
+                        wrapMode: Text.NoWrap
+                        elide: Text.ElideMiddle
+                        Accessible.name: qsTr("현재 폴더: %1").arg(text)
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.host.limited || root.host.skipped > 0
+                        text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
+                            + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
+                    }
+                    GridView {
+                        id: listing
+                        objectName: "filesListing"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        enabled: !root.host.busy
+                        activeFocusOnTab: true
+                        keyNavigationEnabled: true
+                        model: root.host.rows
+                        cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
+                        cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
+                        Accessible.name: qsTr("파일 및 폴더")
+                        Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                        ScrollBar.vertical: ScrollBar {}
+                        function handleActivationKey(event) {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                                    && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                                event.accepted = true
+                                if (!event.isAutoRepeat) root.activateCurrent(true)
+                            }
+                        }
+                        Keys.onPressed: event => handleActivationKey(event)
+                        delegate: MallowButton {
+                            id: entry
+                            required property var modelData
+                            required property int index
+                            objectName: "fileEntry" + index
+                            theme: root.theme
+                            width: listing.cellWidth - 4
+                            height: listing.cellHeight - 4
+                            focusPolicy: Qt.NoFocus
+                            Keys.onPressed: event => listing.handleActivationKey(event)
+                            text: modelData.name
+                            primary: GridView.isCurrentItem
+                            Accessible.name: modelData.name
+                            Accessible.description: metadata
+                            readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
+                                : modelData.kind === "link" ? qsTr("심볼릭 링크")
+                                : modelData.kind === "file" ? qsTr("파일 · %1 B").arg(modelData.size)
+                                : qsTr("특수 항목")
+                            readonly property color ink: down && enabled ? pressedInk : restingInk
+                            onClicked: {
+                                listing.currentIndex = index
+                                listing.forceActiveFocus()
+                                root.activateCurrent(false)
+                            }
+                            contentItem: GridLayout {
+                                columns: root.gridMode ? 1 : 2
+                                rowSpacing: 3
+                                columnSpacing: 10
+                                transform: Translate { y: entry.paintedY }
+                                Item {
+                                    Layout.preferredWidth: 36
+                                    Layout.preferredHeight: 32
+                                    Layout.alignment: root.gridMode ? Qt.AlignHCenter : Qt.AlignVCenter
+                                    Accessible.ignored: true
+                                    Rectangle {
+                                        visible: entry.modelData.kind === "directory"
+                                        x: 3; y: 2; width: 15; height: 9
+                                        radius: 3; color: entry.ink
+                                    }
+                                    Rectangle {
+                                        x: entry.modelData.kind === "directory" ? 1 : 7
+                                        y: entry.modelData.kind === "directory" ? 7 : 1
+                                        width: entry.modelData.kind === "directory" ? 34 : 22
+                                        height: entry.modelData.kind === "directory" ? 22 : 29
+                                        radius: 4
+                                        color: "transparent"
+                                        border.width: 2
+                                        border.color: entry.ink
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: entry.modelData.name
+                                        textFormat: Text.PlainText
+                                        color: entry.ink
+                                        font: entry.font
+                                        elide: Text.ElideRight
+                                        horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                    }
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: entry.metadata
+                                        textFormat: Text.PlainText
+                                        color: entry.ink
+                                        font.family: entry.font.family
+                                        font.pixelSize: root.theme.caption
+                                        elide: Text.ElideRight
+                                        horizontalAlignment: root.gridMode ? Text.AlignHCenter : Text.AlignLeft
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        visible: root.host.busy || listing.count === 0
+                        text: root.host.busy ? qsTr("폴더를 읽는 중…")
+                            : searchField.text.length ? qsTr("검색 결과가 없습니다.")
+                            : qsTr("표시할 항목이 없습니다.")
+                    }
                 }
             }
         }
+        MallowLabel {
+            theme: root.theme
+            objectName: "filesPlacesError"
+            Layout.fillWidth: true
+            visible: root.host.placesError.length > 0
+            text: root.host.placesError
+        }
         RowLayout {
+            visible: !root.showingCompactPlaces
             Layout.fillWidth: true
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
                 text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
                 color: root.theme.muted
+            }
+            MallowButton {
+                objectName: "filesPreview"
+                theme: root.theme
+                text: qsTr("미리보기")
+                enabled: root.canPreview
+                onClicked: root.showPreview()
             }
             MallowButton {
                 objectName: "filesCopyPath"
