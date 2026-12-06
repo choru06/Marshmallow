@@ -226,15 +226,9 @@ where
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
     let mut elements = Vec::new();
 
-    if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-    if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-
     if let Some(lock_surface) = scene.lock {
-        // Nothing but the lock surface may be visible while locked.
+        // Do not composite an application's cursor or drag icon over the lock.
+        // A missing lock surface is rendered as opaque black.
         if let Some(lock_surface) = lock_surface {
             elements.extend(surface_tree(
                 renderer,
@@ -244,6 +238,13 @@ where
             ).into_iter().map(SceneElement::Surface));
         }
         return elements;
+    }
+
+    if let Some((surface, location)) = scene.cursor {
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+    }
+    if let Some((surface, location)) = scene.dnd_icon {
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
 
     let output = scene.output;
