@@ -93,7 +93,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -150,6 +150,8 @@ Scope {
     property var sessionExtras: null
     property var lockRouter: null
     property var audioState: null
+    property var displayIdentification: null
+    property var targetScreen: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
     property int sessionExtrasRequest: 0
@@ -761,6 +763,10 @@ QtObject {
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
+        for _ in range(100):
+            if self.worker_b.property("starts"):
+                break
+            QTest.qWait(10)
         self.assertEqual(self.command(self.worker_b), ["sound", "toggle"])
         self.assertEqual(self.worker_b.property("starts"), 1)
         self.assertEqual(value(self.b, "actionQueue"), queued[1:])
