@@ -65,3 +65,62 @@ test('favorite URI must decode to exactly the selected path', () => {
         assert.equal(acceptedUri(uri,'/home/Work'),false);
     assert.equal(acceptedUri('file:///home/../etc','/home/../etc'),false);
 });
+
+
+// Execute the production QML request functions and reply handler against a
+// small state fixture. Native Qt/Wayland focus and URI launching are separate.
+test('launcher favorite opening revalidates membership and the exact reply before dispatch', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const source = fs.readFileSync(path.join(__dirname,'../companion-shell/ScreenShell.qml'),'utf8');
+    const functions = ['hasFavoriteFolder','cancelFilePlace','openFavoriteFolder'].map(name => {
+        const start = source.indexOf('    function '+name+'(');
+        assert.ok(start >= 0,name);
+        const end = source.indexOf('\n    }',start);
+        assert.ok(end > start,name);
+        return source.slice(start,end+6);
+    });
+    const start = source.indexOf('        onFinished: result => {',source.indexOf('id: filePlaceRequest'));
+    assert.ok(start >= 0);
+    const end = source.indexOf('\n        }',start);
+    assert.ok(end > start);
+    const handler = source.slice(start+'        onFinished: result => '.length,end+10);
+    const folder = '/mnt/프로젝트 #%';
+    const uri = 'file:///mnt/' + encodeURIComponent('프로젝트 #%');
+    const calls = [], opened = [];
+    let closed = 0;
+    const state = {
+        theme:{settingsLoaded:true,favoriteFolders:[folder]}, page:'apps',
+        filePlaceBusy:false,filePlacePending:false,filePlaceFavorite:'',filePlaceMessage:'',
+        Folders:{folderPath,acceptedUri}, qsTr:value=>value,
+        Quickshell:{shellPath:value=>value},
+        filePlaceRequest:{start(args){calls.push(args);return true;}},
+        Qt:{openUrlExternally(url){opened.push(url);return true;}},
+        closeSheet(){closed++;}
+    };
+    const api = new Function('scope','with(scope){const scene=scope;'+functions.join('\n')
+        +'\n scope.hasFavoriteFolder=hasFavoriteFolder; return {openFavoriteFolder,cancelFilePlace,reply:result=>'+handler+'};}')(state);
+    const reply = {ok:true,value:{uri}};
+    assert.equal(api.openFavoriteFolder('/not-saved'),false);
+    assert.equal(api.openFavoriteFolder(folder),true);
+    assert.deepEqual(calls[0].slice(-3),['favorite_folders.py','resolve',folder]);
+    api.reply(reply);
+    assert.deepEqual(opened,[uri]);
+    assert.equal(closed,1);
+    api.openFavoriteFolder(folder);
+    api.reply({ok:true,value:{uri:'file:///mnt/other'}});
+    api.openFavoriteFolder(folder);
+    state.theme.favoriteFolders=[];
+    api.reply(reply);
+    state.theme.favoriteFolders=[folder];
+    api.openFavoriteFolder(folder);
+    api.cancelFilePlace();
+    api.reply(reply);
+    state.page='controls';
+    assert.equal(api.openFavoriteFolder(folder),false);
+    state.page='apps';
+    state.filePlaceBusy=true;
+    assert.equal(api.openFavoriteFolder(folder),false);
+    assert.deepEqual(opened,[uri]);
+    assert.equal(closed,1);
+});
