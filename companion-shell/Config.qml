@@ -77,6 +77,16 @@ Scope {
     // Standalone sessions draw their own wallpaper (standalone/NativeWallpaper.qml).
     property string wallpaperMode: "theme"
     property string wallpaperMediaPath: ""
+    // Night light (standalone/NightLightState.qml); minutes of the local day.
+    property bool nightLightEnabled: false
+    property string nightLightSchedule: "off"
+    property int nightLightTemperature: 4000
+    property int nightLightStartMinute: 1260
+    property int nightLightEndMinute: 420
+    // Standalone lock provider: "swaylock" (default) or the opt-in Marshmallow
+    // lock (standalone/LockScreen.qml), which falls back to swaylock when
+    // unavailable. A device choice, never part of an appearance profile.
+    property string lockProvider: "swaylock"
     property int focusMinutes: 25
     property int breakMinutes: 5
     property int autoLockMinutes: 0
@@ -103,6 +113,29 @@ Scope {
     property var timerSession: null
     // Runtime only, never saved: newest committed input not yet durable (Memo.qml).
     property var memoDraft: null
+    // Runtime only: one full task-page draft per output, never serialized.
+    // A new editor claims its key so a retiring editor cannot overwrite it.
+    property var taskEditorDrafts: ({})
+    property int taskEditorSequence: 0
+    function claimTaskEditor(key) {
+        if (typeof key !== "string" || !key || key.length > 160) return null;
+        const slot = "task-page:" + key;
+        const previous = taskEditorDrafts[slot];
+        const next = Object.assign({}, taskEditorDrafts);
+        const record = {owner: ++taskEditorSequence, draft: previous ? previous.draft : null};
+        next[slot] = record;
+        taskEditorDrafts = next;
+        return record;
+    }
+    function checkpointTaskEditor(key, owner, draft) {
+        const slot = "task-page:" + key;
+        const record = taskEditorDrafts[slot];
+        if (!record || record.owner !== owner) return false;
+        const next = Object.assign({}, taskEditorDrafts);
+        next[slot] = {owner: owner, draft: draft};
+        taskEditorDrafts = next;
+        return true;
+    }
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
@@ -373,6 +406,19 @@ Scope {
     property string rescueAction: ""
     readonly property bool rescueBusy: rescueAction !== "" || rescue.running || reloadingRestored
     readonly property string lastGoodPath: settingsPath + ".last-good"
+    // Manual checkpoint uses the same private, atomic recovery helper as
+    // automatic backups. It does not export data or flush an editor's draft.
+    property string manualBackupState: ""
+    readonly property bool canCreateRecoveryBackup: settingsLoaded && settingsWritable
+        && !settingsQuarantined && !savingSettings && !rescueBusy && saveStatus !== "failed"
+        && memoDraft === null
+    function createRecoveryBackup() {
+        if (!canCreateRecoveryBackup) return false;
+        manualBackupState = "running";
+        if (runRescue(backupAction)) return true;
+        manualBackupState = "failed";
+        return false;
+    }
     // Where this session's values came from: "loaded" (a readable file with the
     // user's own settings, or a restored backup) or "fresh" (no file, a file
     // holding only defaults, or a fresh start). Only a loaded session that has
@@ -431,6 +477,11 @@ Scope {
             rescueStatus = !observed ? "failed" : lastGoodAvailable ? "available" : "unavailable";
         } else if (action === "backup" || action === "seed") {
             if (ok && result.kept !== true) { lastGoodAvailable = true; lastGoodSavedAt = Qt.formatDateTime(new Date(), "yyyy-MM-dd HH:mm"); }
+            if (manualBackupState === "running") {
+                // A seed may deliberately preserve an older good backup.
+                // Do not claim that the newest work was copied in that case.
+                manualBackupState = !ok ? "failed" : result.kept === true ? "kept" : "saved";
+            }
         } else if (!ok) {
             // A timeout or an interrupted helper cannot prove the operation
             // never reached the filesystem. Keep writes blocked and recheck.
@@ -782,7 +833,7 @@ Scope {
         const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
         const previous = currentOptions();
         const options = SettingsSchema.clone(previous);
-        values = SettingsSchema.normalizePatch(values);
+        values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
         let recognized = false;
         for (const key of Object.keys(values)) {
             if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {

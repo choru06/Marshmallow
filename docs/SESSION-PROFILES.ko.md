@@ -65,6 +65,10 @@ KWin은 별도 restricted Wayland 권한 등록이 필요할 수 있다. Wayfire
 Niri와 Hyprland는 별도 config로 시작한다. Labwc는 독립 config-dir을 사용한다.
 KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 IME는 미검증이다.
 
+Wayfire 프로필은 기본 제공 플러그인 input-method-v1(text-input-v3 포함, fcitx5 한글 조합용), xdg-activation(앱 사이 포커스 넘기기),
+shortcuts-inhibit(원격·가상 머신 창의 단축키 전달)도 켠다. 중첩 Wayfire 0.11에서 해당 프로토콜이 광고되는 것만 확인했으며,
+실제 한글 조합은 실제 세션에서 확인해야 한다. 이미 만든 프로필은 자동으로 바뀌지 않는다.
+
 ## 제스처 및 키 대안
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
@@ -141,7 +145,12 @@ preparingForSleep, lockedHint 불리언이 있다. unavailable 레코드는 이�
 QML의 StandaloneWindowMonitor.sessionLifecycle은 관측값만 노출하며 데몬 종료 시 지워진다.
 
 LockedHint는 logind에 보고된 힌트이지 compositor 잠금 완료 증거가 아니다. 이 스트림은
-잠금/절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+예외로 고정한 logind 소유자가 대상 세션 객체에서 보낸 Session.Lock/Unlock 신호
+(`loginctl lock-session`/`unlock-session`)는 `{"version":1,"kind":"session-request",
+"request":"lock"|"unlock"}` 레코드로 전달한다. 셸은 마시멜로 잠금 화면이 선택·사용 중일
+때만 이를 따르며(docs/STANDALONE.ko.md의 ‘마시멜로 잠금 화면’), swaylock 경로에는
+영향이 없다.
 신호는 상태 재조회 계기이므로 매우 짧은 절전 전이의 모든 이벤트 전달을 보장하지 않는다.
 외부 절전 inhibitor와 화면 잠금의 실제 작동은 별도 기능 및 실기기 검증 범위이다.
 참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html

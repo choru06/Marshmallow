@@ -19,6 +19,7 @@ Item {
             monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
         }
     }
+    Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
         id: scene
@@ -27,6 +28,7 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property var batteryState: null
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -35,6 +37,7 @@ Item {
         property bool standaloneMode: false
         property var idleInhibit: null
         property var autoLockState: null
+        property var nightLight: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
         property bool sessionExtrasFocusRequested: false
@@ -53,6 +56,24 @@ Item {
         property string actionMessage: ""
         property var actions: []
         signal wifiOpenJoinFinished(bool ok, string message)
+        signal wifiSecureJoinFinished(bool ok, string error, string message)
+        property bool wifiSecureJoinReady: false
+        property bool secureJoinAccepts: true
+        property var secureJoins: []
+        function joinSecureWifi(network, password) {
+            secureJoins = secureJoins.concat([{network: network, password: password}]);
+            return secureJoinAccepts;
+        }
+        // Standalone Bluetooth pairing stand-in: records requests only.
+        property bool btPairingAvailable: false
+        property var btPairing: null
+        property bool btPairingOwned: false
+        property var btRequests: []
+        signal btPairingReplied(string verb, bool ok, string message)
+        function btPairingAction(verb, arg) {
+            btRequests = btRequests.concat([{verb: verb, arg: arg === undefined ? null : arg}]);
+            return true;
+        }
         function openPage(name) { page = name; }
         function openNotifications() {}
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
@@ -71,6 +92,18 @@ Item {
         property bool sinkReady: false
         property var outputs: []
         property var defaultSink: null
+        property var source: null
+        property var sourceNodes: []
+        property bool sourceSelectionBusy: false
+        property string sourceSelectionMessage: ""
+        property var requestedSource: null
+        function selectSource(node) {
+            if (!sourceNodes.includes(node) || sourceSelectionBusy) return false;
+            requestedSource = node;
+            sourceSelectionBusy = true;
+            sourceSelectionMessage = "입력 전환 중…";
+            return true;
+        }
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
     }
@@ -116,6 +149,7 @@ Item {
             scene.idleInhibit = null;
             scene.autoLockState = null;
             controls.autoLockExpanded = false;
+            scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
@@ -129,6 +163,8 @@ Item {
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
             controls.infoExpanded = false;
+            controls.audioDevicesExpanded = false;
+            controls.defaultAppsExpanded = false;
             findChild(controls, "timerCard").optionsOpen = false;
             scene.sessionExtrasRequest = 0;
             scene.sessionExtrasFocusRequested = false;
@@ -140,10 +176,15 @@ Item {
             // would otherwise disable every Wi-Fi row in the next one.
             controls.finishWifiConnect();
             controls.nearbyJoining = "";
+            controls.closeSecureJoin(false);
+            scene.wifiSecureJoinReady = false;
+            scene.secureJoinAccepts = true;
+            scene.secureJoins = [];
             scene.notify = null;
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
             scene.privacyState = null;
@@ -155,7 +196,18 @@ Item {
             pipewire.sinkReady = false;
             pipewire.outputs = [];
             pipewire.defaultSink = null;
+            pipewire.source = null;
+            pipewire.sourceNodes = [];
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            pipewire.requestedSource = null;
             scene.actions = [];
+            scene.btPairingAvailable = false;
+            scene.btPairing = null;
+            scene.btPairingOwned = false;
+            controls.btForgetAddress = "";
+            controls.btPairingNotice = "";
+            scene.btRequests = [];
             wait(20);
         }
         function cleanup() { countdown.cancel(); }
@@ -239,6 +291,28 @@ Item {
             compare(countdown.total, 125);
             verify(!countdown.startSeconds(1), "a stale input cannot replace an active countdown");
             countdown.cancel();
+        }
+        function test_repeat_completed_timer_by_keyboard_on_narrow_sheet() {
+            verify(countdown.startSeconds(125));
+            countdown.tick(countdown.endsAt);
+            tryVerify(() => button("timerRepeat").visible);
+            const repeat = button("timerRepeat");
+            compare(repeat.text, "02:05 다시");
+            verify(repeat.height >= 48);
+            const point = repeat.mapToItem(controls, 0, 0);
+            verify(point.x >= 0 && point.x + repeat.width <= controls.width + 1);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(countdown.running);
+            compare(countdown.total, 125);
+            verify(!countdown.focus && !countdown.rest);
+            verify(!repeat.visible);
+            tryVerify(() => button("timerPause").activeFocus);
+            countdown.cancel();
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            verify(!repeat.visible);
+            verify(button("breakNext").visible);
         }
         function test_completion_confirmation_and_configured_break() {
             countdown.startFocus(5);
@@ -554,6 +628,168 @@ Item {
             scene.wifiOpenJoinFinished(false, "");
             compare(findChild(controls, "wifiNearbyMessage").text, "연결하지 못했습니다. 다시 검색하세요.");
         }
+        function scanNearby(rows) {
+            const request = findChild(controls, "nearbyWifiRequest");
+            const worker = findChild(request, "bridgeWorker");
+            activate("wifiNearbyScan");
+            worker.stdout.text = JSON.stringify({ok: true, value: {wifiNearby: rows}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_standalone_secured_wifi_asks_for_a_password_inline() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            const corp = {name: "Corp", bssid: "00:11:22:33:44:77", signal: 60, open: false, security: "enterprise", active: false};
+            const saved = {name: "Saved", bssid: "00:11:22:33:44:88", signal: 50, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Saved", active: false}]};
+            activate("wifiSettings");
+            scanNearby([home, corp, saved]);
+            verify(!button("wifiNearby_" + home.bssid).enabled, "without daemon support there is no password form");
+            scene.wifiSecureJoinReady = true;
+            const row = button("wifiNearby_" + home.bssid);
+            verify(row.enabled);
+            compare(row.status, "암호 필요 · 81%");
+            verify(!row.navigation, "no hand-off to a settings module");
+            compare(button("wifiNearby_" + corp.bssid).status, "지원하지 않는 보안 · 60%");
+
+            const form = findChild(controls, "wifiSecureJoinForm");
+            const field = findChild(controls, "wifiSecurePassword");
+            verify(!form.visible);
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => form.visible && field.activeFocus, 1000, "the form opens with the field focused");
+            compare(field.echoMode, TextInput.Password);
+            verify(field.height >= 48);
+            for (const name of ["wifiSecurePasswordToggle", "wifiSecureJoinCancel", "wifiSecureJoinSubmit"]) button(name);
+            verify(!button("wifiSecureJoinSubmit").enabled, "nothing to submit yet");
+            mouseClick(button("wifiSecurePasswordToggle"));
+            compare(field.echoMode, TextInput.Normal);
+            mouseClick(button("wifiSecurePasswordToggle"));
+            compare(field.echoMode, TextInput.Password);
+
+            // Too short: Enter explains instead of sending.
+            field.forceActiveFocus();
+            field.text = "1234567";
+            keyClick(Qt.Key_Return);
+            compare(scene.secureJoins.length, 0);
+            compare(findChild(controls, "wifiSecureJoinError").text, "암호는 8자 이상이어야 합니다.");
+            verify(field.activeFocus);
+            keyClick(Qt.Key_8);
+            compare(findChild(controls, "wifiSecureJoinError").text, "", "typing clears the complaint");
+
+            keyClick(Qt.Key_Return);
+            compare(scene.secureJoins.length, 1);
+            compare(scene.secureJoins[0].password, "12345678");
+            compare(JSON.parse(JSON.stringify(scene.secureJoins[0].network)), {name: "Home", bssid: home.bssid});
+            compare(row.status, "연결 중…");
+            verify(!field.enabled && !button("wifiSecureJoinSubmit").enabled && !button("wifiSecureJoinCancel").enabled);
+            verify(!JSON.stringify(scene.actions).includes("12345678"), "a password never enters the action queue");
+            keyClick(Qt.Key_Escape);
+            verify(form.visible, "a running join is not hidden");
+
+            // Wrong password: the form stays for another try by hand.
+            scene.wifiSecureJoinFinished(false, "wrong-password", "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            compare(controls.nearbyJoining, "");
+            verify(form.visible);
+            compare(findChild(controls, "wifiSecureJoinError").text, "암호가 맞지 않습니다. 확인하고 다시 입력하세요.");
+            tryVerify(() => field.activeFocus && field.selectedText === "12345678");
+            compare(scene.secureJoins.length, 1, "no automatic retry");
+
+            // Escape cancels and returns focus to the network row.
+            keyClick(Qt.Key_Escape);
+            verify(!form.visible);
+            compare(field.text, "", "the password does not outlive the form");
+            verify(row.activeFocus);
+
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            compare(field.text, "");
+            field.text = "correct horse";
+            // The form has just reopened and may still be settling under load, so
+            // a pointer position can be stale: submit from the keyboard instead.
+            tryVerify(() => button("wifiSecureJoinSubmit").enabled);
+            activate("wifiSecureJoinSubmit");
+            compare(scene.secureJoins.length, 2);
+            scene.wifiSecureJoinFinished(true, "", "");
+            verify(!form.visible);
+            compare(field.text, "");
+            compare(findChild(controls, "wifiNearbyMessage").text, "연결했습니다. 다시 검색하세요.");
+
+            // Other outcomes close the form and say why.
+            scanNearby([home, corp, saved]);
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            field.text = "correct horse";
+            keyClick(Qt.Key_Enter);
+            scene.wifiSecureJoinFinished(false, "cleanup-failed", "연결하지 못했고 새로 만든 Wi-Fi 설정을 지우지 못했습니다. 저장된 네트워크 목록을 확인하세요.");
+            verify(!form.visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("지우지 못했습니다"));
+
+            // A refused start keeps the form and says so.
+            scanNearby([home, corp, saved]);
+            scene.secureJoinAccepts = false;
+            activate("wifiNearby_" + home.bssid);
+            tryVerify(() => field.activeFocus);
+            field.text = "correct horse";
+            keyClick(Qt.Key_Return);
+            compare(controls.nearbyJoining, "");
+            verify(findChild(controls, "wifiSecureJoinError").text.includes("시작할 수 없습니다"));
+            scene.secureJoinAccepts = true;
+
+            // Enterprise is named honestly; a saved network joins by name.
+            const joins = scene.secureJoins.length;
+            activate("wifiNearby_" + corp.bssid);
+            verify(!form.visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("아직 지원하지 않습니다"));
+            activate("wifiNearby_" + saved.bssid);
+            compare(scene.actions[scene.actions.length - 1], {action: "wifi-connect", value: "Saved"});
+            compare(scene.secureJoins.length, joins);
+        }
+        function test_same_name_different_security_does_not_join_saved_profile_by_name() {
+            const personal = {name: "Campus", bssid: "00:11:22:33:44:66", signal: 50, open: false, security: "personal", active: false};
+            const enterprise = {name: "Campus", bssid: "00:11:22:33:44:77", signal: 95, open: false, security: "enterprise", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Campus", active: false}]};
+            activate("wifiSettings");
+            scanNearby([enterprise, personal]);
+            const first = button("wifiNearby_" + enterprise.bssid);
+            const second = button("wifiNearby_" + personal.bssid);
+            verify(first.status.includes("보안 방식 확인 필요"));
+            verify(second.status.includes("보안 방식 확인 필요"));
+            const before = scene.actions.length;
+            activate("wifiNearby_" + enterprise.bssid);
+            compare(scene.actions.length, before);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiNearby_" + personal.bssid);
+            compare(scene.actions.length, before);
+            compare(scene.secureJoins.length, 0);
+            // Without a saved profile the distinct personal row still allows
+            // its explicit BSSID-bound password form; enterprise does not.
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiNearby_" + enterprise.bssid);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            activate("wifiNearby_" + personal.bssid);
+            tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
+            compare(controls.secureJoinTarget.bssid, personal.bssid);
+        }
+        function test_secured_wifi_form_closes_with_the_drawer() {
+            const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiSettings");
+            scanNearby([home]);
+            activate("wifiNearby_" + home.bssid);
+            const field = findChild(controls, "wifiSecurePassword");
+            tryVerify(() => field.activeFocus);
+            field.text = "secret-passphrase";
+            activate("wifiSettings");
+            compare(controls.secureJoinTarget, null);
+            compare(field.text, "");
+        }
         function test_nearby_wifi_discards_late_results_and_rejects_malformed_rows() {
             scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
             activate("wifiSettings");
@@ -578,6 +814,32 @@ Item {
             verify(findChild(controls, "wifiNearbyMessage").text.includes("다시 시도"));
             verify(findChild(controls, "wifiNearby_" + row.bssid) === null);
         }
+        function test_bluetooth_battery_is_optional_and_does_not_change_actions() {
+            const address = "00:11:22:AA:BB:CC";
+            const name = "btDevice_" + address;
+            function update(connected, level) {
+                const device = {address: address, name: "헤드폰", connected: connected};
+                if (level !== undefined) device.batteryPercent = level;
+                scene.device = {wifi: {enabled: false, name: ""}, bluetooth: {enabled: true}, btDevices: [device]};
+            }
+            update(true, 64);
+            activate("bluetoothSettings");
+            tryVerify(() => findChild(controls, name) !== null);
+            compare(button(name).detail, "배터리 64%");
+            compare(button(name).status, "연결됨");
+            compare(button(name).Accessible.description, "연결됨, 배터리 64%");
+            update(true, 0);
+            tryCompare(button(name), "detail", "배터리 0%");
+            update(true, 101);
+            tryCompare(button(name), "detail", "");
+            update(true, undefined);
+            tryCompare(button(name), "detail", "");
+            update(false, 64);
+            tryCompare(button(name), "detail", "");
+            compare(button(name).status, "연결");
+            activate(name);
+            compare(scene.actions[scene.actions.length - 1], {action: "bt-connect", value: address});
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
@@ -592,6 +854,8 @@ Item {
             verify(drawer.visible);
             const current = button("wifiProfile_우리 집");
             compare(current.status, "연결됨");
+            // Rows now lay out a label column; click once the drawer has settled.
+            waitForRendering(controls);
             mouseClick(current);
             compare(scene.actions.length, 1);
             const work = button("wifiProfile_작업실");
@@ -620,6 +884,130 @@ Item {
             controls.visible = false;
             controls.visible = true;
             verify(!drawer.visible);
+        }
+        readonly property string btHeadphones: "00:11:22:AA:BB:CC"
+        readonly property var btKeyboard: ({address: "AA:BB:CC:00:00:01", name: "키보드", kind: "keyboard", signal: 3})
+        function btState(extra) {
+            return Object.assign({discovering: false, nearby: [], pairing: null, result: null}, extra || {});
+        }
+        function openBluetooth(available) {
+            scene.device = {bluetooth: {enabled: true}, btDevices: [{address: btHeadphones, name: "헤드폰", connected: false}]};
+            scene.btPairingAvailable = available;
+            activate("bluetoothSettings");
+            verify(findChild(controls, "radioDrawer").visible);
+        }
+        function test_bluetooth_pairing_hidden_without_daemon_capability() {
+            openBluetooth(false);
+            verify(!findChild(controls, "btDiscover").visible, "Plasma and older daemons keep kcm_bluetooth only");
+            verify(!findChild(controls, "btForget_" + btHeadphones).visible);
+            verify(!findChild(controls, "btPairingPrompt").visible);
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null);
+            activate("bluetoothSettings");
+            scene.btPairingAvailable = true;
+            activate("wifiSettings");
+            verify(!findChild(controls, "btDiscover").visible, "the Wi-Fi list never offers Bluetooth discovery");
+            compare(scene.btRequests.length, 0);
+            activate("wifiSettings");
+            verify(!findChild(controls, "radioDrawer").visible);
+        }
+        function test_bluetooth_discovery_lists_nearby_devices_and_confirms_the_passkey() {
+            openBluetooth(true);
+            const discover = button("btDiscover");
+            compare(discover.text, "새 기기 찾기");
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "opening the list does not scan");
+            compare(scene.btRequests.length, 0);
+            activate("btDiscover");
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            scene.btPairingOwned = true;
+            scene.btPairing = btState({discovering: true});
+            compare(findChild(controls, "btNearbyHeading").text, "주변 기기를 찾는 중…");
+            compare(discover.text, "찾기 멈추기");
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard, {address: "AA:BB:CC:00:00:02", name: "스피커", kind: "audio", signal: null}]});
+            compare(findChild(controls, "btNearbyHeading").text, "주변 기기");
+            const keyboard = button("btNearby_" + btKeyboard.address);
+            compare(keyboard.status, "키보드 · 신호 강함");
+            compare(keyboard.symbol, "keyboard");
+            compare(button("btNearby_AA:BB:CC:00:00:02").status, "오디오");
+            activate("btNearby_" + btKeyboard.address);
+            compare(scene.btRequests[1], {verb: "pair", arg: btKeyboard.address});
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "pairing", passkey: ""}});
+            compare(keyboard.status, "페어링 중…");
+            verify(!keyboard.enabled && !discover.enabled && !findChild(controls, "btForget_" + btHeadphones).enabled,
+                   "one pairing at a time");
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            verify(findChild(controls, "btPairingPrompt").visible);
+            compare(findChild(controls, "btPairingStep").text, "두 기기에 같은 숫자가 보이나요?");
+            compare(findChild(controls, "btPairingPasskey").text, "123456");
+            const reject = button("btPairingReject");
+            const accept = button("btPairingAccept");
+            tryVerify(() => reject.activeFocus, 1000, "keyboard users land on cancel, not on accepting");
+            activate("btPairingAccept");
+            compare(scene.btRequests[2], {verb: "confirm", arg: true});
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "connecting", passkey: ""}});
+            compare(findChild(controls, "btPairingStep").text, "‘키보드’ 기기에 연결하는 중…");
+            verify(!reject.visible && !accept.visible, "connecting cannot be cancelled halfway");
+            scene.btPairing = btState({result: {address: btKeyboard.address, name: "키보드", ok: true, error: "", connected: true}});
+            verify(!findChild(controls, "btPairingPrompt").visible);
+            compare(findChild(controls, "btPairingMessage").text, "‘키보드’ 기기를 페어링하고 연결했습니다.");
+            compare(scene.btRequests.length, 3, "no automatic retry or follow-up");
+            activate("bluetoothSettings");
+        }
+        function test_bluetooth_pairing_failures_and_display_passkey() {
+            openBluetooth(true);
+            activate("btDiscover");
+            scene.btPairing = btState({nearby: [btKeyboard], pairing: {address: btKeyboard.address, name: "키보드", phase: "display", passkey: "654321"}});
+            compare(findChild(controls, "btPairingStep").text, "‘키보드’ 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.");
+            compare(findChild(controls, "btPairingPasskey").text, "654321");
+            verify(!findChild(controls, "btPairingAccept").visible, "nothing to confirm on this side");
+            activate("btPairingReject");
+            compare(scene.btRequests[1], {verb: "cancel", arg: null});
+            for (const [error, text] of [["rejected", "페어링이 거절되었습니다."], ["cancelled", "페어링을 취소했습니다."],
+                                         ["already-exists", "이미 페어링된 기기입니다. 목록에서 연결하세요."]]) {
+                scene.btPairing = btState({nearby: [btKeyboard], result: {address: btKeyboard.address, name: "키보드", ok: false, error: error, connected: false}});
+                compare(findChild(controls, "btPairingMessage").text, text);
+            }
+            scene.btPairing = btState({nearby: [btKeyboard], result: {address: btKeyboard.address, name: "키보드", ok: false, error: "timeout", connected: false}});
+            verify(findChild(controls, "btPairingMessage").text.includes("제때 응답하지"));
+            verify(button("btNearby_" + btKeyboard.address).enabled, "a failure waits for another tap");
+            scene.btPairingReplied("discover-start", false, "블루투스가 꺼져 있습니다.");
+            compare(findChild(controls, "btPairingMessage").text, "블루투스가 꺼져 있습니다.");
+            activate("bluetoothSettings");
+        }
+        function test_bluetooth_closing_the_list_stops_what_this_screen_started() {
+            openBluetooth(true);
+            activate("btDiscover");
+            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            activate("bluetoothSettings");
+            compare(scene.btRequests.length, 1, "another screen's discovery is left alone");
+            scene.btPairingOwned = true;
+            openBluetooth(true);
+            activate("bluetoothSettings");
+            compare(scene.btRequests[1], {verb: "discover-stop", arg: null});
+            openBluetooth(true);
+            scene.btPairing = btState({pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            controls.visible = false;
+            compare(scene.btRequests[2], {verb: "cancel", arg: null}, "an unanswered prompt is cancelled with the sheet");
+            controls.visible = true;
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "the nearby list starts closed again");
+        }
+        function test_forgetting_a_paired_device_asks_first() {
+            openBluetooth(true);
+            const forget = button("btForget_" + btHeadphones);
+            compare(forget.label, "헤드폰 기기 지우기");
+            activate("btForget_" + btHeadphones);
+            verify(findChild(controls, "btForgetConfirm").visible);
+            tryVerify(() => findChild(controls, "btForgetCancel").activeFocus, 1000);
+            activate("btForgetCancel");
+            verify(!findChild(controls, "btForgetConfirm").visible);
+            compare(scene.btRequests.length, 0);
+            activate("btForget_" + btHeadphones);
+            activate("btForgetAccept");
+            compare(scene.btRequests, [{verb: "remove", arg: btHeadphones}]);
+            verify(!findChild(controls, "btForgetConfirm").visible);
+            scene.btPairingReplied("remove", true, "");
+            compare(findChild(controls, "btPairingMessage").text, "기기를 지웠습니다. 다시 쓰려면 새 기기 찾기로 페어링하세요.");
+            activate("bluetoothSettings");
         }
         function test_radio_drawer_bounds_long_lists_and_follows_focus() {
             const profiles = Array.from({length: 25}, (_, i) => ({name: "Network " + i, active: i === 0}));
@@ -754,9 +1142,20 @@ Item {
             compare(idleLease.mode,"screen");
             verify(!idleLease.start(30));
             verify(!findChild(idleLease,"idleInhibitWorker").running);
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("화면 유휴 억제"));
+            idleLease.tickScreen(idleLease.screenDeadline-60001);
+            compare(idleLease.remainingMinutes,2);
+            idleLease.tickScreen(idleLease.screenDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("약 1분 남음"));
+            const previousTick=idleLease.lastScreenTick;
+            idleLease.tickScreen(previousTick-120000);
+            compare(idleLease.remainingMinutes,1,"backward clock change preserves remaining time");
             idleLease.tickScreen(idleLease.screenDeadline);
             verify(!idleLease.screenRequested);
             compare(idleLease.phase,"idle");
+            compare(idleLease.remainingMinutes,0);
             verify(idleLease.startScreen(30));
             idleLease.screenAvailable=false;
             compare(idleLease.phase,"idle");
@@ -779,6 +1178,17 @@ Item {
             compare(idleLease.phase,"starting");
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
             compare(idleLease.phase,"active");
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("시스템 유휴 억제"));
+            idleLease.tickSystem(idleLease.systemDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.lastSystemTick-120000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.systemDeadline);
+            compare(idleLease.remainingMinutes,0);
+            compare(idleLease.phase,"active","local estimate cannot assert the helper released its FD");
+            verify(findChild(controls,"keepAwakeStatus").text.includes("해제 확인 중"));
+            verify(worker.running);
             activate("keepAwakeOff");
             compare(idleLease.phase,"stopping");
             verify(worker.sentSignals.includes(15));
@@ -796,6 +1206,28 @@ Item {
             worker.running=false;
             tryCompare(idleLease,"phase","idle");
             verify(idleLease.message.includes("사용할 수 없습니다"));
+        }
+        function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
+            controls.width = 240;
+            controls.infoExpanded = true;
+            const group = findChild(controls,"batteryInfoGroup");
+            const status = findChild(controls,"batteryInfoStatus");
+            const estimate = findChild(controls,"batteryInfoEstimate");
+            verify(!group.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
+            verify(group.visible);
+            compare(status.text,"50% · 배터리 사용");
+            compare(estimate.text,"약 1시간 2분 사용 가능");
+            verify(estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:true,percent:51,state:"charging",remainingSeconds:60}};
+            compare(status.text,"51% · 충전 중");
+            compare(estimate.text,"완충까지 약 1분");
+            scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
+            compare(status.text,"100% · 충전 완료");
+            verify(!estimate.visible);
+            scene.batteryState = {reading:null};
+            verify(!group.visible);
+            controls.infoExpanded = false;
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;
@@ -836,6 +1268,33 @@ Item {
             controls.infoExpanded = false;
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
+        }
+        function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
+            controls.width = 260;
+            controls.height = 380;
+            const request = findChild(controls,"storageBreakdownRequest");
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(!request.running);
+            verify(button.width >= 48 && button.height >= 48);
+            activate("homeStorageBreakdownRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
+            verify(!button.enabled);
+            const result = {rows:[{kind:"folder",name:"Work",bytes:3000000000}],partial:true,scanned:42};
+            finishRequest(request,result);
+            tryVerify(()=>findChild(controls,"homeStorageBreakdownRow-0") !== null);
+            verify(findChild(controls,"homeStorageBreakdownMessage").text.includes("일부"));
+            activate("homeStorageBreakdownRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,result);
+            compare(controls.storageBreakdown,null);
+            compare(controls.breakdownMessage,"");
+            activate("homeStorageBreakdownRefresh");
+            finishRequest(request,{rows:[{kind:"folder",name:"bad",bytes:-1}],partial:false,scanned:1});
+            compare(controls.storageBreakdown,null);
+            verify(controls.breakdownMessage.includes("확인하지 못했습니다"));
         }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
@@ -946,6 +1405,51 @@ Item {
             verify(!request.running);
             scene.autoLockState = null;
         }
+        function test_default_apps_requires_explicit_selection_and_confirmed_result() {
+            const request = findChild(controls, "defaultAppsRequest");
+            const card = findChild(controls, "defaultAppsCard");
+            const worker = findChild(request, "bridgeWorker");
+            const a = {id:"browser.a.desktop",label:"A"};
+            const b = {id:"browser.b.desktop",label:"B"};
+            const mime = "x-scheme-handler/https";
+            verify(!findChild(controls, "defaultAppsToggle").visible);
+            scene.standaloneMode = true;
+            verify(controls.focusControl("defaultAppsToggle"));
+            verify(!request.running, "search focus does not read or change the setting");
+            activate("defaultAppsToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-2), ["default-app", mime]);
+            finishRequest(request, {mime:mime,current:a,apps:[a,b]});
+            verify(!button("defaultAppApply").enabled);
+            card.chosen = b.id;
+            verify(!request.running, "choosing an app does not write");
+            activate("defaultAppApply");
+            compare(worker.command.slice(-4), ["set-default-app", mime, b.id, a.id]);
+            verify(!button("defaultAppApply").enabled);
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot.current.id,b.id);
+            compare(card.chosen,"");
+            verify(card.message.includes("변경했습니다"));
+            card.chosen = a.id;
+            activate("defaultAppApply");
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            compare(card.snapshot,null,"a different observed default is not success");
+            activate("defaultAppRefresh");
+            controls.defaultAppsExpanded = false;
+            controls.defaultAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:{mime:mime,current:b,apps:[a,b]}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null, "the previous opening's response is ignored");
+            finishRequest(request, {mime:mime,current:b,apps:[a,b]});
+            card.selectType("application/pdf");
+            compare(worker.command.slice(-2), ["default-app", "application/pdf"]);
+            finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
+            compare(card.snapshot,null,"duplicate ids are not accepted");
+            controls.defaultAppsExpanded = false;
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
@@ -1026,12 +1530,12 @@ Item {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
             const preview = findChild(controls,"displayPreview");
-            const ready = {canApply:true, outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1", rotation:"normal", scale:1}]};
             finishRequest(preview, ready);
             const worker = findChild(controls,"displayApply");
             for (const keep of [true,false]) {
                 controls.changeDisplay("--rotation", "90");
-                compare(worker.command.slice(-6), ["--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
+                compare(worker.command.slice(-8), ["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-1","--rotation","90"]);
                 worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
                 compare(controls.remainingSeconds,15);
                 if (keep) controls.answerDisplay(true);
@@ -1045,6 +1549,62 @@ Item {
                     finishRequest(preview, ready);
                 }
             }
+        }
+        function test_display_closed_request_cannot_reopen_confirmation() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, expectedState:"b".repeat(64), outputs:[{name:"DP-1",rotation:"normal",scale:1}]};
+            finishRequest(preview, ready);
+            const worker = findChild(controls,"displayApply");
+            const before = worker.writes.length;
+            verify(controls.changeDisplay("--rotation","90"));
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1}));
+            compare(controls.remainingSeconds,0);
+            verify(!controls.answerDisplay(true));
+            compare(worker.writes.slice(before),["REVERT\n"]);
+            worker.stdout.read(JSON.stringify({event:"reverted"}));
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview, ready);
+            verify(controls.changeDisplay("--scale",1.25));
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"OTHER",transform:"normal",scale:1.25}));
+            compare(controls.remainingSeconds,0);
+            compare(worker.writes[worker.writes.length-1],"REVERT\n");
+            worker.running = false;
+            worker.exited(1,0);
+            tryVerify(() => preview.running);
+            finishRequest(preview,ready);
+        }
+        function test_display_preview_from_closed_panel_is_discarded() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            const row = {name:"DP-1",rotation:"normal",scale:1};
+            const serial = preview.serial;
+            const previewWorker = findChild(preview,"bridgeWorker");
+            verify(previewWorker.running);
+            previewWorker.stdout.text = JSON.stringify({ok:true,value:{canApply:true,expectedState:"a".repeat(64),outputs:[row]}});
+            previewWorker.stdout.streamFinished();
+            previewWorker.running = false;
+            previewWorker.exited(0,0);
+            tryVerify(() => preview.running && preview.serial > serial);
+            compare(controls.editableOutput,null);
+            finishRequest(preview,{canApply:true,expectedState:"b".repeat(64),outputs:[row]});
+            compare(controls.displayExpectedState,"b".repeat(64));
+            verify(controls.changeDisplay("--rotation","90"));
+            const worker = findChild(controls,"displayApply");
+            worker.stdout.read(JSON.stringify({event:"stale"}));
+            worker.running = false;
+            worker.exited(1,0);
+            verify(controls.displayMessage.includes("바뀌었습니다"));
+            tryVerify(() => preview.running);
+            finishRequest(preview,{canApply:true,expectedState:"c".repeat(64),outputs:[row]});
         }
         function test_suspend_requires_fresh_confirmation_and_capability() {
             scene.standaloneMode=true;
@@ -1429,6 +1989,49 @@ Item {
             compare(scene.actions[1], {action: "session", value: "logout"}, "Plasma shows its own logout dialog");
             verify(!controls.logoutConfirmation);
         }
+        function nightLight(found) {
+            const state = createTemporaryObject(nightLightComponent, root);
+            const prober = findChild(state, "nightLightProbe");
+            prober.stdout.text = JSON.stringify(found) + "\n";
+            prober.stdout.streamFinished();
+            return state;
+        }
+        function test_night_light_tile_switches_the_shared_state_by_keyboard_and_pointer() {
+            verify(!findChild(controls, "nightLightRow").visible, "Plasma has its own night colour");
+            scene.standaloneMode = true;
+            const state = nightLight([false, false, true, false]);
+            scene.nightLight = state;
+            const tile = button("nightLightToggle");
+            verify(tile.visible);
+            verify(!tile.on);
+            compare(tile.status, "꺼짐");
+            const store = findChild(config, "settingsStore");
+            activate("nightLightToggle");
+            verify(config.editingOptions.nightLightEnabled === true);
+            store.finishSave();
+            tryCompare(config, "nightLightEnabled", true);
+            verify(tile.on);
+            compare(tile.status, "켜짐 · 4000K");
+            mouseClick(tile);
+            verify(config.editingOptions.nightLightEnabled === false);
+            store.finishSave();
+            tryCompare(config, "nightLightEnabled", false);
+            verify(!tile.on);
+            mouseClick(button("nightLightSettings"));
+            compare(scene.page, "nightlight");
+            // KWin and Plasma: the shared state hides itself and so does the tile.
+            state.compositor = "kwin";
+            verify(!findChild(controls, "nightLightRow").visible);
+        }
+        function test_night_light_tile_explains_a_missing_helper() {
+            scene.standaloneMode = true;
+            scene.nightLight = nightLight([false, false, false, false]);
+            const tile = button("nightLightToggle");
+            compare(tile.status, "도우미 없음");
+            activate("nightLightToggle");
+            compare(scene.page, "nightlight", "the settings page says which helper to install");
+            compare(config.nightLightEnabled, false, "nothing was switched on");
+        }
         function test_capture_tile_stays_visible_and_says_when_tools_are_missing() {
             const tile = button("captureScreen");
             verify(tile.visible);
@@ -1466,7 +2069,7 @@ Item {
             tryCompare(bar, "visible", true);
             compare(bar.value, 30);
             verify(bar.stackedLabel);
-            verify(bar.height >= 48 + bar.headerHeight);
+            tryVerify(() => bar.height >= 48 + bar.headerHeight, 1000, "stacked slider settles after its row becomes visible");
             const fill = findChild(bar, "levelFill");
             verify(fill.height >= 48);
             mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
@@ -1490,6 +2093,39 @@ Item {
             tryCompare(bar, "visible", false);
             scene.device = {mic: {available: true, muted: false}};
             verify(!bar.visible, "an older helper with no level must not invent a reading");
+        }
+        function test_microphone_gain_does_not_follow_an_old_gesture_to_a_new_source() {
+            controls.width = 620;
+            scene.audioState = pipewire;
+            // Different nodes may even have the same numeric id after unplug.
+            const first = {id: 10};
+            const second = {id: 10};
+            pipewire.source = first;
+            pipewire.sourceReady = true;
+            pipewire.micPercent = 45;
+            const bar = findChild(controls, "micVolumeSlider");
+            tryVerify(() => bar.visible && bar.enabled);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(bar.value, 50);
+            verify(bar.awaitingEcho);
+            const count = scene.actions.length;
+            pipewire.source = second;
+            compare(bar.value, 45, "same reading on a different source discards the old optimistic value");
+            verify(!bar.awaitingEcho);
+            const y = bar.height - 24;
+            mousePress(bar, bar.width - 20, y);
+            verify(bar.held);
+            pipewire.source = first;
+            pipewire.micPercent = 25;
+            compare(bar.held, false);
+            mouseRelease(bar, bar.width - 20, y);
+            compare(scene.actions.length, count, "the old release must not change the new microphone");
+            compare(bar.value, 25);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions.length, count + 1);
+            compare(scene.actions[count], {action: "mic-volume", value: "30"});
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
@@ -1536,6 +2172,65 @@ Item {
             scene.device = {sinks: [{id: 3}], defaultSink: 3};
             verify(picker.visible);
             compare(picker.note, "기본 출력");
+        }
+        function test_audio_device_section_loads_only_while_open() {
+            const toggle = findChild(controls, "audioDevicesToggle");
+            const loader = findChild(controls, "audioDevicesLoader");
+            verify(!toggle.visible, "no sound at all hides the section");
+            scene.device = {sound: {value: 42, muted: false}};
+            verify(toggle.visible);
+            verify(!loader.active, "nothing is bound while the section is closed");
+            const opened = activate("audioDevicesToggle");
+            verify(controls.audioDevicesExpanded);
+            tryCompare(loader, "status", Loader.Ready);
+            verify(loader.item.fallbackFocus === opened);
+            verify(findChild(loader.item, "audioDevicesUnavailable").visible, "the PipeWire double is not ready");
+            compare(scene.actions.length, 0, "opening the section asks the bridge for nothing");
+            keyClick(Qt.Key_Space);
+            verify(!controls.audioDevicesExpanded);
+            tryCompare(loader, "active", false);
+            verify(controls.focusControl("audioDevicesToggle"));
+        }
+        function test_input_picker_observes_default_and_keeps_keyboard_focus() {
+            scene.standaloneMode = true;
+            scene.audioState = pipewire;
+            const internal = {id: 51, description: "내장 마이크"};
+            const usb = {id: 52, description: "USB 마이크"};
+            pipewire.sourceNodes = [internal, usb];
+            pipewire.source = internal;
+            pipewire.sourceReady = true;
+            const picker = button("audioInputPicker");
+            tryCompare(picker, "visible", true);
+            compare(picker.note, "내장 마이크");
+            activate("audioInputPicker");
+            wait(20);
+            const row = button("audioInput_52");
+            verify(row.visible);
+            verify(!row.current);
+            activate("audioInput_52");
+            compare(pipewire.requestedSource, usb);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 마이크");
+            verify(!row.enabled);
+            verify(!findChild(controls, "micVolumeSlider").enabled);
+            pipewire.source = usb;
+            pipewire.sourceSelectionBusy = false;
+            pipewire.sourceSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 마이크");
+            verify(row.enabled);
+            compare(scene.actions.length, 0, "no bridge or implicit gain/mute write");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(picker.activeFocus);
+            verify(!picker.expanded);
+            const stale = controls.sourceChoiceRows[1];
+            const replacement = {id:52, description:"새 USB 마이크"};
+            pipewire.sourceNodes = [internal, replacement];
+            compare(controls.sourceChoiceNode(stale), null, "old delegate must not target reused device ID");
+            compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
+            pipewire.sourceNodes = [];
+            tryCompare(picker, "visible", false);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};
@@ -1661,6 +2356,59 @@ Item {
             pipewire.percent = 60;
             compare(bar.value, 60, "later changes, such as hardware keys, show again");
         }
+        function test_output_change_cancels_held_volume_and_old_echoes() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            const y = bar.height / 2;
+            mouseClick(bar, 20, y);
+            const finger = touchEvent(bar);
+            finger.press(0, bar, 60, y).commit();
+            finger.move(0, bar, 60 + bar.width / 4, y).commit();
+            tryVerify(() => bar.held);
+            tryVerify(() => volumeActions().length > 0, 1000);
+            const sent = volumeActions().length;
+            // Even if the new output reports an earlier queued value, the
+            // old gesture and its echo suppression no longer own this slider.
+            pipewire.defaultSink = 4;
+            pipewire.percent = 15;
+            compare(bar.held, false);
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, 15);
+            finger.move(0, bar, 60 + bar.width / 2, y).commit();
+            wait(200);
+            finger.release(0, bar, 60 + bar.width / 2, y).commit();
+            compare(volumeActions().length, sent);
+            compare(bar.value, 15);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(volumeActions().length, sent + 1);
+            compare(volumeActions()[sent].value, "20");
+        }
+        function test_output_change_cancels_mouse_press_and_same_level_echo() {
+            pipewire.defaultSink = 3;
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(bar.awaitingEcho);
+            compare(bar.value, 35);
+            // The next output has the same reported volume. It must still
+            // discard the previous device's optimistic value and echo timer.
+            pipewire.defaultSink = 4;
+            compare(bar.value, 30);
+            verify(!bar.awaitingEcho);
+            const count = volumeActions().length;
+            mousePress(bar, bar.width - 20, bar.height / 2);
+            verify(bar.held);
+            pipewire.defaultSink = 5;
+            pipewire.percent = 10;
+            mouseRelease(bar, bar.width - 20, bar.height / 2);
+            compare(volumeActions().length, count);
+            compare(bar.value, 10);
+        }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;
             const bar = findChild(controls, "volumeSlider");
@@ -1731,6 +2479,19 @@ Item {
             tryCompare(pull, "activeMotion", false);
             compare(tile.z, 0);
             compare(wrapper.z, 0);
+        }
+        function test_keyboard_shortcut_guide_opens_from_device_info() {
+            controls.infoExpanded = false;
+            wait(20);
+            controls.infoExpanded = true;
+            const row = button("openShortcutGuide");
+            tryVerify(() => row.visible);
+            compare(row.Accessible.name, "키보드 단축키");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "shortcuts");
+            controls.infoExpanded = false;
         }
         function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));

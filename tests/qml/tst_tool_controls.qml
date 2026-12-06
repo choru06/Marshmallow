@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import "shell" as Shell
+
+// The shared everyday-tool controls on their own: keyboard use, announced
+// names, touch sizes and boundaries that every tool page relies on.
+Item {
+    id: root
+    width: 480
+    height: 720
+    EverydayTheme { id: sampleTheme }
+
+    Column {
+        width: 400
+        spacing: 12
+        Shell.ToolChoice {
+            id: choice
+            width: 400
+            theme: sampleTheme
+            label: "길이 단위"
+            model: [{id: "mm", label: "밀리미터"}, {id: "cm", label: "센티미터"}, {id: "m", label: "미터"}]
+        }
+        Shell.ToolField {
+            id: field
+            width: 400
+            theme: sampleTheme
+            label: "값"
+        }
+        Shell.ToolResult {
+            id: result
+            width: 400
+            theme: sampleTheme
+        }
+    }
+    SignalSpy { id: activated; target: choice; signalName: "activated" }
+    SignalSpy { id: copied; target: result; signalName: "copyRequested" }
+
+    TestCase {
+        name: "ToolControls"
+        when: windowShown
+
+        function init() {
+            choice.popup.close();
+            choice.currentIndex = 0;
+            field.text = "";
+            result.valid = false;
+            result.value = "";
+            result.detail = "";
+            result.error = "";
+            result.copyValue = Qt.binding(() => result.value);
+            activated.clear();
+            copied.clear();
+            root.forceActiveFocus();
+        }
+        function resultText() {
+            const text = findChild(result, "toolResultText");
+            verify(text !== null);
+            return text;
+        }
+        function copyButton() {
+            const button = findChild(result, "copyResult");
+            verify(button !== null);
+            return button;
+        }
+
+        function test_choice_is_named_and_touch_sized() {
+            compare(choice.Accessible.name, "길이 단위");
+            verify(choice.height >= 48, "choice height " + choice.height);
+            compare(choice.displayText, "밀리미터");
+            compare(choice.currentValue, "mm");
+        }
+
+        function test_choice_keyboard_moves_and_clamps_at_the_ends() {
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            verify(choice.activeFocus);
+            compare(choice.background.border.width, 2, "a focused choice shows its focus ring");
+            keyClick(Qt.Key_Up);
+            compare(choice.currentIndex, 0, "Up at the first option stays there");
+            compare(activated.count, 0, "no change, no activation");
+            keyClick(Qt.Key_Down);
+            compare(choice.currentIndex, 1);
+            compare(choice.currentValue, "cm");
+            compare(activated.count, 1);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(choice.currentIndex, 2, "Down at the last option stays there");
+            compare(choice.currentValue, "m");
+            compare(activated.count, 2);
+            verify(choice.activeFocus);
+        }
+
+        function test_choice_popup_opens_selects_and_returns_focus() {
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(choice.popup, "opened", true);
+            const list = choice.popup.contentItem;
+            tryVerify(() => list.count === 3);
+            for (let index = 0; index < list.count; index++) {
+                tryVerify(() => list.itemAtIndex(index) !== null, 1000, "option " + index + " is created");
+                const option = list.itemAtIndex(index);
+                verify(option.height >= 48, "option " + index + " height " + option.height);
+            }
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Return);
+            tryCompare(choice.popup, "visible", false);
+            compare(choice.currentValue, "m");
+            compare(activated.count, 1);
+            verify(choice.activeFocus, "focus returns to the choice");
+        }
+
+        function test_choice_escape_keeps_the_value() {
+            choice.currentIndex = 1;
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(choice.popup, "opened", true);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Escape);
+            tryCompare(choice.popup, "visible", false);
+            compare(choice.currentValue, "cm");
+            compare(activated.count, 0);
+            verify(choice.activeFocus);
+        }
+
+        function test_choice_popup_stays_inside_a_short_window() {
+            verify(choice.popup.implicitHeight <= Math.max(choice.implicitHeight, root.Window.window.height));
+            verify(choice.popup.implicitHeight <= 280);
+        }
+
+        function test_field_is_named_and_limited() {
+            compare(field.Accessible.name, "값");
+            verify(field.height >= 48);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            compare(field.background.border.width, 2);
+            let text = "";
+            for (let index = 0; index < 70; index++) text += "9";
+            keyClick(Qt.Key_A, Qt.ControlModifier);
+            for (const character of text) keyClick(character);
+            compare(field.length, 64, "typing stops at the field's limit");
+            field.focus = false;
+            compare(field.background.border.width, 1);
+        }
+
+        function test_invalid_result_is_an_alert_without_copy() {
+            result.error = "숫자를 입력해 주세요";
+            const text = resultText();
+            compare(text.text, "숫자를 입력해 주세요");
+            compare(text.Accessible.role, Accessible.AlertMessage);
+            compare(text.Accessible.name, "숫자를 입력해 주세요");
+            verify(!copyButton().visible);
+            verify(!copyButton().enabled);
+        }
+
+        function test_valid_result_is_announced_and_copied_once() {
+            result.valid = true;
+            result.value = "12.5 cm";
+            const text = resultText();
+            compare(text.Accessible.role, Accessible.StaticText);
+            compare(text.Accessible.name, "결과 12.5 cm");
+            const button = copyButton();
+            verify(button.visible && button.enabled);
+            verify(button.height >= 48 && button.width >= 48);
+            compare(button.Accessible.name, "계산 결과 복사");
+            mouseClick(button);
+            compare(copied.count, 1);
+            compare(copied.signalArguments[0][0], "12.5 cm");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(copied.count, 2, "keyboard activation copies once too");
+            verify(button.activeFocus);
+        }
+
+        function test_copy_value_can_differ_and_empty_disables() {
+            result.valid = true;
+            result.value = "1,234";
+            result.copyValue = "1234";
+            mouseClick(copyButton());
+            compare(copied.signalArguments[0][0], "1234");
+            result.copyValue = "";
+            verify(copyButton().visible);
+            verify(!copyButton().enabled, "nothing to copy");
+            mouseClick(copyButton());
+            compare(copied.count, 1);
+        }
+
+        function test_result_switches_back_to_error() {
+            result.valid = true;
+            result.value = "3";
+            result.error = "값이 너무 큽니다";
+            result.valid = false;
+            compare(resultText().text, "값이 너무 큽니다");
+            compare(resultText().Accessible.role, Accessible.AlertMessage);
+            verify(!copyButton().visible);
+        }
+    }
+}

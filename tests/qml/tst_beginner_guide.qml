@@ -85,6 +85,7 @@ Item {
             model.closes = 0;
             palette.tipsSeen = false;
             palette.seenWrites = 0;
+            findChild(guide, "guideTipSearch").clear();
             const scroll = findChild(guide, "beginnerGuideScroll");
             scroll.contentY = 0;
             guide.forceActiveFocus();
@@ -209,6 +210,93 @@ Item {
             verify(names.indexOf("진행 중인 일") >= 0);
             verify(names.indexOf("앱 바") >= 0);
             verify(names.indexOf("아일랜드") < 0);
+        }
+
+        function visibleTipTitles() {
+            const titles = [];
+            for (let index = 0; index < guide.shownTips.length; index++) {
+                const row = findChild(guide, "guideTip_" + index);
+                verify(row !== null);
+                if (row.visible) titles.push(row.modelData[1]);
+            }
+            return titles;
+        }
+
+        function test_tip_search_shows_tips_containing_every_word() {
+            const field = findChild(guide, "guideTipSearch");
+            verify(field !== null);
+            compare(field.Accessible.name, "도움말 검색");
+            verify(field.height >= 48, "visible touch target");
+            compare(guide.shownTips.length, guide.tips.length, "blank search shows every tip");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick("a"); keyClick(Qt.Key_Backspace);
+            field.text = "알림 팝업";
+            tryCompare(guide.shownTips, "length", 1);
+            compare(visibleTipTitles(), ["알림"]);
+            field.text = "팝업 알림";
+            compare(guide.shownTips.length, 1, "word order does not matter");
+            field.text = "DELETE";
+            verify(guide.shownTips.some(tip => tip[1] === "키보드로 알림 지우기"), "case is ignored");
+            field.text = "알림".normalize("NFD");
+            verify(guide.shownTips.some(tip => tip[1] === "알림"), "decomposed Hangul still matches");
+            const result = findChild(guide, "guideTipResult");
+            field.text = "알림 팝업";
+            verify(result.visible);
+            compare(result.text, "도움말 1개를 찾았습니다.");
+            compare(result.Accessible.role, Accessible.AlertMessage);
+            compare(field.Accessible.description, result.text, "the field announces the count");
+            verify(findChild(guide, "guideTipSearchClear").visible);
+            verify(!findChild(guide, "guideTipEmptyClear").visible);
+        }
+
+        function test_no_result_offers_clear_and_escape_clears_search() {
+            const field = findChild(guide, "guideTipSearch");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "알림 손잡이";
+            compare(guide.shownTips.length, 0);
+            verify(!findChild(guide, "guideTips").visible, "an empty card is hidden");
+            const result = findChild(guide, "guideTipResult");
+            compare(result.text, "찾는 도움말이 없습니다. 다른 낱말로 찾아 보세요.");
+            const clear = findChild(guide, "guideTipEmptyClear");
+            verify(clear.visible);
+            verify(clear.width >= 48 && clear.height >= 48, "visible touch target");
+            mouseClick(clear);
+            compare(field.text, "");
+            verify(field.activeFocus, "focus returns to the search field");
+            compare(guide.shownTips.length, guide.tips.length);
+            verify(!clear.visible && !result.visible);
+
+            field.text = "없는도움말";
+            keyClick(Qt.Key_Escape);
+            compare(field.text, "", "Esc clears the search");
+            compare(model.closes, 0, "and does not close the guide");
+            verify(findChild(guide, "guideTips").visible);
+        }
+
+        function test_long_korean_tips_wrap_on_a_narrow_screen() {
+            guide.width = 300;
+            wait(30);
+            const field = findChild(guide, "guideTipSearch");
+            field.text = "최근 파일";
+            tryCompare(guide.shownTips, "length", 1);
+            const row = findChild(guide, "guideTip_0");
+            const body = findChild(row, "guideTipBody");
+            tryVerify(() => body.width > 0 && body.lineCount > 1, 1000,
+                      "a long sentence wraps");
+            const right = body.mapToItem(row, body.width, 0).x;
+            verify(right <= row.width - 16 + 0.5, "body stays inside its card");
+            verify(body.contentWidth <= body.width + 0.5);
+            const scroll = findChild(guide, "beginnerGuideScroll");
+            compare(scroll.contentWidth, scroll.width);
+        }
+
+        function test_recent_file_tip_is_only_offered_where_it_works() {
+            const hasRecent = () => guide.tips.some(tip => tip[1] === "최근 파일");
+            verify(hasRecent());
+            model.standaloneMode = false;
+            tryVerify(() => !hasRecent());
+            model.standaloneMode = true;
+            tryVerify(hasRecent);
         }
     }
 }
