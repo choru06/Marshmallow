@@ -93,6 +93,19 @@ Item {
         }
     }
 
+    // A component's own required "theme" would shadow the fixture id, so tests pass it in.
+    Component { id: headingLabel; Shell.ToolLabel { heading: true; text: "클립보드 기록" } }
+    Component { id: plainLabel; Shell.ToolLabel { text: "설명" } }
+    Component {
+        id: reasonButton
+        Shell.TouchButton { text: "고정"; disabledReason: "고정은 5개까지 할 수 있습니다." }
+    }
+    Component {
+        id: spareLevel
+        Shell.LevelBar { width: 400; label: "밝기"; symbol: "brightness"; level: 40 }
+    }
+    SignalSpy { id: settledSpy; signalName: "settled" }
+
     TestCase {
         name: "ShellAccessibility"
         when: windowShown
@@ -259,6 +272,64 @@ Item {
             compare(level.Accessible.description, "25%");
             keyClick(Qt.Key_Left);
             compare(level.value, 20);
+        }
+
+        function test_tool_label_heading_is_announced_as_heading() {
+            const heading = createTemporaryObject(headingLabel, root, {theme: theme});
+            compare(heading.Accessible.role, Accessible.Heading);
+            compare(heading.Accessible.name, "클립보드 기록");
+            const body = createTemporaryObject(plainLabel, root, {theme: theme});
+            compare(body.Accessible.role, Accessible.StaticText);
+            compare(body.Accessible.name, "설명");
+        }
+
+        function test_disabled_button_says_why() {
+            const button = createTemporaryObject(reasonButton, root, {theme: theme});
+            compare(button.Accessible.description, "", "an available action needs no reason");
+            button.enabled = false;
+            compare(button.Accessible.description, "고정은 5개까지 할 수 있습니다.");
+            button.enabled = true;
+            compare(button.Accessible.description, "");
+        }
+
+        function test_level_assistive_adjustment_reaches_the_device() {
+            const bar = createTemporaryObject(spareLevel, root, {theme: theme, y: 560});
+            settledSpy.target = bar;
+            settledSpy.clear();
+            compare(bar.Accessible.role, Accessible.Slider);
+            bar.Accessible.increaseAction();
+            compare(bar.value, 45);
+            compare(settledSpy.count, 1);
+            compare(settledSpy.signalArguments[0][0], 45);
+            bar.Accessible.decreaseAction();
+            compare(bar.value, 40);
+            compare(settledSpy.signalArguments[1][0], 40);
+        }
+
+        function test_level_page_keys_take_larger_steps() {
+            const bar = createTemporaryObject(spareLevel, root, {theme: theme, y: 560});
+            settledSpy.target = bar;
+            settledSpy.clear();
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_PageUp);
+            compare(bar.value, 50);
+            keyClick(Qt.Key_PageDown);
+            keyClick(Qt.Key_PageDown);
+            compare(bar.value, 30);
+            compare(settledSpy.count, 3);
+            bar.value = 95;
+            keyClick(Qt.Key_PageUp);
+            compare(bar.value, 100, "page steps stop at the end");
+        }
+
+        function test_level_ignores_an_unknown_reading() {
+            const bar = createTemporaryObject(spareLevel, root, {theme: theme, y: 560});
+            compare(bar.value, 40);
+            bar.level = NaN;
+            compare(bar.value, 40, "a missing reading never jumps the bar to an end");
+            compare(bar.Accessible.description, "40%");
+            bar.level = 70;
+            compare(bar.value, 70);
         }
     }
 }

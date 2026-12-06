@@ -97,3 +97,20 @@ test('quick power summary hides invalid readings and does not invent an estimate
     assert.equal(policy.presentation({...row(50,true),state:'charging',remainingSeconds:1}).minutes,1);
     assert.equal(policy.presentation(row(21)).low,false);
 });
+
+test("spoken summary is one sentence a screen reader can read", () => {
+    const entries = [
+        [{...row(42, true), state: "charging"}, "배터리 42%, 충전 중"],
+        [{...row(100, true), state: "full"}, "배터리 100%, 충전 완료"],
+        [{...row(80, true), state: "pending-charge"}, "배터리 80%, 충전 대기"],
+        [row(60, true), "배터리 60%, 전원 연결됨"],
+        [{...row(60), state: "discharging"}, "배터리 60%, 배터리 사용 중"],
+        [row(20), "배터리 20%, 배터리 부족"],
+        [row(5), "배터리 5%, 배터리 매우 부족"],
+        [row(0), "배터리 0%, 배터리 매우 부족"],
+        [null, ""],
+        [undefined, ""],
+        [{present: true, plugged: false, percent: Number.NaN}, ""],
+    ];
+    for (const [value, expected] of entries) assert.equal(policy.spokenSummary(value), expected);
+});

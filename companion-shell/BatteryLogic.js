@@ -26,6 +26,20 @@ function reading(native, daemon) {
     return valid(native) ? copy(native) : null;
 }
 
+// One full sentence for screen readers ("배터리 42%, 충전 중"); the chip itself
+// shows only the number. Warning wording follows the same 20%/5% thresholds.
+function spokenSummary(value) {
+    if (!valid(value)) return "";
+    let state;
+    if (value.plugged) {
+        state = value.state === "charging" ? "충전 중" : value.state === "full" ? "충전 완료"
+            : value.state === "pending-charge" ? "충전 대기" : "전원 연결됨";
+    } else {
+        state = value.percent <= 5 ? "배터리 매우 부족" : value.percent <= 20 ? "배터리 부족" : "배터리 사용 중";
+    }
+    return "배터리 " + value.percent + "%, " + state;
+}
+
 // A quick-control presentation is derived only from the current reading.
 function presentation(value) {
     if (!valid(value)) return null;
