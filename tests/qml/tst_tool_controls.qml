@@ -97,10 +97,12 @@ Item {
             tryCompare(choice.popup, "opened", true);
             const list = choice.popup.contentItem;
             tryVerify(() => list.count === 3);
+            const names = ["밀리미터", "센티미터", "미터"];
             for (let index = 0; index < list.count; index++) {
                 tryVerify(() => list.itemAtIndex(index) !== null, 1000, "option " + index + " is created");
                 const option = list.itemAtIndex(index);
                 verify(option.height >= 48, "option " + index + " height " + option.height);
+                compare(option.Accessible.name, names[index]);
             }
             keyClick(Qt.Key_Down);
             keyClick(Qt.Key_Down);

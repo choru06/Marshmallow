@@ -49,8 +49,10 @@ ComboBox {
         width: choice.width
         height: Design.touchTarget + Design.spacing[0]
         highlighted: choice.highlightedIndex === index
+        text: modelData.label
+        Accessible.name: text
         contentItem: Text {
-            text: option.modelData.label
+            text: option.text
             textFormat: Text.PlainText
             color: choice.theme.ink
             elide: Text.ElideRight
