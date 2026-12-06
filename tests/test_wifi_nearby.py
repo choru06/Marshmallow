@@ -145,6 +145,35 @@ class NearbyWifiTests(unittest.TestCase):
                          ["nmcli", "connection", "modify", "uuid", NEW, "connection.autoconnect", "no"])
         self.assertEqual(run.call_count, 6, "a failed join is not replayed")
 
+    def test_autoconnect_cleanup_continues_after_individual_failure(self):
+        later = "f0000000-1111-4222-8333-444455556666"
+        for failure in (OSError("unavailable"), subprocess.TimeoutExpired("nmcli", 5),
+                        subprocess.CalledProcessError(1, "nmcli")):
+            with self.subTest(failure=failure):
+                run = Mock(side_effect=[profiles(later, SAVED, NEW), failure, ""])
+                self.assertFalse(wifi.disable_new_autoconnect(run, {SAVED}))
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    wifi.PROFILES,
+                    ["nmcli", "connection", "modify", "uuid", NEW, "connection.autoconnect", "no"],
+                    ["nmcli", "connection", "modify", "uuid", later, "connection.autoconnect", "no"]])
+                self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [3, 5, 5])
+
+    def test_autoconnect_cleanup_does_not_write_without_profile_list(self):
+        for failure in (OSError("unavailable"), subprocess.TimeoutExpired("nmcli", 3)):
+            with self.subTest(failure=failure):
+                run = Mock(side_effect=failure)
+                self.assertFalse(wifi.disable_new_autoconnect(run, {SAVED}))
+                run.assert_called_once_with(wifi.PROFILES, timeout=3)
+        run = Mock(return_value=profiles(SAVED))
+        self.assertTrue(wifi.disable_new_autoconnect(run, {SAVED}))
+        run.assert_called_once_with(wifi.PROFILES, timeout=3)
+
+    def test_successful_cleanup_updates_only_new_profiles(self):
+        later = "f0000000-1111-4222-8333-444455556666"
+        run = Mock(side_effect=[profiles(later, SAVED, NEW), "", ""])
+        self.assertTrue(wifi.disable_new_autoconnect(run, {SAVED}))
+        self.assertEqual([call.args[0][4] for call in run.call_args_list[1:]], [NEW, later])
+
     def test_autoconnect_left_on_is_reported_not_success(self):
         cases = (
             # Joined and confirmed, but the profile could not be changed.

@@ -32,14 +32,26 @@ def command(args, timeout=5):
                           env={**os.environ, "LC_ALL": "C"}).stdout
 
 
-def parse_profiles(listing, active):
-    names = []
+def parse_profiles(listing, active=None):
+    names, marked = [], []
     for line in listing.splitlines():
-        match = re.fullmatch(r"\s*\*?\s*(power-saver|balanced|performance):\s*", line)
-        if match and match[1] not in names:
-            names.append(match[1])
+        match = re.fullmatch(r"\s*(\*)?\s*([a-z][a-z0-9-]*):\s*", line)
+        if not match:
+            continue
+        marker, name = match.groups()
+        if marker:
+            marked.append(name)
+        if name in PROFILES and name not in names:
+            names.append(name)
+    if not names or len(marked) > 1:
+        raise ValueError("Unrecognized power profile")
+    if active is None:
+        # Older or compatible providers without a selection marker need get.
+        if not marked:
+            return None
+        active = marked[0]
     active = active.strip()
-    if active not in names:
+    if active not in names or (marked and active != marked[0]):
         raise ValueError("Unrecognized power profile")
     return {"profiles": [name for name in PROFILES if name in names], "active": active}
 
@@ -47,7 +59,13 @@ def parse_profiles(listing, active):
 def power_status():
     if not shutil.which("powerprofilesctl"):
         return {"profiles": [], "active": ""}
-    return parse_profiles(command(["powerprofilesctl", "list"]), command(["powerprofilesctl", "get"]))
+    listing = command(["powerprofilesctl", "list"])
+    # list already includes the active profile. Avoid a second process and
+    # a separate observation unless the provider omits the marker.
+    snapshot = parse_profiles(listing)
+    if snapshot is not None:
+        return snapshot
+    return parse_profiles(listing, command(["powerprofilesctl", "get"]))
 
 
 def set_power(name):

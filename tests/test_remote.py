@@ -120,6 +120,53 @@ class RemoteProbeTests(unittest.TestCase):
             self.assertNotIn("fixture-password", json.dumps(snapshot))
         self.assertTrue(all("hasSecret" not in row for row in profiles))
 
+    def test_probe_overlaps_monitor_and_keyring_without_parallel_secret_reads(self):
+        profiles = [{"server": "one.local", "username": "alice"},
+                    {"server": "one.local", "username": "bob"},
+                    {"server": "two.local", "username": "alice"}]
+        barrier = threading.Barrier(2)
+        caller = threading.get_ident()
+        monitor_rows = [{"output": "eDP-1"}]
+        secret_calls = []
+
+        def monitors():
+            barrier.wait(timeout=2)
+            return monitor_rows
+
+        def credentials(server):
+            self.assertEqual(threading.get_ident(), caller)
+            secret_calls.append(server)
+            if server == "one.local":
+                barrier.wait(timeout=2)
+                return "alice", "fixture-password"
+            return "", ""
+
+        with patch.object(remote, "detect_monitors", side_effect=monitors), \
+                patch.object(remote, "load_profiles", return_value=profiles), \
+                patch.object(remote.shutil, "which", return_value="/fixture/tool"), \
+                patch.object(remote, "secret_credentials", side_effect=credentials):
+            snapshot = remote.cmd_probe()
+        self.assertEqual(snapshot["monitors"], monitor_rows)
+        self.assertEqual(secret_calls, ["one.local", "two.local"])
+        self.assertEqual([row["hasStoredSecret"] for row in snapshot["profiles"]], [True, True, False])
+        self.assertEqual([row["hasSecret"] for row in snapshot["profiles"]], [True, False, False])
+        self.assertNotIn("fixture-password", json.dumps(snapshot))
+
+    def test_probe_skips_worker_without_keyring_work(self):
+        for profiles, keyring in (([], True), ([{"server": "one.local", "username": "alice"}], False)):
+            with self.subTest(profiles=profiles, keyring=keyring), \
+                    patch.object(remote, "detect_monitors", return_value=[]) as monitors, \
+                    patch.object(remote, "load_profiles", return_value=profiles), \
+                    patch.object(remote.shutil, "which", return_value="/fixture/tool" if keyring else None), \
+                    patch.object(remote, "secret_credentials") as credentials, \
+                    patch.object(remote, "ThreadPoolExecutor") as pool:
+                snapshot = remote.cmd_probe()
+                monitors.assert_called_once_with()
+                credentials.assert_not_called()
+                pool.assert_not_called()
+                self.assertEqual(snapshot["keyringAvailable"], keyring)
+                self.assertEqual(len(snapshot["profiles"]), len(profiles))
+
     def test_probe_no_keyring_never_reads_secrets(self):
         profiles = [{"server": "pc.local", "username": "alice"}]
         with patch.object(remote, "detect_monitors", return_value=[]), \

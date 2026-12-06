@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Explicit one-shot read-only engine inventory. No polling or auto-start."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 import selectors
 import shutil
@@ -86,9 +87,16 @@ def flatpak_inventory(lookup=shutil.which, runner=bounded_query):
         binary = command("flatpak", lookup)
     except CompatError:
         return {"status": "command-missing", "apps": [], "sources": {}}
+    # Independent read-only installations. Keep the existing per-query
+    # limits and merge results in scope order, regardless of completion order.
+    scopes = ("user", "system")
+    with ThreadPoolExecutor(max_workers=len(scopes)) as pool:
+        pending = {scope: pool.submit(runner, (binary, "list", "--app", "--" + scope, "--columns=ref:full"))
+                   for scope in scopes}
+        results = {scope: future.result() for scope, future in pending.items()}
     sources, apps = {}, []
-    for scope in ("user", "system"):
-        status, raw = runner((binary, "list", "--app", "--" + scope, "--columns=ref:full"))
+    for scope in scopes:
+        status, raw = results[scope]
         if status != "ok":
             sources[scope] = {"status": status}
             continue

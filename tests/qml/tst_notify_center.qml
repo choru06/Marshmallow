@@ -70,6 +70,51 @@ Item {
             server.notification(note);
             return note;
         }
+        function test_temporary_quiet_expiry_preserves_history_critical_and_manual_mode() {
+            const ordinary = deliver();
+            const urgent = deliver({urgency: 2});
+            verify(center.startTemporaryQuiet());
+            compare(center.temporaryQuietRemaining, 60);
+            verify(center.effectiveQuiet);
+            verify(!center.quiet);
+            verify(!center.popups.includes(ordinary));
+            verify(center.popups.includes(urgent));
+            verify(center.list.includes(ordinary));
+            const deadline = center.temporaryQuietUntil;
+            verify(!center.startTemporaryQuiet());
+            compare(center.temporaryQuietUntil, deadline);
+            const suppressed = deliver();
+            verify(!center.popups.includes(suppressed));
+            verify(center.list.includes(suppressed));
+            center.refreshTemporaryQuiet(deadline - 60000);
+            compare(center.temporaryQuietRemaining, 1);
+            center.quiet = true;
+            center.refreshTemporaryQuiet(deadline);
+            compare(center.temporaryQuietRemaining, 0);
+            compare(center.temporaryQuietUntil, 0);
+            verify(center.effectiveQuiet, "manual/focus quiet survives temporary expiry");
+            center.quiet = false;
+            verify(!center.effectiveQuiet);
+            verify(!center.popups.includes(suppressed), "old popups are not replayed");
+            const fresh = deliver();
+            verify(center.popups.includes(fresh));
+        }
+        function test_temporary_quiet_cancel_and_expired_delivery() {
+            center.quiet = true;
+            verify(!center.startTemporaryQuiet());
+            center.quiet = false;
+            verify(center.startTemporaryQuiet());
+            verify(center.stopTemporaryQuiet());
+            verify(!center.stopTemporaryQuiet());
+            verify(!center.effectiveQuiet);
+            verify(center.startTemporaryQuiet());
+            // Model a delayed timer/resume: delivery itself expires the period.
+            center.temporaryQuietUntil = Date.now() - 1;
+            const fresh = deliver();
+            compare(center.temporaryQuietRemaining, 0);
+            verify(!center.effectiveQuiet);
+            verify(center.popups.includes(fresh));
+        }
         function test_read_state_keeps_history_and_new_delivery_is_unread() {
             center.quiet = true;
             const first = deliver({appName:"메일"});
