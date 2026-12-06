@@ -244,6 +244,13 @@ Scope {
             && Folders.folderPath(path) === path && Array.isArray(theme.favoriteFolders)
             && theme.favoriteFolders.includes(path);
     }
+    // Once the selected favorite disappears, this request is no longer
+    // authorized even if another output re-adds the same literal path.
+    function validatePendingFavorite() {
+        if (!filePlacePending || !filePlaceFavorite || hasFavoriteFolder(filePlaceFavorite)) return;
+        cancelFilePlace();
+        filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+    }
     function openFavoriteFolder(path) {
         if (page !== "apps" || filePlaceBusy || !hasFavoriteFolder(path)) return false;
         filePlacePending = true;
@@ -296,6 +303,12 @@ Scope {
             }
             scene.closeSheet();
         }
+    }
+    Connections {
+        target: scene.theme
+        ignoreUnknownSignals: true
+        function onFavoriteFoldersChanged() { scene.validatePendingFavorite(); }
+        function onSettingsLoadedChanged() { scene.validatePendingFavorite(); }
     }
     function createDesktopShortcut(id) {
         if (typeof id === "string" && id) runAction("desktop-shortcut", id);

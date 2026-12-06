@@ -28,7 +28,7 @@ function fixture() {
         get(target,key){return key in target ? target[key] : scene[key];},
         set(target,key,value){if(key in target)target[key]=value;else scene[key]=value;return true;}});
     Object.assign(scene, new Function("context", "with(context){\n" + methods
-        + "\nreturn {cancelFilePlace,hasFavoriteFolder,openFavoriteFolder,openFilePlace, finish:" + handler + "};}")(context));
+        + "\nreturn {cancelFilePlace,hasFavoriteFolder,openFavoriteFolder,openFilePlace, validatePendingFavorite, finish:" + handler + "};}")(context));
     function finish(result) {filePlaceRequest.running = false; scene.finish(result);}
     return {scene, folder, opened, calls, filePlaceRequest, finish, uri: "file:///mnt/" + encodeURIComponent("작업 #?%")};
 }
@@ -84,4 +84,43 @@ test("failed helper startup releases the favorite request; normal file-place nav
     assert.deepEqual(f.calls[1],["python3","-B","bridge.py","file-place","downloads"]);
     f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
     assert.deepEqual(f.opened,["file:///home/user/Downloads"]);
+});
+
+test("removing then restoring a favorite during resolution never revives the old request", () => {
+    const f = fixture();
+    assert.equal(f.scene.openFavoriteFolder(f.folder), true);
+    f.scene.theme.favoriteFolders = [];
+    f.scene.validatePendingFavorite();
+    f.scene.theme.favoriteFolders = [f.folder];
+    f.scene.validatePendingFavorite();
+    assert.equal(f.scene.filePlacePending, false);
+    assert.equal(f.scene.openFavoriteFolder(f.folder), false, "the previous helper is still draining");
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened, []);
+    assert.equal(f.scene.page, "apps");
+    assert.equal(f.scene.openFavoriteFolder(f.folder), true);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened, [f.uri]);
+});
+test("unrelated favorite list changes preserve the selected folder; unavailable settings invalidate it", () => {
+    const f = fixture();
+    assert.equal(f.scene.openFavoriteFolder(f.folder), true);
+    f.scene.theme.favoriteFolders = ["/tmp/another", f.folder];
+    f.scene.validatePendingFavorite();
+    assert.equal(f.scene.filePlacePending, true);
+    f.scene.theme.settingsLoaded = false;
+    f.scene.validatePendingFavorite();
+    f.scene.theme.settingsLoaded = true;
+    f.scene.validatePendingFavorite();
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened, []);
+    assert.equal(f.scene.page, "apps");
+});
+test("non-favorite requests remain independent of favorite membership changes", () => {
+    const f = fixture();
+    assert.equal(f.scene.openFilePlace("downloads"), true);
+    f.scene.theme.favoriteFolders = [];
+    f.scene.validatePendingFavorite();
+    f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
+    assert.deepEqual(f.opened, ["file:///home/user/Downloads"]);
 });
