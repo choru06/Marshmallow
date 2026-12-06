@@ -7,14 +7,14 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
         keyboard::FilterResult,
-        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
+        pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent, RelativeMotionEvent},
         touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent},
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
 use tracing::{debug, info};
@@ -31,12 +31,51 @@ use crate::{
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
+/// Keep the pointer inside the current output's half-open logical bounds.
+/// Non-finite samples can be produced by a nested host during zero-size
+/// transitions and must not reach hit testing or a move/resize grab.
+fn clamp_pointer(location: Point<f64, Logical>, output: Rectangle<i32, Logical>) -> Option<Point<f64, Logical>> {
+    if !location.x.is_finite() || !location.y.is_finite() || output.size.w <= 0 || output.size.h <= 0 {
+        return None;
+    }
+    let left = f64::from(output.loc.x);
+    let top = f64::from(output.loc.y);
+    // Stay inside the last logical pixel without rounding subpixel motion.
+    let right = left + f64::from(output.size.w) - 1.0 / 1024.0;
+    let bottom = top + f64::from(output.size.h) - 1.0 / 1024.0;
+    Some((location.x.clamp(left, right), location.y.clamp(top, bottom)).into())
+}
+
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
                 self.on_key(event.key_code(), event.state(), event.time_msec());
+            }
+            InputEvent::PointerMotion { event } => {
+                if let Some(pointer) = self.seat.get_pointer() {
+                    let delta = event.delta();
+                    let delta_unaccel = event.delta_unaccel();
+                    let location = pointer.current_location() + delta;
+                    if delta_unaccel.x.is_finite() && delta_unaccel.y.is_finite() {
+                        if let Some(location) = clamp_pointer(location, self.output_geometry()) {
+                            let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
+                            pointer.motion(self, under.clone(), &MotionEvent {
+                                location,
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: event.time_msec(),
+                            });
+                            pointer.relative_motion(self, under, &RelativeMotionEvent {
+                                delta,
+                                delta_unaccel,
+                                utime: event.time(),
+                            });
+                            pointer.frame(self);
+                            self.pointer_motion_damage();
+                        }
+                    }
+                }
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let output = self.output_geometry();
@@ -90,8 +129,7 @@ impl State {
                     touch.cancel(self);
                 }
             }
-            // Relative motion, gestures, tablets and switches arrive with the
-            // libinput backend in stage 1/2.
+            // Gestures, tablets and switches arrive with the libinput backend.
             _ => {}
         }
     }
@@ -225,6 +263,9 @@ impl State {
     }
 
     fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+        let Some(location) = clamp_pointer(location, self.output_geometry()) else {
+            return;
+        };
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -239,7 +280,15 @@ impl State {
             },
         );
         pointer.frame(self);
-        if !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
+        self.pointer_motion_damage();
+    }
+
+    fn pointer_motion_damage(&mut self) {
+        // Native host cursors need no compositor repaint, but drag icons
+        // are composited regardless of the cursor type.
+        if self.dnd_icon.is_some()
+            || matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Surface(_))
+        {
             self.needs_redraw = true;
         }
     }
@@ -338,5 +387,28 @@ impl State {
                 time,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_stays_inside_offset_output_and_preserves_subpixel_motion() {
+        let output = Rectangle::new((-200, 100).into(), (300, 200).into());
+        assert_eq!(clamp_pointer((-199.75, 100.25).into(), output), Some((-199.75, 100.25).into()));
+        let clamped = clamp_pointer((800.0, -100.0).into(), output).unwrap();
+        assert!(clamped.x < 100.0 && clamped.x > 99.0);
+        assert_eq!(clamped.y, 100.0);
+        assert_eq!(clamp_pointer((-800.0, 200.0).into(), output), Some((-200.0, 200.0).into()));
+    }
+
+    #[test]
+    fn invalid_samples_and_empty_outputs_are_rejected() {
+        let output = Rectangle::new((0, 0).into(), (100, 100).into());
+        assert!(clamp_pointer((f64::NAN, 0.0).into(), output).is_none());
+        assert!(clamp_pointer((0.0, f64::INFINITY).into(), output).is_none());
+        assert!(clamp_pointer((0.0, 0.0).into(), Rectangle::new((0, 0).into(), (0, 100).into())).is_none());
     }
 }
