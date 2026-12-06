@@ -544,6 +544,49 @@ Item {
             compare(opened, "");
             compare(copied, "");
         }
+        function test_preview_explicit_and_stale_replies_are_discarded() {
+            card.requested = true;
+            const first = {id:key, name:"한글.md", folder:"/home/user/Documents", canOpen:true};
+            const second = {id:"b".repeat(64), name:"model.blend", folder:"/home/user/Work", canOpen:true};
+            reply({ok:true,value:{rows:[first,second]}});
+            tryCompare(card,"busy",false);
+            const button = findChild(card,"recentPreview_" + key);
+            verify(button !== null);
+            tryVerify(() => button.visible && button.width >= 48 && button.height >= 48);
+            verify(!findChild(card,"recentPreview_" + second.id).visible);
+            const serial = request.serial;
+            verify(card.previewValue === null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-2),["preview",key]);
+            compare(request.serial,serial + 1);
+            const body = "<b>한글</b>\n원문";
+            reply({ok:true,value:{id:key,kind:"text",text:body,truncated:false}});
+            tryCompare(card,"busy",false);
+            const preview = findChild(card,"recentPreviewText_" + key);
+            verify(preview.visible);
+            compare(preview.text,body);
+            compare(preview.textFormat,Text.PlainText);
+            keyClick(Qt.Key_Escape);
+            verify(card.previewValue === null);
+            card.togglePreview(key);
+            const search = findChild(card,"recentFilesSearch");
+            search.text = "blend";
+            search.text = "";
+            reply({ok:true,value:{id:key,kind:"text",text:body,truncated:false}});
+            tryCompare(card,"busy",false);
+            verify(card.previewValue === null);
+            card.togglePreview(key);
+            reply({ok:true,value:{id:second.id,kind:"text",text:body,truncated:false}});
+            tryCompare(card,"busy",false);
+            verify(card.previewValue === null);
+            verify(card.previewError !== "");
+            card.requested = false;
+            compare(card.previewId,"");
+            compare(card.previewError,"");
+            compare(opened,"");
+            compare(copied,"");
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});

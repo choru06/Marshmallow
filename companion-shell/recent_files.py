@@ -185,12 +185,93 @@ def properties(path, key):
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
 
 
+def preview_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def text_preview(stream):
+    import codecs
+    raw = stream.read(8193)
+    truncated = len(raw) > 8192
+    text = codecs.getincrementaldecoder('utf-8-sig')().decode(raw[:8192], final=not truncated)
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    if re.search(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', text):
+        raise RecentError('일반 UTF-8 텍스트 파일만 미리 볼 수 있습니다.')
+    clipped = '\n'.join(text[:2048].split('\n')[:24])
+    return {'kind': 'text', 'text': clipped, 'truncated': truncated or clipped != text}
+
+
+def image_preview(stream, suffix):
+    import base64
+    import io
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as error:
+        raise RecentError('이미지 미리보기에는 Pillow가 필요합니다. 파일을 직접 여세요.') from error
+    formats = {'.png': 'PNG', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.webp': 'WEBP'}
+    try:
+        with Image.open(stream, formats=[formats[suffix]]) as source:
+            if source.width * source.height > 12_000_000 or source.width <= 0 or source.height <= 0:
+                raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
+            oriented = ImageOps.exif_transpose(source)
+            width, height = oriented.size
+            oriented.thumbnail((320, 320))
+            # New pixels only: never forward source EXIF, ICC, comments or URLs.
+            clean = Image.new('RGBA', oriented.size)
+            clean.paste(oriented.convert('RGBA'))
+            buffer = io.BytesIO()
+            clean.save(buffer, format='PNG')
+            data = buffer.getvalue()
+            if len(data) > 512 * 1024:
+                raise RecentError('미리보기 크기를 초과했습니다. 파일을 직접 여세요.')
+            return {'kind': 'image', 'png': base64.b64encode(data).decode('ascii'),
+                    'width': width, 'height': height}
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError) as error:
+        if isinstance(error, RecentError):
+            raise
+        raise RecentError('이미지를 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
+
+
+def preview(path, key):
+    if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+        raise RecentError('최근 파일을 다시 선택하세요.')
+    for row, target in entries(path):
+        if row['id'] != key:
+            continue
+        suffix = target.suffix.casefold()
+        text_kind = suffix in ('.txt', '.md', '.csv', '.log')
+        image_kind = suffix in ('.png', '.jpg', '.jpeg', '.webp')
+        if not row['canOpen'] or not (text_kind or image_kind):
+            raise RecentError('이 파일은 미리 볼 수 없습니다. 파일을 직접 여세요.')
+        try:
+            before = target.lstat()
+            if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o111:
+                raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+            fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, 'rb') as stream:
+                signature = preview_signature(before)
+                if preview_signature(os.fstat(stream.fileno())) != signature:
+                    raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                if image_kind and before.st_size > 16 * 1024 * 1024:
+                    raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
+                value = text_preview(stream) if text_kind else image_preview(stream, suffix)
+                if (preview_signature(os.fstat(stream.fileno())) != signature
+                        or preview_signature(target.lstat()) != signature):
+                    raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                return {'id': key, **value}
+        except (OSError, UnicodeError) as error:
+            raise RecentError('파일을 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
+    raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
+
+
 def main(args):
     path = database(os.environ)
     if args == ['list']:
         return {'rows': list_recent(path)}
     if args == ['list-properties']:
         return {'rows': list_recent(path, include_properties=True)}
+    if len(args) == 2 and args[0] == 'preview':
+        return preview(path, args[1])
     if len(args) == 2 and args[0] == 'properties':
         return properties(path, args[1])
     if len(args) == 3 and args[0] == 'resolve':

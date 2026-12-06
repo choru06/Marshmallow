@@ -296,5 +296,100 @@ class RecentFilesTests(unittest.TestCase):
                          [exact.name, backup.name, prefix.name])
 
 
+    def test_preview_text_is_explicit_plain_and_bounded(self):
+        target = self.file('한글.md')
+        body = '<img src="https://example.invalid/a">\r\n안녕하세요'
+        target.write_bytes(body.encode('utf-8'))
+        self.write(self.bookmark(target.as_uri()))
+        row = recent.list_recent(self.db)[0]
+        self.assertNotIn('text', row)
+        self.assertEqual(recent.preview(self.db, row['id']), {
+            'id': row['id'], 'kind': 'text', 'text': body.replace('\r\n', '\n'), 'truncated': False})
+        target.write_text('가' * 4000, encoding='utf-8')
+        result = recent.preview(self.db, row['id'])
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(result['text']), 2048)
+        self.assertTrue(result['text'].startswith('가'))
+        target.write_text('line\n' * 100, encoding='utf-8')
+        result = recent.preview(self.db, row['id'])
+        self.assertTrue(result['truncated'])
+        self.assertLessEqual(len(result['text'].splitlines()), 24)
+
+    def test_preview_rejects_binary_executable_private_and_stale(self):
+        target = self.file('document.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for raw in (b'hello\0world', b'\xff\xff', b'hello\x1bworld'):
+            target.write_bytes(raw)
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+        target.write_text('safe')
+        target.chmod(0o700)
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+        target.chmod(0o600)
+        self.write(self.bookmark(target.as_uri()), self.bookmark(target.as_uri(), extra='<private/>'))
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+        self.write(self.bookmark(target.as_uri()))
+        target.unlink()
+        target.symlink_to(self.file('different.txt'))
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+        target.unlink()
+        os.mkfifo(target)
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+
+    def test_preview_rejects_unsupported_and_invalid_keys(self):
+        target = self.file('document.blend')
+        self.write(self.bookmark(target.as_uri()))
+        for key in (recent.list_recent(self.db)[0]['id'], str(target), 'a' * 64):
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+
+    def test_preview_image_is_bounded_png_without_original_metadata(self):
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import base64
+        import io
+        target = self.root / 'texture.png'
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text('Comment', 'private metadata')
+        Image.new('RGB', (800, 400), 'red').save(target, pnginfo=metadata)
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        result = recent.preview(self.db, key)
+        self.assertEqual(result['kind'], 'image')
+        self.assertEqual(result['id'], key)
+        self.assertEqual((result['width'], result['height']), (800, 400))
+        with Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))) as thumb:
+            self.assertEqual(thumb.format, 'PNG')
+            self.assertEqual(thumb.size, (320, 160))
+            self.assertNotIn('Comment', thumb.info)
+        target.write_bytes(b'not an image')
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+        Image.new('RGB', (4000, 4000)).save(target)
+        with self.assertRaises(recent.RecentError):
+            recent.preview(self.db, key)
+
+    def test_preview_rechecks_identity_on_open(self):
+        from unittest.mock import patch
+        target = self.file('original.txt')
+        replacement = self.file('replacement.txt')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        original_open = os.open
+        def replace_before_open(path, *args, **kwargs):
+            if Path(path) == target:
+                replacement.replace(target)
+            return original_open(path, *args, **kwargs)
+        with patch.object(os, 'open', side_effect=replace_before_open):
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+
 if __name__ == '__main__':
     unittest.main()

@@ -41,6 +41,7 @@ Scope {
         drain.stop();
         let result = null;
         try { result = JSON.parse(worker.reply); } catch (_) {}
+        worker.reply = "";
         const valid = result !== null && typeof result === "object" && !Array.isArray(result)
                       && typeof result.ok === "boolean";
         if (timedOut) result = {ok: false, error: "timeout"};
