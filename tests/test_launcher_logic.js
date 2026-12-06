@@ -201,10 +201,10 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', 'auto-power':'autoPowerModeToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'auto-power':'autoPowerModeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -356,6 +356,17 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),false);
 });
 
+test('startup apps search only navigates to the opted-in profile setting', () => {
+    for (const word of ['자동 시작','시작 프로그램','로그인 앱','startup apps','autostart','login items']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'startup-apps'), false);
+        const row = logic.settingMatches(word, {startupApps:true}).find(entry => entry.id === 'startup-apps');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'startupAppsToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {startupApps:true}).some(entry => entry.id === 'startup-apps'), word);
+    }
+});
+
 
 test('recent file search is explicit, separate from places, and preserves literal queries', () => {
     assert.equal(logic.recentFileQuery('최근 파일: 한글 Ｂｌｅｎｄｅｒ'), '한글 Blender');
@@ -392,15 +403,19 @@ test('default app search only navigates to the independent session control', () 
     }
 });
 
-test('automatic power mode search only navigates when the setting can be used', () => {
-    for (const word of ['자동 전원 모드','배터리 절전','전원 연결','power policy','battery saver']) {
-        assert.equal(logic.settingMatches(word, {}).some(row => row.id === 'auto-power'), false);
-        const row = logic.settingMatches(word, {autoPower:true}).find(row => row.id === 'auto-power');
-        assert.ok(row, word);
-        assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
-        assert.equal(row.run, undefined);
-        assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
-    }
+test('folder path namespace preserves case, Unicode and literal percent characters', () => {
+    assert.equal(logic.folderQuery('폴더: ~/Work/Blender #1'), '~/Work/Blender #1');
+    assert.equal(logic.folderQuery('FOLDER: /home/me/Assets/%20'), '/home/me/Assets/%20');
+    assert.equal(logic.folderQuery('폴더： ~/프로젝트/Ａ'), '~/프로젝트/Ａ');
+    assert.equal(logic.folderQuery('폴더: ~/Folder '), '~/Folder ');
+    assert.equal(logic.folderQuery('폴더:'), '');
+    for (const value of ['파일: ~/Work','settings: folder','~/Work','folder'])
+        assert.equal(logic.folderQuery(value),null);
+    for (const value of ['~/Work/Blender #1','/home/me/Assets/%20','~/프로젝트/Ａ','~/Folder '])
+        assert.ok(logic.validFolderPath(value));
+    for (const value of ['', 'relative', '~other/Work','file:///home/me','https://example.com',
+        '~/../etc','~/a/../b','~/a\\b','//etc','~/a//b','~/a\u202eb','~/a\nb','~/a\0b','~/'+'a'.repeat(4096)])
+        assert.equal(logic.validFolderPath(value),false,value);
 });
 
 test('explicit settings browse returns the entire available closed catalog', () => {
@@ -484,3 +499,15 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+
+test('automatic power mode search only navigates when the setting can be used', () => {
+    for (const word of ['자동 전원 모드','배터리 절전','전원 연결','power policy','battery saver']) {
+        assert.equal(logic.settingMatches(word, {}).some(row => row.id === 'auto-power'), false);
+        const row = logic.settingMatches(word, {autoPower:true}).find(row => row.id === 'auto-power');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
+    }
+});

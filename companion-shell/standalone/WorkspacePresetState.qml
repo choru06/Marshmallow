@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQml
+import "WorkspacePresetLogic.js" as Logic
+
+QtObject {
+    id: state
+    required property var backend
+    property var preset: null
+    property bool busy: false
+    property var remaining: []
+    property var pendingEntry: null
+    property bool acknowledged: false
+    property int confirmed: 0
+    property int total: 0
+    property string message: ""
+    readonly property bool supported: Logic.supported(backend.snapshot)
+    readonly property var captureCandidate: Logic.capture(backend.snapshot)
+    readonly property bool canSave: !busy && !backend.actionBusy && captureCandidate!==null
+    readonly property bool canRestore: !busy && !backend.actionBusy && preset!==null && Logic.plan(preset,backend.snapshot)!==null
+    readonly property int savedCount: preset ? preset.entries.length : 0
+    function save() {
+        if (!canSave) return false;
+        const candidate=Logic.capture(backend.snapshot);
+        if (!candidate) return false;
+        preset=candidate;
+        message="창 " + savedCount + "개의 작업 공간을 기억했어요.";
+        return true;
+    }
+    function restore() {
+        if (!canRestore) return false;
+        const changes=Logic.plan(preset,backend.snapshot);
+        if (!changes) return false;
+        if (!changes.length) {
+            message="이미 기억한 작업 공간에 있어요.";
+            return true;
+        }
+        remaining=changes.slice();
+        confirmed=0;
+        total=changes.length;
+        busy=true;
+        message="작업 공간 복원 중 · 0/" + total;
+        advance();
+        return true;
+    }
+    function finish(text) {
+        observationDeadline.stop();
+        busy=false;
+        pendingEntry=null;
+        acknowledged=false;
+        remaining=[];
+        message=text;
+    }
+    function stop() {
+        if (busy) finish("복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
+    }
+    function invalidate() {
+        preset=null;
+        if (busy) finish("창 또는 작업 공간이 바뀌어 복원을 중단했어요. 다시 기억하세요.");
+        else message="창 또는 작업 공간이 바뀌었어요. 다시 기억하세요.";
+    }
+    function checkSnapshot() {
+        if (!preset) return;
+        // Once a saved window or workspace disappears, never rebind its ID.
+        if (Logic.plan(preset,backend.snapshot)===null) { invalidate(); return; }
+        observe();
+    }
+    function advance() {
+        if (!busy || pendingEntry) return;
+        const changes=Logic.plan(preset,backend.snapshot);
+        if (changes===null) { invalidate(); return; }
+        if (!remaining.length) {
+            finish(changes.length ? "일부 창이 다시 이동했어요. 현재 배치를 확인하세요." : "작업 공간 복원을 확인했어요.");
+            return;
+        }
+        const entry=remaining[0];
+        remaining=remaining.slice(1);
+        if (Logic.observed(entry,backend.snapshot)) {
+            confirmed++;
+            message="작업 공간 복원 중 · " + confirmed + "/" + total;
+            Qt.callLater(advance);
+            return;
+        }
+        if (backend.actionBusy) { finish("다른 창 작업 중이라 복원을 중단했어요."); return; }
+        pendingEntry=entry;
+        acknowledged=false;
+        if (!backend.moveToWorkspace(entry.id,entry.workspaceRef,state) && busy)
+            finish("이동을 시작하지 못했어요. 현재 배치를 확인하세요.");
+    }
+    function observe() {
+        if (!busy || !pendingEntry || !acknowledged || !Logic.observed(pendingEntry,backend.snapshot)) return;
+        observationDeadline.stop();
+        pendingEntry=null;
+        acknowledged=false;
+        confirmed++;
+        message="작업 공간 복원 중 · " + confirmed + "/" + total;
+        Qt.callLater(advance);
+    }
+    readonly property Timer observationDeadline: Timer {
+        interval: 5000
+        onTriggered: if (state.busy) state.finish("이동을 확인하지 못했어요. 현재 배치를 확인하세요.")
+    }
+    readonly property Connections backendEvents: Connections {
+        target: state.backend
+        function onSnapshotChanged() { state.checkSnapshot(); }
+        function onActionFinished(owner,verb,ok,message) {
+            if (owner!==state || verb!=="move-workspace-ref" || !state.busy || !state.pendingEntry) return;
+            if (!ok) { state.finish(message || "이동을 완료하지 못했어요."); return; }
+            state.acknowledged=true;
+            state.observationDeadline.restart();
+            state.observe();
+        }
+    }
+}

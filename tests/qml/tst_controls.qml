@@ -22,6 +22,8 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property bool powerProfileBusy: false
+        property QtObject deviceState: QtObject { property string powerProfileMessage: "" }
         property var batteryState: null
         property var liveVolume: null
         property var audioState: null
@@ -29,6 +31,7 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property bool startupAppsAvailable: false
         property var idleInhibit: null
         property var nightLight: null
         property var sessionExtras: null
@@ -139,6 +142,8 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.startupAppsAvailable = false;
+            controls.startupAppsExpanded = false;
             scene.idleInhibit = null;
             scene.nightLight = null;
             scene.screenIdleReady=false;
@@ -175,6 +180,8 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.powerProfileBusy = false;
+            scene.deviceState.powerProfileMessage = "";
             scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
@@ -1260,6 +1267,47 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_external_storage_unmount_requires_explicit_confirmation() {
+            scene.standaloneMode = true;
+            controls.width = 240;
+            controls.height = 320;
+            activate("deviceInfoToggle");
+            const request = findChild(controls,"externalStorageRequest");
+            const worker = findChild(request,"bridgeWorker");
+            const token = "a".repeat(64);
+            const row = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/test/USB",unmountToken:token};
+            const listing = {rows:[row],truncated:false};
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            verify(!request.running);
+            compare(controls.externalUnmountToken,token);
+            activate("externalStorageCancel-0");
+            compare(controls.externalUnmountToken,"");
+            verify(!request.running);
+            activate("externalStorageUnmount-0");
+            controls.infoExpanded = false;
+            compare(controls.externalUnmountToken,"");
+            controls.infoExpanded = true;
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            activate("externalStorageConfirm-0");
+            compare(worker.command.slice(-3),["unmount-external-storage","sdb1",token]);
+            verify(request.running);
+            finishRequest(request,{rows:[{device:"sdb1",label:"USB",mounted:false,url:""}],truncated:false});
+            compare(findChild(controls,"externalStorageState-0").text,"마운트되지 않음");
+            verify(controls.externalStorageMessage.includes("마운트 해제를 확인"));
+            verify(!findChild(controls,"externalStorageUnmount-0").visible);
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageUnmount-0");
+            activate("externalStorageConfirm-0");
+            finishRequest(request,{rows:[],truncated:false});
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
+            controls.infoExpanded = false;
+        }
         function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
             controls.width = 260;
             controls.height = 380;
@@ -1343,6 +1391,49 @@ Item {
             verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
             controls.infoExpanded = false;
             compare(scene.actions.length,0);
+        }
+        function test_startup_apps_explicit_add_remove_and_stale_reply() {
+            const request = findChild(controls, "startupAppsRequest");
+            const card = findChild(controls, "startupAppsCard");
+            const worker = findChild(request, "bridgeWorker");
+            const a = {id:"a.desktop",label:"A"};
+            const b = {id:"b.desktop",label:"B"};
+            verify(!controls.focusControl("startupAppsToggle"));
+            scene.standaloneMode = true;
+            scene.startupAppsAvailable = true;
+            verify(controls.focusControl("startupAppsToggle"));
+            verify(controls.infoExpanded);
+            verify(!request.running, "settings focus never loads or changes the list");
+            activate("startupAppsToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["startup-apps"]);
+            finishRequest(request, {selected:[],apps:[a,b],truncated:false});
+            verify(!button("startupAppAdd").enabled);
+            card.choice = a.id;
+            verify(!request.running);
+            activate("startupAppAdd");
+            compare(worker.command.slice(-4), ["startup-apps","add",a.id,"[]"]);
+            verify(!button("startupAppAdd").enabled);
+            const selected = [{id:a.id,label:a.label,available:true}];
+            finishRequest(request, {selected:selected,apps:[b],truncated:false});
+            compare(card.snapshot.selected[0].id,a.id);
+            verify(card.message.includes("다음 로그인"));
+            activate("startupRemove_a.desktop");
+            compare(worker.command.slice(-4), ["startup-apps","remove",a.id,JSON.stringify([a.id])]);
+            finishRequest(request, {selected:[],apps:[a,b],truncated:false});
+            compare(card.snapshot.selected.length,0);
+            activate("startupAppsRefresh");
+            controls.startupAppsExpanded = false;
+            controls.startupAppsExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:{selected:selected,apps:[b],truncated:false}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,{selected:[],apps:[a,a],truncated:false});
+            compare(card.snapshot,null,"duplicate app IDs cannot be used");
+            controls.startupAppsExpanded = false;
         }
         function test_default_apps_requires_explicit_selection_and_confirmed_result() {
             const request = findChild(controls, "defaultAppsRequest");
@@ -1464,6 +1555,51 @@ Item {
                 compare(findChild(request,"bridgeWorker").command.slice(-2), ["session",kind]);
                 finishRequest(request, null);
             }
+        }
+        function test_display_draft_is_explicit_and_combined() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1",rotation:"normal",scale:1}]};
+            finishRequest(preview,ready);
+            const worker = findChild(controls,"displayApply");
+            const apply = findChild(controls,"displayDraftApply");
+            verify(!apply.enabled);
+            verify(controls.stageDisplay("--rotation","90"));
+            verify(controls.stageDisplay("--scale",1.5));
+            verify(apply.enabled);
+            verify(!worker.running);
+            verify(controls.displayRequest === null);
+            controls.resetDisplayDraft();
+            verify(!apply.enabled);
+            verify(!worker.running);
+            verify(controls.stageDisplay("--rotation","90"));
+            verify(controls.stageDisplay("--scale",1.5));
+            verify(controls.applyDisplayDraft());
+            compare(worker.command.slice(-10),["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-1","--scale","1.5","--rotation","90"]);
+            compare(controls.displayRequest.scale,1.5);
+            compare(controls.displayRequest.rotation,"90");
+            verify(!controls.applyDisplayDraft());
+            verify(!controls.stageDisplay("--scale",2));
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1.5}));
+            compare(controls.remainingSeconds,15);
+            verify(controls.answerDisplay(false));
+            compare(worker.writes[worker.writes.length-1],"REVERT\n");
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>preview.running);
+            finishRequest(preview,ready);
+            compare(controls.draftDisplayScale,1);
+            compare(controls.draftDisplayRotation,"normal");
+            verify(!apply.enabled);
+            verify(controls.stageDisplay("--scale",2));
+            controls.infoExpanded=false;
+            verify(!controls.applyDisplayDraft());
+            controls.infoExpanded=true;
+            tryVerify(()=>preview.running);
+            finishRequest(preview,ready);
+            compare(controls.draftDisplayScale,1);
+            verify(!apply.enabled);
         }
         function test_display_confirmation_keep_and_close() {
             scene.standaloneMode = true;
@@ -1595,6 +1731,29 @@ Item {
             verify(!balanced.Accessible.checked);
             scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
             compare(track.options.map(option => option[0]), ["power-saver", "balanced", "performance"]);
+        }
+        function test_power_profile_blocks_busy_and_shows_verified_feedback() {
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};
+            const track = findChild(controls,"powerModeControl");
+            const status = findChild(controls,"powerModeStatus");
+            verify(track.enabled);
+            scene.powerProfileBusy = true;
+            verify(!track.enabled);
+            verify(status.visible);
+            verify(status.text.includes("앞선 작업"));
+            verify(!controls.choosePower("power-saver"));
+            compare(scene.actions.length,0);
+            scene.powerProfileBusy = false;
+            scene.deviceState.powerProfileMessage = "전원 모드를 변경하지 못했습니다. 다시 시도하세요.";
+            verify(status.text.includes("변경하지 못했습니다"));
+            compare(track.current,"balanced");
+            controls.choosePower("power-saver");
+            compare(scene.actions.length,1);
+            compare(track.current,"balanced");
+            scene.device = {powerProfile:"power-saver",powerProfiles:["power-saver","balanced"]};
+            scene.deviceState.powerProfileMessage = "전원 모드를 변경했습니다.";
+            compare(track.current,"power-saver");
+            compare(status.text,"전원 모드를 변경했습니다.");
         }
         // Power mode and keep-awake appear once even when the session helper
         // also offers them: the clipboard card no longer repeats them.

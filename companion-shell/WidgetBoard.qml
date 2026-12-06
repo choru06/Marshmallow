@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
+import "Format.js" as Format
 
 // The board also works off screen, independently of the Wayland window around it.
 FocusScope {
@@ -166,10 +167,7 @@ FocusScope {
     onUserCompactChanged: scheduleLayout()
     Component.onCompleted: syncCards()
 
-    function clock(seconds) {
-        const value = Math.max(0, Math.ceil(seconds));
-        return String(Math.floor(value / 60)).padStart(2, "0") + ":" + String(value % 60).padStart(2, "0");
-    }
+    function clock(seconds) { return Format.countdown(seconds); }
     function open(page) { return shell.openPage(page) !== false; }
     function openWidgetSettings(focusTarget) {
         if (typeof shell.openCustomization === "function") shell.openCustomization("widgets", focusTarget);
@@ -528,7 +526,9 @@ FocusScope {
                 Label {
                     objectName: "widgetTimerReadout"
                     visible: board.timer.active || board.timer.finished
-                    text: board.timer.finished ? "끝났습니다" : board.timer.active ? board.clock(board.timer.remaining) : ""
+                    text: board.timer.finished
+                        ? (board.timer.canRepeat === true ? board.clock(board.timer.total) + " 완료" : "끝났습니다")
+                        : board.timer.active ? board.clock(board.timer.remaining) : ""
                     font.pixelSize: board.timer.active ? 38 : 21
                     font.features: ({"tnum": 1})
                     font.weight: Font.Bold
@@ -562,6 +562,7 @@ FocusScope {
                 Layout.fillWidth: true
                 spacing: 6
                 TouchButton {
+                    id: widgetPause
                     objectName: "widgetTimerPause"
                     theme: board.theme
                     Layout.fillWidth: true
@@ -597,17 +598,36 @@ FocusScope {
                 Layout.fillWidth: true
                 spacing: 6
                 TouchButton {
+                    objectName: "widgetTimerRepeat"
+                    theme: board.theme
+                    visible: board.timer.finished && board.timer.canRepeat === true
+                    Layout.fillWidth: true
+                    baseHeight: 48
+                    strong: true
+                    text: "다시"
+                    label: visible ? board.clock(board.timer.total) + " 타이머 다시 시작" : text
+                    onClicked: {
+                        const restoreFocus = activeFocus;
+                        if (board.timer.repeatCompleted() && restoreFocus)
+                            Qt.callLater(() => {
+                                if (widgetPause.visible && widgetPause.enabled)
+                                    widgetPause.forceActiveFocus(Qt.TabFocusReason);
+                            });
+                    }
+                }
+                TouchButton {
                     objectName: "widgetTimerBreak"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
-                    strong: true
+                    strong: board.timer.canRepeat !== true
+                    plain: board.timer.canRepeat === true
                     text: "휴식 " + board.theme.breakMinutes + "분"
                     onClicked: board.timer.startBreak()
                 }
                 TouchButton {
                     theme: board.theme
-                    Layout.preferredWidth: 72
+                    Layout.preferredWidth: board.timer.canRepeat === true ? 48 : 72
                     baseHeight: 48
                     plain: true
                     text: "확인"

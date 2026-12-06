@@ -10,7 +10,8 @@ autostart = [
 
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
-# Super+Up maximize, Super+F fullscreen). A binding below with the same keys
+# Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# A binding below with the same keys
 # replaces the default one.
 default_bindings = true
 

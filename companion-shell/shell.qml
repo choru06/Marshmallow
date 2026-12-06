@@ -4,6 +4,7 @@ import QtCore
 import Quickshell
 import Quickshell.Io
 import "app-icons" as Artwork
+import "app-launch" as AppLaunch
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
@@ -30,6 +31,21 @@ ShellRoot {
     Config {
         id: palette
         onBatteryPower: powerSource.onBatteryPower
+    }
+    // One profile execution queue survives the lifetime of any one output.
+    AppLaunch.AppLauncher {
+        id: rootAppLauncher
+        dark: palette.isDark === true
+        visibleAppIds: {
+            // Both native and Plasma monitors expose session-wide identities.
+            // The legacy per-output fallback remains usable without a monitor.
+            if (root.taskMonitor) return root.taskMonitor.appIds || [];
+            const ids = [];
+            for (let i = 0; i < outputs.instances.length; ++i)
+                for (const appId of outputs.instances[i].runningIds || [])
+                    if (!ids.includes(appId)) ids.push(appId);
+            return ids;
+        }
     }
     StartupReveal { id: startupSequence; theme: palette }
     DeviceState {
@@ -82,6 +98,21 @@ ShellRoot {
         id: prepareNotifications
         command: ["python3", Quickshell.shellPath("bridge.py"), "prepare-notifications"]
         running: !root.standaloneMode
+    }
+    // One attempt per supervised login, not per output or shell restart.
+    BridgeProcess {
+        id: startupApps
+        timeoutMs: 60000
+        onFinished: result => {
+            if (!result.ok || (result.value && result.value.failed && result.value.failed.length))
+                console.warn("Marshmallow: some startup apps could not be launched; check the startup app settings.")
+        }
+    }
+    Timer {
+        interval: 1500
+        running: root.standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
+        repeat: false
+        onTriggered: startupApps.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps-run"])
     }
     BlurMonitor { id: blurMonitor; wanted: palette.usesBackdropBlur }
     QtObject { id: focusHold; property int count: 0 }
@@ -433,6 +464,7 @@ ShellRoot {
             powerPolicy: root.standaloneMode ? autoPower : null
             nightLight: nightLightChoice.item
             appLab: appLaboratory
+            sharedAppLauncher: rootAppLauncher
             weather: currentWeather
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
