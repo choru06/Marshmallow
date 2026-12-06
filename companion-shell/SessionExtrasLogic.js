@@ -80,3 +80,10 @@ function paletteOptions(value) {
     }
     return result;
 }
+
+// Never keep a preview for a hidden, deleted or unavailable record. Use the
+// exact value, not the normalized search text or the shortened row caption.
+function previewTarget(visible, value, ready) {
+    return ready === true && typeof value === "string" && Array.isArray(visible)
+        && visible.includes(value) ? value : "";
+}
