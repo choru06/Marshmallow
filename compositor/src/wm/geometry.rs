@@ -205,12 +205,13 @@ pub enum SnapSide {
     BottomRight,
     Columns(ThirdSpan),
     Rows(ThirdSpan),
+    Fill,
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) => None,
+            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) | Self::Fill => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -218,7 +219,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) => None,
+            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) | Self::Fill => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -342,6 +343,16 @@ pub fn tile_plan(
     sides.iter().zip(limits)
         .all(|(&side, &limit)| snap_rect(usable, side, limit).is_some())
         .then(|| sides.to_vec())
+}
+
+/// Persistent balanced layout: zero windows is a valid empty workspace;
+/// one fills the usable area without entering fullscreen/maximized state.
+pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) -> Option<Vec<SnapSide>> {
+    match limits {
+        [] => Some(Vec::new()),
+        [limit] => snap_rect(usable, SnapSide::Fill, *limit).map(|_| vec![SnapSide::Fill]),
+        _ => tile_plan(usable, limits, TileMode::Balanced),
+    }
 }
 
 /// Physical output edges trigger a drop; the usable rectangle determines
@@ -742,6 +753,32 @@ mod tests {
         let limits = SizeLimits::default();
         assert_eq!(snap_rect(rect(-20, 30, 800, 500), SnapSide::Right, limits), Some(rect(380, 30, 400, 500)));
         assert_eq!(snap_rect(rect(-20, 60, 1200, 900), SnapSide::Right, limits), Some(rect(580, 60, 600, 900)));
+    }
+
+    #[test]
+    fn dynamic_layout_fills_one_window_and_reuses_balanced_partitions() {
+        let area = rect(-30, 40, 1001, 701);
+        let limits = [SizeLimits::default(); 5];
+        assert_eq!(auto_tile_plan(area, &[]), Some(Vec::new()));
+        assert_eq!(auto_tile_plan(area, &limits[..1]), Some(vec![SnapSide::Fill]));
+        assert_eq!(snap_rect(area, SnapSide::Fill, limits[0]), Some(area));
+        for count in 2..=4 {
+            assert_eq!(auto_tile_plan(area, &limits[..count]), tile_plan(area, &limits[..count], TileMode::Balanced));
+        }
+        assert_eq!(auto_tile_plan(area, &limits), None);
+        assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn dynamic_single_window_respects_limits_and_retains_restore_geometry() {
+        let area = rect(0, 40, 1000, 600);
+        let max = SizeLimits { min: (0, 0).into(), max: (500, 0).into() };
+        assert_eq!(auto_tile_plan(area, &[max]), None);
+        let original = rect(100, 100, 300, 200);
+        let mut memory = PlacementMemory::default();
+        memory.enter(Some(original), Some(SnapSide::Fill));
+        memory.enter(Some(area), Some(SnapSide::Left));
+        assert_eq!(memory.restore(), Some(original));
     }
 
     #[test]

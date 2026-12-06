@@ -9,6 +9,7 @@ struct Entry<T> {
     item: T,
     minimized: bool,
     workspace: u8,
+    layout_order: u64,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -20,6 +21,8 @@ pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     active_workspace: u8,
     last_workspace: Option<u8>,
+    auto_layout: [bool; WORKSPACE_COUNT as usize],
+    next_layout_order: u64,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
@@ -39,6 +42,8 @@ impl<T> Default for Stack<T> {
             entries: Vec::new(),
             active_workspace: 1,
             last_workspace: None,
+            auto_layout: [false; WORKSPACE_COUNT as usize],
+            next_layout_order: 0,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
         }
@@ -69,6 +74,27 @@ impl<T: Clone + PartialEq> Stack<T> {
         } else {
             (self.active_workspace > 1).then(|| self.active_workspace - 1)
         }
+    }
+
+    pub fn auto_layout_enabled(&self) -> bool {
+        self.auto_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn set_auto_layout(&mut self, enabled: bool) {
+        self.auto_layout[usize::from(self.active_workspace - 1)] = enabled;
+    }
+
+    /// Stable map order independent of the z-order. Bound sorting and cloning
+    /// to four windows; a fifth makes the entire layout ineligible.
+    pub fn layout_candidates(&self) -> Option<Vec<T>> {
+        let mut entries: Vec<_> = self.entries.iter()
+            .filter(|entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .take(5).collect();
+        if entries.len() > 4 {
+            return None;
+        }
+        entries.sort_by_key(|entry| entry.layout_order);
+        Some(entries.into_iter().map(|entry| entry.item.clone()).collect())
     }
 
     pub fn workspace_of(&self, item: &T) -> Option<u8> {
@@ -126,7 +152,9 @@ impl<T: Clone + PartialEq> Stack<T> {
                 item,
                 minimized: false,
                 workspace: self.active_workspace,
+                layout_order: self.next_layout_order,
             });
+            self.next_layout_order = self.next_layout_order.saturating_add(1);
         }
     }
 
@@ -282,6 +310,53 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn dynamic_modes_are_workspace_local_and_disabled_by_default() {
+        let mut stack = stack_of(&[1]);
+        assert!(!stack.auto_layout_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.auto_layout_enabled());
+        assert!(stack.switch_workspace(2));
+        assert!(!stack.auto_layout_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.switch_workspace(1));
+        stack.set_auto_layout(false);
+        assert!(!stack.auto_layout_enabled());
+        assert!(stack.switch_workspace(2));
+        assert!(stack.auto_layout_enabled());
+    }
+
+    #[test]
+    fn dynamic_layout_order_is_independent_of_focus_and_minimize_restore() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        stack.raise(&1);
+        stack.cycle_visible(false);
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        assert!(stack.minimize(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 3]));
+        assert!(stack.restore(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        assert!(stack.remove(&1));
+        stack.push(1);
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 3, 1]));
+    }
+
+    #[test]
+    fn dynamic_layout_excludes_other_workspaces_and_rejects_overflow() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        assert_eq!(stack.layout_candidates(), None);
+        assert!(stack.move_visible_to_workspace(&2, 2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 3, 4, 5]));
+        stack.switch_workspace(2);
+        stack.push(6);
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 6]));
+        stack.toggle_desktop();
+        assert_eq!(stack.layout_candidates(), Some(Vec::new()));
+        stack.toggle_desktop();
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 6]));
     }
 
     #[test]

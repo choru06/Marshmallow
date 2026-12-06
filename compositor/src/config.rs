@@ -40,6 +40,7 @@ pub enum Action {
     LastWorkspace,
     TileVisible(TileMode),
     RestoreSnapped,
+    ToggleAutoLayout,
 }
 
 impl Action {
@@ -85,6 +86,8 @@ impl Action {
             Action::TileVisible(TileMode::Balanced) => "tile-visible",
             Action::TileVisible(TileMode::MainStack) => "tile-main-stack",
             Action::RestoreSnapped => "restore-snapped",
+            Action::ToggleAutoLayout => "toggle-auto-layout",
+            Action::Snap(SnapSide::Fill) => "snap-fill",
             Action::RestoreFloating => "restore-floating",
             Action::Spawn(_) => "spawn",
             Action::SwitchWorkspace(number) => return format!("workspace-{number}"),
@@ -307,6 +310,8 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "tile-visible" => Action::TileVisible(TileMode::Balanced),
         "tile-main-stack" => Action::TileVisible(TileMode::MainStack),
         "restore-snapped" => Action::RestoreSnapped,
+        "toggle-auto-layout" => Action::ToggleAutoLayout,
+        "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
@@ -405,7 +410,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 41] = [
+    let table: [(&str, Action); 42] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -446,6 +451,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+T", Action::TileVisible(TileMode::Balanced)),
         ("Super+Ctrl+T", Action::TileVisible(TileMode::MainStack)),
         ("Super+Alt+R", Action::RestoreSnapped),
+        ("Super+Shift+T", Action::ToggleAutoLayout),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -548,6 +554,26 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn dynamic_layout_shortcut_and_fill_action_are_configurable() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Shift+T"), Some(Action::ToggleAutoLayout));
+        let custom = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Alt+F1"
+            action = "toggle-auto-layout"
+            [[binding]]
+            keys = "Alt+F2"
+            action = "snap-fill"
+        "#).unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleAutoLayout));
+        assert_eq!(action_for(&custom, "Alt+F2"), Some(Action::Snap(SnapSide::Fill)));
+        assert_eq!(action_for(&custom, "Super+Shift+T"), None);
+        assert!(binding_report(&custom).contains("Alt+F1\ttoggle-auto-layout\n"));
+        assert!(binding_report(&custom).contains("Alt+F2\tsnap-fill\n"));
     }
 
     #[test]

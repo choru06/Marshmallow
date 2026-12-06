@@ -118,6 +118,8 @@ pub struct State {
     pub output: Output,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    /// Coalesce membership/geometry changes until event-loop refresh.
+    pub auto_layout_dirty: bool,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
@@ -318,6 +320,7 @@ impl State {
             output,
             space,
             stack: Stack::default(),
+            auto_layout_dirty: false,
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             unmapped: Vec::new(),
@@ -361,6 +364,7 @@ impl State {
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();
+        self.refresh_auto_layout();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
         if let Err(err) = self.display_handle.flush_clients() {

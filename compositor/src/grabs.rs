@@ -342,6 +342,7 @@ impl State {
         let Some(original) = self.floating_drag_geometry(&window) else {
             return;
         };
+        self.disable_auto_layout();
         clear_resize_tracking(&window);
         if self.is_snapped(&window) {
             self.unsnap_window(&window);
@@ -398,6 +399,7 @@ impl State {
         let Some(location) = self.space.element_location(&window) else {
             return;
         };
+        self.disable_auto_layout();
         let initial = Rectangle::new(location, window.geometry().size);
         toplevel.with_pending_state(|state| state.states.set(xdg_toplevel::State::Resizing));
         toplevel.send_pending_configure();

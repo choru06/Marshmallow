@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -197,6 +197,7 @@ impl State {
         self.publish_toplevel(&window);
         let (title, app_id) = title_and_app_id(&window);
         debug!(title, app_id, x = location.x, y = location.y, "window mapped");
+        self.request_auto_layout();
         self.sync_space();
         self.update_focus();
     }
@@ -217,6 +218,7 @@ impl State {
         if !self.unmapped.contains(window) {
             self.unmapped.push(window.clone());
         }
+        self.request_auto_layout();
         self.needs_redraw = true;
         self.update_focus();
     }
@@ -227,6 +229,7 @@ impl State {
         self.stack.remove(window);
         self.unmapped.retain(|other| other != window);
         self.retract_toplevel(window);
+        self.request_auto_layout();
         self.needs_redraw = true;
         self.update_focus();
     }
@@ -525,6 +528,7 @@ impl State {
             }
         }
         self.sync_space();
+        self.request_auto_layout();
     }
 
     // A hidden client can still send maximize/fullscreen requests. Update its
@@ -594,6 +598,73 @@ impl State {
             .or_else(|| self.window_geometry_for_restore(window))
     }
 
+    /// Mark membership/output changes, never focus-only changes. A disabled
+    /// workspace costs only a boolean check and performs no planning.
+    fn request_auto_layout(&mut self) {
+        self.auto_layout_dirty = self.stack.auto_layout_enabled();
+    }
+
+    pub fn can_toggle_auto_layout(&self) -> bool {
+        self.can_toggle_desktop()
+            && !self.seat.keyboard_shortcuts_inhibited()
+            && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
+            && self.top_fullscreen_window().is_none()
+    }
+
+    /// Turning the mode off preserves current placements. Explicit manual
+    /// layout or drag operations disable it to avoid fighting the user.
+    pub fn disable_auto_layout(&mut self) {
+        self.stack.set_auto_layout(false);
+        self.auto_layout_dirty = false;
+    }
+
+    pub fn toggle_auto_layout(&mut self) {
+        if !self.can_toggle_auto_layout() {
+            return;
+        }
+        if self.stack.auto_layout_enabled() {
+            self.disable_auto_layout();
+        } else {
+            self.stack.set_auto_layout(true);
+            self.request_auto_layout();
+        }
+    }
+
+    pub fn refresh_auto_layout(&mut self) {
+        if !self.auto_layout_dirty {
+            return;
+        }
+        if !self.stack.auto_layout_enabled() {
+            self.auto_layout_dirty = false;
+            return;
+        }
+        // Preserve pending work through lock, grabs and layer focus. No
+        // configure or pointer change can occur while those own interaction.
+        if !self.can_toggle_auto_layout() {
+            return;
+        }
+        self.auto_layout_dirty = false;
+        let Some(windows) = self.stack.layout_candidates() else { return; };
+        if windows.iter().any(|window| window.toplevel().is_none()
+            || self.space.element_geometry(window).is_none()
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+            || has_state(window, xdg_toplevel::State::Maximized))
+        {
+            // A fixed window's eventual state change schedules a new attempt.
+            return;
+        }
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let Some(sides) = auto_tile_plan(self.usable_area(), &limits) else { return; };
+        let mut changed = false;
+        for (window, side) in windows.into_iter().zip(sides) {
+            changed |= self.apply_snap(&window, side, None, false);
+        }
+        if changed {
+            self.sync_space();
+            self.refresh_workspace_pointer();
+        }
+    }
+
     /// Workspace arrangements are keyboard-only and never steal a lock,
     /// layer, fullscreen or active grab. Hidden windows are not candidates.
     fn can_arrange_workspace(&self) -> bool {
@@ -621,6 +692,7 @@ impl State {
 
     pub fn tile_workspace(&mut self, mode: TileMode) {
         let Some(targets) = self.workspace_tile_targets(mode) else { return; };
+        self.disable_auto_layout();
         let mut changed = false;
         for (window, side) in targets {
             // Repeating the layout must not unsnap windows already in place.
@@ -641,6 +713,7 @@ impl State {
         if !self.can_restore_snapped() {
             return;
         }
+        self.disable_auto_layout();
         let windows: Vec<_> = self.stack.visible_bottom_to_top()
             .filter(|window| self.is_snapped(window)).cloned().collect();
         for window in windows {
@@ -652,6 +725,7 @@ impl State {
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
         if self.apply_snap(window, side, None, true) {
+            self.disable_auto_layout();
             self.sync_space();
         }
     }
@@ -722,11 +796,13 @@ impl State {
 
     pub fn restore_floating(&mut self, window: &Window) {
         if self.is_snapped(window) {
+            self.disable_auto_layout();
             self.unsnap_window(window);
             self.sync_space();
         } else if has_state(window, xdg_toplevel::State::Maximized)
             && !has_state(window, xdg_toplevel::State::Fullscreen)
         {
+            self.disable_auto_layout();
             self.set_maximized(window, false);
         }
     }
@@ -763,6 +839,7 @@ impl State {
         }
         toplevel.send_pending_configure();
         self.sync_space();
+        if self.stack.is_visible(window) { self.request_auto_layout(); }
     }
 
     pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
@@ -805,6 +882,7 @@ impl State {
         toplevel.send_pending_configure();
         self.sync_space();
         self.update_focus();
+        if self.stack.is_visible(window) { self.request_auto_layout(); }
     }
 
     /// Do not interrupt a move, resize, or popup grab.
@@ -840,6 +918,7 @@ impl State {
                 self.refit_windows();
             }
         }
+        self.request_auto_layout();
         // Update focus once after the whole batch, preserving layer precedence.
         self.update_focus();
     }
@@ -851,6 +930,7 @@ impl State {
         }
         self.hide_workspace_window(window);
         self.needs_redraw = true;
+        self.request_auto_layout();
         self.update_focus();
     }
 
