@@ -1,0 +1,102 @@
+"""Small, private, atomic bookmark store for the native file browser (Linux)."""
+import fcntl
+import json
+import os
+import stat
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+MAX_FAVORITES = 32
+MAX_BYTES = 1024 * 1024
+
+
+def places_path():
+    value = os.environ.get('XDG_CONFIG_HOME', '')
+    root = Path(value) if value and Path(value).is_absolute() else Path.home() / '.config'
+    return root / 'marshmallow' / 'files' / 'favorites.json'
+
+
+def validate_path(path):
+    if (type(path) is not str or not path.startswith('/') or path.startswith('//')
+            or '\0' in path or os.path.normpath(path) != path
+            or len(path.encode('utf-8')) > 4096):
+        raise ValueError('invalid favorite path')
+    return path
+
+
+class PlacesStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @contextmanager
+    def _directory(self, write=False):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('unsafe favorites directory')
+            fcntl.flock(fd, (fcntl.LOCK_EX if write else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _read(self, directory):
+        try:
+            fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=directory)
+        except FileNotFoundError:
+            return []
+        with os.fdopen(fd, 'rb') as file:
+            info = os.fstat(file.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_BYTES):
+                raise ValueError('unsafe favorites file')
+            data = file.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ValueError('favorites limit')
+        value = json.loads(data.decode('utf-8'))
+        if (type(value) is not dict or set(value) != {'version', 'paths'}
+                or type(value['version']) is not int or value['version'] != 1
+                or type(value['paths']) is not list or len(value['paths']) > MAX_FAVORITES):
+            raise ValueError('unsupported favorites')
+        paths = [validate_path(path) for path in value['paths']]
+        if len(set(paths)) != len(paths):
+            raise ValueError('duplicate favorites')
+        return paths
+
+    def list(self):
+        with self._directory() as directory:
+            return self._read(directory)
+
+    def set(self, path, present):
+        validate_path(path)
+        if type(present) is not bool:
+            raise ValueError('invalid favorite state')
+        with self._directory(write=True) as directory:
+            paths = self._read(directory)
+            if (path in paths) == present:
+                return paths
+            if present:
+                if len(paths) >= MAX_FAVORITES:
+                    raise ValueError('favorites limit')
+                paths.append(path)
+            else:
+                paths.remove(path)
+            data = json.dumps({'version': 1, 'paths': paths}, ensure_ascii=False).encode('utf-8')
+            temporary = '.favorites-' + uuid.uuid4().hex
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=directory)
+            try:
+                with os.fdopen(fd, 'wb') as file:
+                    file.write(data)
+                    file.flush()
+                    os.fsync(file.fileno())
+                os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+            return paths
