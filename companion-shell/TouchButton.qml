@@ -32,6 +32,16 @@ Button {
     Accessible.name: label
     Accessible.description: enabled ? "" : disabledReason
     opacity: enabled ? 1 : 0.48
+    // Disabling eases the dim instead of snapping; an effect, so no overshoot.
+    Behavior on opacity {
+        enabled: dimMotion.enabled
+        NumberAnimation { duration: dimMotion.duration("fade"); easing.type: Easing.OutCubic }
+    }
+    MotionStyle {
+        id: dimMotion
+        theme: control.theme
+        channel: "controls"
+    }
     z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
 
     // Return and keypad Enter activate the focused button, like Space. A held
