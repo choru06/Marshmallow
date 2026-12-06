@@ -46,4 +46,20 @@ test("matches Intl.Segmenter on mixed samples when available", () => {
     for (const sample of ["마시멜로 🍡 말랑!", "👩🏻‍💻 코딩 중", "naïve café", "🏳️‍🌈 무지개"])
         assert.equal(tools.count(sample).characters, [...seg.segment(sample)].length, sample);
 });
+test("controls are grapheme boundaries even beside combining marks and ZWJ", () => {
+    for (const control of ["\t", "\u0000", "\u0085", "\u2028", "\u2029", "\r", "\n"]) {
+        assert.equal(tools.graphemes(control + "\u0301"), 2, JSON.stringify(control));
+        assert.equal(tools.graphemes("a\u200d" + control + "b"), 3, JSON.stringify(control));
+    }
+    assert.deepEqual(stats("a\u200d\r\nb"), [3, 1, 2, 2, 7]);
+    assert.equal(tools.graphemes("\r\n\u0301"), 2);
+});
+test("long mixed text retains exact character, byte and line totals", () => {
+    const unit = "안녕 👩🏻‍💻 café\r\n";
+    const repetitions = 20000;
+    const value = unit.repeat(repetitions);
+    const one = tools.count(unit);
+    assert.deepEqual(stats(value), [one.characters * repetitions, one.nonSpace * repetitions,
+        one.words * repetitions, (one.lines - 1) * repetitions + 1, one.bytes * repetitions]);
+});
 console.log(`${count} text tool tests passed`);
