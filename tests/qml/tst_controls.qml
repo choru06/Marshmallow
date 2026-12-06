@@ -1263,8 +1263,8 @@ Item {
             const drawer = findChild(controls, "radioDrawer");
             const list = findChild(controls, "radioDrawerList");
             const settings = button("radioDrawerSettings");
-            verify(drawer.height <= 360, "the drawer remains bounded");
-            compare(list.height, 240);
+            tryCompare(list, "height", 240);
+            verify(drawer.height < list.contentHeight, "the drawer stays smaller than its scrolling content");
             verify(settings.visible);
             const listBottom = list.mapToItem(drawer, 0, list.height).y;
             const settingsTop = settings.mapToItem(drawer, 0, 0).y;
