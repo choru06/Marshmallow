@@ -1076,20 +1076,54 @@ FocusScope {
                                 visible: !!island.timer && Number.isFinite(island.timer.progress)
                                 progress: island.timer && Number.isFinite(island.timer.progress) ? island.timer.progress : 0
                             }
-                            RowLayout {
+                            GridLayout {
                                 Layout.fillWidth: true
-                                spacing: 8
+                                columns: width >= 248 ? 4 : 2
+                                columnSpacing: 8
+                                rowSpacing: 8
+                                RoundButton {
+                                    id: less
+                                    objectName: "islandSubtractMinute"
+                                    visible: !!island.timer && !island.timer.finished
+                                        && typeof island.timer.subtractMinute === "function"
+                                    enabled: visible && island.timer.canSubtractMinute === true
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 48
+                                    text: "−1분"
+                                    Accessible.name: "타이머 1분 빼기"
+                                    Accessible.description: enabled ? "" : "남은 시간이 1분 이하면 줄일 수 없습니다."
+                                    onClicked: island.timer.subtractMinute()
+                                    Keys.onReturnPressed: event => {
+                                        if (!event.isAutoRepeat && enabled) less.click();
+                                        event.accepted = true;
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        if (!event.isAutoRepeat && enabled) less.click();
+                                        event.accepted = true;
+                                    }
+                                }
                                 Button {
                                     id: more
                                     objectName: "islandAddMinute"
                                     visible: !!island.timer && !island.timer.finished
                                     implicitHeight: 48
-                                    implicitWidth: 76
+                                    implicitWidth: 56
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 48
+                                    enabled: visible && (island.timer.total === undefined || island.timer.total < 180 * 60)
                                     focusPolicy: Qt.StrongFocus
                                     Accessible.name: "타이머 1분 더하기"
                                     onPressed: island.restartRest()
                                     onActiveFocusChanged: if (activeFocus) { island.restartRest(); island.revealControl(more); }
                                     onClicked: island.timer.add(1)
+                                    Keys.onReturnPressed: event => {
+                                        if (!event.isAutoRepeat && enabled) more.click();
+                                        event.accepted = true;
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        if (!event.isAutoRepeat && enabled) more.click();
+                                        event.accepted = true;
+                                    }
                                     background: ActionSurface { id: moreSurface; control: more }
                                     contentItem: Label {
                                         transform: Translate { x: moreSurface.contentOffsetX; y: moreSurface.contentOffset }
@@ -1125,7 +1159,6 @@ FocusScope {
                                         event.accepted = true;
                                     }
                                 }
-                                Item { Layout.fillWidth: true }
                                 RoundButton {
                                     id: islandPause
                                     objectName: "islandTimerPause"

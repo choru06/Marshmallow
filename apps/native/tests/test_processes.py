@@ -4,7 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from apps.native.processes import read_processes, parse_stat, filter_processes
+from apps.native.processes import read_processes, parse_stat, filter_processes, select_processes
+from apps.native.process_tree import tree_rows
 
 
 def stat(pid, name, rss=2, state="S", start=100):
@@ -58,6 +59,41 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(filter_processes(rows, "Café"), rows[1:])
         self.assertEqual(filter_processes(rows, " "), rows)
         self.assertEqual(filter_processes(rows, "missing"), [])
+
+
+class Improvements(unittest.TestCase):
+    def test_search_exact_pid_and_multiple_terms(self):
+        rows = [dict(pid=42, name='Blender Render'), dict(pid=142, name='Blender Render'),
+                dict(pid=43, name='Ｃａｆｅ\u0301 작업'), dict(pid=44, name='Blender 42')]
+        self.assertEqual(filter_processes(rows, 'ＰＩＤ:４２'), rows[:1])
+        self.assertEqual(filter_processes(rows, 'render BLENDER pid:142'), rows[1:2])
+        self.assertEqual(filter_processes(rows, '작업 Café'), rows[2:3])
+        self.assertEqual(filter_processes(rows, '42'), [rows[0], rows[1], rows[3]])
+        self.assertEqual(filter_processes(rows, '   '), rows)
+        for query in ('pid:', 'pid:42x', 'pid:0', 'pid:0042', 'pid:42 pid:142', 'pid:999'):
+            self.assertEqual(filter_processes(rows, query), [], query)
+
+    def test_name_pid_sort_and_limit(self):
+        rows = [dict(pid=10, name='zeta', rssBytes=99), dict(pid=3, name='Ｃａｆｅ\u0301', rssBytes=1),
+                dict(pid=2, name='Café', rssBytes=3), dict(pid=1, name='Blender', rssBytes=1)]
+        original = list(rows)
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'name', 3)], [1,2,3])
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'pid', 3)], [1,2,3])
+        self.assertEqual([r['pid'] for r in select_processes(rows, 'café', 'pid', 1)], [2])
+        self.assertEqual([r['pid'] for r in select_processes(rows, '', 'memory')], [10,2,1,3])
+        self.assertEqual(rows, original)
+        # Same rows with differing name and numeric ordering.
+        self.assertEqual([r['pid'] for r in select_processes([dict(rows[0], name='Alpha'), *rows[1:]], '', 'name')], [10,1,2,3])
+
+    def test_tree_name_pid_keep_parent_before_children_and_exact_pid_context(self):
+        rows = [dict(pid=1, parentPid=0, name='z-root', rssBytes=1),
+                dict(pid=2, parentPid=1, name='z-child', rssBytes=8),
+                dict(pid=3, parentPid=1, name='a-child', rssBytes=2),
+                dict(pid=42, parentPid=0, name='a-root', rssBytes=1)]
+        ids = {row['pid']: dict(uid=1000, startTicks=row['pid']) for row in rows}
+        self.assertEqual([r['pid'] for r in tree_rows(rows, ids, '', 'name')], [42,1,3,2])
+        self.assertEqual([r['pid'] for r in tree_rows(rows, ids, '', 'pid')], [1,2,3,42])
+        self.assertEqual([(r['pid'],r['contextOnly']) for r in tree_rows(rows, ids, 'pid:3', 'name')], [(1,True),(3,False)])
 
 
 if __name__ == "__main__":

@@ -16,8 +16,8 @@ import ".." as Shell
 //   weather - the shared WeatherScene, following the weather settings
 //   media   - a local still image or GIF, cover-filled
 //
-// The theme artwork is always underneath, so a photo that is loading, missing
-// or unreadable leaves a finished wallpaper instead of a blank screen.
+// The theme artwork fills transparent media pixels and stays visible while a
+// file loads or when it cannot be decoded.
 Item {
     id: root
     clip: true
@@ -108,7 +108,12 @@ Item {
         const extension = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
         const kind = extension === "gif" ? "gif" : ["png", "jpg", "jpeg", "webp", "bmp", "svg"].includes(extension) ? "image" : "";
         if (!kind) return {source: "", kind: "", error: "format"};
-        return {source: "file://" + path.split("/").map(encodeURIComponent).join("/"), kind: kind, error: ""};
+        try {
+            return {source: "file://" + path.split("/").map(encodeURIComponent).join("/"), kind: kind, error: ""};
+        } catch (_) {
+            // A saved path can still contain an unpaired UTF-16 surrogate.
+            return {source: "", kind: "", error: "invalid"};
+        }
     }
 
     Shell.MotionStyle { id: ambientMotion; theme: root.theme; channel: "ambient" }
@@ -125,9 +130,8 @@ Item {
         id: artwork
         objectName: "nativeWallpaperTheme"
         anchors.fill: parent
-        // Keep a complete backdrop until the decoded photograph is opaque.
+        // Still photos and GIF frames can contain transparent pixels.
         visible: root.effectiveMode !== "weather"
-            && !(root.mediaReady && (root.media.kind !== "image" || still.opacity >= 1))
         readonly property real span: Math.max(width, height)
         // 0..1 drift phase; at rest the artwork sits at its composed position.
         property real phase: 0

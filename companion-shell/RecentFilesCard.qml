@@ -18,6 +18,9 @@ Group {
     property string expandedId: ""
     property string propertiesId: ""
     property var fileProperties: null
+    property string previewId: ""
+    property var previewValue: null
+    property string previewError: ""
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
@@ -50,12 +53,17 @@ Group {
     onShownRowsChanged: {
         expandedId = FileView.retainedExpandedId(shownRows, expandedId);
         retainProperties();
+        retainPreview();
         syncRows();
     }
-    onExpandedIdChanged: retainProperties()
+    onExpandedIdChanged: {
+        retainProperties();
+        retainPreview();
+    }
     onCompactChanged: {
         expandedId = "";
         clearProperties();
+        clearPreview();
     }
     property string message: ""
     property int generation: 0
@@ -109,6 +117,31 @@ Group {
         request.recordId = id;
         if (!start("properties", ["properties", id])) clearProperties();
     }
+    function previewRow(id) {
+        if (!FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return null;
+        const row = shownRows.find(item => item.id === id);
+        return FileView.previewKind(row) ? row : null;
+    }
+    function clearPreview() {
+        previewId = "";
+        previewValue = null;
+        previewError = "";
+    }
+    function retainPreview() {
+        if (previewId && !previewRow(previewId)) clearPreview();
+    }
+    function togglePreview(id) {
+        if (!requested) return;
+        if (previewId === id) {
+            clearPreview();
+            return;
+        }
+        if (busy || !previewRow(id)) return;
+        clearPreview();
+        previewId = id;
+        request.recordId = id;
+        if (!start("preview", ["preview", id])) clearPreview();
+    }
     function changeSort(mode) {
         if (!requested || busy || sortMode === mode || !sortChoices.some(choice => choice.id === mode)) return;
         const reload = metadataMode !== FileView.metadataSort(mode);
@@ -116,6 +149,7 @@ Group {
             // Never present an ordinary snapshot as metadata-sorted or keep
             // metadata after returning to the ordinary list.
             clearProperties();
+            clearPreview();
             recentRows = [];
         }
         sortMode = mode;
@@ -126,6 +160,7 @@ Group {
         // Keep the old layout while reading, but never keep stale properties
         // or allow actions until the new snapshot has been validated.
         clearProperties();
+        clearPreview();
         const command = metadataMode ? "list-properties" : "list";
         if (!start(command, [command])) recentRows = [];
     }
@@ -150,6 +185,7 @@ Group {
     onRequestedChanged: {
         generation++;
         clearProperties();
+        clearPreview();
         recentRows = [];
         message = "";
         if (!requested) {
@@ -174,6 +210,17 @@ Group {
             if (generation !== card.generation) {
                 // Reopened while a previous read drained: issue a new read.
                 Qt.callLater(card.refresh);
+                return;
+            }
+            if (kind === "preview") {
+                const row = card.previewRow(recordId);
+                if (card.previewId !== recordId || !row) return;
+                if (!result.ok || !FileView.validPreview(result.value, row)) {
+                    card.previewValue = null;
+                    card.previewError = result.message || "미리보기를 확인하지 못했습니다. 파일을 직접 여세요.";
+                    return;
+                }
+                card.previewValue = result.value;
                 return;
             }
             if (kind === "properties") {
@@ -470,6 +517,21 @@ Group {
                         onClicked: card.copyRecord(entry.record.id, "path")
                     }
                     TouchButton {
+                        objectName: "recentPreview_" + entry.record.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        visible: !!FileView.previewKind(entry.record)
+                        enabled: !card.busy || card.previewId === entry.record.id
+                        text: card.previewId === entry.record.id ? "미리보기 닫기" : "미리보기"
+                        label: entry.record.name + " " + text
+                        onClicked: card.togglePreview(entry.record.id)
+                        Keys.onEscapePressed: event => {
+                            if (card.previewId !== entry.record.id) { event.accepted = false; return; }
+                            card.clearPreview();
+                            event.accepted = true;
+                        }
+                    }
+                    TouchButton {
                         objectName: "recentProperties_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
@@ -477,6 +539,52 @@ Group {
                         text: card.propertiesId === entry.record.id && card.fileProperties ? "속성 다시 확인" : "속성 확인"
                         label: entry.record.name + " 파일 속성 확인"
                         onClicked: card.inspect(entry.record.id)
+                    }
+                }
+                ColumnLayout {
+                    id: previewPanel
+                    Layout.fillWidth: true
+                    visible: entry.detailsVisible && card.previewId === entry.record.id
+                    readonly property var value: visible ? card.previewValue : null
+                    spacing: 4
+                    ToolLabel {
+                        objectName: "recentPreviewStatus_" + entry.record.id
+                        theme: card.theme
+                        text: !previewPanel.visible ? "" : card.previewError || (!previewPanel.value ? "미리보는 중…"
+                            : previewPanel.value.kind === "text" ? (previewPanel.value.truncated ? "파일 앞부분" : "텍스트 미리보기")
+                            : previewPanel.value.width + " × " + previewPanel.value.height + " px")
+                        Accessible.role: card.previewError ? Accessible.AlertMessage : Accessible.StaticText
+                    }
+                    ToolLabel {
+                        objectName: "recentPreviewText_" + entry.record.id
+                        theme: card.theme
+                        visible: !!previewPanel.value && previewPanel.value.kind === "text"
+                        text: visible ? (previewPanel.value.text || "빈 파일") : ""
+                        wrapMode: Text.WrapAnywhere
+                        maximumLineCount: 16
+                        elide: Text.ElideRight
+                    }
+                    Image {
+                        id: thumbnail
+                        objectName: "recentPreviewImage_" + entry.record.id
+                        visible: !!previewPanel.value && previewPanel.value.kind === "image"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Layout.preferredHeight: 200
+                        fillMode: Image.PreserveAspectFit
+                        source: visible ? "data:image/png;base64," + previewPanel.value.png : ""
+                        sourceSize.width: 320
+                        sourceSize.height: 320
+                        cache: false
+                        asynchronous: true
+                        Accessible.role: Accessible.Graphic
+                        Accessible.name: entry.record.name + " 미리보기"
+                    }
+                    ToolLabel {
+                        theme: card.theme
+                        visible: thumbnail.visible && thumbnail.status === Image.Error
+                        text: "이미지를 표시하지 못했습니다. 파일을 직접 여세요."
+                        Accessible.role: Accessible.AlertMessage
                     }
                 }
                 ToolLabel {
