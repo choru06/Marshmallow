@@ -41,7 +41,7 @@ BUNDLE_FILES = (
     *("art/%s-%s.svg" % (flavour, shape) for flavour in FLAVOURS for shape in ("Portrait", "Landscape")),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md", "docs/SESSION-COMFORT.ko.md",
 )
-STANDALONE_DOCS = ("docs/STANDALONE.ko.md", "docs/SESSION-PROFILES.ko.md")
+STANDALONE_DOCS = ("docs/STANDALONE.ko.md", "docs/SESSION-PROFILES.ko.md", "docs/UPDATE-RECOVERY.ko.md")
 RECEIPT = f".{VERSION}.touch-receipt.json"
 JOURNAL = f".{VERSION}.touch-transaction.json"
 # Written before the first staging folder exists and removed after the
@@ -397,7 +397,7 @@ def sources(layout, requested):
     if layout.standalone:
         # The companion weather sources are already in companion-shell.
         # A standalone distribution need not contain the Plasma mirror at all.
-        names = tuple(name for name in names if name != PLASMA_WEATHER) + STANDALONE_DOCS
+        names = tuple(name for name in names if name != PLASMA_WEATHER) + STANDALONE_DOCS + ("touch_rollback.py",)
     result = {"bundle": {name: SOURCE / name for name in names}}
     daemon = standalone_daemon() if layout.standalone else built_daemon()
     if layout.standalone:
@@ -1004,7 +1004,7 @@ def write_kwin_meta(layout, state):
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("install", "update", "status", "remove", "recover"))
+    parser.add_argument("action", choices=("install", "update", "status", "remove", "recover", "recovery-status", "checkpoint", "rollback"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
     parser.add_argument("--standalone", action="store_true", help="독립 셸 번들의 별도 설치·복구 기록 사용")
     parser.add_argument("--restart", action="store_true", help="update --apply 중 실행 중인 터치 셸을 다시 시작")
@@ -1017,6 +1017,7 @@ def run():
     parser.add_argument("--task-manager", action="store_true", help="독립 셸의 작업 관리자 앱 메뉴 등록")
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
+    parser.add_argument("--rollback-token", help="rollback 미리보기의 검증 토큰")
     parser.add_argument("--data-home", type=Path, default=xdg_home("XDG_DATA_HOME", ".local/share"))
     parser.add_argument("--config-home", type=Path, default=xdg_home("XDG_CONFIG_HOME", ".config"))
     args = parser.parse_args()
@@ -1029,6 +1030,15 @@ def run():
         parser.error("recover는 중단된 작업만 복구합니다. 설치 옵션을 받지 않습니다.")
     if args.action in ("update", "status") and flags:
         parser.error("update와 status는 설치 기록의 옵션을 그대로 사용합니다. 옵션 추가는 install을 사용하세요.")
+    recovery_actions = {"recovery-status", "checkpoint", "rollback"}
+    if args.action in recovery_actions and flags:
+        parser.error("복구 작업은 설치 옵션을 받지 않습니다.")
+    if args.action == "recovery-status" and args.apply:
+        parser.error("recovery-status는 읽기 전용입니다.")
+    if args.rollback_token is not None and not (args.action == "rollback" and args.apply):
+        parser.error("--rollback-token은 rollback --apply 전용입니다.")
+    if args.action == "rollback" and args.apply and not args.rollback_token:
+        parser.error("rollback --apply에는 미리보기의 --rollback-token이 필요합니다.")
     if args.action == "status" and args.apply:
         parser.error("status는 읽기 전용입니다. --apply 없이 실행하세요.")
     if args.details and args.action not in ("status", "update"):
@@ -1044,6 +1054,8 @@ def run():
     # Plasma bundle when the caller omits the mode flag.
     standalone = args.standalone or SOURCE == data / STANDALONE_PRODUCT / VERSION
     layout = Layout(data, args.config_home.resolve(), standalone=standalone)
+    if args.action in recovery_actions and not standalone:
+        parser.error("복구 체크포인트는 --standalone 전용입니다.")
     if standalone and flags - {"task-manager"}:
         parser.error("--standalone은 --autostart, --desktop-font, --gtk3와 함께 사용하지 않습니다.")
     if not standalone and args.task_manager:
@@ -1067,6 +1079,17 @@ def run():
     with recovery_guidance(layout), locks(layout, args.apply, create_native_base=args.action == "install"):
         restart_shell = False
         check_parent(layout.receipt)
+        if args.action in recovery_actions:
+            import touch_rollback
+            api = sys.modules[__name__]
+            if args.action == "recovery-status":
+                result = touch_rollback.diagnose(api, layout)
+            elif args.action == "checkpoint":
+                result = touch_rollback.checkpoint(api, layout, apply=args.apply)
+            else:
+                result = touch_rollback.rollback(api, layout, apply=args.apply, token=args.rollback_token)
+            print(json.dumps(result, ensure_ascii=False))
+            return
         if args.action == "recover":
             try:
                 record = recover(layout, apply=False)
@@ -1093,6 +1116,8 @@ def run():
                   else "중단된 작업 이전의 설치 상태로 되돌립니다.")
             print("새 설치·업데이트·제거를 시작하지 않습니다.")
             if args.apply:
+                if layout.standalone:
+                    check_shell_stopped(layout, {step["key"] for step in record["steps"]})
                 recover(layout)
                 report_kept(clean_orphans(layout))
                 print("중단 작업의 복구를 완료했습니다.")
