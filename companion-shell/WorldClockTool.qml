@@ -62,12 +62,6 @@ ToolPage {
         placeholderText: "오늘 · 예: 2027-07-01"
         inputMethodHints: Qt.ImhPreferNumbers
         Accessible.description: "1900년부터 9998년까지, 연-월-일"
-        background: Rectangle {
-            radius: 14
-            color: tool.theme.card
-            border.color: dateField.activeFocus || !tool.dateValid ? tool.theme.berry : tool.theme.stroke
-            border.width: dateField.activeFocus || !tool.dateValid ? 2 : 1
-        }
     }
     RowLayout {
         Layout.fillWidth: true

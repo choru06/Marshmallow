@@ -68,6 +68,8 @@ pub mod wayfire;
 pub mod kwin;
 pub mod labwc;
 pub mod ext_toplevel;
+mod ext_workspace;
+mod window_workspace;
 mod wayland_outputs;
 pub use wayland_outputs::stream_displays;
 
@@ -80,6 +82,9 @@ pub trait WindowBackend: Send + Sync {
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { next_change(reader) }
     fn focus_workspace(&self, _id: &str) -> io::Result<()> { Err(invalid()) }
     fn move_to_workspace(&self, _window: &str, _workspace: &str) -> io::Result<()> { Err(invalid()) }
+    fn move_to_workspace_checked(&self, window: &str, _source: Option<&str>, workspace: &str) -> io::Result<()> {
+        self.move_to_workspace(window, workspace)
+    }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
 }
@@ -324,8 +329,13 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
         if !current() { return reply(false,"stale-session",0); }
         let same = row["workspaceRef"] == destination || (backend.name()=="hyprland" &&
             hypr_workspace_id(destination).is_some_and(|n| row["workspace"] == n));
+        let observed_source = row["workspaceRef"].as_str();
+        if backend.name() == "ext-toplevel" && (observed_source.is_none()
+            || request["sourceWorkspaceRef"].as_str() != observed_source) {
+            return reply(false,"stale-workspace",0);
+        }
         if same { return reply(true,"",1); }
-        if backend.move_to_workspace(id,destination).is_err() { return reply(false,"dispatch-failed",0); }
+        if backend.move_to_workspace_checked(id,observed_source,destination).is_err() { return reply(false,"dispatch-failed",0); }
         return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
     }
     if request.get("workspaceRef").is_some() { return reply(false,"invalid-action",0); }
@@ -599,6 +609,40 @@ mod tests {
         assert_eq!(session_action_reply(&backend,&req,||3)["completed"],1);
         req["workspaceRef"]=json!("hyprland:3");
         assert_eq!(session_action_reply(&backend,&req,||3)["error"],"workspace-unavailable");
+        assert_eq!(backend.0.load(Ordering::SeqCst),1);
+    }
+
+    #[test]
+    fn marshmallow_move_requires_current_source_even_for_same_destination() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Fake(AtomicUsize);
+        impl WindowBackend for Fake {
+            fn name(&self)->&'static str { "ext-toplevel" }
+            fn snapshot(&self)->io::Result<Value> { Ok(json!({
+                "capabilities":["window-move-workspace-ref"],
+                "workspaces":[{"id":"marshmallow:1"},{"id":"marshmallow:2"}],
+                "windows":[{"id":"ext-toplevel:1","appId":"editor","workspaceRef":"marshmallow:1"}]
+            })) }
+            fn subscribe(&self)->io::Result<Box<dyn BufRead>> { Err(invalid()) }
+            fn move_to_workspace_checked(&self,window:&str,source:Option<&str>,destination:&str)->io::Result<()> {
+                assert_eq!(window,"ext-toplevel:1");
+                assert_eq!(source,Some("marshmallow:1"));
+                assert_eq!(destination,"marshmallow:2");
+                self.0.fetch_add(1,Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let backend=Fake(AtomicUsize::new(0));
+        let mut req=json!({"version":1,"requestId":1,"sessionEpoch":3,"verb":"move-workspace-ref",
+            "targets":[{"id":"ext-toplevel:1","appId":"editor"}],"workspaceRef":"marshmallow:2"});
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"stale-workspace");
+        req["sourceWorkspaceRef"]=json!("marshmallow:2");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"stale-workspace");
+        req["workspaceRef"]=json!("marshmallow:1");
+        assert_eq!(session_action_reply(&backend,&req,||3)["error"],"stale-workspace");
+        req["sourceWorkspaceRef"]=json!("marshmallow:1");
+        req["workspaceRef"]=json!("marshmallow:2");
+        assert_eq!(session_action_reply(&backend,&req,||3)["ok"],true);
         assert_eq!(backend.0.load(Ordering::SeqCst),1);
     }
 

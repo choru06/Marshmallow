@@ -2,11 +2,13 @@ name: Standalone Rust protocol checks
 on:
   push:
     paths:
+      - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'companion-shell/standalone/**'
       - 'tests/test_standalone_logic.js'
       - '.github/workflows/standalone-rust.yml'
   pull_request:
     paths:
+      - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'companion-shell/standalone/**'
       - 'tests/test_standalone_logic.js'
       - '.github/workflows/standalone-rust.yml'

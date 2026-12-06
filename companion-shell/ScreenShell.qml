@@ -846,6 +846,8 @@ Scope {
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property string activeWorkspaceLabel: standaloneWindowCapabilities.includes("workspace-list")
+        ? StandaloneLogic.activeWorkspaceLabel(standaloneWorkspaces, targetScreen.name) : ""
     readonly property bool workspaceUndoAvailable: standaloneMonitor && taskMonitor.workspaceUndoAvailable === true
     readonly property string workspaceUndoLabel: workspaceUndoAvailable ? taskMonitor.workspaceUndoLabel : ""
     readonly property string workspaceUndoWindow: workspaceUndoAvailable ? taskMonitor.workspaceUndoWindow : ""
@@ -1923,7 +1925,9 @@ Scope {
                 }
                 Text {
                     Layout.maximumWidth: 220
-                    text: scene.activeEntry ? scene.activeEntry.name : "바탕 화면"
+                    text: scene.activeWorkspaceLabel ? qsTr("작업 공간 %1").arg(scene.activeWorkspaceLabel)
+                        + (scene.activeEntry ? " · " + scene.activeEntry.name : "")
+                        : scene.activeEntry ? scene.activeEntry.name : "바탕 화면"
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     font.family: scene.theme.fontFamily
@@ -1941,7 +1945,8 @@ Scope {
             implicitWidth: Math.max(Design.touchTarget + 24, leadRow.implicitWidth + 28)
             width: implicitWidth + (scene.flatClock ? 0 : scene.floatingChipInset)
             height: Design.touchTarget
-            Accessible.name: "열린 창 보기, " + (scene.activeEntry ? scene.activeEntry.name : "바탕 화면")
+            Accessible.name: scene.activeWorkspaceLabel ? qsTr("작업 공간 %1, 열린 창 및 작업 공간 보기").arg(scene.activeWorkspaceLabel)
+                : "열린 창 보기, " + (scene.activeEntry ? scene.activeEntry.name : "바탕 화면")
             hoverEnabled: true
             contentItem: null
             background: null

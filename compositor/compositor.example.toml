@@ -20,6 +20,8 @@ autostart = [
 default_bindings = true
 # Disable edge-drop snapping independently of keyboard shortcuts.
 drag_snap = true
+# Opt in only in a trusted local Wayland session; all connected clients can request moves.
+workspace_window_control = false
 
 [keyboard]
 layout = "kr"

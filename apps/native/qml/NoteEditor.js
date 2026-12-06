@@ -100,3 +100,34 @@ function formatEdit(source, start, end, command) {
     const caret = Math.min(lineStart + replacement.length, Math.max(lineStart, start + replacement.length - (lineEnd - lineStart)));
     return result(lineStart, lineEnd, replacement, caret, caret);
 }
+
+
+// Match the existing literal, case-sensitive search and UTF-16 positions.
+// Check the final code-point budget before allocating a potentially large
+// replacement. Never split a surrogate pair or interpret replacement syntax.
+function replacementEdit(source, query, replacement, offset, all) {
+    if (typeof source !== "string" || typeof query !== "string" || !query.length
+            || typeof replacement !== "string" || query === replacement
+            || typeof all !== "boolean" || replacement.length > 131072) return null;
+    function validText(value) {
+        for (const character of value)
+            if (character === "\0" || /^[\uD800-\uDFFF]$/.test(character)) return false;
+        return true;
+    }
+    if (!validText(query) || !validText(replacement)) return null;
+    const positions = matchStarts(source, query);
+    const targets = all ? positions : positions.includes(offset) ? [offset] : [];
+    if (!targets.length) return null;
+    const count = targets.length;
+    if (characterCount(source) + count * (characterCount(replacement) - characterCount(query)) > 65536)
+        return null;
+    const start = targets[0], end = targets[count - 1] + query.length;
+    const pieces = [];
+    let cursor = start;
+    for (const at of targets) {
+        pieces.push(source.slice(cursor, at), replacement);
+        cursor = at + query.length;
+    }
+    const value = pieces.join("");
+    return {start:start,end:end,text:value,count:count,caret:start + value.length};
+}

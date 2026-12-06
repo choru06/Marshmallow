@@ -343,6 +343,7 @@ Item {
                     center: page.center
                     note: page.noteFor(noteKey)
                     historyCopyEnabled: true
+                    historyReadEnabled: page.readAvailable
                     when: (page.center.readOrder && Policy.isUnread(note, page.center.arrivalOrder, page.center.readOrder)
                         ? "새 알림 · " : "") + page.center.age(note, page.stateModel.clock.date)
                     onCloseRequested: historyCard.note.dismiss()

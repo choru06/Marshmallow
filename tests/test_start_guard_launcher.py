@@ -63,6 +63,17 @@ class LauncherGuardTests(unittest.TestCase):
         self.assertIn('RECOVERED', result.stdout)
         self.assertEqual(json.loads(self.launch('--recovery-status').stdout)['state'], 'ready')
 
+    def test_recovery_ui_does_not_require_shell_or_daemon(self):
+        for name in ('qs', 'busctl', 'marshmallow-daemon'):
+            (self.bin / name).unlink()
+        (self.launcher.parent / 'recovery_ui.py').write_text(
+            'import os,sys; print(os.environ["MARSHMALLOW_STANDALONE"],sys.argv[1])')
+        result = self.launch('--recovery-ui')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), '1 ' + str(self.runtime / 'wayland-0'))
+        self.assertNotEqual(self.launch('--recovery-ui', WAYLAND_DISPLAY='').returncode, 0)
+        self.assertEqual(list(self.runtime.iterdir()), [self.runtime/'wayland-0'])
+
     def test_diagnostics_without_graphical_session(self):
         for name in ('qs', 'busctl', 'marshmallow-daemon'):
             (self.bin / name).unlink()
