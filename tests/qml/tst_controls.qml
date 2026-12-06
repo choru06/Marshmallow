@@ -161,6 +161,8 @@ Item {
             controls.diagnosticsExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
+            controls.accessibilityExpanded = false;
+            config.settingsWritable = true;
             controls.infoExpanded = false;
             controls.audioDevicesExpanded = false;
             controls.defaultAppsExpanded = false;
@@ -227,6 +229,49 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
+                reduceTransparency:false,textScale:1}));
+            const store = findChild(config,"settingsStore");
+            controls.width = 280;
+            const open = findChild(controls,"quickAccessibilityToggle");
+            verify(open.visible && open.height >= 48);
+            verify(!controls.accessibilityExpanded);
+            verify(!controls.setAccessibilityOption("highContrast",true));
+            activate("quickAccessibilityToggle");
+            verify(controls.accessibilityExpanded);
+            const contrast = button("quickHighContrast");
+            contrast.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(config.editingOptions.highContrast);
+            const solid = button("quickReduceTransparency");
+            solid.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.reduceTransparency);
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null, 1000, "Queued setting starts after the first save callback");
+            store.finishSave();
+            verify(config.highContrast && config.reduceTransparency);
+            const large = button("quickTextScale-130");
+            large.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.textScale === 1.3);
+            store.finishSave();
+            compare(config.textScale,1.3);
+            verify(large.Accessible.checked);
+            verify(!controls.setAccessibilityOption("opacityPercent",50));
+            verify(!controls.setAccessibilityOption("textScale",2));
+            config.setOption("animationsEnabled",false);
+            store.finishSave();
+            verify(!findChild(controls,"quickReducedMotion").enabled);
+            verify(!controls.setAccessibilityOption("reducedMotion",true));
+            config.settingsWritable = false;
+            verify(!contrast.enabled);
+            verify(findChild(controls,"quickAccessibilitySaveStatus").visible);
+            config.settingsWritable = true;
+            controls.visible = false;
+            verify(!controls.accessibilityExpanded);
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
@@ -1210,13 +1255,16 @@ Item {
         }
         function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
             controls.width = 240;
-            controls.infoExpanded = true;
+            verify(!controls.infoExpanded);
+            const power = findChild(controls, "powerAndAwake");
             const group = findChild(controls,"batteryInfoGroup");
             const status = findChild(controls,"batteryInfoStatus");
             const estimate = findChild(controls,"batteryInfoEstimate");
             verify(!group.visible);
             scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
             verify(group.visible);
+            verify(power.visible);
+            verify(!controls.infoExpanded, "battery needs no disclosure");
             compare(status.text,"50% · 배터리 사용");
             compare(estimate.text,"약 1시간 2분 사용 가능");
             verify(estimate.visible);
@@ -1226,9 +1274,23 @@ Item {
             scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
             compare(status.text,"100% · 충전 완료");
             verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:5,state:"discharging",remainingSeconds:0}};
+            compare(status.color, config.berry);
+            verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:101}};
+            verify(!group.visible);
             scene.batteryState = {reading:null};
             verify(!group.visible);
-            controls.infoExpanded = false;
+            verify(!controls.infoExpanded);
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
+            verify(power.visible);
+            verify(!group.visible, "desktops still have their available power controls");
+            const track = findChild(controls, "powerModeControl");
+            const modeRow = findChild(controls, "powerModeRow");
+            tryCompare(modeRow, "columns", 1);
+            tryVerify(() => track.width >= 3 * 48 && track.mapToItem(controls, track.width, 0).x <= controls.width);
+            controls.width = 420;
+            tryCompare(modeRow, "columns", 2);
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;

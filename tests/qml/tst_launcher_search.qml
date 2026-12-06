@@ -105,6 +105,10 @@ Item {
         id: standalone
         property var requests: []
         property bool accepts: true
+        property bool ready: true
+        property bool canActivate: true
+        property bool actionBusy: false
+        property int observedEpoch: 1
         property var windows: [
             {id: "0x1", appId: "firefox", output: "HDMI-1", active: false},
             {id: "0x2", appId: "firefox", output: "DP-1", active: false}]
@@ -158,9 +162,71 @@ Item {
             plasma.requests = [];
             standalone.requests = [];
             standalone.accepts = true;
+            standalone.ready = true;
+            standalone.canActivate = true;
+            standalone.actionBusy = false;
+            standalone.observedEpoch = 1;
+            standalone.windows = [
+                {id: "0x1", appId: "firefox", output: "HDMI-1", active: false},
+                {id: "0x2", appId: "firefox", output: "DP-1", active: false}];
             activated.clear();
             fixture.width = 900;
             fixture.height = 760;
+        }
+        function test_window_search_switches_exact_document_and_never_launches_app() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [
+                {id:"one", appId:"blender", title:"Scene.blend"},
+                {id:"two", appId:"blender", title:"Other.blend"}];
+            fixture.width = 320;
+            fixture.height = 420;
+            const chip = findChild(launcher, "findWindows");
+            verify(chip.visible);
+            verify(chip.height >= 48);
+            verify(waitForPolish(chip.Window.window));
+            const position = chip.mapToItem(launcher, chip.width / 2, chip.height / 2);
+            verify(position.x > 0 && position.x < launcher.width && position.y > 0 && position.y < launcher.height);
+            mouseClick(chip);
+            tryCompare(search, "text", "창:");
+            tryCompare(grid, "count", 0);
+            compare(launcher.actions.length, 2);
+            search.text = "창: other";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, "Other.blend");
+            const row = findChild(launcher, "quickAction-0");
+            verify(row.height >= 48);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests, [["activate", "two"]]);
+            compare(model.page, "");
+            compare(Quickshell.testLastLaunch, "");
+        }
+        function test_window_search_rejects_stale_busy_and_unsupported_results() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [{id:"one", appId:"firefox", title:"First"}];
+            search.text = "창: first";
+            tryCompare(launcher, "enterTarget", "action");
+            const stale = launcher.actions[0];
+            standalone.observedEpoch++;
+            verify(!stale.run());
+            standalone.actionBusy = true;
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests.length, 0);
+            standalone.actionBusy = false;
+            standalone.canActivate = false;
+            tryCompare(launcher, "noResults", true);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests.length, 0);
+            compare(model.page, "apps");
+            keyClick(Qt.Key_Escape);
+            compare(launcher.windowSearching, false);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
             launcher.settingsMode = false;

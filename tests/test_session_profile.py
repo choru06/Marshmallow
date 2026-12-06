@@ -81,6 +81,36 @@ class SessionProfileTests(unittest.TestCase):
                 self.assertIn("unset MARSHMALLOW_MAGNIFIER_RESET", shell)
                 self.assertNotIn("export MARSHMALLOW_MAGNIFIER_RESET", shell)
 
+    def test_task_manager_shortcut_opt_in(self):
+        import sys
+        with tempfile.TemporaryDirectory(prefix="mm-task-profile-") as folder:
+            root = Path(folder)
+            variants = (("wayfire", "lua", "wayfire.ini", "<ctrl> <shift> KEY_ESC"),
+                        ("labwc", "lua", "labwc/rc.xml", "C-S-Escape"),
+                        ("hyprland", "lua", "hyprland.lua", "CTRL + SHIFT + Escape"),
+                        ("hyprland", "conf", "hyprland.conf", "CTRL SHIFT, Escape"),
+                        ("niri", "lua", "niri.kdl", "Ctrl+Shift+Escape"))
+            for backend, fmt, filename, chord in variants:
+                dest = root / (backend + "-" + fmt)
+                profile.generate(backend, dest, ROOT, fmt, task_manager_python=Path(sys.executable))
+                script = dest / "task-manager.sh"
+                self.assertTrue(os.access(script, os.X_OK))
+                self.assertIn("-E -s -B -m apps.native processes", script.read_text())
+                subprocess.run(["/bin/sh", "-n", str(script)], check=True)
+                config = (dest / filename).read_text()
+                self.assertIn(chord, config)
+                self.assertIn(str(script), config)
+                self.assertEqual(json.loads((dest / "profile.json").read_text())["taskManagerShortcut"],
+                                 "Ctrl+Shift+Escape")
+            default = profile.generate("niri", root / "default", ROOT)
+            self.assertFalse((default / "task-manager.sh").exists())
+            self.assertNotIn("taskManagerShortcut", json.loads((default / "profile.json").read_text()))
+            for backend, python in (("kwin", Path(sys.executable)), ("niri", root / "missing")):
+                target = root / ("invalid-" + backend)
+                with self.assertRaises(ValueError):
+                    profile.generate(backend, target, ROOT, task_manager_python=python)
+                self.assertFalse(target.exists())
+
     def test_sleep_guard_is_explicit_and_non_kwin_only(self):
         with tempfile.TemporaryDirectory(prefix="mm-guard-profile-") as folder:
             parent = Path(folder)
