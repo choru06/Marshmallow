@@ -185,7 +185,7 @@ python3 source/build_theme.py
 python3 tests/verify.py
 ```
 
-선택형 스타일은 각 폴더의 생성기로 다시 만듭니다. 글꼴·아이콘 원본 라이선스와 편집 범위는 [제삼자 자료](THIRD_PARTY.md)와 [라이선스](LICENSE)에 있습니다. [기여 안내](CONTRIBUTING.md)
+선택형 스타일은 각 폴더의 생성기로 다시 만듭니다. 글꼴·아이콘 원본 라이선스와 편집 범위는 [제삼자 자료](THIRD_PARTY.md)와 [라이선스](LICENSE)에 있습니다. 개발 중인 전용 컴포지터 `compositor/`만 GPL-3.0-or-later이고 셸·데몬과 나머지는 MIT입니다. [컴포지터](docs/COMPOSITOR.ko.md) · [기여 안내](CONTRIBUTING.md)
 
 ## 제거하기
 
