@@ -107,6 +107,10 @@ Item {
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
     Shell.MediaState { id: media }
     Component { id: sharedSpectrumFactory; Shell.SpectrumState {} }
+    Component {
+        id: idleIslandFactory
+        Shell.Island { theme: theme; timer: countdown; media: media }
+    }
     Shell.Island { id: island; theme: theme; timer: countdown; media: media; x: 16; y: 16 }
     SignalSpy { id: noticeActions; target: island; signalName: "noticeActionTriggered" }
     // The owner's native window is sized from the island's own width and height.
@@ -196,6 +200,42 @@ Item {
             tryCompare(island, "expanded", true);
             wait(20);
         }
+        function test_activity_controls_are_lazy_and_keep_measured_layout() {
+            const fresh = createTemporaryObject(idleIslandFactory, root);
+            verify(fresh !== null);
+            const timerLoader = findChild(fresh, "islandTimerSection");
+            const mediaLoader = findChild(fresh, "islandMediaSection");
+            verify(timerLoader !== null && mediaLoader !== null);
+            compare(timerLoader.item, null);
+            compare(mediaLoader.item, null);
+            verify(!fresh.mediaEditing);
+            countdown.running = true;
+            tryVerify(() => timerLoader.item !== null);
+            compare(mediaLoader.item, null);
+            const timerItem = timerLoader.item;
+            tryVerify(() => fresh.openHeight > fresh.foldedHeight);
+            verify(!fresh.expanded, "the target height is prepared before a pull");
+            fresh.expand();
+            tryVerify(() => findChild(fresh, "islandTimerCancel").visible);
+            fresh.collapse();
+            Mpris.players.values = [first];
+            tryVerify(() => mediaLoader.item !== null);
+            const mediaItem = mediaLoader.item;
+            const seek = findChild(fresh, "islandMediaSeek");
+            verify(seek !== null);
+            tryVerify(() => fresh.openHeight > fresh.foldedHeight);
+            Mpris.players.values = [];
+            tryCompare(fresh, "hasMedia", false);
+            compare(mediaLoader.item, mediaItem);
+            verify(!mediaLoader.visible);
+            countdown.cancel();
+            tryCompare(fresh, "hasTimer", false);
+            compare(timerLoader.item, timerItem);
+            Mpris.players.values = [first];
+            tryCompare(fresh, "hasMedia", true);
+            compare(mediaLoader.item, mediaItem);
+            compare(findChild(fresh, "islandMediaSeek"), seek);
+        }
         function test_size_presets_and_label_font() {
             openTimer();
             const normal = Qt.size(island.openWidth, island.openHeight);
@@ -208,6 +248,8 @@ Item {
             verify(island.foldedWidth > folded);
             island.availableWidth = 280;
             compare(island.openWidth, 280);
+            Mpris.players.values = [first];
+            tryVerify(() => findChild(island, "islandMediaTitle") !== null);
             for (const name of ["islandCompactLabel", "islandTimerClock", "islandMediaTitle", "islandMediaAlbum"])
                 compare(findChild(island, name).font.family, theme.fontFamily);
         }

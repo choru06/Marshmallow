@@ -386,3 +386,20 @@ python3 -B tests/shell_components.py --require-runtime --suite settings --suite 
 
 첫 화면 로딩 일부가 첫 behavior 진입으로 이동하는 절충이며
 실제 Qt 로딩 개선율과 전체 100배 목표는 미측정이다.
+
+## 15차: 아일랜드 활동별 컨트롤 초기 생성 지연
+
+아일랜드의 펼침 목표 높이는 실제 layout의 implicitHeight를 이용하므로
+전체 펼침 UI를 첫 탭까지 지연하면 당김 제스처의 목적지 높이를 잃을 수 있다.
+대신 타이머 및 미디어 영역은 해당 활동이 최초로 나타날 때 동기 생성한다.
+초기 유휴 상태에서는 타이머 버튼 5개, 미디어 버튼 8개,
+앨범 이미지 1개 및 탐색 바 1개와 관련 레이아웃/텍스트/하위 객체를 생성하지 않는다.
+활동이 사라져도 최초 생성한 영역을 유지하며 기존 visible 조건으로 숨긴다.
+미디어 편집 상태는 Loader 밖에서 null-safe로 읽어 자동 접기 및 스와이프
+잠금을 유지한다. 기존 objectName과 입력/접근성 동작을 보존한다.
+활동이 나타나는 시점에 생성 비용이 이동하며, 실제 객체 수와 콜드 스타트
+시간은 Qt 런타임에서 측정해야 한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite island --suite ambient_motion --suite island_theme
+```
