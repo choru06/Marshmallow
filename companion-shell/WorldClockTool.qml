@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "WorldClock.js" as WorldClock
+
+// Current time in chosen cities, or one typed time converted to each of them.
+// The minute clock is bound from the shell; this page adds no timer.
+ToolPage {
+    id: tool
+    required property var theme
+    property date now: new Date()
+    property string baseId: "seoul"
+    property var selected: WorldClock.defaultSelection.slice()
+    signal copyRequested(string text)
+
+    readonly property bool typed: timeField.text.trim() !== ""
+    readonly property var typedMinutes: WorldClock.parseTime(timeField.text)
+    readonly property var baseToday: WorldClock.localParts(baseId, now.getTime())
+    readonly property var conversion: typed && typedMinutes !== null && baseToday
+        ? WorldClock.toUtc(baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes) : null
+    readonly property bool valid: !typed || conversion !== null
+    readonly property real instant: conversion ? conversion.utcMs : now.getTime()
+    readonly property var shownIds: [baseId].concat(selected.filter(id => id !== baseId))
+    readonly property var rows: valid ? WorldClock.rows(shownIds, baseId, instant) : []
+
+    function toggle(id) {
+        const next = selected.filter(other => other !== id);
+        if (next.length === selected.length) next.push(id);
+        // Keep the catalogue order so the list does not jump around.
+        selected = WorldClock.cities.map(c => c.id).filter(other => next.indexOf(other) >= 0);
+    }
+
+    ToolChoice {
+        id: baseChoice
+        objectName: "worldBaseCity"
+        theme: tool.theme
+        label: "기준 도시"
+        model: WorldClock.cities.map(c => ({id: c.id, label: c.name}))
+        currentIndex: WorldClock.cities.findIndex(c => c.id === tool.baseId)
+        onActivated: index => tool.baseId = WorldClock.cities[index].id
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+        ToolField {
+            id: timeField
+            objectName: "worldTime"
+            theme: tool.theme
+            label: "변환할 시각, 비우면 지금"
+            maximumLength: 16
+            placeholderText: "지금 · 예: 14:30"
+            inputMethodHints: Qt.ImhPreferNumbers
+            Accessible.description: "기준 도시의 오늘 시각, 24시간 또는 오전·오후"
+            background: Rectangle {
+                radius: 14
+                color: tool.theme.card
+                border.color: timeField.activeFocus || !tool.valid ? tool.theme.berry : tool.theme.stroke
+                border.width: timeField.activeFocus || !tool.valid ? 2 : 1
+            }
+        }
+        TouchButton {
+            objectName: "worldUseNow"
+            theme: tool.theme
+            text: "지금"
+            label: "변환할 시각 지우고 지금 시각 보기"
+            enabled: tool.typed
+            onClicked: { timeField.clear(); timeField.forceActiveFocus(); }
+        }
+    }
+    ToolLabel {
+        objectName: "worldTimeError"
+        theme: tool.theme
+        visible: !tool.valid
+        text: "시각을 확인하세요. 예: 14:30, 오후 2:30"
+        color: tool.theme.berry
+        Accessible.role: Accessible.AlertMessage
+    }
+    ToolLabel {
+        objectName: "worldShiftNotice"
+        theme: tool.theme
+        visible: !!tool.conversion && tool.conversion.shifted
+        text: "서머타임으로 건너뛴 시각이라 한 시간 뒤로 계산했습니다."
+    }
+
+    Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: resultContent.implicitHeight + 24
+        radius: 20
+        color: tool.theme.card
+        ColumnLayout {
+            id: resultContent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 12
+            spacing: 4
+            ToolLabel {
+                theme: tool.theme
+                heading: true
+                objectName: "worldHeading"
+                text: !tool.typed ? "지금"
+                    : !tool.valid ? "시각을 확인하세요"
+                    : WorldClock.city(tool.baseId).name + " 오늘 "
+                        + WorldClock.formatTime(WorldClock.localParts(tool.baseId, tool.instant)) + " 기준"
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: tool.rows
+                RowLayout {
+                    id: row
+                    required property var modelData
+                    objectName: "worldRow_" + modelData.id
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 48
+                    spacing: 8
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: modelData.name + " " + modelData.date + " " + modelData.time + ", " + modelData.difference
+                        + (modelData.day !== "같은 날" ? ", " + modelData.day : "")
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+                        ToolLabel { theme: tool.theme; heading: true; text: row.modelData.name; Accessible.ignored: true }
+                        ToolLabel {
+                            theme: tool.theme
+                            font.pixelSize: tool.theme.typeScale.caption
+                            text: row.modelData.date + " · " + row.modelData.difference
+                                + (row.modelData.day !== "같은 날" ? " · " + row.modelData.day : "")
+                                + (row.modelData.summer ? " · 서머타임" : "")
+                            Accessible.ignored: true
+                        }
+                    }
+                    Text {
+                        objectName: "worldTime_" + row.modelData.id
+                        text: row.modelData.time
+                        textFormat: Text.PlainText
+                        color: tool.theme.ink
+                        font.family: tool.theme.fontFamily
+                        font.variableAxes: tool.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: 24
+                        Accessible.ignored: true
+                    }
+                }
+            }
+            TouchButton {
+                objectName: "worldCopy"
+                theme: tool.theme
+                Layout.fillWidth: true
+                Layout.topMargin: 8
+                text: "복사"
+                label: "도시별 시각 복사"
+                enabled: tool.rows.length > 0
+                onClicked: tool.copyRequested(WorldClock.summary(tool.rows))
+            }
+        }
+    }
+
+    ToolLabel { theme: tool.theme; heading: true; Layout.topMargin: 8; text: "도시"; Accessible.role: Accessible.Heading }
+    Flow {
+        Layout.fillWidth: true
+        spacing: 8
+        Repeater {
+            model: WorldClock.cities
+            TouchButton {
+                id: cityChip
+                required property var modelData
+                readonly property bool isBase: modelData.id === tool.baseId
+                objectName: "worldCity_" + modelData.id
+                theme: tool.theme
+                text: modelData.name
+                accent: isBase || tool.selected.indexOf(modelData.id) >= 0
+                // The base city is always listed; choose another base first.
+                enabled: !isBase
+                label: modelData.name + (isBase ? ", 기준 도시" : "")
+                Accessible.checkable: true
+                Accessible.checked: accent
+                onClicked: tool.toggle(modelData.id)
+            }
+        }
+    }
+    ToolLabel {
+        objectName: "worldRuleNotice"
+        theme: tool.theme
+        font.pixelSize: tool.theme.typeScale.caption
+        text: "서머타임은 현재 규칙으로 계산합니다. 규칙이 다른 해는 실제와 다를 수 있습니다."
+    }
+}
