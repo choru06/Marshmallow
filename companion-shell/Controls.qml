@@ -365,6 +365,27 @@ Item {
     readonly property var displays: stateModel.standaloneMode === true ? (stateModel.standaloneDisplays || []) : []
     readonly property var displayLayout: Standalone.screenLayout(stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
+    readonly property var displayIdentityRows: Standalone.displayIdentificationRows(displayLayout)
+    readonly property bool displayIdentifyActive: stateModel.displayIdentificationActive === true
+    readonly property bool displayIdentifyReady: displayOpen && displayIdentityRows.length > 1
+        && stateModel.displayIdentificationAvailable === true
+        && typeof stateModel.identifyDisplays === "function" && typeof stateModel.cancelDisplayIdentification === "function"
+        && !displayApply.running && displayRequest === null
+    function displayIdentityName(name) {
+        const row = displayIdentityRows.find(item => item.name === name);
+        return row ? row.number + " · " + name : name;
+    }
+    function toggleDisplayIdentification() {
+        if (!displayIdentifyReady) return false;
+        if (displayIdentifyActive) {
+            stateModel.cancelDisplayIdentification();
+            return true;
+        }
+        return stateModel.identifyDisplays();
+    }
+    function stopDisplayIdentification() {
+        if (typeof stateModel.cancelDisplayIdentification === "function") stateModel.cancelDisplayIdentification();
+    }
     function displayGeometry(name) { return displayLayout.find(row=>row.name===name) || null; }
     readonly property bool standaloneVisible: visible && stateModel.standaloneMode === true
     readonly property var powerActions: standaloneVisible ? Standalone.powerActions(device && device.powerCapabilities) : []
@@ -444,7 +465,10 @@ Item {
     onDisplayOpenChanged: {
         displayPreviewEpoch++;
         displayMessage = "";
-        if (!displayOpen && displayApply.running) answerDisplay(false);
+        if (!displayOpen) {
+            stopDisplayIdentification();
+            if (displayApply.running) answerDisplay(false);
+        }
         refreshDisplay();
     }
     BridgeProcess {
@@ -481,6 +505,7 @@ Item {
         if (!displayDraftEditable) return false;
         const change=Standalone.displayChange(editableOutput,scale,rotation);
         if (!change) return false;
+        stopDisplayIdentification();
         displayMessage = "";
         displayStale = false;
         displayDecisionSent = false;
@@ -4250,7 +4275,7 @@ Item {
                                 Text {
                                     anchors.centerIn: parent
                                     width: Math.max(0,parent.width-8)
-                                    text: modelData.name
+                                    text: controls.displayIdentityName(modelData.name)
                                     textFormat: Text.PlainText
                                     horizontalAlignment: Text.AlignHCenter
                                     elide: Text.ElideRight
@@ -4275,7 +4300,7 @@ Item {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.margins: 14
-                                text: modelData.name + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
+                                text: controls.displayIdentityName(modelData.name) + (modelData.name===controls.currentDisplay ? qsTr(" · 이 화면") : "")
                                     + "\n" + qsTr("크기 %1 × %2 · 위치 (%3, %4)").arg(modelData.width).arg(modelData.height).arg(modelData.x).arg(modelData.y)
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
@@ -4301,7 +4326,7 @@ Item {
                                 spacing: 4
                                 Text {
                                     Layout.fillWidth: true
-                                    text: modelData.name + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
+                                    text: controls.displayIdentityName(modelData.name) + (controls.stateModel.targetScreen && controls.stateModel.targetScreen.name === modelData.name ? qsTr(" · 이 화면") : "")
                                     textFormat: Text.PlainText
                                     color: controls.theme.ink
                                     font.family: controls.theme.fontFamily
@@ -4333,6 +4358,25 @@ Item {
                                 }
                             }
                         }
+                    }
+                    ActionButton {
+                        objectName: "displayIdentify"
+                        Layout.fillWidth: true
+                        visible: controls.displayIdentityRows.length > 1 && controls.stateModel.displayIdentificationAvailable === true
+                        enabled: controls.displayIdentifyReady
+                        text: controls.displayIdentifyActive ? qsTr("화면 식별 끝내기") : qsTr("화면 식별")
+                        label: controls.displayIdentifyActive ? qsTr("화면 번호 표시 끝내기") : qsTr("각 화면에 번호와 이름을 5초 동안 표시")
+                        plain: true
+                        onClicked: controls.toggleDisplayIdentification()
+                    }
+                    ToolLabel {
+                        objectName: "displayIdentifyStatus"
+                        theme: controls.theme
+                        Layout.leftMargin: 14
+                        Layout.rightMargin: 14
+                        visible: controls.displayIdentifyActive
+                        text: qsTr("각 화면의 번호를 배치도와 비교하세요. 5초 후 자동으로 사라집니다.")
+                        Accessible.role: Accessible.AlertMessage
                     }
                     ActionButton {
                         objectName: "displayRefresh"

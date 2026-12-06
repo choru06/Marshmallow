@@ -22,6 +22,11 @@ Item {
     }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
+    Shell.DisplayIdentifyState {
+        id: identifyFixture
+        allowed: scene.standaloneMode
+        screens: scene.standaloneScreens
+    }
     QtObject {
         id: scene
         property var theme: config
@@ -55,6 +60,10 @@ Item {
         property var standaloneDisplays: []
         property var standaloneScreens: []
         property var targetScreen: ({name:"DP-1"})
+        property bool displayIdentificationAvailable: identifyFixture.allowed && identifyFixture.rows.length > 1
+        property bool displayIdentificationActive: identifyFixture.active && identifyFixture.owner === targetScreen.name
+        function identifyDisplays() { return identifyFixture.begin(targetScreen.name); }
+        function cancelDisplayIdentification() { identifyFixture.cancel(targetScreen.name); }
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
@@ -1288,6 +1297,53 @@ Item {
             scene.standaloneScreens=[scene.standaloneScreens[0]];
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
+        }
+        function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
+            scene.standaloneMode=true;
+            const a={name:"DP-1",x:0,y:0,width:1280,height:720};
+            const b={name:"HDMI-A-1",x:-1080,y:0,width:1080,height:1920};
+            scene.standaloneScreens=[a,b];
+            controls.infoExpanded=true;
+            const trigger=findChild(controls,"displayIdentify");
+            tryVerify(()=>trigger.visible && trigger.enabled && trigger.height>=48);
+            compare(controls.displayIdentityName(b.name),"1 · "+b.name);
+            compare(controls.displayIdentityName(a.name),"2 · "+a.name);
+            verify(!identifyFixture.active);
+            activate("displayIdentify");
+            verify(identifyFixture.active);
+            compare(identifyFixture.rowFor(b.name).number,1);
+            compare(identifyFixture.rowFor(a.name).number,2);
+            verify(findChild(controls,"displayIdentifyStatus").visible);
+            scene.standaloneScreens=[b,a];
+            verify(identifyFixture.active,"provider enumeration alone does not change identity");
+            activate("displayIdentify");
+            verify(!identifyFixture.active);
+            activate("displayIdentify");
+            scene.standaloneScreens=[a,Object.assign({},b,{x:-1200})];
+            tryCompare(identifyFixture,"active",false);
+            activate("displayIdentify");
+            controls.infoExpanded=false;
+            tryCompare(identifyFixture,"active",false);
+            controls.infoExpanded=true;
+            activate("displayIdentify");
+            scene.standaloneScreens=[a];
+            tryCompare(identifyFixture,"active",false);
+            verify(!trigger.visible);
+            compare(scene.actions.length,0,"identification never dispatches a device action");
+        }
+        function test_display_identify_timeout_and_owner_boundary() {
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},
+                {name:"HDMI-A-1",x:1280,y:0,width:1080,height:1920}];
+            verify(identifyFixture.begin("DP-1"));
+            verify(identifyFixture.begin("HDMI-A-1"));
+            verify(!identifyFixture.cancel("DP-1"),"old owner cannot cancel newer request");
+            verify(identifyFixture.active);
+            tryCompare(identifyFixture,"active",false,6500);
+            compare(identifyFixture.rowFor("DP-1"),null);
+            verify(identifyFixture.begin("DP-1"));
+            scene.standaloneMode=false;
+            tryCompare(identifyFixture,"active",false);
         }
         function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
             scene.standaloneMode = true;

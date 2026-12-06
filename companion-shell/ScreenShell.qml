@@ -67,6 +67,7 @@ Scope {
     property string pendingSettingTarget: ""
     property string displayedPage: ""
     onPageChanged: {
+        if (page !== "controls") cancelDisplayIdentification();
         pendingSettingTarget = "";
         cancelFilePlace();
         if (page !== "wallpaper" && !wallpaperPicking) wallpaperPickerMessage = "";
@@ -856,6 +857,18 @@ Scope {
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
         name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+    property var displayIdentification: null
+    readonly property bool displayIdentificationAvailable: standaloneMode && !!displayIdentification
+        && displayIdentification.allowed && displayIdentification.rows.length > 1
+    readonly property bool displayIdentificationActive: !!displayIdentification && displayIdentification.active
+        && displayIdentification.owner === targetScreen.name
+    function identifyDisplays() {
+        return page === "controls" && displayIdentificationAvailable
+            && displayIdentification.begin(targetScreen.name);
+    }
+    function cancelDisplayIdentification() {
+        if (displayIdentification && targetScreen) displayIdentification.cancel(targetScreen.name);
+    }
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
                                                Number(targetScreen.width) || 0, Number(targetScreen.height) || 0)
@@ -3825,6 +3838,71 @@ Scope {
                     overlay.surfaceAnimating = animating;
                     if (!animating) scene.settlePull();
                 }
+            }
+        }
+    }
+    // A passive, short-lived output-local label. An empty region and no
+    // keyboard focus keep every click/key with the existing window.
+    PanelWindow {
+        id: displayIdentityWindow
+        objectName: "displayIdentityWindow"
+        screen: scene.targetScreen
+        readonly property var identity: scene.displayIdentification && scene.standaloneMode
+            ? scene.displayIdentification.rowFor(scene.targetScreen.name) : null
+        visible: identity !== null
+        anchors { left: true; bottom: true }
+        margins.left: Math.min(16, Math.max(0, Math.floor(scene.targetScreen.width / 4)))
+        margins.bottom: Math.min(24, Math.max(0, Math.floor(scene.targetScreen.height / 4)))
+        implicitWidth: Math.max(1, Math.min(300, scene.targetScreen.width - 2 * margins.left))
+        implicitHeight: Math.max(1, Math.min(140, scene.targetScreen.height - 2 * margins.bottom))
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        mask: Region {}
+        WlrLayershell.namespace: "dock"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+        Rectangle {
+            anchors.fill: parent
+            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            color: scene.theme.paper
+            border.color: scene.theme.ink
+            border.width: 2
+            clip: true
+            Accessible.role: Accessible.StaticText
+            Accessible.name: displayIdentityWindow.identity
+                ? qsTr("화면 %1 · %2").arg(displayIdentityWindow.identity.number).arg(displayIdentityWindow.identity.name) : ""
+            Text {
+                id: identityNumber
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: Math.min(12, parent.width / 8, parent.height / 8)
+                height: Math.max(1, parent.height * 0.53)
+                text: displayIdentityWindow.identity ? String(displayIdentityWindow.identity.number) : ""
+                color: scene.theme.ink
+                font.family: scene.theme.fontFamily
+                font.pixelSize: Math.max(12, Math.min(68, height))
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
+            }
+            Text {
+                anchors.top: identityNumber.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: Math.min(8, parent.width / 10, parent.height / 10)
+                text: displayIdentityWindow.identity ? displayIdentityWindow.identity.name : ""
+                textFormat: Text.PlainText
+                color: scene.theme.ink
+                font.family: scene.theme.fontFamily
+                font.pixelSize: scene.theme.typeScale.control
+                minimumPixelSize: 10
+                fontSizeMode: Text.HorizontalFit
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
             }
         }
     }

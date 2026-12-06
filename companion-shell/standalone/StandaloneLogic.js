@@ -237,6 +237,15 @@ function screenLayout(screens) {
     }
     return rows.sort((a,b)=>a.x-b.x || a.y-b.y || a.name.localeCompare(b.name));
 }
+// All views use one deterministic number for each currently observed output.
+// Refuse an incomplete/ambiguous topology instead of numbering a subset.
+function displayIdentificationRows(screens) {
+    if (!Array.isArray(screens) || screens.length < 2 || screens.length > 128) return [];
+    const rows = screenLayout(screens);
+    if (rows.length !== screens.length || rows.some(row => /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return [];
+    return rows.map((row, index) => Object.assign({number:index+1}, row));
+}
+
 function layoutPreview(rows,width,height,padding) {
     if (!rows.length || width<=2*padding || height<=2*padding) return [];
     const left=Math.min(...rows.map(r=>r.x)), top=Math.min(...rows.map(r=>r.y));
