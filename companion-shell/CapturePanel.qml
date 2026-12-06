@@ -563,7 +563,7 @@ Item {
                                     ["copy", "경로 복사", "파일 경로 복사"]]
                             TouchButton {
                                 required property var modelData
-                                property var pressedTarget: null
+                                property var pressedTarget
                                 objectName: "captureResult_" + modelData[0]
                                 theme: panel.theme
                                 text: modelData[1]
@@ -575,10 +575,10 @@ Item {
                                 baseHeight: 50
                                 enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
                                 onPressed: pressedTarget = panel.resultTarget()
-                                onCanceled: pressedTarget = null
+                                onCanceled: pressedTarget = undefined
                                 onClicked: {
-                                    const target = pressedTarget;
-                                    pressedTarget = null;
+                                    const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                                    pressedTarget = undefined;
                                     panel.applyResultAction(modelData[0],target);
                                 }
                             }
@@ -587,7 +587,7 @@ Item {
                     TouchButton {
                         id: forgetButton
                         objectName: "captureForgetSelected"
-                        property var pressedTarget: null
+                        property var pressedTarget
                         theme: panel.theme
                         Layout.fillWidth: true
                         visible: panel.historyExpanded
@@ -596,10 +596,10 @@ Item {
                         text: "선택 기록 제외"
                         label: "선택한 캡처만 기록에서 제외, 파일은 유지"
                         onPressed: pressedTarget = panel.resultTarget()
-                        onCanceled: pressedTarget = null
+                        onCanceled: pressedTarget = undefined
                         onClicked: {
-                            const target = pressedTarget;
-                            pressedTarget = null;
+                            const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                            pressedTarget = undefined;
                             panel.applyResultAction("forget",target);
                         }
                     }

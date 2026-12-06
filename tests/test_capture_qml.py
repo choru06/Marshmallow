@@ -74,6 +74,7 @@ QtObject {
         (io / "Process.qml").write_text('''import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool failStart: false
     property QtObject stdout
@@ -903,6 +904,14 @@ QtObject {
         self.click("captureForgetSelected")
         self.assertEqual(variant(self.state.property("recentCaptures")), [])
         self.assertFalse(self.button("captureResult_image").isVisible())
+
+    def test_result_activation_without_pointer_press_uses_current_selection(self):
+        self.start_capture()
+        self.complete()
+        button = self.button("captureResult_image")
+        self.assertTrue(QMetaObject.invokeMethod(button, "clicked"))
+        self.assertEqual(variant(self.opener.property("command"))[-2:],
+                         ["copy-image", IMAGE["path"]])
 
     def test_copy_image_button_has_a_touch_target_and_keyboard_action(self):
         self.assertFalse(call(self.state, "copyLastImage"))
