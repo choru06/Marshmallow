@@ -14,10 +14,26 @@ function comparePath(a, b) {
     return compareText(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-function visibleRows(rows, query, folder, sort) {
+// The last literal dot after a non-dot character defines the suffix.
+// Leading-dot names and trailing dots alone do not define an extension.
+function extensionOf(name) {
+    const dot = name.lastIndexOf(".");
+    if (dot < 0 || dot === name.length - 1 || !/[^.]/.test(name.slice(0, dot))) return "none";
+    return name.slice(dot).toLowerCase();
+}
+
+function extensionChoices(rows, selected) {
+    const extensions = Array.from(new Set(rows.map(row => extensionOf(row.name))));
+    if (selected && !extensions.includes(selected)) extensions.push(selected);
+    extensions.sort((a, b) => a === "none" ? 1 : b === "none" ? -1 : comparePath(a, b));
+    return [{id: "", label: "모든 확장자"}].concat(extensions.map(id => ({id, label: id === "none" ? "확장자 없음" : id})));
+}
+
+function visibleRows(rows, query, folder, sort, extension) {
     const words = normalized(query).trim().split(/\s+/).filter(Boolean);
     const result = rows.filter(row => {
         if (folder && row.folder !== folder) return false;
+        if (extension && extensionOf(row.name) !== extension) return false;
         const searchable = normalized(row.name + " " + row.folder);
         return words.every(word => searchable.includes(word));
     });

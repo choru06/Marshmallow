@@ -10,6 +10,7 @@ Group {
     property bool requested: false
     property var recentRows: []
     property string selectedFolder: ""
+    property string selectedExtension: ""
     property string sortMode: "recent"
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
@@ -17,8 +18,9 @@ Group {
         {id: "folder", label: "폴더순"}
     ]
     readonly property var folderChoices: FileView.folderChoices(recentRows, selectedFolder)
-    readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0
-    readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode)
+    readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
+    readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
+    readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode, selectedExtension)
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
@@ -68,6 +70,7 @@ Group {
         message = "";
         if (!requested) {
             selectedFolder = "";
+            selectedExtension = "";
             sortMode = "recent";
             if (search) search.clear();
         }
@@ -174,7 +177,7 @@ Group {
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: card.width < 400 || card.theme.typeScale.control > 18 ? 1 : 2
+            columns: card.width < 540 || card.theme.typeScale.control > 18 ? 1 : 3
             columnSpacing: 6
             rowSpacing: 6
             visible: card.requested
@@ -191,6 +194,20 @@ Group {
                     if (index >= 0 && index < card.folderChoices.length)
                         card.selectedFolder = card.folderChoices[index].id;
                     currentIndex = Qt.binding(() => card.folderChoices.findIndex(item => item.id === card.selectedFolder));
+                }
+            }
+            ToolChoice {
+                objectName: "recentFilesExtensionFilter"
+                theme: card.theme
+                label: "최근 파일 확장자 필터"
+                Layout.preferredWidth: 1
+                model: card.extensionChoices
+                currentIndex: card.extensionChoices.findIndex(item => item.id === card.selectedExtension)
+                onModelChanged: currentIndex = Qt.binding(() => card.extensionChoices.findIndex(item => item.id === card.selectedExtension))
+                onActivated: index => {
+                    if (index >= 0 && index < card.extensionChoices.length)
+                        card.selectedExtension = card.extensionChoices[index].id;
+                    currentIndex = Qt.binding(() => card.extensionChoices.findIndex(item => item.id === card.selectedExtension));
                 }
             }
             ToolChoice {
