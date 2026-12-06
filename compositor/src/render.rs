@@ -438,6 +438,29 @@ mod tests {
     }
 
     #[test]
+    fn preview_at_fractional_scale_partitions_physical_target() {
+        let paint = PreviewPaint::default();
+        let rect = Rectangle::new((19, 41).into(), (501, 351).into());
+        let scale = Scale::from(1.25);
+        let target = rect.to_physical_precise_round(scale);
+        // Round each rectangle's two edges consistently; adjacent parts share
+        // an edge at any fractional scale.
+        let pieces: Vec<_> = preview_pieces(rect).into_iter()
+            .map(|(piece, _)| piece.to_physical_precise_round(scale)).collect();
+        assert_eq!(pieces.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), target.size.w * target.size.h);
+        for (i, a) in pieces.iter().enumerate() {
+            assert!(a.loc.x >= target.loc.x && a.loc.y >= target.loc.y);
+            assert!(a.loc.x + a.size.w <= target.loc.x + target.size.w);
+            assert!(a.loc.y + a.size.h <= target.loc.y + target.size.h);
+            for b in &pieces[i + 1..] {
+                assert!(a.loc.x + a.size.w <= b.loc.x || b.loc.x + b.size.w <= a.loc.x
+                    || a.loc.y + a.size.h <= b.loc.y || b.loc.y + b.size.h <= a.loc.y);
+            }
+        }
+        assert_eq!(paint.ids.len(), 9);
+    }
+
+    #[test]
     fn preview_small_targets_have_no_empty_or_negative_rectangles() {
         for w in 1..12 {
             for h in 1..12 {

@@ -246,6 +246,18 @@ pub fn drag_snap_side(
     }
 }
 
+/// The single candidate contract used both for preview and final drop.
+pub fn drag_snap_target(
+    output: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+    limits: SizeLimits,
+) -> Option<(SnapSide, Rectangle<i32, Logical>)> {
+    let side = drag_snap_side(output, start, end)?;
+    Some((side, snap_rect(usable, side, limits)?))
+}
+
 /// Rectangle produced by dragging `edges` of `initial` by `delta`, keeping the
 /// opposite edges fixed and honouring the client's size limits.
 pub fn resize_rect(
@@ -417,6 +429,34 @@ mod tests {
         }
         assert_eq!(drag_snap_side(output, (10.0, 400.0).into(), (1.0, 400.0).into()), None);
         assert_eq!(drag_snap_side(output, (10.0, 400.0).into(), (10.0, 400.0).into()), None);
+    }
+
+    #[test]
+    fn drag_candidate_matches_usable_rect_and_rejects_impossible_drop() {
+        let output = rect(0, 0, 1001, 801);
+        let usable = rect(20, 40, 981, 701);
+        let start = (500.0, 400.0).into();
+        let end = (1000.0, 800.0).into();
+        assert_eq!(
+            drag_snap_target(output, usable, start, end, SizeLimits::default()),
+            Some((SnapSide::BottomRight, rect(510, 390, 491, 351)))
+        );
+        let limits = SizeLimits { min: (492, 0).into(), max: (0, 0).into() };
+        assert_eq!(drag_snap_target(output, usable, start, end, limits), None);
+        assert_eq!(drag_snap_target(output, usable, start, start, SizeLimits::default()), None);
+    }
+
+    #[test]
+    fn drag_candidate_recomputes_from_current_usable_zone() {
+        let output = rect(0, 0, 1280, 800);
+        let start = (640.0, 400.0).into();
+        let end = (0.0, 400.0).into();
+        let limits = SizeLimits::default();
+        assert_eq!(drag_snap_target(output, rect(0, 40, 1280, 760), start, end, limits),
+                   Some((SnapSide::Left, rect(0, 40, 640, 760))));
+        assert_eq!(drag_snap_target(output, rect(32, 60, 1248, 700), start, end, limits),
+                   Some((SnapSide::Left, rect(32, 60, 624, 700))));
+        assert_eq!(drag_snap_target(rect(0, 0, 1280, 300), rect(0, 40, 1280, 260), start, end, limits), None);
     }
 
     #[test]
