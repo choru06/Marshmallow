@@ -44,6 +44,10 @@ class PreviewTests(unittest.TestCase):
     def test_ignores_outside_body_and_dangerous_nested_content(self):
         self.assertEqual(safe_preview_html('<head><style>x</style></head>outside<body><script>secret</script><object><p>hidden</p></object><p>safe<br/>line</p></body>after'), '<p>safe<br>line</p>')
 
+    def test_task_markers_are_literal_and_other_classes_are_ignored(self):
+        output = safe_preview_html('<body><ul><li class="unchecked">first</li><li class="checked">done</li><li class="checked malicious" onclick="evil()">plain</li><li>normal</li></ul></body>')
+        self.assertEqual(output, '<ul><li>☐ first</li><li>☑ done</li><li>plain</li><li>normal</li></ul>')
+
     def test_output_contains_only_allowlisted_elements_and_attributes(self):
         class Check(HTMLParser):
             def handle_starttag(self, tag, attrs):

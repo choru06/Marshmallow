@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SettingsSchema.js" as SettingsSchema
 
 ColumnLayout {
     id: settings
@@ -46,6 +47,13 @@ ColumnLayout {
         return false;
     }
     Timer { id: deleteTimeout; interval: 4000; onTriggered: settings.pendingDelete = "" }
+    // A preset is in effect while every value it sets is still the saved one.
+    function presetInEffect(key) {
+        const values = SettingsSchema.preset(key);
+        const options = theme.editingOptions;
+        if (!values || !options) return false;
+        return Object.keys(values).every(name => SettingsSchema.sameValue(options[name], values[name]));
+    }
 
     // Keep the content mounted while its visible height and pose settle.
     component RevealPanel: Item {
@@ -187,6 +195,7 @@ ColumnLayout {
             Button {
                 id: presetButton
                 required property var modelData
+                readonly property bool current: settings.presetInEffect(modelData.key)
                 objectName: "preset_" + modelData.key
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
@@ -195,12 +204,12 @@ ColumnLayout {
                 rightPadding: 12
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.name
-                Accessible.description: modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
+                Accessible.description: (current ? "지금 적용됨. " : "") + modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.applyPreset(modelData.key), modelData.name)
                 background: Rectangle {
                     radius: Math.max(4, Math.min(settings.theme.radius, 18))
                     color: presetButton.down || presetButton.visualFocus ? settings.theme.pressed : settings.theme.card
-                    border.width: presetButton.visualFocus ? 2 : 0
+                    border.width: presetButton.visualFocus || presetButton.current ? 2 : 0
                     border.color: settings.theme.berry
                 }
                 contentItem: RowLayout {
@@ -233,6 +242,17 @@ ColumnLayout {
                             font.pixelSize: 12
                             wrapMode: Text.Wrap
                         }
+                    }
+                    // The applied preset shows a check, not only a border colour.
+                    Text {
+                        objectName: "presetCurrent_" + presetButton.modelData.key
+                        visible: presetButton.current
+                        Layout.alignment: Qt.AlignTop
+                        text: "✓"
+                        color: settings.theme.berry
+                        font.family: settings.theme.fontFamily
+                        font.pixelSize: 16
+                        Accessible.ignored: true
                     }
                 }
             }

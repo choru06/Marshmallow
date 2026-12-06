@@ -18,6 +18,8 @@ Button {
     property int curve: theme.radius
     property int iconSize: 21
     property string label: text
+    // Why the action is unavailable, read to assistive technology only while disabled.
+    property string disabledReason: ""
 
     property int baseHeight: 50
     implicitHeight: Math.max(Design.touchTarget, baseHeight)
@@ -28,6 +30,7 @@ Button {
     rightPadding: 10
     focusPolicy: Qt.StrongFocus
     Accessible.name: label
+    Accessible.description: enabled ? "" : disabledReason
     opacity: enabled ? 1 : 0.48
     z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
 
