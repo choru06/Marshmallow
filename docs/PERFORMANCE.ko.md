@@ -232,3 +232,22 @@ node --test tests/test_dock_entries.js
 python3 -B tests/test_device_state.py
 python3 -B tests/shell_components.py --require-runtime --suite dock
 ```
+
+## 숨겨진 그림자 렌더링과 날씨 배경의 지연 생성
+
+그림자 Canvas는 깊이·강도·색상 변경을 한 이벤트 루프 턴에 합친다.
+숨겨진 상태 또는 Canvas가 아직 준비되지 않은 경우 repaint를 요청하지 않고
+dirty 상태만 남긴다. 다시 보일 때 최종 크기와 설정으로 갱신한다.
+자동 geometry paint가 최신 상태를 이미 그렸다면 명시적으로 예약한 추가
+paint를 생략한다. 동일한 최적화를 재질 Canvas에도 적용한다.
+그림자 강도/모양/그래픽 품질 및 소프트웨어 렌더러의 기존 경로는 보존한다.
+
+기본 테마 및 로컬 미디어 배경에서는 날씨 장면을 최초 생성하지 않는다.
+날씨 모드를 선택할 때 Loader가 장면을 만들며, 이후 모드 변경 시에는
+경과 시간과 눈 쌓임을 보존하기 위해 장면을 유지하고 프레임 타이머를 중지한다.
+이 변경은 첫 생성 및 숨겨진 paint 요청 감소를 목표로 한다.
+GPU 드로우 콜, 텍스처 업로드, 프레임 타임, RSS의 수치 개선은 아직 실측하지 않았다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite material_paint --suite settings --suite weather_scene
+```

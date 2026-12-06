@@ -690,6 +690,32 @@ TestCase {
                 "the transparent corner still shows the theme");
     }
 
+    function test_native_wallpaper_weather_is_created_only_on_first_use() {
+        config.applyOptions(config.normalized({reducedMotion: true}));
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {mode: "theme"});
+        verify(wallpaper !== null);
+        const loader = findChild(wallpaper, "nativeWallpaperWeatherLoader");
+        verify(loader !== null);
+        compare(loader.item, null);
+        verify(findChild(wallpaper, "nativeWallpaperWeather") === null);
+        wallpaper.mode = "media";
+        compare(loader.item, null);
+        wallpaper.mode = "weather";
+        tryVerify(() => loader.item !== null);
+        const scene = loader.item;
+        tryCompare(scene, "visible", true);
+        scene.elapsed = 42;
+        scene.snowCover = 0.3;
+        wallpaper.mode = "theme";
+        compare(loader.item, scene);
+        compare(scene.visible, false);
+        verify(!scene.clockRunning);
+        wallpaper.mode = "weather";
+        compare(loader.item, scene);
+        compare(scene.elapsed, 42);
+        compare(scene.snowCover, 0.3);
+    }
+
     function test_native_wallpaper_reports_an_invalid_saved_media_path() {
         failOnWarning(/URIError/);
         const wallpaper = createTemporaryObject(nativeWallpaper, test, {

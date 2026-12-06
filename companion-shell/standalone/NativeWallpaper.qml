@@ -258,19 +258,28 @@ Item {
     }
 
     // ---- weather -------------------------------------------------------
-    Weather.WeatherScene {
-        id: scene
-        objectName: "nativeWallpaperWeather"
+    Loader {
+        id: weatherLoader
+        objectName: "nativeWallpaperWeatherLoader"
         anchors.fill: parent
+        // Default theme and local media need no weather geometry, particles
+        // or Canvas objects. Retain an opened scene to preserve elapsed time
+        // and accumulated snow across mode switches.
+        property bool visited: false
+        active: visited || root.effectiveMode === "weather"
         visible: root.effectiveMode === "weather"
-        scene: root.weatherScene
-        isDay: root.isDay
-        animated: !!root.theme && root.theme.weatherAnimations !== false && root.animationsEnabled
-        reducedMotion: root.reducedMotion
-        active: root.active && visible
-        intensity: root.theme && root.theme.weatherIntensity !== undefined ? root.theme.weatherIntensity / 100 : 0.6
-        colors: ({paper: root.paper, card: root.card, tint: root.tint, berry: root.accent, ink: root.ink,
-                  secondary: root.role("secondary", "#7B5D66")})
+        onLoaded: visited = true
+        sourceComponent: Weather.WeatherScene {
+            objectName: "nativeWallpaperWeather"
+            scene: root.weatherScene
+            isDay: root.isDay
+            animated: !!root.theme && root.theme.weatherAnimations !== false && root.animationsEnabled
+            reducedMotion: root.reducedMotion
+            active: root.active && weatherLoader.visible
+            intensity: root.theme && root.theme.weatherIntensity !== undefined ? root.theme.weatherIntensity / 100 : 0.6
+            colors: ({paper: root.paper, card: root.card, tint: root.tint, berry: root.accent, ink: root.ink,
+                      secondary: root.role("secondary", "#7B5D66")})
+        }
     }
 
     // ---- media ---------------------------------------------------------
