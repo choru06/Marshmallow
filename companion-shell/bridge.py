@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import fcntl
@@ -341,10 +342,24 @@ def valid_wifi_name(name):
     return isinstance(name, str) and 0 < len(name) <= 256 and not any(char in name for char in "\0\r\n")
 
 
+def wifi_visible_signals():
+    try:
+        return output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def wifi_list():
+    # Independent, read-only observations. Keep the existing per-command
+    # timeouts and never initiate a scan or a connection change here.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        profiles_read = pool.submit(quiet, ["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"])
+        signals_read = pool.submit(wifi_visible_signals)
+        listing = profiles_read.result()
+        visible = signals_read.result()
     profiles = {}
     active_ids = {}
-    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"]).split("\n"):
+    for line in listing.split("\n"):
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
@@ -353,16 +368,13 @@ def wifi_list():
                 if match[2] == "yes":
                     active_ids.setdefault(name, []).append(wifi_disconnect_id(match[3], match[4]))
     signals = {}
-    try:
-        visible = output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
-    except (OSError, subprocess.SubprocessError):
-        visible = ""
     for line in visible.splitlines():
         match = re.fullmatch(r"((?:\\[\\:]|[^\\:\r\n])+):([0-9]+)", line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
+    identity_counts = Counter(candidate for values in active_ids.values() for candidate in values if candidate)
     rows = []
     for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
                                                                   -signals.get(row[0], 0) if not row[1] else 0,
@@ -372,7 +384,7 @@ def wifi_list():
         # Names are not identities. An ambiguous or incomplete observation
         # remains usable for display, but cannot authorize a disconnect.
         if (len(ids) == 1 and ids[0]
-                and sum(candidate == ids[0] for values in active_ids.values() for candidate in values) == 1):
+                and identity_counts[ids[0]] == 1):
             row["disconnectId"] = ids[0]
         rows.append(row)
     return rows
