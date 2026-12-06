@@ -23,6 +23,14 @@ equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: fals
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
 equal(defaults.schemaVersion, 5);
+equal(defaults.recentAppsRecording, true);
+equal(schema.normalize({recentApps:["firefox","kate"]}).recentApps, ["firefox","kate"]);
+equal(schema.normalize({recentAppsRecording:false,recentApps:["firefox","kate"]}).recentApps, []);
+equal(schema.normalize({recentAppsRecording:false}).recentAppsRecording, false);
+equal(schema.normalize({recentAppsRecording:"false"}).recentAppsRecording, true);
+equal(Object.prototype.hasOwnProperty.call(JSON.parse(schema.exportProfile(schema.normalize({recentAppsRecording:false}))).settings,"recentAppsRecording"),false);
+equal(Object.prototype.hasOwnProperty.call(JSON.parse(schema.exportProfile(schema.normalize({recentApps:["firefox"]}))).settings,"recentApps"),false);
+rejects(() => schema.importProfile('{"format":"marshmallow-customization","version":1,"settings":{"recentAppsRecording":true}}'), /recentAppsRecording/);
 equal(defaults.textScale, 1);
 equal(schema.normalize({schemaVersion: 2}).textScale, 1);
 equal(schema.normalize({textScale: 1.15}).textScale, 1.15);

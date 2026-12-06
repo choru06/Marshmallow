@@ -493,3 +493,17 @@ function validRecentUri(uri) {
             && !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(path);
     } catch (_) { return false; }
 }
+
+// A recent-history deletion is bound to the exact list the user confirmed.
+function sameRecentApps(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+        && a.every((id,index) => id === b[index]);
+}
+// While a privacy change is in flight, stop recording if either snapshot says no.
+function recentRecordingAllowed(saved, pending) {
+    return saved !== false && pending !== false;
+}
+function recordRecentApp(ids, id) {
+    if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return ids;
+    return [id].concat(ids.filter(value => value !== id)).slice(0,7);
+}

@@ -35,6 +35,9 @@ Item {
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         property var recentApps: []
+        property bool recentAppsRecording: true
+        property bool savingSettings: false
+        property bool settingsWritable: true
         property var pinnedApps: []
         property var editingOptions: null
         property bool styleApps: false
@@ -46,10 +49,16 @@ Item {
         function duration(ms) { return 0; }
         // With editingOptions set, a write stays pending like Config's queue.
         function setOption(key, value) {
-            if (!editingOptions) { colors[key] = value; return; }
+            if (!editingOptions) {
+                colors[key] = value;
+                if (key === "recentAppsRecording" && value === false) recentApps = [];
+                return true;
+            }
             const next = Object.assign({}, editingOptions);
             next[key] = value;
+            if (key === "recentAppsRecording" && value === false) next.recentApps = [];
             editingOptions = next;
+            return true;
         }
     }
     QtObject {
@@ -142,7 +151,11 @@ Item {
             Quickshell.testLastLaunch = "";
             Quickshell.clipboardText = "";
             model.shellTimer.started = 0;
+            colors.editingOptions = null;
             colors.recentApps = [];
+            colors.recentAppsRecording = true;
+            colors.savingSettings = false;
+            colors.settingsWritable = true;
             model.device = null;
             model.runningIds = [];
             model.taskMonitor = null;
@@ -160,6 +173,61 @@ Item {
             activated.clear();
             fixture.width = 900;
             fixture.height = 760;
+        }
+        function test_recent_history_clear_disable_and_resume() {
+            fixture.width = 320;
+            colors.recentApps = ["firefox","org.kde.kate"];
+            colors.pinnedApps = ["firefox"];
+            const bar = findChild(launcher,"recentAppsConfirmation");
+            const clear = findChild(launcher,"recentAppsClear");
+            const recording = findChild(launcher,"recentAppsRecording");
+            verify(bar && clear && recording);
+            tryCompare(clear,"visible",true);
+            verify(clear.width >= 48 && clear.height >= 48);
+            mouseClick(clear);
+            tryCompare(bar,"confirming",true);
+            colors.recentApps = ["org.kde.dolphin","firefox","org.kde.kate"];
+            tryCompare(bar,"confirming",false);
+            compare(colors.recentApps.length,3);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(bar,"confirming",true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(bar,"confirming",false);
+            compare(colors.recentApps.length,3);
+            mouseClick(clear);
+            tryCompare(bar,"confirming",true);
+            mouseClick(bar.confirmButton);
+            tryVerify(() => colors.recentApps.length === 0);
+            compare(colors.pinnedApps.join(","),"firefox");
+            tryCompare(clear,"visible",false);
+            colors.recentApps = ["firefox"];
+            mouseClick(recording);
+            tryCompare(bar,"confirming",true);
+            mouseClick(bar.confirmButton);
+            tryCompare(colors,"recentAppsRecording",false);
+            compare(colors.recentApps.length,0);
+            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            compare(colors.recentApps.length,0);
+            model.page = "apps";
+            colors.savingSettings = true;
+            tryCompare(recording,"enabled",false);
+            colors.savingSettings = false;
+            mouseClick(recording);
+            tryCompare(colors,"recentAppsRecording",true);
+            launcher.launch({id:"firefox",name:"Firefox"});
+            compare(colors.recentApps.join(","),"firefox");
+        }
+        function test_recent_history_pending_privacy_applies_across_launches() {
+            colors.recentApps = ["firefox"];
+            colors.editingOptions = {recentAppsRecording:false,recentApps:[],pinnedApps:[]};
+            tryCompare(launcher,"recentRecording",false);
+            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            compare(colors.editingOptions.recentApps.length,0);
+            colors.recentAppsRecording = false;
+            colors.editingOptions = {recentAppsRecording:true,recentApps:[],pinnedApps:[]};
+            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            compare(colors.editingOptions.recentApps.length,0);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
             launcher.settingsMode = false;

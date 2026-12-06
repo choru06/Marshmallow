@@ -439,3 +439,18 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+test('recent app history compares snapshots and respects the committed and pending privacy choice', () => {
+    assert.equal(logic.sameRecentApps(['firefox','kate'], ['firefox','kate']), true);
+    assert.equal(logic.sameRecentApps(['firefox','kate'], ['kate','firefox']), false);
+    assert.equal(logic.sameRecentApps(['firefox'], ['firefox','kate']), false);
+    assert.equal(logic.sameRecentApps(null, []), false);
+    assert.equal(logic.recentRecordingAllowed(true, true), true);
+    assert.equal(logic.recentRecordingAllowed(true, false), false);
+    assert.equal(logic.recentRecordingAllowed(false, true), false);
+    assert.equal(logic.recentRecordingAllowed(false, false), false);
+    assert.equal(logic.recentRecordingAllowed(undefined, undefined), true);
+    assert.deepEqual(Array.from(logic.recordRecentApp(['kate','firefox'], 'firefox')), ['firefox','kate']);
+    assert.deepEqual(Array.from(logic.recordRecentApp(['kate'], 'bad/id')), ['kate']);
+    assert.equal(logic.recordRecentApp(['a','b','c','d','e','f','g'], 'h').length, 7);
+});
