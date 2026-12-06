@@ -25,6 +25,10 @@ Item {
         property var standaloneScreens: []
         property var targetScreen: null
         property bool standaloneWindowBusy: false
+        property bool workspaceUndoAvailable: false
+        property string workspaceUndoLabel: ""
+        property string workspaceUndoWindow: ""
+        property int standaloneWindowSessionEpoch: 0
         property var standaloneWorkspacePreset: null
         property var taskMonitor: null
         property bool acceptWorkspaceMove: true
@@ -70,8 +74,12 @@ Item {
             windowState.standaloneWindowCapabilities = [];
             windowState.standaloneWorkspaces = [];
             windowState.standaloneScreens = [];
+            windowState.standaloneWindowSessionEpoch = 0;
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
+            windowState.workspaceUndoAvailable = false;
+            windowState.workspaceUndoLabel = "";
+            windowState.workspaceUndoWindow = "";
             windowState.standaloneWorkspacePreset = null;
             windowState.taskMonitor = null;
             windowState.acceptWorkspaceMove = true;
@@ -139,6 +147,70 @@ Item {
             page.filterText = "두 번째";
             tryCompare(part("windowGrid"), "count", 1);
             compare(part("windowCard-b").current, false);
+        }
+        function test_workspace_undo_remains_available_when_filtered_list_empty() {
+            root.height = 700;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","workspace-list","window-move-workspace-ref"];
+            windowState.standaloneWorkspaces = [
+                {id:"niri:1",index:1,name:"원래",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"대상",output:"DP-1",active:false,focused:false}];
+            const row = windowRow("a","editor"); row.workspaceRef = "niri:2";
+            open([row],"");
+            page.selectWorkspaceFilter("niri:1");
+            tryCompare(part("windowGrid"),"count",0);
+            const undo = part("windowWorkspaceUndo");
+            verify(!undo.visible);
+            windowState.workspaceUndoLabel = "원래";
+            windowState.workspaceUndoWindow = "편집기";
+            windowState.workspaceUndoAvailable = true;
+            tryCompare(undo,"visible",true);
+            verify(undo.width >= 48 && undo.height >= 48);
+            verify(undo.Accessible.name.includes("편집기"));
+            windowState.standaloneWindowBusy = true;
+            verify(!undo.enabled);
+            windowState.standaloneWindowBusy = false;
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action,"undo-workspace-move");
+            windowState.workspaceUndoAvailable = false;
+            tryCompare(undo,"visible",false);
+            windowState.standaloneMode = false;
+            windowState.workspaceUndoAvailable = true;
+            verify(!undo.visible);
+        }
+        function test_display_move_uses_explicit_current_destination_and_invalidates_changed_selection() {
+            root.height=760;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowSessionEpoch=7;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","window-move-workspace-ref"];
+            windowState.standaloneScreens=[{name:"DP-1"},{name:"HDMI-A-1"}];
+            const spaces=[{id:"niri:1",name:"Work",index:1,active:true,focused:true,output:"DP-1"},
+                {id:"niri:2",name:"Reference",index:2,active:true,focused:false,output:"HDMI-A-1"},
+                {id:"niri:3",name:"Other",index:3,active:false,focused:false,output:"HDMI-A-1"}];
+            windowState.standaloneWorkspaces=spaces;
+            open([Object.assign(windowRow("niri:50","blender"),{workspaceRef:"niri:1",output:"DP-1"})],"");
+            tryCompare(part("windowOutputMoveRow"),"visible",true);
+            const combo=part("windowOutputDestination"), button=part("windowOutputMove");
+            verify(combo.height>=48 && button.height>=48);
+            verify(!button.enabled);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            windowState.standaloneWorkspaces=spaces.map(ws=>ws.output==="HDMI-A-1"?Object.assign({},ws,{active:!ws.active}):ws);
+            tryCompare(button,"enabled",false);
+            compare(windowState.calls.length,0);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(lastCall().action,"move-output");
+            compare(lastCall().argument.workspaceRef,"niri:3");
+            compare(lastCall().argument.output,"HDMI-A-1");
+            combo.activated(0);
+            windowState.standaloneScreens=[{name:"DP-1"}];
+            tryCompare(part("windowOutputMoveRow"),"visible",false);
+            verify(!page.moveSelectedOutput());
+            compare(windowState.calls.length,1);
         }
         function test_workspace_preset_is_capability_gated_and_keyboard_accessible() {
             windowState.standaloneMode=true;

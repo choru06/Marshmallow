@@ -106,7 +106,8 @@ Slider {
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Slider
     Accessible.name: label
-    Accessible.description: Math.round(value) + "%"
+    readonly property string levelText: Math.round(!held && !awaitingEcho && level > to ? level : value) + "%"
+    Accessible.description: levelText
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
         if (held) return;
@@ -318,7 +319,7 @@ Slider {
             anchors.right: parent.right
             anchors.rightMargin: 18
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
-            text: Math.round(bar.value) + "%"
+            text: bar.levelText
             textFormat: Text.PlainText
             font.family: bar.theme.fontFamily
             font.variableAxes: bar.theme.fontAxes(Font.Normal)

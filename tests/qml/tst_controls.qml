@@ -23,8 +23,13 @@ Item {
         property var clock: clock
         property var device: null
         property bool powerProfileBusy: false
-        property QtObject deviceState: QtObject { property string powerProfileMessage: "" }
+        property QtObject deviceState: QtObject {
+            property string powerProfileMessage: ""
+            property bool mutationBusy: false
+            property bool stale: false
+        }
         property var batteryState: null
+        property string wifiDisconnecting: ""
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -156,8 +161,11 @@ Item {
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
+            controls.systemTimeExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
+            controls.accessibilityExpanded = false;
+            config.settingsWritable = true;
             controls.infoExpanded = false;
             controls.audioDevicesExpanded = false;
             controls.defaultAppsExpanded = false;
@@ -180,6 +188,9 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = false;
+            scene.wifiDisconnecting = "";
             scene.powerProfileBusy = false;
             scene.deviceState.powerProfileMessage = "";
             scene.batteryState = null;
@@ -224,6 +235,49 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
+                reduceTransparency:false,textScale:1}));
+            const store = findChild(config,"settingsStore");
+            controls.width = 280;
+            const open = findChild(controls,"quickAccessibilityToggle");
+            verify(open.visible && open.height >= 48);
+            verify(!controls.accessibilityExpanded);
+            verify(!controls.setAccessibilityOption("highContrast",true));
+            activate("quickAccessibilityToggle");
+            verify(controls.accessibilityExpanded);
+            const contrast = button("quickHighContrast");
+            contrast.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(config.editingOptions.highContrast);
+            const solid = button("quickReduceTransparency");
+            solid.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.reduceTransparency);
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null, 1000, "Queued setting starts after the first save callback");
+            store.finishSave();
+            verify(config.highContrast && config.reduceTransparency);
+            const large = button("quickTextScale-130");
+            large.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.textScale === 1.3);
+            store.finishSave();
+            compare(config.textScale,1.3);
+            verify(large.Accessible.checked);
+            verify(!controls.setAccessibilityOption("opacityPercent",50));
+            verify(!controls.setAccessibilityOption("textScale",2));
+            config.setOption("animationsEnabled",false);
+            store.finishSave();
+            verify(!findChild(controls,"quickReducedMotion").enabled);
+            verify(!controls.setAccessibilityOption("reducedMotion",true));
+            config.settingsWritable = false;
+            verify(!contrast.enabled);
+            verify(findChild(controls,"quickAccessibilitySaveStatus").visible);
+            config.settingsWritable = true;
+            controls.visible = false;
+            verify(!controls.accessibilityExpanded);
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
@@ -533,6 +587,40 @@ Item {
             verify(!findChild(controls, "wifiDrawerTurnOff").visible);
             mouseClick(tile);
             compare(scene.actions[3], {action: "wifi", value: "off"}, "a connected tile still switches");
+        }
+        function test_standalone_wifi_can_disconnect_without_switching_the_radio_off() {
+            const id = "11111111-1111-1111-1111-111111111111@7";
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
+                            wifiList: [{name: "우리 집", active: true, disconnectId: id},
+                                       {name: "작업실", active: false}]};
+            activate("wifiSettings");
+            const disconnect = button("wifiDisconnect_" + id);
+            verify(disconnect.visible);
+            scene.deviceState.mutationBusy = true;
+            verify(!disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            verify(disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = true;
+            verify(!disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = false;
+            disconnect.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(scene.actions[1], {action: "wifi-disconnect", value: id});
+            compare(scene.actions.length, 2);
+            scene.wifiDisconnecting = id;
+            scene.deviceState.mutationBusy = true;
+            compare(disconnect.text, "해제 중…");
+            verify(!disconnect.enabled);
+            scene.wifiDisconnecting = "";
+            scene.deviceState.mutationBusy = false;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
+                            wifiList: [{name: "우리 집", active: false}, {name: "작업실", active: false}]};
+            verify(!findChild(controls, "wifiDisconnect_" + id));
+            activate("wifiProfile_우리 집");
+            compare(scene.actions[2], {action: "wifi-connect", value: "우리 집"});
         }
         function test_wifi_rows_show_connecting_until_the_result() {
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
@@ -1496,6 +1584,59 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
+            const request = findChild(controls, "systemTimeRequest");
+            const card = findChild(controls, "systemTimeCard");
+            const worker = findChild(request, "bridgeWorker");
+            const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};
+            verify(!controls.focusControl("systemTimeToggle"));
+            scene.standaloneMode = true;
+            verify(controls.focusControl("systemTimeToggle"));
+            verify(!request.running);
+            activate("systemTimeToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["time-settings"]);
+            finishRequest(request, state);
+            compare(card.snapshot.zone,"UTC");
+            compare(findChild(controls,"systemTimeNtpStatus").text,"켜짐");
+            verify(!button("systemTimeApply").enabled);
+            const search = findChild(controls,"systemTimeZoneSearch");
+            search.text = "Seoul";
+            compare(card.visibleZones,["Asia/Seoul"]);
+            card.chosen = "Asia/Seoul";
+            verify(!request.running);
+            activate("systemTimeApply");
+            compare(worker.command.slice(-4),["time-settings","zone","Asia/Seoul","UTC"]);
+            verify(!button("systemTimeApply").enabled);
+            finishRequest(request,state);
+            compare(card.snapshot.zone,"UTC");
+            verify(!card.message.includes("변경했습니다"));
+            card.chosen = "Asia/Seoul";
+            activate("systemTimeApply");
+            const changed = Object.assign({},state,{zone:"Asia/Seoul"});
+            finishRequest(request,changed);
+            compare(card.snapshot.zone,"Asia/Seoul");
+            verify(card.message.includes("변경했습니다"));
+            activate("systemTimeNtp");
+            compare(worker.command.slice(-4),["time-settings","ntp","off","on"]);
+            finishRequest(request,Object.assign({},changed,{ntp:false}));
+            compare(findChild(controls,"systemTimeNtpStatus").text,"꺼짐");
+            activate("systemTimeRefresh");
+            controls.systemTimeExpanded = false;
+            controls.systemTimeExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:state});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,Object.assign({},changed,{canNtp:false,ntp:false}));
+            verify(!button("systemTimeNtp").enabled);
+            activate("systemTimeRefresh");
+            finishRequest(request,Object.assign({},changed,{zones:["UTC","UTC"]}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
         }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
