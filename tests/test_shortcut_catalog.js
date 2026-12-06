@@ -98,3 +98,32 @@ test('the shortcut guide reads the generated custom mapping', () => {
     assert.equal(keys("files"), "Super+Ctrl+F");
     assert.equal(keys("controls"), "Super+C");
 });
+
+test('shortcut search matches action names, group names and complete key combinations', () => {
+    const visible = catalog.visibleGroups({standalone:true,profileShortcuts:true});
+    const ids = query => Array.from(catalog.filterGroups(visible,query).flatMap(g=>g.entries.map(e=>g.id+'/'+e.id)));
+    assert.equal(catalog.filterGroups(visible,'  '),visible);
+    assert.deepEqual(ids('알림 센터'),['global/notifications']);
+    assert.deepEqual(ids('ＣＴＲＬ＋Ｆ'),['apps/find']);
+    assert.deepEqual(ids('super + shift + s'),['global/capture-region']);
+    assert.deepEqual(ids('alt super'),[], 'alternatives are not one chord');
+    assert.deepEqual(ids('달력 왼쪽 화살표'),['calendar/day']);
+    assert.ok(ids('달력').includes('calendar/month'));
+    assert.deepEqual(ids('없는 단축키'),[]);
+    assert.equal(visible.length,9);
+});
+
+test('shortcut search uses only the effective session bindings and preserves catalog identity', () => {
+    const custom = catalog.visibleGroups({standalone:true,profileShortcuts:true,
+        profileKeymap:{apps:'Super+Ctrl+K',files:'Super+Ctrl+F'}});
+    const ids = (visible,query) => Array.from(catalog.filterGroups(visible,query).flatMap(g=>g.entries.map(e=>g.id+'/'+e.id)));
+    assert.deepEqual(ids(custom,'Super+Ctrl+K'),['global/apps']);
+    assert.deepEqual(ids(custom,'Super+A'),[]);
+    assert.deepEqual(ids(custom,'Super+Ctrl+F'),['global/files']);
+    const plasma = catalog.visibleGroups({standalone:false,profileShortcuts:false});
+    assert.deepEqual(ids(plasma,'Super+E'),[]);
+    assert.deepEqual(ids(plasma,'Alt+Tab'),['global/switch-next']);
+    const found = catalog.filterGroups(custom,'Super+Ctrl+K');
+    assert.equal(found[0].entries[0],custom[0].entries[0]);
+    assert.ok(custom[0].entries.length>1);
+});

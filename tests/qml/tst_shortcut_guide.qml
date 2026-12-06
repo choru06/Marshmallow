@@ -48,6 +48,7 @@ Item {
         readonly property var theme: palette
         property bool standaloneMode: true
         property bool profileShortcuts: true
+        property var profileKeymap: ({})
     }
     Shell.ShortcutGuide {
         id: guide
@@ -61,6 +62,7 @@ Item {
         when: windowShown
 
         function init() {
+            findChild(guide, "shortcutSearch").text = "";
             guide.width = 440;
             guide.height = 420;
             model.standaloneMode = true;
@@ -120,6 +122,35 @@ Item {
             compare(next.Accessible.name, "다음 창으로 전환, Alt + Tab 키");
             verify(row("global", "lock") !== null);
             verify(row("sheet", "back") !== null, "the shell's own keys stay");
+        }
+
+        function test_search_keyboard_navigation_and_recovery() {
+            const field = findChild(guide, "shortcutSearch");
+            const clear = findChild(guide, "shortcutClearSearch");
+            const result = findChild(guide, "shortcutSearchResult");
+            verify(!!field && !!clear && !!result);
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "ＣＴＲＬ＋Ｆ";
+            tryCompare(result, "text", "단축키 1개");
+            verify(row("apps","find") !== null);
+            compare(row("global","apps"),null);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("apps","find"),"activeFocus",true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(field,"text","");
+            tryCompare(field,"activeFocus",true);
+            verify(row("global","apps") !== null);
+            field.text = "없는 단축키";
+            tryVerify(() => result.text.includes("없어요"));
+            verify(clear.enabled);
+            mouseClick(clear);
+            tryCompare(field,"text","");
+            tryCompare(field,"activeFocus",true);
+            field.text = "Super+E";
+            tryVerify(() => row("global","files") !== null);
+            model.profileShortcuts = false;
+            tryVerify(() => result.text.includes("없어요"));
+            tryCompare(field,"text","Super+E");
         }
 
         function test_narrow_width_stacks_keys_under_the_action() {
