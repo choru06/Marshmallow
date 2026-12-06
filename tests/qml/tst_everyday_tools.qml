@@ -362,6 +362,40 @@ Item {
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText, "2 × 3");
         }
+        function test_copied_css_color_codes_round_trip_in_both_fields() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            const front = child("colorForeground");
+            const back = child("colorBackground");
+            front.text = "#123456";
+            click(child("copyColorHSL"));
+            const copiedHsl = Quickshell.clipboardText;
+            front.text = copiedHsl;
+            verify(child("colorPreview").visible);
+            verify(child("colorSourceCodes").text.startsWith("#123456"));
+            click(child("copyColorRGB"));
+            const copiedRgb = Quickshell.clipboardText;
+            back.text = copiedRgb;
+            compare(child("colorContrast").text, "대비 1.00:1");
+            front.text = "RGB(0 0 0)";
+            back.text = "hsl(0, 0%, 100%)";
+            compare(child("colorContrast").text, "대비 21.00:1");
+            selectColorMode(1);
+            compare(child("colorRed").text, "0");
+            selectColorMode(0);
+            compare(front.text, "#000000");
+            front.text = "rgba(0, 0, 0, 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(!child("copyColorHEX").enabled);
+            compare(child("colorOpacity").text, "100");
+            front.text = "rgb(0, 0, 0)";
+            back.text = "rgb(255 255 255 / 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(child("copyColorHEX").enabled);
+            verify(!child("copyColorComposite").enabled);
+            back.text = "#fff";
+            compare(child("colorContrast").text, "대비 21.00:1");
+        }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
             click(child("toolTab_color"));
