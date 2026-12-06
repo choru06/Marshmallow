@@ -60,3 +60,19 @@ function focusIndex(action, index, count) {
     if (action === "last") return count - 1;
     return -1;
 }
+
+// Search is a view of the existing task list. Normalize only the comparison,
+// not the stored text; every non-empty term must match, in any order.
+function searchTerms(query) {
+    return typeof query === "string" ? query.normalize("NFKC").toLocaleLowerCase().trim().split(/\s+/).filter(Boolean) : [];
+}
+function searchTasks(items, query) {
+    const list = Array.isArray(items) ? items : [];
+    const terms = searchTerms(query);
+    if (!terms.length) return list;
+    return list.filter(item => {
+        if (!item || typeof item.text !== "string") return false;
+        const text = item.text.normalize("NFKC").toLocaleLowerCase();
+        return terms.every(term => text.includes(term));
+    });
+}

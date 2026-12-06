@@ -66,11 +66,14 @@ ColumnLayout {
     property var clearTarget: []
     property var pendingClear: []
     readonly property string completedSignature: JSON.stringify(tasks.completedSnapshot())
-    readonly property bool canClear: rowLimit === 0 && tasks.writable && !submitting
+    readonly property bool canClear: rowLimit === 0 && !searchOpen && tasks.writable && !submitting
         && editId === "" && pendingClear.length === 0 && tasks.completedCount > 0
     onCompletedSignatureChanged: checkClearConfirmation()
     onCanClearChanged: checkClearConfirmation()
-    onVisibleChanged: if (!visible && clearBar && clearBar.confirming) clearBar.cancelConfirmation()
+    onVisibleChanged: if (!visible) {
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        if (searchOpen) closeSearch(false);
+    }
     function checkClearConfirmation() {
         if (clearBar && clearBar.confirming && (!canClear || !tasks.sameCompleted(clearTarget)))
             clearBar.cancelConfirmation();
@@ -106,8 +109,31 @@ ColumnLayout {
     readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
     // 0 lists every task; a desktop card shows the first few and links to the page.
     property int rowLimit: 0
-    readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit) : tasks.visibleItems
-    readonly property int moreCount: tasks.visibleItems.length - shownItems.length
+    property bool searchOpen: false
+    readonly property bool searching: searchOpen && Logic.searchTerms(taskSearch.text).length > 0
+    readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit)
+        : searchOpen ? Logic.searchTasks(tasks.visibleItems, taskSearch.text) : tasks.visibleItems
+    readonly property int moreCount: rowLimit > 0 ? tasks.visibleItems.length - shownItems.length : 0
+    onRowLimitChanged: if (rowLimit > 0 && searchOpen) closeSearch(false)
+    function openSearch() {
+        if (rowLimit !== 0) return;
+        searchOpen = true;
+        taskSearch.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function clearSearch() {
+        if (taskSearch.inputMethodComposing && taskSearch.activeFocus) Qt.inputMethod.reset();
+        taskSearch.clear();
+        taskSearch.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function closeSearch(restoreFocus) {
+        if (taskSearch.inputMethodComposing && taskSearch.activeFocus) Qt.inputMethod.reset();
+        searchOpen = false;
+        taskSearch.clear();
+        if (restoreFocus) {
+            if (searchToggle.visible) searchToggle.forceActiveFocus(Qt.TabFocusReason);
+            else entry.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
     readonly property var progress: Logic.progress(tasks.items)
     signal showAllRequested()
     spacing: 10
@@ -270,7 +296,8 @@ ColumnLayout {
             const row = rows.itemAt(index);
             if (row && row.taskId === id) { row.focusAction(); return; }
         }
-        entry.forceActiveFocus(Qt.TabFocusReason);
+        if (searchOpen) taskSearch.forceActiveFocus(Qt.TabFocusReason);
+        else entry.forceActiveFocus(Qt.TabFocusReason);
     }
     // Arrow keys, Home and End move between rows; F2 or Enter edits and
     // Delete removes through the row's own buttons, so their rules apply.
@@ -286,7 +313,7 @@ ColumnLayout {
         if (target) target.focusAction();
     }
     function changeTask(id, remove) {
-        const visible = tasks.visibleItems;
+        const visible = searchOpen ? shownItems : tasks.visibleItems;
         const at = visible.findIndex(item => item.id === id);
         const next = visible[at + 1] || visible[at - 1];
         const all = tasks.items;
@@ -411,11 +438,71 @@ ColumnLayout {
         enabled: tasks.writable
         onChosen: value => widget.theme.setOption("tasksShowCompleted", value)
     }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: widget.rowLimit === 0 && (tasks.items.length > 0 || widget.searchOpen)
+        spacing: 8
+        TouchButton {
+            id: searchToggle
+            objectName: "taskSearchToggle"
+            theme: widget.theme
+            plain: true
+            Layout.fillWidth: !widget.searchOpen
+            text: widget.searchOpen ? "검색 닫기" : "할 일 검색"
+            onClicked: widget.searchOpen ? widget.closeSearch(true) : widget.openSearch()
+        }
+        Text {
+            objectName: "taskSearchCount"
+            visible: widget.searchOpen
+            Layout.fillWidth: true
+            text: widget.shownItems.length + "개"
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignRight
+            color: widget.theme.secondary
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.caption + 1
+            Accessible.name: "검색 결과 " + text
+        }
+    }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: widget.rowLimit === 0 && widget.searchOpen
+        spacing: 8
+        ToolField {
+            id: taskSearch
+            objectName: "taskSearch"
+            theme: widget.theme
+            Layout.minimumWidth: 48
+            maximumLength: 160
+            label: "할 일 검색"
+            placeholderText: "할 일 검색"
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing) { event.accepted = false; return; }
+                if (text.length) widget.clearSearch();
+                else widget.closeSearch(true);
+                event.accepted = true;
+            }
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing || !rows.count) { event.accepted = false; return; }
+                const first = rows.itemAt(0);
+                if (first) { first.focusAction(); event.accepted = true; }
+            }
+        }
+        TouchButton {
+            objectName: "taskSearchClear"
+            theme: widget.theme
+            symbol: "dismiss"
+            label: "할 일 검색어 지우기"
+            enabled: taskSearch.text.length > 0
+            Layout.preferredWidth: 48
+            onClicked: widget.clearSearch()
+        }
+    }
     Templates.InlineConfirmBar {
         id: clearBar
         objectName: "taskClearConfirmation"
         theme: widget.theme
-        visible: widget.rowLimit === 0 && (tasks.completedCount > 0 || confirming)
+        visible: widget.rowLimit === 0 && !widget.searchOpen && (tasks.completedCount > 0 || confirming)
         message: "완료한 할 일 " + widget.clearTarget.length + "개를 삭제합니다. 진행 중인 할 일은 유지합니다. 되돌릴 수 없습니다."
         confirmText: "삭제"
         onConfirmed: widget.acceptClear()
@@ -555,7 +642,9 @@ ColumnLayout {
         objectName: "tasksEmpty"
         visible: text !== ""
         Layout.fillWidth: true
-        text: Logic.emptyMessage(tasks.items.length, tasks.visibleItems.length)
+        text: widget.searching && widget.shownItems.length === 0
+            ? "일치하는 할 일이 없습니다. 검색어 또는 진행 중/전체 필터를 확인하세요."
+            : Logic.emptyMessage(tasks.items.length, tasks.visibleItems.length)
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         Accessible.role: Accessible.StaticText

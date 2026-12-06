@@ -504,5 +504,85 @@ class RemoteCredentialTests(unittest.TestCase):
         with self.assertRaises(remote.RemoteError):
             self.connect("bob")
 
+class RemoteDeletionTests(unittest.TestCase):
+    def setUp(self):
+        self.target = {"id": "rdp-a", "server": "pc.local"}
+        self.other = {"id": "rdp-b", "server": "other.local"}
+        self.profiles = [self.target, self.other]
+        self.events = []
+        self.items = {("marshmallow-rdp", "credentials-v2"), ("win-rdp", "pass")}
+        self.fail_field = None
+
+        def write(profiles):
+            self.events.append("write")
+            self.profiles = profiles
+
+        def clear(command, **kwargs):
+            self.events.append("clear")
+            key = command[3], command[-1]
+            if key[1] == self.fail_field:
+                raise subprocess.TimeoutExpired(command, 3)
+            existed = key in self.items
+            self.items.discard(key)
+            return subprocess.CompletedProcess(command, 0 if existed else 1, b"", b"")
+
+        for mock in (
+            patch.object(remote, "load_profiles", side_effect=lambda: self.profiles[:]),
+            patch.object(remote, "write_profiles", side_effect=write),
+            patch.object(remote, "cmd_probe", side_effect=lambda: {"profiles": self.profiles[:]}),
+            patch.object(remote.shutil, "which", return_value="/fake/secret-tool"),
+            patch.object(remote.subprocess, "run", side_effect=clear),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_last_profile_clears_credentials_before_removing_profile(self):
+        result = remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(self.items, set())
+        self.assertEqual(result["profiles"], [self.other])
+        self.assertEqual(self.events, ["clear"] * 5 + ["write"])
+
+    def test_keyring_timeout_preserves_profile_for_retry(self):
+        self.fail_field = "credentials-v2"
+        with self.assertRaises(remote.RemoteError) as error:
+            remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "keyring-clear-failed")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertNotIn("write", self.events)
+        self.fail_field = None
+        self.assertEqual(remote.cmd_delete_profile("rdp-a")["profiles"], [self.other])
+        self.assertEqual(self.items, set())
+
+    def test_missing_keyring_preserves_last_profile(self):
+        with patch.object(remote.shutil, "which", return_value=None):
+            with self.assertRaises(remote.RemoteError) as error:
+                remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "no-keyring")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertEqual(self.events, [])
+
+    def test_shared_server_preserves_credentials_even_without_keyring(self):
+        self.other["server"] = self.target["server"]
+        with patch.object(remote.shutil, "which", return_value=None):
+            result = remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(result["profiles"], [self.other])
+        self.assertEqual(len(self.items), 2)
+        self.assertEqual(self.events, ["write"])
+
+    def test_missing_profile_is_not_reported_as_deleted(self):
+        with self.assertRaises(remote.RemoteError) as error:
+            remote.cmd_delete_profile("rdp-missing")
+        self.assertEqual(error.exception.code, "invalid-profile")
+        self.assertEqual(self.events, [])
+
+    def test_profile_write_failure_after_clear_reports_partial_result(self):
+        with patch.object(remote, "write_profiles", side_effect=OSError("disk full")):
+            with self.assertRaises(remote.RemoteError) as error:
+                remote.cmd_delete_profile("rdp-a")
+        self.assertEqual(error.exception.code, "profile-delete-failed")
+        self.assertEqual(self.profiles, [self.target, self.other])
+        self.assertEqual(self.items, set())
+
+
 if __name__ == "__main__":
     unittest.main()
