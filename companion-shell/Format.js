@@ -65,6 +65,19 @@ function storageSpace(value) {
     return {total: value.total, available: value.available};
 }
 
+// Available space excludes reserved blocks. Do not call its complement
+// "used": the provider does not distinguish used from reserved space.
+function storageOverview(value) {
+    const space = storageSpace(value);
+    if (!space) return null;
+    const fraction = space.available / space.total;
+    const percent = fraction * 100;
+    return {availableFraction: fraction, availablePercent: space.available === 0 ? "0"
+        : space.available === space.total ? "100"
+        : percent < 0.1 ? "<0.1" : percent > 99.9 ? ">99.9" : percent.toFixed(1),
+        warning: space.available < 1000000000 ? "absolute" : fraction <= 0.05 ? "relative" : ""};
+}
+
 function storageBytes(value) {
     if (!Number.isSafeInteger(value) || value < 0) return "";
     const units = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -95,9 +108,23 @@ function storageBreakdown(value) {
         if (seen.has(key)) return null;
         seen.add(key);
         previous = row.bytes;
-        rows.push({kind:row.kind,name:row.name,bytes:row.bytes});
+        const checked = {kind:row.kind,name:row.name,bytes:row.bytes};
+        if (row.openToken !== undefined) {
+            if (typeof row.openToken !== "string" || !/^[0-9a-f]{64}$/.test(row.openToken)) return null;
+            checked.openToken = row.openToken;
+        }
+        rows.push(checked);
     }
     return {rows:rows,partial:value.partial,scanned:value.scanned};
+}
+
+// The button must still refer to the same visible observation, not just
+// a delegate index or a folder name after a refresh.
+function storageOpenTarget(snapshot, candidate) {
+    if (!snapshot || !candidate || typeof candidate.openToken !== "string"
+            || !/^[0-9a-f]{64}$/.test(candidate.openToken)) return null;
+    return snapshot.rows.find(row => row.kind === candidate.kind && row.name === candidate.name
+        && row.openToken === candidate.openToken) || null;
 }
 
 // A timer duration is an integer count of seconds, shared by input and state.

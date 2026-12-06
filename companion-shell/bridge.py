@@ -981,6 +981,64 @@ def home_storage():
     return {"total": total, "available": available}
 
 
+def storage_group_name(name):
+    return (isinstance(name, str) and 0 < len(name) <= 255 and name not in (".", "..")
+            and "/" not in name and not any(
+                ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff
+                or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+                for c in name))
+
+
+def storage_group_token(home, root, kind, name, info):
+    # Bind a row to its observed home and directory identity. No raw inode
+    # or absolute home path is exposed in the breakdown reply.
+    return storage_digest(["home-storage-group-v1", str(home), root.st_dev, root.st_ino,
+                           kind, name, info.st_dev, info.st_ino, info.st_ctime_ns])
+
+
+def open_storage_group(kind, name, token, *, home=None):
+    """Open only the observed immediate home group; never execute a file."""
+    if (kind not in ("folder", "files") or not isinstance(token, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", token)
+            or (name != "" if kind == "files" else not storage_group_name(name))):
+        raise BridgeError("storage-changed", "폴더 정보가 바뀌었습니다. 다시 확인하세요.")
+    home = Path.home() if home is None else Path(home)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        if not home.is_absolute():
+            raise ValueError("Relative home")
+        resolved = home.resolve(strict=True)
+        if resolved == Path("/"):
+            raise ValueError("Refusing filesystem root")
+        root_fd = os.open(resolved, flags)
+        try:
+            root = os.fstat(root_fd)
+            if kind == "folder":
+                child = os.open(name, flags, dir_fd=root_fd)
+                try:
+                    info = os.fstat(child)
+                    if info.st_dev != root.st_dev:
+                        raise ValueError("Different filesystem")
+                finally:
+                    os.close(child)
+                target = resolved / name
+            else:
+                info = root
+                target = resolved
+            if storage_group_token(resolved, root, kind, name, info) != token:
+                raise ValueError("Changed group")
+            # Recheck pathname identity before passing a URI to the opener.
+            current = target.lstat()
+            if (current.st_dev, current.st_ino, current.st_ctime_ns) != (info.st_dev, info.st_ino, info.st_ctime_ns):
+                raise ValueError("Changed path")
+        finally:
+            os.close(root_fd)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-changed", "폴더 정보가 바뀌었습니다. 다시 확인하세요.") from error
+    return launch_file_manager(target.as_uri(), target.as_uri(), FILE_MANAGER_UNAVAILABLE,
+                               ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
 def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
     """Bounded read-only allocated-byte estimate of immediate home groups.
 
@@ -1062,21 +1120,15 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             if child is not None:
                 os.close(child)
 
-    def displayable(name):
-        return (0 < len(name) <= 255 and not any(
-            ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff
-            or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-            for c in name))
-
     try:
         resolved = home.resolve(strict=True)
         if resolved == Path("/"):
             raise ValueError("Refusing filesystem root")
         root = os.open(resolved, flags)
         try:
-            info = os.fstat(root)
-            device = info.st_dev
-            seen_dirs.add((device, info.st_ino))
+            root_info = os.fstat(root)
+            device = root_info.st_dev
+            seen_dirs.add((device, root_info.st_ino))
             direct = 0
             direct_seen = set()
             for name, info in entries(root):
@@ -1085,16 +1137,18 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                 if stat.S_ISREG(info.st_mode):
                     direct += allocated(info, direct_seen)
                 elif stat.S_ISDIR(info.st_mode):
-                    if not displayable(name):
+                    if not storage_group_name(name):
                         partial = True
                         continue
                     size = directory(root, name, info, 1, set())
                     if size > 0:
-                        rows.append({"kind": "folder", "name": name, "bytes": size})
+                        rows.append({"kind": "folder", "name": name, "bytes": size,
+                                     "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
                 if stopped:
                     break
             if 0 < direct <= 2**53 - 1:
-                rows.append({"kind": "files", "name": "", "bytes": direct})
+                rows.append({"kind": "files", "name": "", "bytes": direct,
+                             "openToken": storage_group_token(resolved, root_info, "files", "", root_info)})
             elif direct > 2**53 - 1:
                 partial = True
         finally:
@@ -2133,6 +2187,8 @@ def main(args):
         return home_storage()
     if args == ["storage-breakdown"]:
         return home_storage_breakdown()
+    if len(args) == 4 and args[0] == "open-storage-group":
+        return open_storage_group(args[1], args[2], args[3])
     if args == ["auto-lock-check"]:
         return auto_lock_request(False)
     if args == ["auto-lock"]:

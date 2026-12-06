@@ -125,6 +125,44 @@ class BridgeHelperTests(unittest.TestCase):
                              sorted([row["bytes"] for row in result["rows"]],reverse=True))
             self.assertEqual(result["scanned"],20)
 
+    def test_storage_group_open_revalidates_identity_and_never_follows_symlinks(self):
+        spec = importlib.util.spec_from_file_location("bridge_storage_open", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            home = root / "home"
+            home.mkdir()
+            work = home / "프로젝트 # %"
+            work.mkdir()
+            (work / "asset").write_bytes(b"x" * 8192)
+            (home / "direct").write_bytes(b"x" * 4096)
+            outside = root / "outside"
+            outside.mkdir()
+            rows = {row["kind"]: row for row in bridge.home_storage_breakdown(home)["rows"]}
+            with patch.object(bridge, "launch_file_manager", return_value={"requested": True}) as launch:
+                for kind, target in (("folder", work), ("files", home)):
+                    row = rows[kind]
+                    self.assertEqual(bridge.open_storage_group(kind, row["name"], row["openToken"], home=home),
+                                     {"requested": True})
+                    self.assertEqual(launch.call_args.args[:2], (target.as_uri(), target.as_uri()))
+                launch.reset_mock()
+                row = rows["folder"]
+                for name in ("../outside", "/tmp", ".", "..", "other", ""):
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.open_storage_group("folder", name, row["openToken"], home=home)
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.open_storage_group("folder", row["name"], "0" * 64, home=home)
+                work.rename(home / "old")
+                work.symlink_to(outside, target_is_directory=True)
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.open_storage_group("folder", row["name"], row["openToken"], home=home)
+                work.unlink()
+                work.mkdir()
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.open_storage_group("folder", row["name"], row["openToken"], home=home)
+                launch.assert_not_called()
+
     def test_file_place_only_resolves_fixed_existing_user_directories(self):
         from urllib.parse import unquote, urlsplit
         reply, calls = self.bridge({}, "file-place", "home")
