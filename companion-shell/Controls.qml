@@ -677,13 +677,42 @@ Item {
     property bool defaultAppsExpanded: false
     property bool magnifierExpanded: false
     property var storageSpace: null
+    readonly property var storageOverview: Format.storageOverview(storageSpace)
     property string storageMessage: ""
     property bool storageAccept: false
     property var storageBreakdown: null
     property bool breakdownAccept: false
     property string breakdownMessage: ""
+    property bool storageGroupAccept: false
+    function openStorageGroup(candidate) {
+        if (!infoExpanded || !visible || breakdownRequest.running || storageGroupRequest.running) return false;
+        const row = Format.storageOpenTarget(storageBreakdown, candidate);
+        if (!row) return false;
+        storageGroupAccept = true;
+        breakdownMessage = qsTr("폴더 열기 요청 중…");
+        if (storageGroupRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
+                "open-storage-group",row.kind,row.name,row.openToken])) return true;
+        storageGroupAccept = false;
+        breakdownMessage = qsTr("폴더를 열지 못했습니다. 다시 확인하세요.");
+        return false;
+    }
+    BridgeProcess {
+        id: storageGroupRequest
+        objectName: "storageGroupRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.visible || !controls.infoExpanded || !controls.storageGroupAccept) return;
+            controls.storageGroupAccept = false;
+            if (result.ok && result.value && result.value.requested === true)
+                controls.breakdownMessage = qsTr("폴더 열기 요청을 전달했습니다.");
+            else {
+                if (result.error === "storage-changed") controls.storageBreakdown = null;
+                controls.breakdownMessage = result.message || qsTr("폴더를 열지 못했습니다. 다시 확인하세요.");
+            }
+        }
+    }
     function refreshStorageBreakdown() {
-        if (!infoExpanded || !visible || breakdownRequest.running) return false;
+        if (!infoExpanded || !visible || breakdownRequest.running || storageGroupRequest.running) return false;
         storageBreakdown = null;
         breakdownMessage = qsTr("폴더별 용량을 확인하는 중입니다.");
         breakdownAccept = true;
@@ -708,6 +737,7 @@ Item {
     }
     onInfoExpandedChanged: if (!infoExpanded) {
         breakdownAccept = false;
+        storageGroupAccept = false;
         storageBreakdown = null;
         breakdownMessage = "";
         storageAccept = false;
@@ -735,8 +765,10 @@ Item {
             controls.storageSpace = result.ok ? Format.storageSpace(result.value) : null;
             controls.storageMessage = !controls.storageSpace
                 ? qsTr("저장 공간을 확인하지 못했습니다. 다시 확인하세요.")
-                : controls.storageSpace.available < 1000000000
-                    ? qsTr("사용 가능한 공간이 1 GB 미만입니다. 파일을 옮기거나 정리해 주세요.") : "";
+                : controls.storageOverview.warning === "absolute"
+                    ? qsTr("사용 가능한 공간이 1 GB 미만입니다. 파일을 옮기거나 정리해 주세요.")
+                    : controls.storageOverview.warning === "relative"
+                        ? qsTr("사용 가능한 공간이 전체의 5% 이하입니다. 파일을 옮기거나 정리해 주세요.") : "";
         }
     }
 
@@ -3950,6 +3982,35 @@ Item {
                             font.pixelSize: controls.theme.typeScale.control
                             wrapMode: Text.Wrap
                         }
+                        Rectangle {
+                            id: storageTrack
+                            objectName: "homeStorageTrack"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 12
+                            visible: controls.storageOverview !== null
+                            radius: height / 2
+                            color: controls.theme.tint
+                            border.color: controls.theme.secondary
+                            border.width: 1
+                            Accessible.ignored: true
+                            Rectangle {
+                                objectName: "homeStorageUnavailableFill"
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                height: Math.max(0, parent.height - 2)
+                                width: controls.storageOverview ? (parent.width - 2) * (1 - controls.storageOverview.availableFraction) : 0
+                                anchors.leftMargin: 1
+                                radius: Math.min(width / 2, height / 2)
+                                color: controls.theme.berry
+                            }
+                        }
+                        ToolLabel {
+                            objectName: "homeStoragePercent"
+                            theme: controls.theme
+                            visible: controls.storageOverview !== null
+                            text: controls.storageOverview
+                                ? qsTr("사용 가능 %1% · 나머지는 사용 중 또는 예약 등").arg(controls.storageOverview.availablePercent) : ""
+                        }
                         Text {
                             objectName: "homeStorageMessage"
                             Layout.fillWidth: true
@@ -3974,7 +4035,7 @@ Item {
                         ActionButton {
                             objectName: "homeStorageBreakdownRefresh"
                             Layout.fillWidth: true
-                            enabled: !breakdownRequest.running
+                            enabled: !breakdownRequest.running && !storageGroupRequest.running
                             text: breakdownRequest.running ? qsTr("폴더별 용량 확인 중…")
                                 : controls.storageBreakdown ? qsTr("폴더별 용량 다시 확인") : qsTr("폴더별 용량 확인")
                             plain: true
@@ -4002,6 +4063,7 @@ Item {
                         Repeater {
                             model: controls.storageBreakdown ? controls.storageBreakdown.rows : []
                             ColumnLayout {
+                                id: homeGroupRow
                                 required property var modelData
                                 required property int index
                                 objectName: "homeStorageBreakdownRow-" + index
@@ -4022,6 +4084,23 @@ Item {
                                     font.family: controls.theme.fontFamily
                                     font.pixelSize: controls.theme.typeScale.caption
                                     color: controls.theme.secondary
+                                }
+                                ActionButton {
+                                    objectName: "homeStorageGroupOpen-" + homeGroupRow.index
+                                    Layout.fillWidth: true
+                                    visible: !!homeGroupRow.modelData.openToken
+                                    enabled: !breakdownRequest.running && !storageGroupRequest.running
+                                    text: qsTr("폴더 열기")
+                                    label: homeGroupRow.modelData.kind === "files" ? qsTr("홈 폴더 열기")
+                                        : qsTr("%1 폴더 열기").arg(homeGroupRow.modelData.name)
+                                    property var pressedTarget: null
+                                    onPressed: pressedTarget = homeGroupRow.modelData
+                                    onCanceled: pressedTarget = null
+                                    onClicked: {
+                                        const target = pressedTarget || homeGroupRow.modelData;
+                                        pressedTarget = null;
+                                        controls.openStorageGroup(target);
+                                    }
                                 }
                             }
                         }

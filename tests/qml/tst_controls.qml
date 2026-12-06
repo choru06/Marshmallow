@@ -1449,12 +1449,18 @@ Item {
             finishRequest(request, {total:100000000000,available:0});
             compare(capacity.text, "0 B 사용 가능 / 전체 100.0 GB");
             verify(capacity.visible);
+            const track = findChild(controls, "homeStorageTrack");
+            const percent = findChild(controls, "homeStoragePercent");
+            verify(track.visible && percent.visible);
+            verify(percent.text.includes("0%"));
+            verify(findChild(controls,"homeStorageUnavailableFill").width > 0);
             verify(message.text.includes("1 GB 미만"));
             verify(refresh.width >= 48 && refresh.height >= 48);
             tryVerify(() => refresh.mapToItem(controls, refresh.width, 0).x <= controls.width);
             activate("homeStorageRefresh");
             finishRequest(request, {total:10,available:11});
             verify(!capacity.visible);
+            verify(!track.visible && !percent.visible);
             verify(message.text.includes("확인하지 못했습니다"));
             activate("homeStorageRefresh");
             controls.infoExpanded = false;
@@ -1464,7 +1470,11 @@ Item {
             activate("homeStorageRefresh");
             finishRequest(request, {total:10000000000,available:5000000000});
             compare(capacity.text, "5.0 GB 사용 가능 / 전체 10.0 GB");
+            verify(percent.text.includes("50.0%"));
             compare(message.text, "");
+            activate("homeStorageRefresh");
+            finishRequest(request,{total:1000000000000,available:50000000000});
+            verify(message.text.includes("5% 이하"));
             controls.infoExpanded = false;
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
@@ -1575,6 +1585,32 @@ Item {
             finishRequest(request,{rows:[{kind:"folder",name:"bad",bytes:-1}],partial:false,scanned:1});
             compare(controls.storageBreakdown,null);
             verify(controls.breakdownMessage.includes("확인하지 못했습니다"));
+        }
+        function test_storage_group_open_is_explicit_and_rejects_stale_targets() {
+            controls.width=260;
+            controls.height=380;
+            activate("deviceInfoToggle");
+            const list=findChild(controls,"storageBreakdownRequest");
+            const opener=findChild(controls,"storageGroupRequest");
+            const row={kind:"folder",name:"작업 #1",bytes:4096,openToken:"a".repeat(64)};
+            activate("homeStorageBreakdownRefresh");
+            finishRequest(list,{rows:[row],partial:false,scanned:2});
+            const button=findChild(controls,"homeStorageGroupOpen-0");
+            tryVerify(()=>button.visible && button.width>=48 && button.height>=48);
+            verify(!opener.running);
+            verify(!controls.openStorageGroup(Object.assign({},row,{openToken:"b".repeat(64)})));
+            activate("homeStorageGroupOpen-0");
+            compare(findChild(opener,"bridgeWorker").command.slice(-4),["open-storage-group","folder",row.name,row.openToken]);
+            verify(!findChild(controls,"homeStorageBreakdownRefresh").enabled);
+            finishRequest(opener,{requested:true});
+            verify(controls.breakdownMessage.includes("전달했습니다"));
+            activate("homeStorageGroupOpen-0");
+            controls.infoExpanded=false;
+            controls.infoExpanded=true;
+            finishRequest(opener,{requested:true});
+            compare(controls.breakdownMessage,"");
+            compare(controls.storageBreakdown,null);
+            verify(!controls.openStorageGroup(row));
         }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;

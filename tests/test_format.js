@@ -114,3 +114,25 @@ test('capture delay accepts exactly 0 to 60 whole seconds', () => {
     assert.equal(format.captureDelay('０５'), 5);
     assert.equal(format.captureDelay(' 60 '), 60);
 });
+
+
+test('storage overview uses available space without inventing used bytes or rounding to empty/full', () => {
+    const overview = (total,available) => JSON.parse(JSON.stringify(format.storageOverview({total,available})));
+    assert.deepEqual(overview(100000000000,0),{availableFraction:0,availablePercent:"0",warning:"absolute"});
+    assert.deepEqual(overview(100000000000,100000000000),{availableFraction:1,availablePercent:"100",warning:""});
+    assert.equal(overview(1000000000000,50000000000).warning,"relative");
+    assert.equal(overview(1000000000000,51000000000).warning,"");
+    assert.equal(overview(100000000000,1).availablePercent,"<0.1");
+    assert.equal(overview(100000000000,99999999999).availablePercent,">99.9");
+    assert.equal(format.storageOverview({total:10,available:11}),null);
+});
+test('storage navigation only accepts the observed row identity and rejects malformed tokens', () => {
+    const row={kind:"folder",name:"작업 #1",bytes:4096,openToken:"a".repeat(64)};
+    const snapshot=format.storageBreakdown({rows:[row],partial:false,scanned:1});
+    assert.equal(snapshot.rows[0].openToken,row.openToken);
+    assert.equal(format.storageOpenTarget(snapshot,row).name,row.name);
+    for (const candidate of [{...row,name:"elsewhere"},{...row,kind:"files"},{...row,openToken:"b".repeat(64)},null])
+        assert.equal(format.storageOpenTarget(snapshot,candidate),null);
+    assert.equal(format.storageBreakdown({rows:[{...row,openToken:"bad"}],partial:false,scanned:1}),null);
+    assert.equal(format.storageOpenTarget(null,row),null);
+});
