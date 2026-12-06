@@ -46,56 +46,35 @@ Scope {
     }
 
     function refresh() {
-        if (probeProcess.running) return false;
+        if (loading || probeProcess.running) return false;
         loading = true;
-        probeProcess.reply = "";
         probeProcess.superseded = false;
-        probeProcess.command = ["python3", "-B", helper, "probe"];
-        probeProcess.running = true;
-        return true;
+        if (probeProcess.start(["python3", "-B", helper, "probe"])) return true;
+        finishProbe({ok: false});
+        return false;
     }
 
+    function startManagement(action, args, environment, message) {
+        if (saving || manageProcess.running) return false;
+        saving = true;
+        errorMessage = "";
+        if (message) statusText = message;
+        manageProcess.action = action;
+        if (manageProcess.startWithEnvironment(["python3", "-B", helper].concat(args), environment)) return true;
+        finishManagement({ok: false});
+        return false;
+    }
     function saveProfile(profile, password, savePassword) {
-        if (manageProcess.running) return false;
-        saving = true;
-        errorMessage = "";
-        statusText = "프로필을 저장하고 있습니다.";
-        manageProcess.reply = "";
-        manageProcess.action = "save";
-        manageProcess.command = ["python3", "-B", helper, "save-profile"];
-        manageProcess.environment = ({
-            MARSHMALLOW_RDP_PAYLOAD: JSON.stringify({
-                profile: profile,
-                password: password || "",
-                savePassword: savePassword === true
-            })
-        });
-        manageProcess.running = true;
-        return true;
+        return startManagement("save", ["save-profile"], {
+            MARSHMALLOW_RDP_PAYLOAD: JSON.stringify({profile: profile, password: password || "",
+                savePassword: savePassword === true})
+        }, "프로필을 저장하고 있습니다.");
     }
-
     function deleteProfile(profileId) {
-        if (!profileId || manageProcess.running) return false;
-        saving = true;
-        errorMessage = "";
-        manageProcess.reply = "";
-        manageProcess.action = "delete";
-        manageProcess.command = ["python3", "-B", helper, "delete-profile", String(profileId)];
-        manageProcess.environment = ({});
-        manageProcess.running = true;
-        return true;
+        return !!profileId && startManagement("delete", ["delete-profile", String(profileId)], {}, "");
     }
-
     function clearSecret(server) {
-        if (!server || manageProcess.running) return false;
-        saving = true;
-        errorMessage = "";
-        manageProcess.reply = "";
-        manageProcess.action = "clear-secret";
-        manageProcess.command = ["python3", "-B", helper, "clear-secret", String(server)];
-        manageProcess.environment = ({});
-        manageProcess.running = true;
-        return true;
+        return !!server && startManagement("clear-secret", ["clear-secret", String(server)], {}, "");
     }
 
     function connect(profile, password, savePassword) {
@@ -190,59 +169,48 @@ Scope {
 
     Component.onCompleted: refresh()
 
-    Process {
-        id: probeProcess
-        objectName: "remoteProbeProcess"
-        property string reply: ""
-        property bool superseded: false
-        stdout: StdioCollector {
-            onStreamFinished: probeProcess.reply = text
-        }
-        stderr: StdioCollector {}
-        onExited: (code, status) => {
-            remote.loading = false;
-            if (probeProcess.superseded) return;
-            let parsed = null;
-            try { parsed = JSON.parse(probeProcess.reply); } catch (_) {}
-            if (code === 0 && status === 0 && parsed && parsed.ok && parsed.value
-                    && typeof parsed.value.available === "boolean") {
-                remote.applyProbe(parsed.value);
-            } else {
-                remote.probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
-                remote.probedOnce = true;
-            }
+    function finishProbe(result) {
+        loading = false;
+        if (probeProcess.superseded) return;
+        if (result.ok === true && result.value && typeof result.value.available === "boolean")
+            applyProbe(result.value);
+        else {
+            probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
+            probedOnce = true;
         }
     }
-
-    Process {
+    function finishManagement(result) {
+        if (result.ok === true && result.value && typeof result.value.available === "boolean") {
+            // A probe already in flight can contain an older profile list.
+            if (loading) probeProcess.superseded = true;
+            applyProbe(result.value);
+            if (manageProcess.action === "save") {
+                if (statusText === "프로필을 저장하고 있습니다.") statusText = "프로필을 저장했습니다.";
+                profileSaved(result.value.savedId || "");
+            } else if (manageProcess.action === "delete") statusText = "프로필을 삭제했습니다.";
+            else if (manageProcess.action === "clear-secret") statusText = "저장된 비밀번호를 삭제했습니다.";
+        } else {
+            if (!active && !errorMessage) statusText = "";
+            if (!errorMessage)
+                errorMessage = result.message || "요청 결과를 확인하지 못했습니다. 새로 고침한 뒤 다시 시도하세요.";
+        }
+        saving = false;
+    }
+    // A full probe may perform multiple bounded keyring lookups for each of
+    // twelve profiles. Allow that work to finish; never retry a mutation.
+    BridgeProcess {
+        id: probeProcess
+        objectName: "remoteProbeProcess"
+        timeoutMs: 240000
+        property bool superseded: false
+        onFinished: result => remote.finishProbe(result)
+    }
+    BridgeProcess {
         id: manageProcess
         objectName: "remoteManageProcess"
-        property string reply: ""
+        timeoutMs: 240000
         property string action: ""
-        stdout: StdioCollector {
-            onStreamFinished: manageProcess.reply = text
-        }
-        stderr: StdioCollector {}
-        onExited: (code, status) => {
-            let parsed = null;
-            try { parsed = JSON.parse(manageProcess.reply); } catch (_) {}
-            if (code === 0 && status === 0 && parsed && parsed.ok && parsed.value) {
-                // A probe already in flight can contain an older profile list.
-                if (remote.loading) probeProcess.superseded = true;
-                remote.applyProbe(parsed.value);
-                if (manageProcess.action === "save") {
-                    if (remote.statusText === "프로필을 저장하고 있습니다.")
-                        remote.statusText = "프로필을 저장했습니다.";
-                    remote.profileSaved(parsed.value.savedId || "");
-                } else if (manageProcess.action === "delete") remote.statusText = "프로필을 삭제했습니다.";
-                else if (manageProcess.action === "clear-secret") remote.statusText = "저장된 비밀번호를 삭제했습니다.";
-            } else {
-                if (!remote.active && !remote.errorMessage) remote.statusText = "";
-                if (!remote.errorMessage)
-                    remote.errorMessage = (parsed && parsed.message) || "요청을 처리하지 못했습니다.";
-            }
-            remote.saving = false;
-        }
+        onFinished: result => remote.finishManagement(result)
     }
 
     Process {

@@ -59,6 +59,7 @@ class BridgeProcessTests(unittest.TestCase):
         (io / "Process.qml").write_text('''import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool failStart: false
     property QtObject stdout
@@ -241,6 +242,18 @@ QtObject {
         self.assertFalse(call(self.request, "start", ["second"]))
         self.assertEqual(self.worker.property("starts"), 1)
         self.assertEqual(variant(self.worker.property("command")), ["first", "argument"])
+        self.finish('{"ok":true}')
+
+    def test_private_environment_is_scoped_to_one_request(self):
+        payload = {"MARSHMALLOW_RDP_PAYLOAD": "fixture-only"}
+        self.assertTrue(call(self.request, "startWithEnvironment", ["first"], payload))
+        self.assertEqual(variant(self.worker.property("environment")), payload)
+        self.assertFalse(call(self.request, "startWithEnvironment", ["second"], {"OTHER": "ignored"}))
+        self.assertEqual(variant(self.worker.property("environment")), payload)
+        self.finish('{"ok":true}')
+        self.assertEqual(variant(self.worker.property("environment")), {})
+        self.start(["second"])
+        self.assertEqual(variant(self.worker.property("environment")), {})
         self.finish('{"ok":true}')
 
     def test_invalid_commands_do_not_acquire_busy_state(self):
