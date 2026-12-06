@@ -174,11 +174,11 @@ Scope {
         function onWindowsChanged() { scene.refreshWindows(); }
         function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
-        function onRadioBusyChanged() { if (!scene.taskMonitor.radioBusy) Qt.callLater(scene.nextAction); }
+        function onRadioSlotsChanged() { Qt.callLater(scene.nextAction); }
+        function onParallelRadioActionsChanged() { Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
-            if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
-            if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
-            else scene.finishNativeRadio(result);
+            if (owner !== scene || !scene.nativeRadioTokens[verb]) return;
+            scene.finishRadioSlot(verb,result);
         }
         function onBtPairingReplied(owner, verb, ok, message) {
             if (owner === scene) scene.btPairingReplied(verb, ok, message);
@@ -1283,6 +1283,8 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    property var nativeRadioTokens: ({})
+    readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
     readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
             ? liveVolume.defaultSink : (device?.defaultSink ?? null)
@@ -1371,7 +1373,8 @@ Scope {
         if (!deviceVerbs.includes(verb)) return false;
         const scope = nativeMutationScope(verb);
         if (scope === "audio") return !deviceState.canBeginScopedMutation(scope);
-        if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusy;
+        if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusyFor(verb);
+        if (standaloneMonitor && taskMonitor.windowRecoveryPending) return true;
         return deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy);
     }
     function finishNativeRadio(result) {
@@ -1390,29 +1393,59 @@ Scope {
         }
         Qt.callLater(nextAction);
     }
-    // Not a runAction verb: an action can wait in actionQueue, and a password
-    // must not. A busy shell refuses the join instead of holding it.
-    function joinSecureWifi(network, password) {
-        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
-                || !deviceState.canBeginScopedMutation("network") || taskMonitor.radioBusy) return false;
+    function acquireRadioSlot(verb, scope) {
+        if (!scope || taskMonitor.radioBusyFor(verb)) return false;
+        const token = deviceState.beginScopedMutation(scene,scope);
+        if (!token) return false;
+        const next = Object.assign({},nativeRadioTokens);
+        next[verb] = token;
+        nativeRadioTokens = next;
+        return true;
+    }
+    function finishRadioSlot(verb,result) {
+        const token = nativeRadioTokens[verb];
+        if (!token) return;
+        const next = Object.assign({},nativeRadioTokens);
+        delete next[verb];
+        nativeRadioTokens = next;
+        deviceState.finishMutation(token,result);
+        if (verb === "wifi-join-secure")
+            wifiSecureJoinFinished(result.ok === true,result.error || "",result.message || "");
+        else if (verb === "power-profile")
+            deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
+        if (!result.ok && verb !== "wifi-join-secure") {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
+    }
+    function startRadioSlot(verb,arg) {
+        if (!acquireRadioSlot(verb,nativeMutationScope(verb))) return false;
         actionMessage = "";
-        action.verb = "wifi-join-secure";
-        action.mutationToken = deviceState.beginScopedMutation(scene, "network");
-        if (!action.mutationToken || !taskMonitor.sendWifiJoin(network, password, scene)) {
-            const token = action.mutationToken;
-            action.mutationToken = 0;
-            deviceState.finishMutation(token, {ok:false,message:""});
-            Qt.callLater(nextAction);
+        if (!taskMonitor.sendRadio(verb,arg,scene)) {
+            finishRadioSlot(verb,{ok:false,message:"무선 제어를 시작할 수 없습니다."});
             return false;
         }
         return true;
     }
-    function finishSecureWifiJoin(result) {
-        const token = action.mutationToken;
-        action.mutationToken = 0;
-        deviceState.finishMutation(token, result);
-        wifiSecureJoinFinished(result.ok === true, result.error || "", result.message || "");
-        Qt.callLater(nextAction);
+    // Not a runAction verb: a password must never wait in the action queue.
+    function joinSecureWifi(network, password) {
+        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
+                || !acquireRadioSlot("wifi-join-secure","network")) return false;
+        actionMessage = "";
+        if (!taskMonitor.sendWifiJoin(network,password,scene)) {
+            // The request was refused before transmission; release the lease
+            // without sending the form a spurious asynchronous reply.
+            const token = nativeRadioTokens["wifi-join-secure"];
+            const next = Object.assign({},nativeRadioTokens);
+            delete next["wifi-join-secure"];
+            nativeRadioTokens = next;
+            deviceState.finishMutation(token,{ok:false,message:""});
+            Qt.callLater(nextAction);
+            return false;
+        }
+        return true;
     }
     function runAction(verb, arg) {
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
@@ -1528,8 +1561,10 @@ Scope {
         // native D-Bus radio request on this or another output.
         if (nativeAudio(verb) && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
             return startNativeAudio(verb,arg);
+        if (nativeRadio(verb) && !action.running && !action.mutationToken && actionQueue.length === 0 && !deviceActionBlocked(verb))
+            return startRadioSlot(verb,arg);
         if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)
-                || (audioConfirm.token && !nativeRadio(verb))) {
+                || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
             if (queued) actionQueue = queued;
@@ -1542,10 +1577,9 @@ Scope {
     function startAction(verb, arg) {
         actionMessage = "";
         if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        if (nativeRadio(verb)) { startRadioSlot(verb,arg); return; }
         action.verb = verb;
-        const scope = nativeMutationScope(verb);
-        action.mutationToken = deviceVerbs.includes(verb)
-            ? (scope ? deviceState.beginScopedMutation(scene,scope) : deviceState.beginMutation(scene)) : 0;
+        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
         if (deviceVerbs.includes(verb) && !action.mutationToken) return;
         if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
             finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
@@ -1553,11 +1587,6 @@ Scope {
         }
         if (verb === "power-profile" && !nativeRadio(verb)) {
             finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
-            return;
-        }
-        if (nativeRadio(verb)) {
-            if (!action.mutationToken || !taskMonitor.sendRadio(verb, arg, scene))
-                finishNativeRadio({ok:false,message:"무선 제어를 시작할 수 없습니다."});
             return;
         }
         // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
@@ -1571,7 +1600,7 @@ Scope {
         if (action.running || actionQueue.length === 0) return;
         const next = actionQueue[0];
         if (action.mutationToken && !nativeAudio(next[0])) return;
-        if (audioConfirm.token && !nativeRadio(next[0]) && !nativeAudio(next[0])) return;
+        if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(next[0]) && !nativeAudio(next[0])) return;
         if (deviceActionBlocked(next[0])) return;
         actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);

@@ -291,7 +291,9 @@ QtObject {
         self.assertEqual(len(writes), 1)
         req = json.loads(writes[0])
         self.assertEqual((req["verb"], req["setting"]), ("wifi-join-secure", {"name": "Home", "bssid": "AA:BB:CC:DD:EE:0F", "password": secret}))
-        self.assertNotIn(secret, json.dumps(prop(self.monitor, "pendingSetting")))
+        slots = prop(self.monitor, "radioSlots")
+        self.assertEqual(slots["network"]["setting"], {"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"})
+        self.assertNotIn(secret, json.dumps(slots))
         failed = {"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
                   "error":"wrong-password","value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"joinControl":True}}
         self.accept(failed)
@@ -300,7 +302,7 @@ QtObject {
         self.assertEqual(replies[-1][1]["error"], "wrong-password")
         self.assertIn("암호가 맞지 않습니다", replies[-1][1]["message"])
         self.assertNotIn(secret, json.dumps(replies))
-        self.assertEqual(prop(self.monitor, "pendingSetting"), "")
+        self.assertEqual(prop(self.monitor, "radioSlots"), {})
         # Success is only what the daemon observed for this very name.
         self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
         req = json.loads(prop(self.worker, "writes")[-1])
@@ -313,6 +315,24 @@ QtObject {
         self.assertFalse(replies[-1][1]["ok"])
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker, "writes")), 3)
+
+    def test_invalid_brightness_reply_cannot_publish_success(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"backlight","ok":True,
+                     "value":{"brightness":42,"brightnessControl":True}})
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner,verb,result:
+            replies.append((verb,result.toVariant() if hasattr(result,"toVariant") else result)))
+        self.assertTrue(call(self.monitor,"sendRadio","brightness","70",None))
+        request = json.loads(prop(self.worker,"writes")[-1])
+        self.accept({"version":1,"kind":"device-action","service":"backlight",
+                     "requestId":request["requestId"],"ok":True,"error":"",
+                     "value":{"brightness":None,"brightnessControl":False}})
+        self.assertEqual(len(replies),1)
+        self.assertFalse(replies[0][1]["ok"])
+        self.assertFalse(prop(self.monitor,"radioBusy"))
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertEqual(len(prop(self.worker,"writes")),1)
 
     def test_bluetooth_pairing_is_capability_gated_and_independent_of_radio_actions(self):
         bt={"version":1,"kind":"device","service":"bluetooth","ok":True,
