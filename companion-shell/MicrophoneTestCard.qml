@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import Quickshell
+import Quickshell.Io
+import "AudioDeviceLogic.js" as Logic
+
+ColumnLayout {
+    id: meter
+    required property var theme
+    required property var audio
+    property bool requested: false
+    readonly property var source: audio.defaultSource
+    readonly property string serial: Logic.microphoneTestSerial(audio.ready,audio.nodes,source,audio.inputRequest)
+    property var target: null
+    property string targetSerial: ""
+    property bool accepting: false
+    property bool hasSample: false
+    property int peak: 0
+    property int maximum: 0
+    property string message: ""
+    property string endReason: ""
+    readonly property bool busy: worker.running || accepting
+    readonly property bool eligible: requested && visible && enabled && serial !== ""
+    readonly property bool validTarget: eligible && target !== null && source === target && serial === targetSerial
+    Layout.fillWidth: true
+    spacing: 6
+
+    onValidTargetChanged: if (!validTarget && accepting) stop(qsTr("마이크 상태가 바뀌어 테스트를 중지했습니다."))
+    onRequestedChanged: if (!requested) stop("")
+    onVisibleChanged: if (!visible) stop("")
+    onEnabledChanged: if (!enabled) stop("")
+
+    function clearReading() {
+        hasSample = false;
+        peak = 0;
+        maximum = 0;
+    }
+    function start() {
+        if (!eligible || busy) return false;
+        clearReading();
+        target = source;
+        targetSerial = serial;
+        endReason = "";
+        message = qsTr("마이크 신호를 기다리는 중…");
+        accepting = true;
+        worker.command = ["python3","-B",Quickshell.shellPath("microphone_test.py"),targetSerial];
+        worker.running = true;
+        deadline.restart();
+        launchCheck.restart();
+        return true;
+    }
+    function stop(reason) {
+        accepting = false;
+        clearReading();
+        target = null;
+        targetSerial = "";
+        endReason = "";
+        message = reason;
+        if (worker.running) {
+            try { worker.write("STOP\n"); } catch (_) {}
+            worker.signal(15);
+        }
+        if (launchCheck) launchCheck.stop();
+        if (deadline) deadline.stop();
+    }
+    function read(line) {
+        if (!accepting || !validTarget || endReason !== "") return;
+        let record;
+        try { record = JSON.parse(line); } catch (_) { return; }
+        const value = Logic.microphoneTestLevel(record);
+        if (value !== null) {
+            hasSample = true;
+            peak = value;
+            maximum = Math.max(maximum,value);
+            message = value > 0 ? qsTr("입력 신호가 전달되고 있습니다.") : qsTr("샘플 수신 · 현재 신호 0%");
+        } else if (record && record.event === "end" && ["finished","no-samples","disconnected","unavailable","stopped"].includes(record.reason))
+            endReason = record.reason;
+    }
+    function finish(code,status) {
+        launchCheck.stop();
+        deadline.stop();
+        if (!accepting) return;
+        const measured = validTarget && code === 0 && status === 0 && endReason === "finished" && hasSample;
+        accepting = false;
+        target = null;
+        targetSerial = "";
+        peak = 0;
+        if (measured) {
+            message = maximum > 0 ? qsTr("테스트 완료 · 최대 신호 %1%").arg(maximum)
+                : qsTr("샘플은 받았지만 신호가 0%였습니다. 마이크와 입력 감도를 확인하세요.");
+        } else {
+            clearReading();
+            message = qsTr("마이크 신호를 확인하지 못했습니다. 장치와 PipeWire 지원을 확인하세요.");
+        }
+        endReason = "";
+    }
+    Process {
+        id: worker
+        objectName: "microphoneTestWorker"
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => meter.read(line) }
+        onExited: (code,status) => meter.finish(code,status)
+    }
+    Timer {
+        id: launchCheck
+        interval: 1000
+        onTriggered: if (meter.accepting && !worker.running) meter.finish(-1,0)
+    }
+    Timer {
+        id: deadline
+        interval: 12000
+        onTriggered: if (meter.accepting) meter.stop(qsTr("마이크 응답 시간이 초과되었습니다."))
+    }
+
+    ToolLabel {
+        theme: meter.theme
+        heading: true
+        text: qsTr("마이크 테스트")
+    }
+    ToolLabel {
+        theme: meter.theme
+        text: qsTr("선택한 마이크의 실제 입력 신호를 최대 10초간 확인합니다. 음성 파일을 저장하거나 재생하지 않습니다.")
+    }
+    ToolLabel {
+        theme: meter.theme
+        visible: meter.source !== null
+        text: qsTr("대상: %1").arg(Logic.deviceLabel(meter.source))
+    }
+    TouchButton {
+        objectName: "microphoneTestToggle"
+        theme: meter.theme
+        Layout.fillWidth: true
+        accent: !meter.busy
+        enabled: meter.accepting || (meter.eligible && !meter.busy)
+        text: meter.accepting ? qsTr("마이크 테스트 중지") : meter.busy ? qsTr("중지하는 중…") : qsTr("마이크 테스트 시작")
+        onClicked: meter.accepting ? meter.stop(qsTr("테스트를 중지했습니다.")) : meter.start()
+    }
+    ToolLabel {
+        theme: meter.theme
+        visible: !meter.eligible && !meter.busy
+        text: qsTr("음소거되지 않은 실제 기본 마이크를 확인할 수 있을 때 테스트할 수 있습니다.")
+    }
+    Rectangle {
+        objectName: "microphoneSignalTrack"
+        Layout.fillWidth: true
+        Layout.preferredHeight: 12
+        visible: meter.accepting && meter.hasSample
+        color: meter.theme.tint
+        border.color: meter.theme.stroke
+        radius: height / 2
+        Accessible.ignored: true
+        Rectangle {
+            width: Math.max(0,parent.width-2) * meter.peak / 100
+            height: Math.max(0,parent.height-2)
+            x: 1
+            y: 1
+            color: meter.theme.berry
+            radius: Math.min(width/2,height/2)
+        }
+    }
+    ToolLabel {
+        objectName: "microphoneSignalText"
+        theme: meter.theme
+        visible: meter.accepting && meter.hasSample
+        text: qsTr("신호 %1% · 최대 %2%").arg(meter.peak).arg(meter.maximum)
+    }
+    ToolLabel {
+        objectName: "microphoneTestMessage"
+        theme: meter.theme
+        visible: meter.message !== ""
+        text: meter.message
+    }
+}

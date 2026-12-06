@@ -197,3 +197,19 @@ function adjustableNode(ready, nodes, defaultSource, node) {
     return (node === defaultSource && node.isSink === false && node.isStream === false)
         || playbackStreams([node]).length === 1;
 }
+
+// The capture helper accepts only a bound hardware source's object.serial,
+// never a recyclable node ID, label, monitor, or the automatic target.
+function microphoneTestSerial(ready, nodes, source, pending) {
+    if (ready !== true || pending || !source || source.ready !== true || !source.audio
+            || source.audio.muted !== false || !liveNode(hardwareDevices(nodes,false),source)) return "";
+    const raw = props(source)["object.serial"];
+    if (typeof raw !== "string" && !(Number.isSafeInteger(raw) && raw > 0)) return "";
+    const serial = String(raw);
+    return /^[1-9][0-9]{0,19}$/.test(serial)
+        && (serial.length < 20 || serial <= "18446744073709551615") ? serial : "";
+}
+function microphoneTestLevel(record) {
+    return record && record.event === "level" && Number.isInteger(record.peak)
+        && record.peak >= 0 && record.peak <= 100 ? record.peak : null;
+}

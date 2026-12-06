@@ -135,3 +135,24 @@ test('ambiguous or unsafe media labels fall back to a distinct live stream ID', 
     const clean = stream(66,'  Live   Radio  ');
     assert.equal(logic.streamDisplayLabel(clean,list.concat(clean)),'Live Radio · Firefox');
 });
+
+
+test("microphone test only accepts a live unmuted hardware source with exact serial", () => {
+    const node={id:42,ready:true,isSink:false,isStream:false,name:"alsa_input.usb",
+        audio:{muted:false,volume:0.5},properties:{"device.api":"alsa","media.class":"Audio/Source","object.serial":"18446744073709551615"}};
+    const serial=(source, nodes=[source], pending=null, ready=true)=>context.microphoneTestSerial(ready,nodes,source,pending);
+    assert.equal(serial(node),"18446744073709551615");
+    assert.equal(serial({...node,properties:{...node.properties,"object.serial":42}}),"42");
+    for (const raw of ["0","auto","01","18446744073709551616",1.5,Number.MAX_SAFE_INTEGER+1,undefined])
+        assert.equal(serial({...node,properties:{...node.properties,"object.serial":raw}}),"");
+    assert.equal(serial({...node,audio:{muted:true}}),"");
+    assert.equal(serial({...node,isSink:true}),"");
+    assert.equal(serial({...node,name:"alsa_output.test.monitor"}),"");
+    assert.equal(serial({...node,ready:false}),"");
+    assert.equal(serial(node,[{...node}]),"");
+    assert.equal(serial(node,[node],{}),"");
+    assert.equal(serial(node,[node],null,false),"");
+    for (const peak of [0,25,100]) assert.equal(context.microphoneTestLevel({event:"level",peak}),peak);
+    for (const peak of [-1,101,1.5,"50",null]) assert.equal(context.microphoneTestLevel({event:"level",peak}),null);
+    assert.equal(context.microphoneTestLevel({event:"end",peak:50}),null);
+});

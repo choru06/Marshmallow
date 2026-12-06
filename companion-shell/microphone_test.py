@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Explicit, short microphone peak measurement. Never writes audio to disk."""
+import ctypes
+import json
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+DURATION = 10.0
+RATE = 16000
+BLOCK = RATE // 10 * 2
+MAX_SERIAL = 2**64 - 1
+
+
+def command(serial):
+    if not isinstance(serial, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", serial) or int(serial) > MAX_SERIAL:
+        raise ValueError("invalid source serial")
+    properties = {"node.dont-fallback": True, "node.dont-reconnect": True, "node.dont-move": True,
+                  "application.name": "Marshmallow microphone test", "media.name": "Microphone level check"}
+    return ["pw-record", "--raw", "--target", serial, "--rate", str(RATE),
+            "--channels", "1", "--format", "s16", "--latency", "100ms",
+            "--properties", json.dumps(properties, separators=(",", ":")), "-"]
+
+
+def peak_percent(block):
+    """Linear full-scale peak of native-endian signed 16-bit PCM, not gain."""
+    if not block or len(block) % 2:
+        raise ValueError("incomplete PCM block")
+    peak = max(abs(value) for (value,) in struct.iter_unpack("=h", block))
+    return min(100, (peak * 100 + 16384) // 32768)
+
+
+def measure(argv, control_fd, emit, *, duration=DURATION):
+    # A killed shell/helper cannot leave pw-record running. The preexec
+    # function runs in this single-threaded worker before exec on Linux.
+    parent = os.getpid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    def parent_death():
+        if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
+            os._exit(125)
+
+    deadline = time.monotonic() + duration
+    if select.select([control_fd], [], [], 0)[0]:
+        return "stopped"
+    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, preexec_fn=parent_death,
+                               env={**os.environ, "LC_ALL": "C"})
+    received = False
+    buffer = bytearray()
+    try:
+        fd = process.stdout.fileno()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return "finished" if received else "no-samples"
+            readable, _, _ = select.select([control_fd, fd], [], [], remaining)
+            if control_fd in readable:
+                # Any command or pipe EOF means stop, before consuming audio.
+                return "stopped"
+            if fd not in readable:
+                continue
+            chunk = os.read(fd, BLOCK - len(buffer))
+            if not chunk:
+                return "disconnected"
+            buffer.extend(chunk)
+            if len(buffer) == BLOCK:
+                peak = peak_percent(buffer)
+                buffer.clear()
+                received = True
+                emit({"event": "level", "peak": peak})
+    finally:
+        # Reap even if stdout is closed, the deadline expires or SIGTERM arrives.
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        process.wait()
+        process.stdout.close()
+
+
+def main(argv):
+    def emit(value):
+        print(json.dumps(value, separators=(",", ":")), flush=True)
+    def interrupted(*_):
+        raise SystemExit(1)
+    signal.signal(signal.SIGTERM, interrupted)
+    signal.signal(signal.SIGINT, interrupted)
+    try:
+        if len(argv) != 1:
+            raise ValueError("source serial required")
+        reason = measure(command(argv[0]), sys.stdin.fileno(), emit)
+        emit({"event": "end", "reason": reason})
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        try:
+            emit({"event": "end", "reason": "unavailable"})
+        except OSError:
+            pass
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
