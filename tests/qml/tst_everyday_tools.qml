@@ -1007,6 +1007,35 @@ Item {
             keyClick(Qt.Key_Tab);
             compare(child("splitTotal").text, "1,234,567");
         }
+        function test_split_exact_allocation_and_copy() {
+            create(toolsComponent, {width:300,height:600});
+            click(child("toolTab_split"));
+            typeInto("splitTotal","10000");
+            typeInto("splitPeople","3");
+            const unit = child("splitUnit");
+            compare(resultText("splitResult").text,"1인당 3,334원");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_End);
+            // ComboBox's existing keyboard navigation selects the appended mode.
+            tryCompare(unit,"currentIndex",3);
+            compare(resultText("splitResult").text,"3,334원 / 3,333원");
+            const result=child("splitResult");
+            compare(result.detail,"1명 × 3,334원 + 2명 × 3,333원 = 10,000원 · 남는 돈 없음");
+            click(findChild(result,"copyResult"));
+            compare(Quickshell.clipboardText,result.detail);
+            typeInto("splitTotal","1");
+            compare(result.value,"1원 / 0원");
+            compare(result.detail,"1명 × 1원 + 2명 × 0원 = 1원 · 남는 돈 없음");
+            typeInto("splitTotal","12");
+            compare(result.value,"1인당 4원");
+            typeInto("splitPeople","0");
+            verify(!result.valid);
+            verify(!findChild(result,"copyResult").visible);
+            typeInto("splitPeople","3");
+            unit.currentIndex=0;
+            compare(result.value,"1인당 4원");
+            compare(result.copyValue,"4원");
+        }
         function test_split_input_errors_are_alerts() {
             create(toolsComponent);
             click(child("toolTab_split"));
