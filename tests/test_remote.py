@@ -51,6 +51,88 @@ listing 2 monitors:
 """
 
 
+class RemoteProbeTests(unittest.TestCase):
+    def test_monitor_probes_overlap_and_preserve_matching(self):
+        barrier = threading.Barrier(2)
+        def run(args, **kwargs):
+            self.assertEqual(kwargs["timeout"], 4)
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return subprocess.CompletedProcess(args, 1, "", "")
+            if args[0] == "kscreen-doctor":
+                self.assertEqual(kwargs["env"]["LC_ALL"], "C")
+                return subprocess.CompletedProcess(args, 0, KSCREEN_SAMPLE, "")
+            self.assertEqual(args, ["sdl-freerdp3", "/list:monitor"])
+            self.assertEqual(kwargs["env"]["SDL_VIDEODRIVER"], "wayland")
+            return subprocess.CompletedProcess(args, 0, SDL_MONITOR_SAMPLE, "")
+        with patch.object(remote.shutil, "which", side_effect=lambda name: name), \
+                patch.object(remote.subprocess, "run", side_effect=run) as commands:
+            actual = remote.detect_monitors()
+        expected = remote.merge_monitors(remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
+                                         remote.parse_sdl_monitors(SDL_MONITOR_SAMPLE))
+        self.assertEqual(actual, expected)
+        self.assertEqual(commands.call_count, 2)
+
+    def test_monitor_probe_missing_or_timed_out_tool_keeps_other_provider(self):
+        for missing in ("kscreen-doctor", "sdl-freerdp3"):
+            for timeout in (False, True):
+                with self.subTest(missing=missing, timeout=timeout):
+                    def run(args, **kwargs):
+                        if args[0] == missing:
+                            raise subprocess.TimeoutExpired(args, 4)
+                        sample = KSCREEN_SAMPLE if args[0] == "kscreen-doctor" else SDL_MONITOR_SAMPLE
+                        return subprocess.CompletedProcess(args, 0, sample, "")
+                    with patch.object(remote.shutil, "which", side_effect=lambda name: name if timeout or name != missing else None), \
+                            patch.object(remote.subprocess, "run", side_effect=run) as commands:
+                        actual = remote.detect_monitors()
+                    expected = remote.merge_monitors(
+                        [] if missing == "kscreen-doctor" else remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
+                        [] if missing == "sdl-freerdp3" else remote.parse_sdl_monitors(SDL_MONITOR_SAMPLE))
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(commands.call_count, 2 if timeout else 1)
+
+    def test_probe_reads_one_legacy_pair_per_server_without_caching_across_requests(self):
+        profiles = [{"id": str(index), "server": "pc.local", "username": "alice" if index % 2 == 0 else "bob"}
+                    for index in range(11)] + [{"id": "other", "server": "other.local", "username": "alice"}]
+        stored_user = "alice"
+        def lookup(server, field, namespace):
+            if server == "other.local":
+                return None
+            if namespace == "win-rdp":
+                return {"user": stored_user, "pass": "fixture-password"}.get(field, "")
+            return ""
+        with patch.object(remote, "detect_monitors", return_value=[]), \
+                patch.object(remote, "load_profiles", return_value=profiles), \
+                patch.object(remote.shutil, "which", return_value="/fixture/tool"), \
+                patch.object(remote, "secret_lookup", side_effect=lookup) as reads:
+            first = remote.cmd_probe()
+            self.assertEqual(reads.call_count, 6)  # 5 legacy lookups + 1 unavailable server
+            stored_user = "bob"
+            reads.reset_mock()
+            second = remote.cmd_probe()
+            self.assertEqual(reads.call_count, 6)
+        for snapshot, user in ((first, "alice"), (second, "bob")):
+            self.assertEqual([row["id"] for row in snapshot["profiles"]], [row["id"] for row in profiles])
+            for row in snapshot["profiles"]:
+                self.assertEqual(row["hasStoredSecret"], row["server"] == "pc.local")
+                self.assertEqual(row["hasSecret"], row["server"] == "pc.local" and row["username"] == user)
+            self.assertNotIn("fixture-password", json.dumps(snapshot))
+        self.assertTrue(all("hasSecret" not in row for row in profiles))
+
+    def test_probe_no_keyring_never_reads_secrets(self):
+        profiles = [{"server": "pc.local", "username": "alice"}]
+        with patch.object(remote, "detect_monitors", return_value=[]), \
+                patch.object(remote, "load_profiles", return_value=profiles), \
+                patch.object(remote.shutil, "which", return_value=None), \
+                patch.object(remote, "secret_credentials") as reads:
+            snapshot = remote.cmd_probe()
+        reads.assert_not_called()
+        self.assertFalse(snapshot["keyringAvailable"])
+        self.assertFalse(snapshot["profiles"][0]["hasSecret"])
+        self.assertFalse(snapshot["profiles"][0]["hasStoredSecret"])
+
+
 class RemoteHelperTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mm-remote-test-")
