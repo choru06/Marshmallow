@@ -43,6 +43,7 @@ Item {
         property var modules: []
         property var sessionActions: []
         property bool standaloneMode: false
+        property bool magnifierAvailable: false
         property bool startupAppsAvailable: false
         property var idleInhibit: null
         property var autoLockState: null
@@ -155,6 +156,8 @@ Item {
             scene.modules = [];
             scene.sessionActions = [];
             scene.standaloneMode = false;
+            scene.magnifierAvailable = false;
+            controls.magnifierExpanded = false;
             scene.startupAppsAvailable = false;
             controls.startupAppsExpanded = false;
             scene.idleInhibit = null;
@@ -1598,6 +1601,51 @@ Item {
             finishRequest(request, {mime:"application/pdf",current:null,apps:[a,a]});
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
+        }
+        function test_magnifier_explicit_apply_reset_and_stale_response() {
+            const card = findChild(controls,"magnifierCard");
+            const request = findChild(card,"magnifierRequest");
+            const worker = findChild(request,"bridgeWorker");
+            verify(!findChild(controls,"magnifierToggle").visible);
+            scene.standaloneMode = true;
+            scene.magnifierAvailable = true;
+            verify(controls.focusControl("magnifierToggle"));
+            verify(!request.running);
+            activate("magnifierToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1),["magnifier"]);
+            finishRequest(request,{factor:1});
+            verify(!button("magnifierApply").enabled);
+            verify(!button("magnifierReset").enabled);
+            card.choice = "2";
+            verify(!request.running);
+            activate("magnifierApply");
+            compare(worker.command.slice(-3),["magnifier","2","1"]);
+            verify(!button("magnifierApply").enabled);
+            finishRequest(request,{factor:1});
+            verify(!card.message.includes("변경했습니다"));
+            card.choice = "2";
+            activate("magnifierApply");
+            finishRequest(request,{factor:2});
+            compare(card.snapshot.factor,2);
+            verify(card.message.includes("변경했습니다"));
+            activate("magnifierReset");
+            compare(worker.command.slice(-3),["magnifier","1","2"]);
+            finishRequest(request,{factor:1});
+            verify(!button("magnifierReset").enabled);
+            activate("magnifierRefresh");
+            controls.magnifierExpanded = false;
+            controls.magnifierExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:{factor:3}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,{factor:"2"});
+            compare(card.snapshot,null);
+            verify(!button("magnifierApply").enabled);
+            controls.magnifierExpanded = false;
         }
         function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
             const request = findChild(controls, "systemTimeRequest");

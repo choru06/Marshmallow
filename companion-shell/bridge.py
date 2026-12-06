@@ -1075,6 +1075,82 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
     return {"rows": rows[:8], "partial": partial, "scanned": scanned}
 
 
+# Compositor magnification, not output scaling or a screenshot overlay.
+MAGNIFIER_FACTORS = ("1", "1.25", "1.5", "2", "2.5", "3")
+
+
+def magnifier_context():
+    fmt = os.environ.get("MARSHMALLOW_HYPRLAND_FORMAT")
+    signature = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if (os.environ.get("MARSHMALLOW_STANDALONE") != "1"
+            or os.environ.get("MARSHMALLOW_COMPOSITOR") != "hyprland"
+            or os.environ.get("MARSHMALLOW_MAGNIFIER_RESET") != "1"
+            or not os.environ.get("WAYLAND_DISPLAY") or not signature
+            or fmt not in ("conf", "lua") or not managed_session_request("probe")):
+        raise BridgeError("magnifier-unavailable", "복귀 단축키가 있는 Hyprland 관리형 로그인 프로필이 필요합니다.")
+    return fmt, signature, Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+
+
+def magnifier_read(fmt):
+    option = "cursor.zoom_factor" if fmt == "lua" else "cursor:zoom_factor"
+    value = json.loads(output(["hyprctl", "-j", "getoption", option]))
+    if not isinstance(value, dict):
+        raise ValueError("invalid zoom option")
+    factor = value.get("float")
+    if type(factor) not in (int, float) or not 1 <= factor <= 100:
+        raise ValueError("invalid zoom factor")
+    return {"factor": factor}
+
+
+def magnifier_request(target=None, expected=None):
+    try:
+        fmt, signature, endpoint = magnifier_context()
+        if target is None:
+            return magnifier_read(fmt)
+        if target not in MAGNIFIER_FACTORS or not isinstance(expected, str) or len(expected) > 32:
+            raise BridgeError("magnifier-choice", "확대 배율을 다시 선택하세요.")
+        previous = float(expected)
+        if not 1 <= previous <= 100:
+            raise BridgeError("magnifier-choice", "현재 확대 배율을 다시 확인하세요.")
+        # Same private login as the managed display-control path. Do not
+        # overlap a display transaction while its confirmation is pending.
+        fd = os.open(endpoint.parent / "output.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("unsafe output lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = magnifier_read(fmt)
+            if before["factor"] != previous:
+                raise BridgeError("magnifier-changed", "화면 확대 상태가 바뀌었습니다. 다시 선택하세요.", value=before)
+            if magnifier_context() != (fmt, signature, endpoint):
+                raise BridgeError("magnifier-changed", "로그인 세션이 바뀌었습니다.")
+            if float(target) == previous:
+                return before
+            # Only an allowlisted literal can reach either parser.
+            command = (["hyprctl", "eval", "hl.config({ cursor = { zoom_factor = " + target + " } })"]
+                       if fmt == "lua" else ["hyprctl", "keyword", "cursor:zoom_factor", target])
+            try:
+                if output(command).strip() != "ok":
+                    raise ValueError("magnifier command rejected")
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                try:
+                    observed = magnifier_read(fmt)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    observed = None
+                raise BridgeError("magnifier-write", "확대 요청을 확인하지 못했습니다. 새로 고침하세요.", value=observed) from error
+            after = magnifier_read(fmt)
+            if after["factor"] != float(target):
+                raise BridgeError("magnifier-unconfirmed", "변경된 배율을 확인하지 못했습니다. 다시 선택하세요.", value=after)
+            return after
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        raise BridgeError("magnifier-unavailable", "화면 확대를 사용할 수 없습니다. Hyprland 연결 상태를 확인하세요.") from error
+
+
 def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
@@ -2066,6 +2142,10 @@ def main(args):
         return {"btDevices": bt_devices()}
     if args == ["mic"]:
         return {"mic": microphone()}
+    if args == ["magnifier"]:
+        return magnifier_request()
+    if len(args) == 3 and args[0] == "magnifier":
+        return magnifier_request(args[1], args[2])
     if args == ["glance"]:
         # What the status chip shows between visits to the control center. Much cheaper than status().
         return {"wifi": wifi(), "dnd": dnd()}

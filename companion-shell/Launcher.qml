@@ -286,6 +286,7 @@ ColumnLayout {
         startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
+        magnifier: stateModel.magnifierAvailable === true,
         autoPower: stateModel.standaloneMode === true && !!stateModel.powerPolicy
             && (stateModel.powerPolicy.available === true || stateModel.theme.autoPowerMode === true),
         modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
