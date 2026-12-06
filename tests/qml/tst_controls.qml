@@ -1200,13 +1200,16 @@ Item {
         }
         function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
             controls.width = 240;
-            controls.infoExpanded = true;
+            verify(!controls.infoExpanded);
+            const power = findChild(controls, "powerAndAwake");
             const group = findChild(controls,"batteryInfoGroup");
             const status = findChild(controls,"batteryInfoStatus");
             const estimate = findChild(controls,"batteryInfoEstimate");
             verify(!group.visible);
             scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
             verify(group.visible);
+            verify(power.visible);
+            verify(!controls.infoExpanded, "battery needs no disclosure");
             compare(status.text,"50% · 배터리 사용");
             compare(estimate.text,"약 1시간 2분 사용 가능");
             verify(estimate.visible);
@@ -1216,9 +1219,23 @@ Item {
             scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
             compare(status.text,"100% · 충전 완료");
             verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:5,state:"discharging",remainingSeconds:0}};
+            compare(status.color, config.berry);
+            verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:101}};
+            verify(!group.visible);
             scene.batteryState = {reading:null};
             verify(!group.visible);
-            controls.infoExpanded = false;
+            verify(!controls.infoExpanded);
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
+            verify(power.visible);
+            verify(!group.visible, "desktops still have their available power controls");
+            const track = findChild(controls, "powerModeControl");
+            const modeRow = findChild(controls, "powerModeRow");
+            tryCompare(modeRow, "columns", 1);
+            tryVerify(() => track.width >= 3 * 48 && track.mapToItem(controls, track.width, 0).x <= controls.width);
+            controls.width = 420;
+            tryCompare(modeRow, "columns", 2);
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;

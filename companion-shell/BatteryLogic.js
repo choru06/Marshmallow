@@ -26,6 +26,15 @@ function reading(native, daemon) {
     return valid(native) ? copy(native) : null;
 }
 
+// A quick-control presentation is derived only from the current reading.
+function presentation(value) {
+    if (!valid(value)) return null;
+    const result = copy(value);
+    result.minutes = estimateMinutes(result.remainingSeconds);
+    result.low = !result.plugged && result.percent <= 20;
+    return result;
+}
+
 function initial() { return {stage: 0, plugged: null}; }
 
 // One discharge cycle, not one warning per screen or per percentage update.

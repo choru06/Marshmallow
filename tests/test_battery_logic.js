@@ -84,3 +84,16 @@ test("optional battery state and estimate are source-consistent and bounded", ()
     for (const [seconds, expected] of [[1,1],[60,1],[61,2],[3601,61],[604800,10080],[0,0],[null,0],[604801,0]])
         assert.equal(policy.estimateMinutes(seconds), expected);
 });
+
+test('quick power summary hides invalid readings and does not invent an estimate', () => {
+    for (const value of [null, undefined, row(-1), row(101), {present:false,plugged:true,percent:50}, {present:true,plugged:1,percent:50}])
+        assert.equal(policy.presentation(value), null);
+    assert.deepEqual(plain(policy.presentation(row(50,true))), {...row(50,true), minutes:0, low:false});
+    assert.deepEqual(plain(policy.presentation({...row(20),state:'discharging',remainingSeconds:3661})), {...row(20),state:'discharging',remainingSeconds:3661,minutes:62,low:true});
+    assert.deepEqual(plain(policy.presentation({...row(5,true),state:'discharging',remainingSeconds:60})), {...row(5,true),minutes:0,low:false});
+    for (const seconds of [0, -1, 1.5, '60', 604801])
+        assert.equal(policy.presentation({...row(50,true),state:'charging',remainingSeconds:seconds}).minutes,0);
+    assert.equal(policy.presentation({...row(100,true),state:'full',remainingSeconds:60}).minutes,0);
+    assert.equal(policy.presentation({...row(50,true),state:'charging',remainingSeconds:1}).minutes,1);
+    assert.equal(policy.presentation(row(21)).low,false);
+});
