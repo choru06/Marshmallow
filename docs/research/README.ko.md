@@ -53,6 +53,10 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [45 AI IPC 장애 복구](AI-IPC-FAILURE-RECOVERY-FIXTURE.ko.md) | 실제 #15 child 및 합성 늦은 응답 12/12 | AI-F01–03: generation, async I/O 및 unknown outcome |
 | [46 공통 CI 실패 분석](CI-BASELINE-FAILURE-TRIAGE.ko.md) | main/#17/#18 9개 실제 실패 job 로그, #18 19 tests 성공 | CI-T01–04: DND, DeviceState, QML binding 및 전체 회귀 |
 | [47 D-Bus owner signal](DBUS-NAME-OWNER-SIGNAL-FIXTURE.ko.md) | 실제 private bus NameOwnerChanged 4개 수신 | SYS-E01–03: typed stream, late reply/reconnect, 실제 서비스 |
+| [48 Apple 장인정신 마이크로디테일 연구](APPLE-CRAFT-MICRODETAILS-STUDY.ko.md) | 셸·네이티브 앱 마이크로인터랙션·접근성·타이포 비교 분석 | 모션·재질·입력·접근성 세부 다듬기 후보 |
+| [49 OS 접근성·인체공학 벤치마크](OS-ACCESSIBILITY-AND-ERGONOMICS-BENCHMARK.ko.md) | 주요 OS 접근성·레이아웃·키보드·터치 벤치마크 대조 | AC-01/UX-01~04 및 MallowKit·셸 접근성 점검 참고 |
+
+> **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
 **[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 9차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 

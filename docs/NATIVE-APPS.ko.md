@@ -1,7 +1,7 @@
 # Marshmallow Native Apps — 제품·개발 기획
 
-상태: Phase 0 개발 후보 / 2026-12-04 / 기준 main `4c5c224`.
-이 문서는 승인 전 제품 제안이며 전체 앱이 구현됐다는 의미가 아니다.
+상태: **main(`df8ca143`, 2026-12-06)에 1단계 구현 통합됨** (`.github/workflows/native-apps.yml`). MallowKit(`qmldir` 15종 등록 + `MallowKeys.js`), 계산기(기록·AI intent demo), 메모(리터럴 찾기/바꾸기·Markdown 미리보기·태그·초안 복구·백업), 작업 관리자(`processes`, OS-09/OS-35)가 [`apps/native/`](../apps/native/README.ko.md)에 구현되어 있습니다. 아래 본문의 `4c5c224`·열린 PR 표기와 16종 전체 기획은 장기 로드맵 문맥으로 유지합니다.
+전체 16종 앱이 모두 구현되었다는 의미는 아닙니다.
 
 ## 제품의 약속
 KDE 앱 위에 스타일을 씌우는 것과 달리, 정보 구조·탐색·편집·입력·오류 복구까지 직접 설계한다.

@@ -1,22 +1,54 @@
 # Marshmallow · 마시멜로
 
-우유빛 종이, 코코아색 글자, 말랑한 버튼으로 만드는 **디저트 데스크톱**입니다. KDE Plasma 6 위에서 앱 바·제어 센터·카드·창 장식의 모습을 맞추고, 앱 열기·소리 조절·모양 바꾸기를 이름을 읽고 시작할 수 있게 만듭니다. 가로에서는 두 창을 좌우로, 세로에서는 위아래로 펼쳐 쓸 수 있습니다.
+우유빛 종이, 코코아색 글자, 말랑한 버튼으로 만드는 **디저트 데스크톱**입니다. Quickshell QML 터치 셸과 Rust 데몬(`companion-shell/standalone/`)을 현재 개발·검증 기준으로 삼아 앱 바·제어 센터·바탕 화면 위젯·다이나믹 아일랜드·창 배치·네이티브 앱(`apps/native/`)을 제공합니다. 가로에서는 두 창이나 사분면을 나란히 배치하고, 세로에서는 위아래로 펼쳐 쓸 수 있습니다.
 
-현재는 기존 개선 PR 다섯 개와 초보자 진입 흐름을 함께 검증하는 **개발 후보**입니다. [이번 통합의 변경·검사·남은 항목](docs/INTEGRATION-REVIEW.ko.md)과 [앞으로 만들 제품의 기준](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md)을 먼저 확인해 주세요.
+**장기적으로는 전용 Wayland 컴포지터 [`compositor/`](compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)까지 자체 개발해 주력 컴포지터로 전환할 예정입니다.** 현재는 0단계(중첩 `winit` · `headless`, 4방향 스냅·드래그 미리보기·번호 작업 공간 9개)를 구현하며 독립 세션의 `ext-toplevel` 경로로 연결되고 있으며, 과도기 기준으로는 기존 컴포지터(Hyprland·Niri·Wayfire·Labwc·KWin) 위 독립 세션을 함께 유지합니다. KDE Plasma 6 전역 테마·패널·알림 호환 경로는 아직 동작하지만 곧 제거할 예정입니다.
 
-개발과 검증의 기준은 Quickshell 셸을 Rust 데몬과 함께 실행하는 **독립 Wayland 세션**(Hyprland·Niri·Wayfire·Labwc 등)입니다. 사용자 설치는 [독립 셸 설치](docs/TOUCH-SESSION.ko.md#독립-셸-설치-실험), 지원 범위는 [독립 세션 안내](docs/STANDALONE.ko.md)와 [로그인 세션 프로필](docs/SESSION-PROFILES.ko.md)을 참고하세요. 아래의 KDE Plasma 6 테마·패널·알림 경로는 아직 동작하지만 곧 제거할 예정입니다.
+| 문서 | 다루는 내용 |
+| --- | --- |
+| [독립 세션 안내](docs/STANDALONE.ko.md) · [세션 프로필](docs/SESSION-PROFILES.ko.md) | 현재 개발 기준인 Rust 데몬 + Quickshell 독립 Wayland 세션과 실험 로그인 프로필 |
+| [전용 컴포지터](docs/COMPOSITOR.ko.md) · [컴포지터 평가](docs/COMPOSITOR-EVALUATION.ko.md) | 자체 개발 중인 `marshmallow-compositor`(0단계~6단계)와 기존 5종 컴포지터 어댑터 비교 |
+| [제품 방향](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md) · [기술 전략](docs/OS-TECHNOLOGY-STRATEGY.ko.md) | 제품 원칙, v0.1~v1.0 및 OS-01~60 백로그, 전용 컴포지터·앱·AI 확장 방향 |
+| [인수인계](HANDOFF.ko.md) · [검증 기록](VERIFICATION.md) · [현대 OS 확장](docs/MODERN-OS-FOUNDATION.ko.md) | PR #1~#297 반영 현황, 8개 CI 워크플로우, OS-08 복구·OS-09 작업 관리자 상세 |
 
-![딸기우유 테마의 실제 Plasma 바탕 화면과 Dolphin 창](art/Workspace.png)
+![딸기우유 테마의 기존 Plasma 기준판 바탕 화면과 Dolphin 창](art/Workspace.png)
 
 위 이미지는 기존 기준판의 가상 Plasma 세션 캡처입니다. 아래의 새 안내 화면은 실제 QML 부품에 예시 기기 상태를 연결해 렌더했습니다.
 
-[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md) · [최근 개선과 전후 비교](docs/IMPROVEMENTS.ko.md)
+[세로 화면](art/Native-Portrait.png) · [앱 서랍](art/Touch-Apps.png) · [스타일 가이드](docs/DESIGN.ko.md) · [눌러보는 견본](docs/스타일-가이드.html) · [검증 환경](VERIFICATION.md) · [과거 통합 기록](docs/INTEGRATION-REVIEW.ko.md)
 
 ## 시작하기
 
-**처음이라면 압축을 푼 폴더의 `start-here.desktop` — 마시멜로 시작하기를 열어 주세요.** 그래픽 시작 화면이 다음 세 단계를 안내합니다.
+### 1. 현재 기준: 독립 Wayland 세션 + Rust 데몬
 
-1. **환경 확인** — 이 컴퓨터에서 사용할 수 있는지 확인합니다.
+기존 컴포지터(Hyprland · Niri · Wayfire · Labwc · KWin) 또는 중첩 `marshmallow-compositor`(`ext-toplevel`) 위에서 Rust 데몬(`marshmallow-daemon`)을 빌드해 독립 셸을 실행할 수 있습니다. ([설치·실행 상세](docs/TOUCH-SESSION.ko.md#독립-셸-설치-실험) · [독립 세션 안내](docs/STANDALONE.ko.md))
+
+```sh
+cargo build --locked --release --manifest-path companion-shell/standalone/rust/Cargo.toml --target-dir build/standalone-rust
+sh companion-shell/standalone/start.sh --probe
+sh companion-shell/standalone/start.sh --run
+```
+
+사용자 데이터 폴더(`~/.local/share/marshmallow-standalone/0.1.0/`)에 독립 번들을 설치·갱신하거나, 작업 관리자 런처(`--task-manager`)와 그래픽 복구 창(`--recovery-ui`)·안전 점검(`--safe-mode`)을 사용할 수 있습니다.
+
+```sh
+python3 touch_session.py install --standalone --apply
+sh companion-shell/standalone/start.sh --recovery-ui
+```
+
+### 2. 전용 Wayland 컴포지터 `compositor/` (0단계 개발 중)
+
+저장소 루트의 [`compositor/`](compositor/)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 현재 0단계에서는 기존 데스크톱 안의 `winit` 중첩 창 또는 `headless` 백엔드로 실행하며, `ext-workspace-v1`과 `marshmallow-window-workspace-v1`으로 9개 작업 공간과 셸을 연결합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
+
+```sh
+cargo run --manifest-path compositor/Cargo.toml -- --backend winit --spawn "MARSHMALLOW_COMPOSITOR=ext-toplevel sh companion-shell/standalone/start.sh --run"
+```
+
+### 3. 기존 KDE Plasma 6 시작 도구 및 호환 경로 (제거 예정)
+
+KDE Plasma 6 호환 테마·패널을 시험하려면 압축을 푼 폴더의 **`start-here.desktop` — 마시멜로 시작하기**를 열어 **환경 확인 → 테마 추가 → 모양 선택**을 진행할 수 있습니다.
+
+1. **환경 확인** — 이 컴퓨터에서 Plasma 6 호환 경로를 사용할 수 있는지 확인합니다.
 2. **테마 추가** — 추가할 파일을 먼저 읽고, 버튼을 눌러 현재 계정에 설치합니다.
 3. **모양 선택** — 테마 선택 화면을 열어 딸기우유·크림·라벤더·민트와 각 밤 테마를 고릅니다.
 
@@ -74,32 +106,27 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 ### 설정 검색
 
-제어 센터의 **설정 검색**을 누르거나 앱 검색창에 `설정: 밝기`, `settings: font`, `설정: ㄱㄲ`처럼 입력하세요. 해당 설정이 있는 화면으로 이동하며 검색만으로 설정을 바꾸지 않습니다. 지원하지 않는 캡처 기능은 결과에서 제외합니다.
+제어 센터의 **설정 검색**을 누르거나 앱 검색창에 `설정: 밝기`, `settings: font`, `설정: ㄱㄲ`처럼 입력하세요. 해당 설정이 있는 화면으로 이동하며 검색만으로 설정을 바꾸지 않습니다. `창:`, `최근 파일:`, `즐겨찾기:`, `파일:`, `폴더:` 접두사로 열린 창·최근 파일·즐겨찾는 폴더·사용자 폴더도 바로 찾을 수 있습니다. 지원하지 않는 캡처 기능은 결과에서 제외합니다.
 
-### 계산과 캡처를 빠르게
+### 계산·도구와 캡처를 빠르게
 
-제어 센터의 **빠른 도구**에서 단위 변환, 비율을 유지한 이미지 크기, 백분율, 색상 코드·대비,
-날짜 차이·평일 수와 며칠 뒤 날짜를 계산하고 결과를 복사할 수 있습니다. 평일 계산은 토·일을
-제외하며 공휴일은 포함합니다. 색상은 HEX·RGB·HSL 입력과
-글자 불투명도를 지원하며 RGBA·합성색 복사도 제공합니다. 앱 검색창에서 `단위`, `비율`,
-`색상 코드`, `날짜`, `평일`로도 엽니다. 계산은 기기 안에서 처리합니다.
+제어 센터의 **빠른 도구** 8종 탭에서 단위 변환(**결과로 역변환** 포함), 비율을 유지한 이미지 크기·영역 맞춤·백분율, 색상 코드·대비, 날짜·평일 계산, 글자 수(선택 구간·되돌리기), **세계 시계 17도시**(지정 날짜·시각 변환 포함), 더치페이 정산, 무작위 뽑기를 계산하고 결과를 복사할 수 있습니다. 평일 계산은 토·일을 제외하며 공휴일은 포함합니다. 색상은 HEX·RGB·HSL 입력과 글자 불투명도를 지원하며 RGBA·합성색 복사도 제공합니다. 앱 검색창에서 `단위`, `비율`, `색상 코드`, `날짜`, `평일`, `세계 시계`, `정산`, `뽑기`로도 엽니다. 계산은 기기 안에서 처리합니다.
 
-**화면 캡처**에는 전체 화면·영역·활성 창, 3초·5초 지연, 마우스 포인터 포함과 취소를 추가했습니다.
-최근 결과의 이미지·폴더를 열거나 경로를 복사할 수 있습니다. Spectacle이 필요합니다.
+**화면 캡처**에는 전체 화면·현재 화면·영역·(KWin) 활성 창, 즉시·3초·5초 또는 0~60초 직접 입력 지연, 마우스 포인터 포함, 취소와 기록 개별 제외를 지원합니다. 독립 세션에서는 `grim`·`slurp` 또는 `MARSHMALLOW_CAPTURE_BACKEND=portal`(XDG Screenshot Portal)을 사용합니다. 최근 결과의 이미지·폴더를 열거나 경로를 복사할 수 있습니다.
 [기능별 사용법·미리보기·검증 범위](docs/EVERYDAY-TOOLS.ko.md)
 
-## 태블릿에서
+## 태블릿과 데스크톱에서
 
 독과 패널은 손가락을 따라 움직이고, 손을 놓을 때 제스처를 완료합니다. 짧게 끌었다 놓으면 돌아오며, 세로 스크롤과 가로 스와이프를 구분합니다. **[태블릿 제스처 안내](docs/TABLET-GESTURES.ko.md)**에서 전체 조작과 취소 방법을 볼 수 있습니다.
 
 | 하고 싶은 일 | 조작 |
 | --- | --- |
-| 앱 열기 | 아래 중앙 손잡이를 누르거나 위로 밀면 독이 올라옵니다. 독을 위로 밀거나 맨 왼쪽 버튼을 눌러 앱 보관함을 엽니다. 앱 목록을 좌우로 밀어 분류를 바꿉니다. 앱을 길게 누르거나 **⋯**를 누르면 열기·고정 메뉴가 나타납니다. |
-| 두 창 함께 쓰기 | 열린 창에서 **두 창 나란히**를 선택하고 창 두 개를 고릅니다. 지원 환경에서는 자리 교환, 비율 변경, 원래 위치로 복원할 수 있습니다. [두 창 배치](companion-shell/pairing/INTEGRATION.md) |
-| 기기와 모양 조절 | 오른쪽 위 시계를 눌러 제어 센터를 엽니다. 최대화 창은 일자 상단바 아래 32px에서 시작합니다. F11 전체화면에서는 아래 중앙에서 독을 꺼낼 수 있습니다. Wi-Fi·블루투스·방해 금지·음소거를 켜고 끄고, 음량과 밝기를 막대로 바꿉니다. **모양과 움직임**에서 색상, 화면 모서리, 서체, 움직임 줄이기와 표면 재질을 바꿀 수 있습니다. |
-| 창 사이 이동 | 왼쪽 위 앱 이름을 아래로 밀거나 독의 **열린 창**을 누릅니다. 열린 창 목록이나 KWin의 한눈에 보기에서 전환합니다. 고급 창 배치는 시스템의 타일 편집기를 엽니다. |
-| 패널과 알림 조작 | 패널 손잡이를 바깥 방향으로 밀어 닫고, 하위 화면의 제목을 오른쪽으로 밀어 돌아갑니다. 셸 알림 팝업은 옆으로 밀어 보관하고 이력에서는 옆으로 밀어 지웁니다. 누르고 있는 동안 알림이 자동으로 사라지지 않습니다. |
-| 색과 모양 고르기 | 딸기우유·크림·라벤더·민트 중 하나를 선택합니다. 전역 테마는 Plasma를, 제어 센터의 색상은 터치 셸을 바꿉니다. |
+| 앱·파일 열기 | 아래 중앙 손잡이를 누르거나 위로 밀면 독이 올라옵니다. 독을 위로 밀거나 맨 왼쪽 버튼을 눌러 앱 보관함을 엽니다. `최근 파일:`(이미지·텍스트 빠른 미리보기·초성 검색)·`즐겨찾기:`·`창:` 검색, 사칙연산(`12*(3+4.5)`), 타이머 명령(`타이머 10`)도 지원합니다. 앱을 길게 누르거나 **⋯**를 누르면 열기·독 고정(최대 8개) 메뉴가 나타납니다. |
+| 창 배치·작업 공간 | 열린 창에서 **두 창 나란히** 또는 좌우·사분면 배치와 배치 프리셋을 사용할 수 있습니다. 전용 컴포지터(`compositor/`)에서는 9개 번호 작업 공간(`ext-workspace-v1`)과 `Super+좌/우`·모서리 4분할·드래그 스냅 미리보기를 제공합니다. [독립 세션 창 제어](docs/STANDALONE.ko.md) · [두 창 배치](companion-shell/pairing/INTEGRATION.md) |
+| 기기와 모양 조절 | 오른쪽 위 시계를 눌러 제어 센터를 엽니다. 주변 Wi-Fi 스캔·연결 및 암호 입력, 새 블루투스 기기 페어링, 앱별 오디오 스트림 믹서, 외부 저장 장치 마운트/폴더 열기, 클립보드 기록, 야간 모드, Hyprland 화면 돋보기를 지원합니다. **모양과 움직임**에서 색상, 모서리, 서체, 움직임 줄이기, 접근성, 표면 재질을 바꿉니다. |
+| 창 사이 이동 | 왼쪽 위 앱 이름을 아래로 밀거나 독의 **열린 창**을 누릅니다. 독립 세션에서는 Alt+Tab 전환기와 작업 공간 띠·창 이동을 사용할 수 있고, Plasma에서는 KWin 한눈에 보기를 엽니다. |
+| 패널·알림·복구 조작 | 패널 손잡이를 바깥 방향으로 밀어 닫고, 하위 화면의 제목을 오른쪽으로 밀어 돌아갑니다. 셸 자체 알림 팝업은 옆으로 밀어 보관하고, 알림 센터에서 **새 알림만**·검색·개별 읽음 처리·앱별 팝업 끄기를 제공합니다. `standalone/start.sh`는 반복 시작 실패 차단과 `--recovery-ui` 그래픽 복구 창을 제공합니다. |
+| 단축키와 시작 | 제어 센터 → 기기 정보와 문제 해결에서 **키보드 단축키 검색**·**단축키 안내**(9개 그룹 44개)와 저장 공간·자동 시작 앱을 열 수 있습니다. |
 
 기본 서체는 끝이 살짝 둥근 **나눔스퀘어라운드**입니다. 터치 셸 안에서 SUIT와 시스템 서체도 고를 수 있습니다. 독과 창의 크기는 논리 픽셀 기준이라 화면 배율을 따릅니다. [한글 작은 글씨 비교](typography/rounded/README.ko.md) · [서체 세 가지 비교](typography/README.ko.md)
 
@@ -117,11 +144,19 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 **제어 센터 → 모양과 움직임**에서 **모양 · 위젯 · 아일랜드 · 프리셋**을 고릅니다.
 
-- **커스터마이징**: 직접 고른 강조색과 밝고 어두운 미리보기, 글자 대비 보정, 카드 모서리, 빠른 프리셋 6종과 내 프리셋 8개를 제공합니다. 야간 전환 시간과 JSON 가져오기·내보내기, 이전 모양 복원도 지원합니다.
-- **위젯**: 시계·타이머와 집중·메모·음악·월간 달력·할 일·날씨 7종 중 필요한 카드를 고르고 순서, 네 모서리 위치, 두 크기를 바꿉니다. 달력의 시작 요일과 할 일 필터, 12/24시간 표시와 집중·휴식 시간도 설정합니다.
-- **다이나믹 아일랜드**: 여러 플레이어 전환, 앨범 표지, 재생 위치 탐색, 앞뒤 이동, 플레이어 열기를 지원합니다. 일시 정지한 음악도 계속 조작하며 타이머의 일시 정지·재개·시간 추가, 펼침 고정, 자동 접기, 표시할 활동과 너비를 조절할 수 있습니다.
+- **커스터마이징**: 직접 고른 강조색과 밝고 어두운 미리보기, 글자 대비 보정, 카드 모서리, 빠른 프리셋 6종과 내 프리셋 8개를 제공합니다. 야간 전환 시간과 JSON 가져오기·내보내기, 로컬 복구 백업, 이전 모양 복원도 지원합니다.
+- **위젯**: 시계 · 타이머와 집중 · 메모 · 음악 · 월간 달력 · 할 일 · 날씨 · 시스템 모니터 · 단축키 · 디데이 · 습관 등 **11종** 중 필요한 카드를 고르고 순서, 네 모서리 위치, 두 크기를 바꿉니다. 달력의 시작 요일, 12/24시간 표시, 집중·휴식 시간과 타이머 **−1분 단축**을 설정합니다.
+- **다이나믹 아일랜드**: 여러 플레이어 전환·고정, 앨범 표지, 재생 위치 탐색, 앞뒤 이동, 플레이어 열기를 지원합니다. 일시 정지한 음악도 계속 조작하며 타이머의 일시 정지·재개·시간 추가·**−1분 단축**, 펼침 고정, 자동 접기, 표시할 활동과 너비를 조절할 수 있습니다.
 
 위젯·제어 센터·아일랜드는 같은 타이머를 공유합니다. 작은 화면에서는 스크롤과 키보드로 모든 조작에 접근할 수 있습니다. [자세한 사용법과 검증 범위](docs/PERSONALIZATION.ko.md)
+
+## 네이티브 앱 · 호환 계층 · Mallow AI
+
+셸 외곽을 넘어 전용 앱과 호환성·AI 기반도 같은 저장소에서 함께 개발하고 있습니다.
+
+- **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 15종 등록 컴포넌트), 계산기(계산 기록 포함), 메모(Markdown 서식·읽기 전용 미리보기·태그·초안 복구·리터럴 찾기/바꾸기·JSON 백업), **작업 관리자 `processes`**(OS-09: `pid:` 정확 검색·정렬·프로세스 트리·`pidfd` 종료·DRM/NVIDIA/Intel GPU 상세, `--standalone --task-manager` 번들 런처 설치 지원). [기획 문서](docs/NATIVE-APPS.ko.md)
+- **Mallow Compat ([`apps/compat/`](apps/compat/))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage 런타임을 명시적 계획·검증·실행하는 앱 호환성 CLI/플래너 계층. [호환 계층 문서](docs/MALLOW-COMPAT.ko.md)
+- **Mallow AI / Agent Desktop ([`mallow_agent/`](mallow_agent/))**: 승인 기반 프로토콜·OpenAI opt-in 어댑터·QML 미리보기 패널·CU0 의미 기반 컴퓨터 사용 fixture. [AI 기획](docs/AI-ASSISTANT.ko.md) · [CU0 설계](docs/AI-COMPUTER-USE.ko.md)
 
 ## 그래픽 품질
 
@@ -206,6 +241,6 @@ python3 touch_session.py remove --apply
 
 같은 이름의 기존 파일이 있으면 설치를 멈춥니다. 설치 뒤 사용자가 직접 수정하거나 파일을 더한 항목(시스템 설정의 색상 편집 포함)은 `보존`으로 표시하고 지우지 않은 채 나머지만 제거합니다. 시스템 설정에서 이미 삭제한 항목은 `이미 없음`으로 표시하고 건너뜁니다. 제거하지 않고 삭제한 항목만 되살리려면 `python3 manage.py install --apply`를 다시 실행하세요. 선택형 셸 환경설정은 `$XDG_CONFIG_HOME/marshmallow-touch.json`(기본 `~/.config/marshmallow-touch.json`)에 저장합니다. 보관할 필요가 없을 때 이 파일과 압축을 푼 폴더를 지울 수 있습니다.
 
-## 호환성
+## 호환성과 검증 현황
 
-이번 통합 후보는 **Qt/PySide6 6.12.1, offscreen·software** 환경에서 검사했습니다. 전체 Quickshell·KWin 세션은 이번 환경에 없어 실행하지 못했습니다. 저장소에는 이전 기준판을 Plasma 6.8.3·Qt 6.12.1·Wayland의 분리된 가상 세션에서 검사한 기록이 있으며, 그 기록을 이번 후보의 실기기 통과로 간주하지 않습니다. 실제 태블릿의 손가락·회전 센서·가상 키보드·다중 화면과 배포판별 설치 경로는 별도 확인이 필요합니다. Aurorae v2 또는 선택형 기능의 의존성 유무는 배포판마다 다릅니다. 앱 실험실·날씨·움직이는 배경도 Qt offscreen 부품 검사와 임시 사용자 설치로 확인했으며 실제 Plasma Wayland와 물리 태블릿 동작은 같은 범위로 남습니다. Qt Multimedia와 미디어 코덱의 제공 여부도 배포판마다 다릅니다. [전체 검증](VERIFICATION.md) · [KDE 테마 규격](https://develop.kde.org/docs/plasma/theme/theme-details/) · [Plasma 패널 스크립팅](https://develop.kde.org/docs/plasma/scripting/api/)
+저장소는 Qt 6.12.1 offscreen · Node.js · Python · Rust(standalone/compositor) 단위 및 프로토콜 검사를 8개 CI 워크플로우(`.github/workflows/`)로 검증합니다. [전체 검증 기록](VERIFICATION.md)과 [인수인계](HANDOFF.ko.md)에는 offscreen/모의 서비스 검사, 중첩 Wayland(`ext-toplevel` / Hyprland 0.57.2 `--probe`) 결과, 그리고 실기기(물리 태블릿 터치·회전·GPU 프레임·하드웨어 DRM/PAM/Polkit)에서 아직 남아 있는 검증 항목을 구분해 기록했습니다. Aurorae v2, Qt Multimedia 코덱, PySide6 등 시스템 패키지의 제공 여부는 배포판마다 다릅니다. [KDE 테마 규격](https://develop.kde.org/docs/plasma/theme/theme-details/) · [Plasma 패널 스크립팅](https://develop.kde.org/docs/plasma/scripting/api/)

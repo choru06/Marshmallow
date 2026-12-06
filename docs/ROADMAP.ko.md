@@ -1,10 +1,21 @@
 # 마시멜로 개발 로드맵
 
-기준: 2026-12-03 · [제품 방향](PRODUCT-DIRECTION.ko.md) · [검증 기록](../VERIFICATION.md) · [안정화 PR #10](https://github.com/choru06/Marshmallow/pull/10)
+기준: 2026-12-06 ([`df8ca143`](../README.md), 원래 기준 `2026-12-03` 포함) · [제품 방향](PRODUCT-DIRECTION.ko.md) · [컴포지터 문서](COMPOSITOR.ko.md) · [현대 OS 확장](MODERN-OS-FOUNDATION.ko.md) · [검증 기록](../VERIFICATION.md)
 
-마시멜로는 KDE Plasma 6/Wayland의 시스템 기능을 유지하면서, 초보자와 터치 사용자에게 읽기 쉬운 디저트 데스크톱을 제공한다. 아래 항목은 개발 백로그이며 일정이나 구현 완료를 보장하지 않는다. 기존 기능과 신규 개발을 구분하며, 단계별로 별도의 검증 증거를 남긴다.
+> **기준 전환 안내**: 현재 개발 기준은 Rust 데몬 + Quickshell의 **독립 Wayland 세션**이며, **차기적으로는 저장소 내 전용 Wayland 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`)를 완성해 주력 컴포지터로 사용할 예정입니다.** 기존 KDE Plasma 6/KWin 경로는 제거 예정 호환 레이어로만 유지됩니다.
+
+초기 목표는 KDE Plasma 6/Wayland의 시스템 기능을 유지하면서 초보자와 터치 사용자에게 읽기 쉬운 디저트 데스크톱을 제공하는 것이었으며, 현재는 독립 Wayland 셸·전용 컴포지터·네이티브 앱(`apps/native`)·호환 계층(`apps/compat`)·Mallow AI(`mallow_agent`)까지 백로그가 확장되었습니다. 아래 항목은 개발 백로그이며 실기기 검증 완료를 의미하지 않습니다.
 
 **우선순위:** P0 출시 차단, P1 핵심, P2 확장, P3 장기 연구. **상태:** [ ] 미완료, [x] 구현 및 해당 항목의 검증 완료. 코드 작성과 실기기 검증은 별도 항목이다.
+
+## 2026-12-06 주요 구현 반영 현황 (PR #1–#297)
+
+세부 PR·파일 목록은 [HANDOFF.ko.md](../HANDOFF.ko.md) 및 [MODERN-OS-FOUNDATION.ko.md](MODERN-OS-FOUNDATION.ko.md)에 있습니다. 주요 반영 사항은 다음과 같습니다(모든 항목의 **물리 기기·실세션 검증**은 여전히 별도 게이트입니다).
+
+- **전용 컴포지터 (`compositor/` 0단계)**: Smithay 0.7 기반 `winit`/`headless`, 36종 Wayland 전역, 4분할/좌우 드래그 스냅 미리보기, 9개 번호 작업 공간(`ext-workspace-v1` + `marshmallow-window-workspace-v1`), `ext-session-lock-v1`, 한국어 XKB 예시 설정 구현(1~6단계 DRM/터치/XWayland/포털/셸 통합/로그인 매니저는 후속).
+- **독립 세션 및 복구 (`OS-08`, `ST-03`, `TO-*`)**: Rust 데몬(`marshmallow-daemon`) 6개 백엔드(`hyprland`/`niri`/`wayfire`/`kwin`/`labwc`/`ext-toplevel`), Polkit 에이전트, 마시멜로 자체 잠금 화면(PAM) + swaylock 절전 가드, 반복 시작 실패 가드(`session_start_guard.py`)·안전 모드(`--safe-mode`)·그래픽 복구 창(`--recovery-ui`), 야간 모드·Hyprland 돋보기·관리형 로그아웃·자동 잠금·자동 시작 앱.
+- **UX·생산성·도구 (`UX-02/04/05`, `PR-01/02/03/06`, `GR-01/02`)**: `설정:`/`창:`/`최근 파일:`/`즐겨찾기:`/`파일:`/`폴더:` 통합 검색, 빠른 도구 8종(단위 역변환·세계 시계 지정 날짜 변환 포함), 단축키 안내 9그룹 44개 및 검색, 11종 위젯(타이머 `−1분` 단축·디데이·습관·시스템 모니터), 클립보드 간결 보기, 외부 저장 장치 마운트/해제, 주변 Wi-Fi·블루투스 페어링, 알림 개별·검색 읽음 처리.
+- **테마·모션·네이티브 앱 (`TH-01`, `KIT-01`, `OS-09`)**: 테마 24종·재질 14종·토핑 10종·효과 6종, 40개 모션 레시피, `MallowKit` 15종 등록 컴포넌트, 계산기 기록, 메모(Markdown·미리보기·태그·초안·찾기/바꾸기·백업), `processes` 작업 관리자(CPU/RSS/트리/`pid:` 검색/DRM·NVIDIA·Intel GPU/`--standalone --task-manager` 번들 런처), `apps/compat` Phase 0, `mallow_agent` Phase 0/CU0.
 
 ## v0.1 — 안정화 및 검증
 

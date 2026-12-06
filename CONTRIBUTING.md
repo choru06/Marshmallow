@@ -66,4 +66,25 @@ Qt 6 qmltestrunner가 없으면 별도 Python 가상 환경에 `PySide6-Essentia
 
 새 화면의 사용법과 실제로 확인한 범위는 [개인화 안내](docs/PERSONALIZATION.ko.md)에 기록합니다. Quickshell·KWin이 있는 환경에서는 `python3 -B tests/shell_smoke.py --require-runtime`도 실행하고, 네이티브 세션 검사를 하지 못했다면 PR에 명시하세요. GitHub 호스트 실행기에는 두 도구가 없어 CI는 이 검사를 실행하지 않습니다. 새 `tests/test_*` 파일은 워크플로에 추가해야 `tests/test_ci_coverage.py`를 통과합니다.
 
-새 검증 기록은 [통합 검토 기록](docs/INTEGRATION-REVIEW.ko.md)의 실행 환경과 범위를 따라 작성하세요. 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.
+기존 검증 기록의 실행 환경과 범위를 확인하세요([검증 기록](VERIFICATION.md) · [인수인계](HANDOFF.ko.md) · [초기 통합 기록](docs/INTEGRATION-REVIEW.ko.md)). 모의 서비스가 있는 Qt 검사, 가상 Wayland 세션, 물리 기기 검사를 구분하고 실행하지 않은 검사를 통과 수에 포함하지 않습니다.
+
+## 전용 컴포지터 및 CI 워크플로우 / Dedicated compositor & CI workflows
+
+차기 주력 컴포지터를 목표로 개발 중인 [`compositor/`](compositor/)를 변경했다면 아래 명령으로 0단계 빌드와 단위·headless 프로토콜 검사를 실행하세요. 지원 Rust 버전은 `compositor/Cargo.toml`의 `rust-version`(`1.80.1`)을 따르며, CI(`.github/workflows/compositor.yml`)에서는 `RUSTFLAGS="-D warnings"`와 `cargo +1.80.1 build`를 함께 확인합니다. 시스템 의존 패키지(`pkg-config`, `libwayland-dev`, `libxkbcommon-dev`, `libpixman-1-dev`, `libegl-dev`, `xkb-data`)가 필요합니다.
+
+```sh
+cargo test --locked --manifest-path compositor/Cargo.toml
+```
+
+저장소의 GitHub Actions 워크플로우는 다음 **8개**입니다.
+
+| 워크플로우 | 주요 검사 대상 |
+| --- | --- |
+| `.github/workflows/check.yml` | 포털 D-Bus/픽커/캡처, 디자인 토큰 생성물, 보안·표면·시작 도구, 즐겨찾는 폴더 |
+| `.github/workflows/compositor.yml` | 전용 컴포지터(`compositor/`) 0단계 단위·headless 테스트 및 Rust MSRV 1.80.1 빌드 |
+| `.github/workflows/everyday-tools.yml` | 독립 설치, 도구·날짜 계산(JS), 캡처·업데이트·doctor, 도구·날짜·캡처 Qt/QML UI |
+| `.github/workflows/mallow-ai-foundation.yml` | `mallow_agent` 프로토콜·OpenAI 어댑터·CU0·미리보기 패널 UI |
+| `.github/workflows/mallow-compat.yml` | `apps/compat` 앱 호환성 플래너·CLI(`doctor`, `budget`, `catalog list`)·단위 테스트 |
+| `.github/workflows/native-apps.yml` | `apps/native` MallowKit·계산기·메모·작업 관리자(`processes`)·독립 번들 설치 스모크 |
+| `.github/workflows/runtime-recovery.yml` | 독립 세션 Rust 데몬(`private_bus_` 포함), 시작 가드·복구 UI, 잠금·절전·Wi-Fi·최근 파일 |
+| `.github/workflows/standalone-rust.yml` | `companion-shell/standalone/rust/` 프로토콜 테스트, `StandaloneLogic.js`, `start.sh` 구문 |

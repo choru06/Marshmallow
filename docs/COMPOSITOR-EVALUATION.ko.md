@@ -1,6 +1,8 @@
 # Marshmallow 컴포지터 후보 검증 및 최종 선택
 
-현재는 KWin, Wayfire, Hyprland, Niri, Labwc를 병행 지원하는 실험 브랜치다.
+> **2026-12-06 갱신**: 현재 독립 Wayland 셸은 아래 5개 외부 컴포지터(KWin, Wayfire, Hyprland, Niri, Labwc)에 더해 표준 `ext-toplevel` 어댑터를 지원합니다. **한편 마시멜로는 차기적으로 전용 Wayland 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`, Smithay 0.7 기반)를 자체 개발해 주력 컴포지터로 사용할 예정입니다([COMPOSITOR.ko.md](COMPOSITOR.ko.md)).** 따라서 아래 5종 후보 비교는 과도기 독립 세션의 호환성·실측 기준과 전용 컴포지터가 달성해야 할 기준선(baseline)으로 유지합니다. KDE Plasma 6 경로는 곧 제거할 예정입니다.
+
+과도기 어댑터 경로에서는 KWin, Wayfire, Hyprland, Niri, Labwc(및 `ext-toplevel`)를 지원한다.
 QML UX와 시스템 서비스는 공통 유지한다. 컴포지터 고유 동작은 adapter에만 구현한다.
 개발 언어는 Rust/C++/Qt/스크립트 중 가장 안전하고 유지보수 가능한 것을 사용한다.
 

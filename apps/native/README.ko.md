@@ -25,15 +25,19 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover 
 ```
 실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 네이티브 표면은 기존 MaterialDecoration의 정적 재질·장식 텍스처를 재사용한다. 준비된 surface-glass 셰이더와 QtQuick.Effects로 유리 윤곽과 앱 소유 배경만의 국소 블러를 사용한다. 시스템 전체 데스크톱·다른 창·실제 컴포지터 배경은 캡처하거나 흐리지 않는다. GPU 미지원/고대비/투명도 줄이기/간소화 또는 배터리 정책에서는 안전 폴백한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. MallowPageMotion은 셸 MotionStyle/MotionTransition/KineticDriver 자체를 재사용하여 빠른 반전 시 현재 포즈와 속도를 인계한다. 좁은 화면에서는 이전 슬롯의 퇴장도 그리되 입력/접근성 소유권은 즉시 새 슬롯으로 이동한다. 갤러리 탭도 실제 이전 페이지를 퇴장 완료까지 그리며, 입력과 접근성은 즉시 선택된 페이지로 이동한다. 스크롤 높이는 전환 중 큰 페이지를 유지하고 종료 시 선택 페이지로 복귀한다. 스위치의 직접 드래그는 Qt 위치를 따르고 확정 전환은 공통 settle 곡선으로 정착한다. 버튼과 탭의 압력 트랙은 MallowPressMotion을 공유한다. 확인 대화상자는 Qt의 모달 수명과 공통 컨트롤러의 진입/퇴장을 결합한다. 움직임 줄이기에서는 대화상자 수명을 즉시 전환한다.
 
-## 모듈 API (1.0 개발 후보)
+## 모듈 API (`MallowKit` 1.0 개발 후보 — `qmldir` 15개 등록 + `MallowKeys.js`)
 | 구성 | 용도 |
 | --- | --- |
-| MallowWindow | 시스템 창 장식, 공통 배경·글꼴, host.theme |
+| MallowWindow | 시스템 창 장식, 공통 배경·글꼴, `host.theme` |
 | MallowButton / MallowField | 실제 Qt Controls 버튼·입력, 네이티브 포커스와 키보드 |
+| MallowTextArea | 다중 줄 편집기(메모 본문·서식 보조), `host.theme` 및 접근성 |
 | MallowCard / MallowLabel | 조용한 데이터 표면·제목·본문 |
-| MallowSwitch | 실제 Switch 상태, 키보드·터치·텍스트 이름 |
+| MallowAdaptivePane | 창 폭에 따른 사이드바·본문 반응형 전환 컨테이너 |
+| MallowSwitch | 실제 Switch 상태, 키보드·터치·텍스트 이름(손잡이 모션 포함) |
 | MallowTabBar / MallowTabButton | 선택 상태와 네이티브 탭 탐색 |
 | MallowConfirmDialog | 모달, 취소 기본 포커스, Esc, 명시적 확인/취소 |
+| MallowPageMotion / MallowMaterialSurface | 페이지 전환 모션·재질 배경(`MallowKeys.js` 키 탐색 보조 포함) |
+| `internal` MallowLocalBlur / MallowPressMotion | 내부용 로컬 블러(지원 환경)·눌림 반응 효과 |
 
 컨트롤은 `required property var theme`으로 검증한 snapshot을 받는다. `MallowWindow`는 host의 `theme` 속성을 사용한다. 앱별 기능은 host/backend에서 구현하고 공통 컨트롤에 넣지 않는다. 텍스트가 없는 버튼·입력은 Accessible.name을 명시한다. 새 컨트롤은 갤러리에 추가하고 실제 키보드/클릭 검증을 연결한다. 아직 SDK API의 호환성 고정/패키징 전 단계다.
 

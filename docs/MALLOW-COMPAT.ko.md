@@ -1,6 +1,6 @@
 # Mallow Compat — 통합 앱 호환성 실행 계층
 
-2026-12-04 · 개발 후보 / Phase 0
+2026-12-06 갱신 (`df8ca143`) · Phase 0.3 (`apps/compat/`)이 `main`에 통합되어 있습니다(`.github/workflows/mallow-compat.yml`). 아래 1절의 열린 PR #9–#17 표기는 초기 기획 시점(`4c5c224`) 기준이며, 이후 `standalone`·`apps/native`·`mallow_agent` 기초가 함께 `main`에 반영되었습니다.
 
 목표: 사용자가 운영체제나 실행 엔진 이름을 몰라도 앱을 찾고 열 수 있는 마시멜로.
 호환 엔진은 독립적으로 설치/교체하고, 앱 실행과 설치/권한/테마/창/IME/AI 지원을 구분한다.
