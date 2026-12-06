@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId, metadataSort, validMetadataRows } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId, metadataSort, validMetadataRows, previewKind, validPreview } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -167,4 +167,26 @@ test('metadata mode and response validation reject missing or malformed sort dat
     assert.equal(validMetadataRows([good, {id:'b'.repeat(64)}]), false);
     assert.equal(validMetadataRows([{...good, sizeBytes:'01'}]), false);
     assert.equal(validMetadataRows(null), false);
+});
+
+test('preview accepts only supported non-executable rows and bounded matching payloads', () => {
+    const row = {id: 'a'.repeat(64), name: '한글.MD', canOpen: true};
+    assert.equal(previewKind(row), 'text');
+    assert.equal(previewKind({...row, name:'Texture.PNG'}), 'image');
+    for (const name of ['script.sh', 'model.blend', '.txt', 'image.svg', 'file.pdf'])
+        assert.equal(previewKind({...row, name}), '');
+    assert.equal(previewKind({...row, canOpen:false}), '');
+    const value = {id:row.id, kind:'text', text:'<b>한글</b>\nplain', truncated:false};
+    assert.equal(validPreview(value, row), true);
+    for (const invalid of [{...value, id:'b'.repeat(64)}, {...value, text:'x'.repeat(4097)},
+        {...value, text:'x\n'.repeat(24)}, {...value, text:'\u0000'}, {...value, truncated:'false'}])
+        assert.equal(validPreview(invalid, row), false);
+    const image = {...row, name:'texture.png'};
+    const png = {id:row.id, kind:'image', width:800, height:400, png:'iVBORw0KGgo='};
+    assert.equal(validPreview(png, image), true);
+    assert.equal(validPreview(png, row), false);
+    for (const invalid of [{...png, width:0}, {...png, width:4000, height:4000},
+        {...png, png:'https://example.invalid'}, {...png, png:'iVBORw0KGgo\n'},
+        {...png, png:'iVBORw0KGgo' + 'A'.repeat(699053)}])
+        assert.equal(validPreview(invalid, image), false);
 });

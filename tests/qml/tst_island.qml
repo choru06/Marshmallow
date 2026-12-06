@@ -562,6 +562,14 @@ Item {
             mouseClick(findChild(island,"islandAddMinute"));
             compare(countdown.remaining,120);
             verify(less.enabled);
+            island.availableWidth = 240;
+            const add = findChild(island,"islandAddMinute");
+            const cancel = findChild(island,"islandTimerCancel");
+            const pause = findChild(island,"islandTimerPause");
+            tryVerify(() => [less,add,pause,cancel].every(button =>
+                button.width >= 48 && button.height >= 48
+                && button.mapToItem(island.body,0,0).x >= 0
+                && button.mapToItem(island.body,button.width,0).x <= island.body.width + 1));
         }
         function test_completed_plain_timer_repeats_in_island_and_restores_focus() {
             openTimer();

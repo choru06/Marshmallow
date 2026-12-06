@@ -599,10 +599,12 @@ FocusScope {
                 Accessible.role: Accessible.ProgressBar
                 Accessible.name: "타이머 진행률 " + Math.round(board.timer.progress * 100) + "%"
             }
-            RowLayout {
+            GridLayout {
                 visible: board.timer.active
                 Layout.fillWidth: true
-                spacing: 6
+                columns: width >= 320 ? 4 : 2
+                columnSpacing: 6
+                rowSpacing: 6
                 TouchButton {
                     id: widgetPause
                     objectName: "widgetTimerPause"
@@ -618,7 +620,8 @@ FocusScope {
                 TouchButton {
                     objectName: "widgetTimerSubtractMinute"
                     theme: board.theme
-                    Layout.preferredWidth: 56
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 66
                     baseHeight: 48
                     plain: true
                     text: "−1분"
@@ -630,7 +633,8 @@ FocusScope {
                 TouchButton {
                     objectName: "widgetTimerAddMinute"
                     theme: board.theme
-                    Layout.preferredWidth: 56
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 66
                     baseHeight: 48
                     plain: true
                     text: "+1분"
@@ -640,6 +644,7 @@ FocusScope {
                 }
                 TouchButton {
                     theme: board.theme
+                    Layout.fillWidth: true
                     Layout.preferredWidth: 48
                     baseHeight: 48
                     plain: true
