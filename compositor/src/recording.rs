@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{self, SyncSender, Receiver},
         Arc, Mutex,
     },
@@ -183,7 +183,7 @@ fn encoder_args(geometry: Geometry) -> Vec<String> {
 fn write_samples(
     output: &mut impl Write,
     samples: Receiver<Sample>,
-    total: u32,
+    total: &AtomicU32,
     ready: &AtomicBool,
     cancelled: &AtomicBool,
     finished: &AtomicBool,
@@ -197,7 +197,7 @@ fn write_samples(
         output.write_all(&frame.rgba)
     };
     for (slot, frame) in samples {
-        if slot >= total || slot < written {
+        if slot >= total.load(Ordering::Acquire) || slot < written {
             return Err(error("invalid frame order"));
         }
         while written < slot {
@@ -213,7 +213,7 @@ fn write_samples(
         return Err(error("recording interrupted"));
     }
     let last = previous.ok_or_else(|| error("no captured frames"))?;
-    while written < total {
+    while written < total.load(Ordering::Acquire) {
         write(output, &last)?;
         written += 1;
     }
@@ -229,6 +229,7 @@ pub struct Recording {
     ready: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    total: Arc<AtomicU32>,
     finalizing: Option<Instant>,
     pub captured: u32,
 }
@@ -252,10 +253,12 @@ impl Recording {
         let ready = Arc::new(AtomicBool::new(true));
         let cancelled = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
+        let total = Arc::new(AtomicU32::new(seconds * FPS));
+        let worker_total = total.clone();
         let (worker_child, worker_ready, worker_cancelled, worker_finished) =
             (child.clone(), ready.clone(), cancelled.clone(), finished.clone());
         let worker = thread::Builder::new().name("recording-encoder".into()).spawn(move || {
-            let result = write_samples(&mut input, samples, seconds * FPS,
+            let result = write_samples(&mut input, samples, &worker_total,
                 &worker_ready, &worker_cancelled, &worker_finished);
             drop(input);
             if result.is_err() {
@@ -280,7 +283,7 @@ impl Recording {
         };
         Ok(Self {
             geometry, schedule: Schedule::new(Instant::now(), seconds), sender: Some(sender),
-            child, worker: Some(worker), ready, cancelled, finished, finalizing: None, captured: 0,
+            child, worker: Some(worker), ready, cancelled, finished, total, finalizing: None, captured: 0,
         })
     }
 
@@ -309,6 +312,31 @@ impl Recording {
         !self.cancelled.load(Ordering::Acquire)
     }
 
+    pub fn stopping(&self) -> bool {
+        self.finalizing.is_some()
+    }
+
+    fn finish_at(&mut self, now: Instant, total: u32) {
+        self.total.store(total, Ordering::Release);
+        self.finished.store(true, Ordering::Release);
+        drop(self.sender.take());
+        self.finalizing = Some(now + FINALIZE_TIMEOUT);
+    }
+
+    pub fn stop(&mut self, now: Instant) {
+        if !self.active() || self.stopping() {
+            return;
+        }
+        if self.captured == 0 {
+            self.abort();
+            return;
+        }
+        // Never truncate a slot already submitted to the worker.
+        let total = self.schedule.elapsed_slots(now).saturating_add(1)
+            .max(self.schedule.next).min(self.schedule.slots);
+        self.finish_at(now, total);
+    }
+
     pub fn next_slot(&mut self, now: Instant, geometry: Option<Geometry>) -> Option<u32> {
         if !self.active() {
             return None;
@@ -324,9 +352,7 @@ impl Recording {
             return None;
         }
         if self.schedule.elapsed_slots(now) >= self.schedule.slots {
-            self.finished.store(true, Ordering::Release);
-            drop(self.sender.take());
-            self.finalizing = Some(now + FINALIZE_TIMEOUT);
+            self.finish_at(now, self.schedule.slots);
             return None;
         }
         let slot = self.schedule.due(now)?;
@@ -410,7 +436,7 @@ mod tests {
         tx.send((4, frame(2))).unwrap();
         drop(tx);
         let mut output = Vec::new();
-        write_samples(&mut output, rx, 6, &AtomicBool::new(false),
+        write_samples(&mut output, rx, &AtomicU32::new(6), &AtomicBool::new(false),
             &AtomicBool::new(false), &AtomicBool::new(true)).unwrap();
         assert_eq!(output, [vec![1; 64], vec![2; 32]].concat());
     }
@@ -433,12 +459,25 @@ mod tests {
     }
 
     #[test]
+    fn shortened_recording_does_not_pad_to_original_duration() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, CapturedFrame { size: (2, 2).into(), rgba: vec![7; 16] })).unwrap();
+        drop(tx);
+        let total = AtomicU32::new(900);
+        total.store(3, Ordering::Release);
+        let mut output = Vec::new();
+        write_samples(&mut output, rx, &total, &AtomicBool::new(false),
+            &AtomicBool::new(false), &AtomicBool::new(true)).unwrap();
+        assert_eq!(output, vec![7; 48]);
+    }
+
+    #[test]
     fn cancelled_session_never_pads_or_publishes() {
         let (tx, rx) = mpsc::channel();
         tx.send((0, CapturedFrame { size: (2, 2).into(), rgba: vec![1; 16] })).unwrap();
         drop(tx);
         let mut output = Vec::new();
-        assert!(write_samples(&mut output, rx, 15, &AtomicBool::new(false),
+        assert!(write_samples(&mut output, rx, &AtomicU32::new(15), &AtomicBool::new(false),
             &AtomicBool::new(true), &AtomicBool::new(false)).is_err());
         assert!(output.is_empty());
     }

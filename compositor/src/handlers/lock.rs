@@ -31,6 +31,9 @@ impl SessionLockHandler for State {
         if let Some(recording) = self.recording.as_mut() {
             recording.abort();
         }
+        if let Some(control) = self.recording_control.as_mut() {
+            control.revoke();
+        }
         self.lock_surface = None;
         self.needs_redraw = true;
         self.update_focus();

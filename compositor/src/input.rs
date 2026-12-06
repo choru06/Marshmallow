@@ -144,6 +144,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::ConfirmRecording
+                && !state.recording_control.as_ref().is_some_and(|control| control.awaiting_confirmation())
+            {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -161,6 +166,14 @@ impl State {
             }
             Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
             Action::Screenshot => self.take_user_screenshot(),
+            Action::ConfirmRecording => {
+                if !self.lock.is_locked() {
+                    if let Some(mut control) = self.recording_control.take() {
+                        control.confirm(self);
+                        self.recording_control = Some(control);
+                    }
+                }
+            }
             Action::CloseWindow => {
                 if let Some(toplevel) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
                     toplevel.send_close();

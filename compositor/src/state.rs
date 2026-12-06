@@ -147,6 +147,7 @@ pub struct State {
     pub needs_redraw: bool,
     pub screenshot_job: Option<std::thread::JoinHandle<()>>,
     pub recording: Option<crate::recording::Recording>,
+    pub recording_control: Option<crate::recording_control::Control>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
 
@@ -337,6 +338,7 @@ impl State {
             needs_redraw: true,
             screenshot_job: None,
             recording: None,
+            recording_control: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             compositor_state,

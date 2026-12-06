@@ -10,6 +10,7 @@ mod handlers;
 mod input;
 mod render;
 mod recording;
+mod recording_control;
 mod shell;
 mod spawn;
 mod state;
@@ -125,6 +126,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
 
+    if options.record_control {
+        state.recording_control = Some(recording_control::Control::bind(&state.socket_name)?);
+        info!("native recording control enabled; start requires Super+Alt+R confirmation");
+    }
+
     let mut commands: Vec<Vec<String>> = Vec::new();
     if options.autostart {
         commands.extend(state.config.autostart.iter().cloned());
@@ -138,7 +144,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         state.begin_recording(path, seconds)?;
         info!(path = %path.display(), seconds, "experimental native recording requested");
         handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
-            if state.tick_recording() {
+            let _ = state.tick_recording();
+            if state.recording.is_some() {
                 TimeoutAction::ToDuration(Duration::from_millis(20))
             } else {
                 TimeoutAction::Drop
@@ -153,6 +160,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     );
     event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
         state.refresh();
+        if let Some(mut control) = state.recording_control.take() {
+            control.poll(state);
+            state.recording_control = Some(control);
+        }
         if state.needs_redraw {
             state.backend.schedule_redraw();
         }

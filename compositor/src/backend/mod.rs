@@ -210,10 +210,8 @@ impl State {
 
     // The timer exists only for an explicitly started recording. Check the
     // lease before every readback and again before publishing the worker result.
-    pub fn tick_recording(&mut self) -> bool {
-        let Some(mut recording) = self.recording.take() else {
-            return false;
-        };
+    pub fn tick_recording(&mut self) -> Option<std::io::Result<PathBuf>> {
+        let mut recording = self.recording.take()?;
         if self.lock.is_locked() {
             recording.abort();
         }
@@ -227,14 +225,14 @@ impl State {
             }
         }
         if let Some(result) = recording.complete() {
-            match result {
+            match &result {
                 Ok(path) => info!(path = %path.display(), captured = recording.captured, "recording saved"),
                 Err(err) => warn!(%err, "recording discarded"),
             }
-            false
+            Some(result)
         } else {
             self.recording = Some(recording);
-            true
+            None
         }
     }
 
