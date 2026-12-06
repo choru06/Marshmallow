@@ -222,6 +222,8 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "toggle-desktop" => Action::ToggleDesktop,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
+        "snap-top" => Action::Snap(SnapSide::Top),
+        "snap-bottom" => Action::Snap(SnapSide::Bottom),
         "snap-top-left" => Action::Snap(SnapSide::TopLeft),
         "snap-top-right" => Action::Snap(SnapSide::TopRight),
         "snap-bottom-left" => Action::Snap(SnapSide::BottomLeft),
@@ -302,7 +304,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 17] = [
+    let table: [(&str, Action); 19] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -315,6 +317,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+D", Action::ToggleDesktop),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
+        ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
+        ("Super+Alt+Down", Action::Snap(SnapSide::Bottom)),
         ("Super+Shift+Left", Action::Snap(SnapSide::TopLeft)),
         ("Super+Shift+Right", Action::Snap(SnapSide::TopRight)),
         ("Super+Ctrl+Left", Action::Snap(SnapSide::BottomLeft)),
@@ -461,6 +465,23 @@ mod tests {
         assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
         assert_eq!(action_for(&config, "Super+Shift+Right"), Some(Action::Snap(SnapSide::TopRight)));
         assert!(parse("drag_snap = \"false\"").is_err());
+    }
+
+    #[test]
+    fn vertical_snap_bindings_are_distinct_configurable_and_keep_restore() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Alt+Up"), Some(Action::Snap(SnapSide::Top)));
+        assert_eq!(action_for(&config, "Super+Alt+Down"), Some(Action::Snap(SnapSide::Bottom)));
+        assert_eq!(action_for(&config, "Super+Up"), Some(Action::ToggleMaximize));
+        assert_eq!(action_for(&config, "Super+Down"), Some(Action::RestoreFloating));
+        for (action, side) in [("snap-top", SnapSide::Top), ("snap-bottom", SnapSide::Bottom)] {
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::Snap(side)));
+            assert_eq!(action_for(&custom, "Super+Alt+Up"), None);
+            assert_eq!(action_for(&custom, "Super+Alt+Down"), None);
+        }
+        let config = parse("drag_snap = false").unwrap();
+        assert_eq!(action_for(&config, "Super+Alt+Up"), Some(Action::Snap(SnapSide::Top)));
     }
 
     #[test]
