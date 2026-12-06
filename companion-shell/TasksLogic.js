@@ -76,3 +76,25 @@ function searchTasks(items, query) {
         return terms.every(term => text.includes(term));
     });
 }
+
+// The displayed adjacent identity must still match the latest queued list.
+// Preserve task objects (including text and completion) and the source list.
+function moveTask(items, id, direction, neighborId) {
+    if (!Array.isArray(items) || (direction !== -1 && direction !== 1)) return null;
+    const at = items.findIndex(item => item.id === id);
+    const next = at + direction;
+    if (at < 0 || next < 0 || next >= items.length || id === neighborId
+            || items[next].id !== neighborId) return null;
+    const reordered = items.slice();
+    reordered[at] = items[next];
+    reordered[next] = items[at];
+    return reordered;
+}
+
+// Check durable relative order; unrelated additions and edits can coexist.
+function moveConfirmed(items, id, direction, neighborId) {
+    if (!Array.isArray(items) || (direction !== -1 && direction !== 1) || id === neighborId) return false;
+    const at = items.findIndex(item => item.id === id);
+    const other = items.findIndex(item => item.id === neighborId);
+    return at >= 0 && other >= 0 && (direction === -1 ? at < other : at > other);
+}

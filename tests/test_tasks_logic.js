@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks})");
+const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks, moveTask, moveConfirmed})");
 
 test("progress counts only tasks marked done and tolerates bad input", () => {
     const items = [{done: true}, {done: false}, {done: true}, {done: "yes"}, null, {done: false}, {}];
@@ -83,4 +83,29 @@ test("task search matches all normalized terms without changing order or text", 
     assert.equal(items[1].done, true);
     assert.deepEqual(ids(logic.searchTasks(null, "blender")), []);
     assert.deepEqual(ids(logic.searchTasks([null,{id:"x",text:7}], "7")), []);
+});
+
+
+test("reordering moves only adjacent IDs while preserving original task records", () => {
+    const items = [{id:"a",text:"first",done:false},{id:"b",text:"second",done:true},{id:"c",text:"third",done:false}];
+    const ids = list => Array.from(list, item => item.id);
+    const moved = logic.moveTask(items,"c",-1,"b");
+    assert.deepEqual(ids(moved),["a","c","b"]);
+    assert.equal(moved[1],items[2]);
+    assert.equal(moved[2],items[1]);
+    assert.equal(moved[2].done,true);
+    assert.deepEqual(ids(items),["a","b","c"]);
+    assert.deepEqual(ids(logic.moveTask(moved,"c",1,"b")),["a","b","c"]);
+    assert.equal(logic.moveConfirmed(moved,"c",-1,"b"),true);
+    assert.equal(logic.moveConfirmed(items,"c",-1,"b"),false);
+    assert.equal(logic.moveConfirmed(moved.filter(item=>item.id!=="b"),"c",-1,"b"),false);
+});
+
+test("reordering refuses stale neighbours, missing IDs and out-of-range moves", () => {
+    const items = [{id:"a"},{id:"b"},{id:"c"}];
+    for (const [id,step,neighbor] of [["a",-1,"b"],["c",1,"b"],["b",2,"c"],["b",0,"c"],
+        ["b",1,"a"],["missing",1,"b"],["a",1,"missing"],["a",1,"a"]])
+        assert.equal(logic.moveTask(items,id,step,neighbor),null);
+    assert.equal(logic.moveTask(null,"a",1,"b"),null);
+    assert.equal(logic.moveConfirmed(items,"a",0,"b"),false);
 });
