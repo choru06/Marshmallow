@@ -118,3 +118,7 @@ python -m apps.native.task_launcher remove
 ### 선택한 프로세스 NVIDIA 상세 (실험)
 
 NVIDIA 장치가 발견된 경우에만 별도의 '선택한 프로세스 NVIDIA 상세…' 버튼을 제공합니다. 일반 갱신 및 DRM 상세는 NVIDIA 명령을 실행하지 않습니다. 명시적 클릭 후 시스템 nvidia-smi의 고정 읽기 전용 인자로 GPU index/PCI/UUID를 조회하고 pmon -s um -c 1의 선택 PID만 사용한 뒤 매핑과 대상 identity를 재검증합니다. 초기 Linux PID 네임스페이스의 알려진 inode 및 /proc/self PID가 일치하지 않으면 조회하지 않습니다. 다른 프로세스의 원시 출력은 제한된 메모리에서 파싱 시 폐기하며 이름·PID·수치·GPU UUID를 QML이나 기록으로 내보내지 않습니다. SM/메모리 인터페이스/인코더/디코더 수치 및 프레임버퍼의 드라이버 단위를 표시합니다. 미지원·권한·MIG/출력 변형·GPU/PID 변경은 미확인, 미관측은 0%가 아닙니다. 각 명령은 1.5초 읽기 기한과 8192B 출력 상한을 재사용합니다. GPU가 깨어날 수 있고 커널 I/O 자체 기한 및 driver 역사 표본의 정확한 PID 수명을 보장하지 않습니다. 실제 NVIDIA 하드웨어 검증은 남아 있습니다.
+
+### Intel 장치 전체 엔진/전용 VRAM 상세 (실험)
+
+'Intel 상세 1회 조회'는 PCI의 i915/Xe 장치 최대 4개, 물리 엔진 최대 32개씩에 한정합니다. Linux x86-64/aarch64의 DRM UAPI와 perf PMU를 사용합니다. i915 busy ns는 실행 시간 대비, Xe active/total ticks는 같은 perf group의 변화량 비율입니다. 멀티플렉싱·카운터 역행·권한 거부·미지원은 미확인. 단일 장치 전체 %를 임의 합산하지 않습니다. 전용 VRAM은 DRM 메모리 region의 로컬 용량만 집계하며 i915의 unallocated 및 Xe의 used가 권한 때문에 숨겨질 수 있어 0으로 보이는 사용량도 미확인으로 처리합니다. 통합 GPU의 공유 시스템 RAM은 VRAM이 아닙니다. 외부 도구/관리자 권한 획득/커널 설정 변경 없이 현재 권한만 사용합니다. 일반 조회는 이 상세 경로를 호출하지 않으며 다음 일반 갱신에서 값이 초기화됩니다. 실제 하드웨어 및 커널별 검증 필요.
