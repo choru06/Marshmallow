@@ -20,6 +20,7 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         entries: root.host.calculationHistory
+        copyText: text => root.host.copyText(text)
         onReuseRequested: (entryId, useAnswer) => {
             if (root.host.reuseCalculation(entryId, useAnswer)) {
                 historyDialog.restoreInputFocus = true
