@@ -1179,6 +1179,14 @@ Scope {
         // the gesture. Other queued actions must keep their order.
         if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
     }
+    readonly property bool microphoneSelectionBusy: audioState?.sourceSelectionBusy === true
+    readonly property var microphoneTarget: audioState?.sourceReady === true && !microphoneSelectionBusy
+        ? audioState.source ?? null : null
+    function discardPendingMicLevels() {
+        if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "mic-volume");
+    }
+    onMicrophoneTargetChanged: discardPendingMicLevels()
+    onMicrophoneSelectionBusyChanged: if (microphoneSelectionBusy) discardPendingMicLevels()
     function switchNotifier(toShell) {
         actionMessage = "";
         if (!notificationState) {
@@ -1262,6 +1270,7 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
+        if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
