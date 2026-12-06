@@ -28,6 +28,14 @@ test('the seek step follows the setting within 5 to 60 seconds', () => {
 });
 
 
+test('storage bytes that round up to 1000 move to the next unit', () => {
+    assert.equal(format.storageBytes(999), '999 B');
+    assert.equal(format.storageBytes(999949), '999.9 KB');
+    assert.equal(format.storageBytes(999950), '1.0 MB', 'never "1000.0 KB"');
+    assert.equal(format.storageBytes(999999999999), '1.0 TB', 'never "1000.0 GB"');
+    assert.equal(format.storageBytes(Number.MAX_SAFE_INTEGER), '9.0 PB');
+});
+
 test('storage capacity is validated and formatted without treating zero as missing', () => {
     const valid = format.storageSpace({total: 1000000000000, available: 250000000000});
     assert.equal(valid.total, 1000000000000);
@@ -67,4 +75,17 @@ test('folder storage breakdown validates bounded observations and distinct label
         {...valid,rows:[{kind:"folder",name:"x",bytes:0}]},
         {...valid,rows:[{kind:"folder",name:"x",bytes:Number.MAX_SAFE_INTEGER+1}]}])
         assert.equal(format.storageBreakdown(bad),null);
+});
+
+test('capture delay accepts exactly 0 to 60 whole seconds', () => {
+    for (let n = 0; n <= 60; n++) {
+        assert.equal(format.validCaptureDelay(n), true);
+        assert.equal(format.captureDelay(String(n)), n);
+    }
+    for (const n of [-1, 61, 1.5, '3', null, undefined, NaN, Infinity, true])
+        assert.equal(format.validCaptureDelay(n), false);
+    for (const value of ['', ' ', '61', '-1', '1.5', '1e1', '0xA', '1 2', '001', '１２３', null, 3, '3s'])
+        assert.equal(format.captureDelay(value), null);
+    assert.equal(format.captureDelay('０５'), 5);
+    assert.equal(format.captureDelay(' 60 '), 60);
 });

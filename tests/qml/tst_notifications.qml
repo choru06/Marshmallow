@@ -865,6 +865,21 @@ Item {
             notificationState.page = "notifications";
         }
         // C32: a transient popup is never kept in the history, so its swipe says "닫기".
+        // Keyboard users dismiss the focused card without tabbing to its close button.
+        function test_delete_key_dismisses_focused_card_without_activation() {
+            const card = makeCard({floating: true});
+            card.finishEntrance();
+            const surface = findChild(card, "notificationSurface");
+            surface.forceActiveFocus();
+            verify(surface.activeFocus);
+            verify(surface.Accessible.description.indexOf("Delete") >= 0);
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+            compare(root.defaultCalls, 0);
+            card.dismissing = true;
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+        }
         function test_transient_popup_swipe_says_close() {
             const kept = makeCard({floating: true});
             compare(findChild(kept, "swipeHint").text, "보관");

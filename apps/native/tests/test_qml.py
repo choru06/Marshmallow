@@ -383,6 +383,75 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(200)
         self.assertFalse(self.window.isVisible(), "discarding must close the window")
 
+    def test_notes_markdown_preview_preserves_source_and_undo(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "# 한글 😀\n\n**강조**\n\n- 항목\n\n[링크](https://example.invalid)\n\n![대체](file:///private)\n\n<img src='https://example.invalid/pixel'>"
+        body.setProperty("text", source)
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_X)
+        edited = body.property("text")
+        self.assertTrue(body.property("canUndo"))
+        self.app.clipboard().setText("unchanged")
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").property("readOnly"))
+        html = self.window.property("previewHtml")
+        self.assertIn("<h1", html)
+        self.assertIn("한글", html)
+        self.assertIn("강조", html)
+        self.assertIn("<ul", html)
+        self.assertIn("링크", html)
+        self.assertIn("[이미지", html)
+        # Escaped raw HTML may appear as literal text; no active resource
+        # attributes or link elements may reach the preview renderer.
+        from html.parser import HTMLParser
+
+        class Check(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag in ("a", "img", "script", "iframe", "object", "svg"):
+                    raise AssertionError("Unexpected active element: " + tag)
+                if any(key != "style" for key, _ in attrs):
+                    raise AssertionError("Unexpected attribute: " + str(attrs))
+
+        Check().feed(html)
+        self.assertNotIn("file:///private", html)
+        self.assertEqual(body.property("text"), edited)
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.assertEqual(self.app.clipboard().text(), "unchanged")
+        self.click("toggleNotePreview")
+        self.assertFalse(self.window.property("previewOpen"))
+        self.assertTrue(body.property("activeFocus"))
+        self.assertTrue(body.property("canUndo"))
+        self.shortcut(Qt.Key.Key_Z)
+        self.assertEqual(body.property("text"), source)
+        self.click("toggleNotePreview")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(self.window.property("previewOpen"))
+        self.click("discardNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_preview_limit_and_trash_read_only(self):
+        self.load("notes")
+        self.assertFalse(self.host.previewMarkdown("x" * 65537)["ok"])
+        note = self.host.saveNote("", 0, "saved", "# Heading")["value"]
+        self.host.trashNote(note["id"], note["revision"], True)
+        self.shortcut(Qt.Key.Key_F)
+        self.click("trashTab")
+        self.click("note_" + note["id"])
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").property("readOnly"))
+        self.assertFalse(self.window.property("dirty"))
+        self.click("toggleNotePreview")
+        self.assertTrue(self.item("noteBody").property("readOnly"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_tags_filter_and_draft_protection(self):
         self.load("notes")
         first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]
