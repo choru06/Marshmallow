@@ -84,7 +84,7 @@ Switch {
         radius: height / 2
         color: control.checked ? control.theme.accent : control.theme.tint
         border.width: 1
-        border.color: control.theme.accent
+        border.color: control.enabled ? control.theme.accent : control.theme.muted
         Rectangle {
             id: thumb
             width: 20
@@ -93,14 +93,14 @@ Switch {
             y: 4
             objectName: "switchThumb"
             x: 4 + (parent.width - width - 8) * control.paintedPosition
-            color: control.checked ? control.theme.onAccent : control.theme.ink
+            color: control.checked ? control.theme.onAccent : control.enabled ? control.theme.ink : control.theme.muted
         }
     }
     contentItem: Text {
         textFormat: Text.PlainText
         text: control.text
         font: control.font
-        color: control.theme.ink
+        color: control.enabled ? control.theme.ink : control.theme.muted
         verticalAlignment: Text.AlignVCenter
         leftPadding: control.mirrored ? control.indicator.width + control.spacing : 0
         rightPadding: control.mirrored ? 0 : control.indicator.width + control.spacing
