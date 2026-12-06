@@ -27,5 +27,11 @@ TextField {
         color: field.theme.card
         border.color: field.activeFocus ? field.theme.berry : field.theme.stroke
         border.width: field.activeFocus ? 2 : 1
+        MotionStyle { id: motion; theme: field.theme; channel: "controls" }
+        // Focus arrives as a colour ease, not a snap; an effect, so no overshoot.
+        Behavior on border.color {
+            enabled: motion.enabled
+            ColorAnimation { duration: motion.duration("fade") }
+        }
     }
 }

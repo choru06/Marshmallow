@@ -47,6 +47,24 @@ Button {
             radius: height / 2
             color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
             opacity: swipe.active || handle.visualFocus ? 1 : 0.5
+            // Tracks the finger 1:1 while held; on release the stretch settles
+            // back from wherever it was instead of snapping to rest.
+            Behavior on width {
+                enabled: handle.moving && !swipe.active && motion.duration("enter") > 0
+                NumberAnimation {
+                    duration: motion.duration("enter")
+                    easing.type: motion.easing("enter")
+                    easing.bezierCurve: motion.bezierCurve("enter")
+                }
+            }
+            Behavior on y {
+                enabled: handle.moving && !swipe.active && motion.duration("enter") > 0
+                NumberAnimation {
+                    duration: motion.duration("enter")
+                    easing.type: motion.easing("enter")
+                    easing.bezierCurve: motion.bezierCurve("enter")
+                }
+            }
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
