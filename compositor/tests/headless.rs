@@ -29,13 +29,18 @@ use wayland_client::{
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
     },
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::{
     ext::{
         foreign_toplevel_list::v1::client::{
             ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
             ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+        },
+        workspace::v1::client::{
+            ext_workspace_manager_v1 as workspace_manager,
+            ext_workspace_group_handle_v1 as workspace_group,
+            ext_workspace_handle_v1 as workspace_handle,
         },
         session_lock::v1::client::{
             ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -147,6 +152,12 @@ struct Client {
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
+    workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
+    workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
+    workspace_ids: std::collections::BTreeMap<u32, String>,
+    workspace_active: std::collections::BTreeMap<u32, bool>,
+    workspace_committed: Vec<String>,
+    workspace_done: usize,
 
     keyboard_focus: Option<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
@@ -214,6 +225,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
+            "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -316,6 +328,46 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Client {
     }
 }
 
+impl Dispatch<workspace_manager::ExtWorkspaceManagerV1, ()> for Client {
+    fn event(state: &mut Self, _: &workspace_manager::ExtWorkspaceManagerV1, event: workspace_manager::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            workspace_manager::Event::Workspace { workspace } => {
+                state.workspace_handles.insert(workspace.id().protocol_id(), workspace);
+            }
+            workspace_manager::Event::Done => {
+                state.workspace_done += 1;
+                state.workspace_committed = state.workspace_active.iter()
+                    .filter_map(|(id, active)| if *active { state.workspace_ids.get(id).cloned() } else { None })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(Client, workspace_manager::ExtWorkspaceManagerV1, [
+        workspace_manager::EVT_WORKSPACE_GROUP_OPCODE => (workspace_group::ExtWorkspaceGroupHandleV1, ()),
+        workspace_manager::EVT_WORKSPACE_OPCODE => (workspace_handle::ExtWorkspaceHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<workspace_handle::ExtWorkspaceHandleV1, ()> for Client {
+    fn event(state: &mut Self, proxy: &workspace_handle::ExtWorkspaceHandleV1, event: workspace_handle::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let key = proxy.id().protocol_id();
+        match event {
+            workspace_handle::Event::Id { id } => { state.workspace_ids.insert(key, id); }
+            workspace_handle::Event::State { state: WEnum::Value(flags) } => {
+                state.workspace_active.insert(key, flags.contains(workspace_handle::State::Active));
+            }
+            _ => {}
+        }
+    }
+}
+impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
+    fn event(_: &mut Self, _: &workspace_group::ExtWorkspaceGroupHandleV1, _: workspace_group::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
@@ -390,6 +442,35 @@ fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &To
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();
+}
+
+#[test]
+fn workspace_activation_commits_atomically_and_updates_both_clients() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let (_observer_connection, mut observer_queue, mut observer) = compositor.connect();
+    wait_until(&mut queue, &mut client, "nine workspaces", |c| c.workspace_ids.len() == 9 && c.workspace_done > 0);
+    wait_until(&mut observer_queue, &mut observer, "observer initial workspaces", |c| c.workspace_done > 0);
+    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "workspace one");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:2").unwrap().0;
+    let two = client.workspace_handles.get(&key).unwrap().clone();
+    let manager = Client::global(&client.workspace_manager, "ext_workspace_manager_v1");
+    two.activate();
+    queue.roundtrip(&mut client).expect("request before commit");
+    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
+    manager.commit();
+    wait_until(&mut queue, &mut client, "workspace two", |c| c.workspace_committed == ["marshmallow:2"] && c.keyboard_focus.is_none());
+    wait_until(&mut observer_queue, &mut observer, "observer workspace two", |c| c.workspace_committed == ["marshmallow:2"]);
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:1").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    manager.commit();
+    wait_until(&mut queue, &mut client, "workspace one restored", |c| c.workspace_committed == ["marshmallow:1"]
+        && c.keyboard_focus.as_ref() == Some(&window.surface));
 }
 
 #[test]
