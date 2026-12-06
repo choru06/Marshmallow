@@ -167,6 +167,7 @@ Item {
             compare(title.text,"Blender");
             compare(context.text,"최소화 · 작업 공간 렌더링 · HDMI-A-1");
             verify(selected.Accessible.name.includes(context.text));
+            verify(part("nativeSwitcherHeader").text.includes(context.text));
             const content = findChild(selected,"nativeSwitcherCardContent");
             verify(content.height <= selected.height);
             assertBounds();

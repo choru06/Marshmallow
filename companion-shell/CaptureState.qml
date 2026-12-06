@@ -26,6 +26,9 @@ Scope {
     property string errorMessage: ""
     property var recentCaptures: []
     readonly property var lastCapture: recentCaptures.length ? recentCaptures[0] : null
+    // Retry belongs to the shared request, not to a transient panel instance.
+    property var activeRequest: null
+    property var failedRequest: null
     property bool opening: false
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property string helper: Quickshell.shellPath("capture.py")
@@ -83,8 +86,21 @@ Scope {
     function start(selectedMode, seconds, pointer) {
         return startForOutput(selectedMode, seconds, pointer, outputName);
     }
+    function canRetry(selectedMode, seconds, pointer, selectedOutput) {
+        const failed = failedRequest;
+        return !!failed && !busy && !opening && !opener.running && available && errorMessage !== ""
+            && failed.standalone === standaloneMode && failed.portal === portalMode
+            && failed.mode === selectedMode && failed.delay === seconds && failed.pointer === pointer
+            && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput);
+    }
+    function retryFailed(selectedMode, seconds, pointer, selectedOutput) {
+        if (!canRetry(selectedMode, seconds, pointer, selectedOutput)) return false;
+        const failed = failedRequest;
+        return startForOutput(failed.mode, failed.delay, failed.pointer, failed.output);
+    }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || opener.running || worker.running) return false;
+        failedRequest = null;
         if (!available) {
             errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
                 : standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
@@ -110,6 +126,8 @@ Scope {
         captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
         delaySeconds = seconds;
         includePointer = pointer;
+        activeRequest = {mode: selectedMode, delay: seconds, pointer: pointer, output: captureOutput,
+            standalone: standaloneMode, portal: portalMode};
         errorMessage = "";
         cancelRequested = false;
         timedOut = false;
@@ -148,17 +166,22 @@ Scope {
     function beginCapture() {
         if (phase !== "settling" || !surfacesReady()) return;
         preparationDeadline.stop();
+        const request = activeRequest;
+        if (!request || request.standalone !== standaloneMode || request.portal !== portalMode || !available) {
+            presentResult({ok: false, error: "backend-changed", message: "캡처 환경이 바뀌었습니다. 다시 선택하세요."});
+            return;
+        }
         phase = "capturing";
         remainingSeconds = 0;
-        statusText = mode === "portal" ? "시스템 캡처 창에서 범위를 선택하세요."
-            : mode === "region" ? "영역을 고른 뒤 Enter. 취소는 Esc." : "저장하고 있습니다.";
+        statusText = request.mode === "portal" ? "시스템 캡처 창에서 범위를 선택하세요."
+            : request.mode === "region" ? "영역을 고른 뒤 Enter. 취소는 Esc." : "저장하고 있습니다.";
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
         worker.ticket = serial;
-        worker.command = mode === "portal" ? ["python3", helper, "capture-portal"]
-            : standaloneMode ? ["python3", helper, "capture-wayland", mode, includePointer ? "true" : "false", captureOutput]
-            : ["python3", helper, "capture", mode, includePointer ? "true" : "false"];
+        worker.command = request.mode === "portal" ? ["python3", helper, "capture-portal"]
+            : request.standalone ? ["python3", helper, "capture-wayland", request.mode, request.pointer ? "true" : "false", request.output]
+            : ["python3", helper, "capture", request.mode, request.pointer ? "true" : "false"];
         worker.running = true;
         launchCheck.restart();
         deadline.restart();
@@ -219,7 +242,6 @@ Scope {
     }
 
     function presentResult(result) {
-        phase = "idle";
         remainingSeconds = 0;
         if (result.ok && !validImage(result.value))
             result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
@@ -235,6 +257,9 @@ Scope {
             statusText = "";
             errorMessage = result.message || "캡처하지 못했습니다. 다시 시도하세요.";
         }
+        failedRequest = !result.ok && result.cancelled !== true ? activeRequest : null;
+        activeRequest = null;
+        phase = "idle";
         completed(result);
     }
 
@@ -255,12 +280,14 @@ Scope {
     function clearRecent() {
         if (busy || opening || opener.running) return false;
         recentCaptures = [];
+        failedRequest = null;
         statusText = "";
         errorMessage = "";
         return true;
     }
     function runResultAction(args) {
         if (busy || opening || opener.running) return false;
+        failedRequest = null;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";
         opener.timedOut = false;
@@ -288,6 +315,7 @@ Scope {
         const entry = lookupCapture(path);
         if (!entry || busy || opening || opener.running) return false;
         Quickshell.clipboardText = entry.path;
+        failedRequest = null;
         errorMessage = "";
         statusText = "경로를 복사했습니다.";
         return true;

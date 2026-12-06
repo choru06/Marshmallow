@@ -285,7 +285,7 @@ Scope {
                     verticalAlignment: Text.AlignVCenter
                     text: switcher.currentRow
                         ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · "
-                            + (!panel.metrics.contextHeight && switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
+                            + (switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
                             + switcher.currentRow.title
                         : switcher.message
                     textFormat: Text.PlainText
