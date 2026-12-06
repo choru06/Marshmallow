@@ -1713,6 +1713,7 @@ Scope {
     property bool cheering: false
     property int knownNotes: 0
     readonly property int noteCount: notify ? notify.count : 0
+    readonly property int unreadNoteCount: notify && typeof notify.unreadCount === "number" ? notify.unreadCount : noteCount
     onNoteCountChanged: {
         if (noteCount > knownNotes) { cheering = true; calmDown.restart(); }
         knownNotes = noteCount;
@@ -2222,13 +2223,14 @@ Scope {
                     spacing: 3
                     ShellGlyph {
                         theme: scene.theme
-                        tone: scene.theme.berry
+                        tone: scene.unreadNoteCount > 0 ? scene.theme.berry : scene.theme.secondary
                         source: Fluent.urlFor("notifications")
                         Layout.preferredWidth: 16
                         Layout.preferredHeight: 16
                     }
                     Text {
-                        text: scene.notify ? scene.notify.count : ""
+                        visible: scene.unreadNoteCount > 0
+                        text: scene.unreadNoteCount
                         // Digits keep one width each, so a changing number never shifts the chip.
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
@@ -2312,7 +2314,7 @@ Scope {
             height: Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
-                + (bellSegment.visible ? ", 알림 " + scene.notify.count + "개" : "")
+                + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (scene.charging ? ", 충전 중" : "")

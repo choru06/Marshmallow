@@ -70,6 +70,27 @@ Item {
             server.notification(note);
             return note;
         }
+        function test_read_state_keeps_history_and_new_delivery_is_unread() {
+            center.quiet = true;
+            const first = deliver({appName:"메일"});
+            const other = deliver({appName:"메신저"});
+            compare(center.unreadCount, 2);
+            const target = {key:String(first.id), app:"메일", note:first,
+                revision:center.arrivalOrder[first.id], summary:first.summary, body:first.body, urgency:first.urgency};
+            verify(center.markRead([target]));
+            compare(center.unreadCount, 1);
+            compare(center.count, 2);
+            compare(first.expireCalls, 0);
+            first.body = "새 내용";
+            compare(center.unreadCount, 2);
+            verify(!center.markRead([target]));
+            other.dismiss();
+            tryCompare(center, "unreadCount", 1);
+            first.dismiss();
+            tryCompare(center, "count", 0);
+            center.pruneHistory();
+            compare(Object.keys(center.readOrder).length, 0);
+        }
         // C2: replaces_id updates the same object without a new signal.
         function test_replaced_notification_pops_up_again_and_refreshes_age() {
             const note = deliver();
