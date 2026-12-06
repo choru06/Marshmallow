@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Stage 1 groundwork: read-only DRM topology and connector/CRTC planning.
-//! The opt-in TEST_ONLY path allocates temporary kernel objects, but never
-//! applies a mode or explicitly acquires DRM master.
+//! TEST_ONLY never applies a mode. The separate VKMS-only verification
+//! command performs real modesets/page flips on an unused virtual device.
 
 use std::{
+    ffi::OsStr,
     fs::File,
     io,
     os::fd::{AsFd, BorrowedFd},
     path::Path,
+    time::{Duration, Instant},
 };
 
+use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
 use smithay::reexports::drm::{
     self, buffer::DrmFourcc,
-    control::{atomic::AtomicModeReq, connector, plane, property, AtomicCommitFlags,
+    control::{atomic::AtomicModeReq, connector, crtc, framebuffer, plane, property, AtomicCommitFlags, Event,
         Device as ControlDevice, ModeFlags, ModeTypeFlags, PlaneType, ResourceHandle},
     ClientCapability, Device as BasicDevice,
 };
@@ -209,10 +212,42 @@ fn is_primary(device: &ProbeDevice, handle: plane::Handle) -> io::Result<bool> {
 /// the request. The caller needs the normal permissions for atomic KMS;
 /// failure (including lack of DRM master) is reported, not bypassed.
 pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
+    check_atomic(path, name, false)
+}
+
+fn is_virtual_test_driver(name: &OsStr) -> bool {
+    name == OsStr::new("vkms")
+}
+
+/// Real atomic commits are restricted to an otherwise unused VKMS device.
+/// Use only a dedicated virtual test session, never a desktop GPU.
+pub fn verify_vkms(path: &Path, name: &str) -> io::Result<()> {
+    check_atomic(path, name, true)
+}
+
+fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     let device = ProbeDevice(File::options().read(true).write(true).open(path)?);
+    if verify && !is_virtual_test_driver(device.get_driver()?.name()) {
+        return Err(invalid("real page flips are restricted to the vkms test driver"));
+    }
     // Per-file capability negotiation; no explicit DRM master acquisition.
     device.set_client_capability(ClientCapability::Atomic, true)?;
     let resources = device.resource_handles()?;
+    if verify {
+        // Do not overwrite an existing virtual desktop, even on VKMS.
+        for &handle in resources.crtcs() {
+            let info = device.get_crtc(handle)?;
+            if info.mode().is_some() || info.framebuffer().is_some() {
+                return Err(invalid("VKMS must have no active CRTC"));
+            }
+        }
+        for handle in device.plane_handles()? {
+            let info = device.get_plane(handle)?;
+            if info.crtc().is_some() || info.framebuffer().is_some() {
+                return Err(invalid("VKMS must have no active plane"));
+            }
+        }
+    }
     let mut target = None;
     let mut occupied = Vec::new();
     let mut other_crtcs = Vec::new();
@@ -223,6 +258,9 @@ pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
             None => None,
         };
         if let Some(crtc) = current {
+            if verify {
+                return Err(invalid("VKMS must have no attached connector"));
+            }
             occupied.push(crtc);
         }
         if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
@@ -278,7 +316,14 @@ pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
     }
     let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
     let size = (u32::from(candidate.width), u32::from(candidate.height));
-    let buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+    let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+    if verify {
+        let filled = device.map_dumb_buffer(&mut buffer).map(|mut map| map.as_mut().fill(0x20));
+        if let Err(err) = filled {
+            let _ = device.destroy_dumb_buffer(buffer);
+            return Err(err);
+        }
+    }
     let result = (|| {
         let framebuffer = device.add_framebuffer(&buffer, 24, 32)?;
         let result = (|| {
@@ -301,16 +346,121 @@ pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
                 for name in ["CRTC_X", "CRTC_Y"] {
                     add_property(&device, &mut request, plane, name, property::Value::SignedRange(0))?;
                 }
-                device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
+                device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request.clone())?;
+                if verify {
+                    run_vkms_flips(&device, info.handle(), crtc, plane, size, framebuffer, request)?;
+                }
+                Ok(())
             })();
             result.and(device.destroy_property_blob(blob_id))
         })();
         result.and(device.destroy_framebuffer(framebuffer))
     })();
     result.and(device.destroy_dumb_buffer(buffer))?;
-    println!("Atomic TEST_ONLY passed: {name} {}x{} @ {}.{:03} Hz, {crtc:?}, {plane:?} (not applied)",
+    let result = if verify { "VKMS modeset/page flip/disable passed" } else { "Atomic TEST_ONLY passed (not applied)" };
+    println!("{result}: {name} {}x{} @ {}.{:03} Hz, {crtc:?}, {plane:?}",
         size.0, size.1, candidate.refresh / 1000, candidate.refresh % 1000);
     Ok(())
+}
+
+
+fn wait_page_flip(device: &ProbeDevice, expected_crtc: crtc::Handle) -> io::Result<(u32, Duration)> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no matching page flip event"));
+        }
+        let timeout = Timespec {
+            tv_sec: remaining.as_secs() as _,
+            tv_nsec: remaining.subsec_nanos() as _,
+        };
+        let mut fds = [PollFd::new(device, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::TimedOut, "page flip timed out")),
+            Ok(_) => {}
+            Err(err) if err == smithay::reexports::rustix::io::Errno::INTR => continue,
+            Err(err) => return Err(err.into()),
+        }
+        if fds[0].revents().intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+            return Err(io::Error::other("DRM event fd became unusable"));
+        }
+        if !fds[0].revents().contains(PollFlags::IN) {
+            continue;
+        }
+        for event in device.receive_events()? {
+            if let Event::PageFlip(event) = event {
+                if event.crtc == expected_crtc {
+                    // drm-rs names this field duration; the kernel stores the
+                    // vblank timestamp, not the interval between frames.
+                    return Ok((event.frame, event.duration));
+                }
+            }
+        }
+    }
+}
+
+fn run_vkms_flips(
+    device: &ProbeDevice,
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    plane: plane::Handle,
+    size: (u32, u32),
+    first: framebuffer::Handle,
+    initial: AtomicModeReq,
+) -> io::Result<()> {
+    // Prepare the disable request before activating anything.
+    let mut disable = AtomicModeReq::new();
+    add_property(device, &mut disable, plane, "FB_ID", property::Value::Framebuffer(None))?;
+    add_property(device, &mut disable, plane, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, &mut disable, connector, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, &mut disable, crtc, "ACTIVE", property::Value::Boolean(false))?;
+    add_property(device, &mut disable, crtc, "MODE_ID", property::Value::Blob(0))?;
+
+    let mut second_buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+    let result = (|| {
+        device.map_dumb_buffer(&mut second_buffer)?.as_mut().fill(0xc0);
+        let second = device.add_framebuffer(&second_buffer, 24, 32)?;
+        let result = (|| {
+            // A blocking initial modeset, then one nonblocking flip at a time.
+            device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, initial)?;
+            let flips = (|| {
+                let mut previous: Option<(u32, Duration)> = None;
+                for (index, framebuffer) in [second, first, second].into_iter().enumerate() {
+                    let mut request = AtomicModeReq::new();
+                    add_property(device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
+                    device.atomic_commit(AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, request)?;
+                    let (sequence, timestamp) = wait_page_flip(device, crtc)?;
+                    if let Some((last_sequence, last_timestamp)) = previous {
+                        if !sequence_advanced(last_sequence, sequence) || timestamp <= last_timestamp {
+                            return Err(io::Error::other("page flip sequence/timestamp did not advance"));
+                        }
+                    }
+                    // A completion event must correspond to the submitted framebuffer.
+                    if device.get_plane(plane)?.framebuffer() != Some(framebuffer) {
+                        return Err(io::Error::other("page flip framebuffer mismatch"));
+                    }
+                    println!("VKMS flip {}: sequence={sequence} timestamp={timestamp:?}", index + 1);
+                    previous = Some((sequence, timestamp));
+                }
+                Ok(())
+            })();
+            // Always attempt to restore the originally disabled output before
+            // destroying either framebuffer, even after a failed event wait.
+            let cleanup = device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, disable);
+            if let Err(err) = &cleanup {
+                eprintln!("VKMS disable failed: {err}");
+            }
+            flips.and(cleanup)
+        })();
+        result.and(device.destroy_framebuffer(second))
+    })();
+    result.and(device.destroy_dumb_buffer(second_buffer))
+}
+
+fn sequence_advanced(previous: u32, current: u32) -> bool {
+    let delta = current.wrapping_sub(previous);
+    delta != 0 && delta < (1 << 31)
 }
 
 fn add_property<H: ResourceHandle>(
@@ -323,6 +473,22 @@ fn add_property<H: ResourceHandle>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn real_commits_are_limited_to_virtual_kernel_modesetting() {
+        assert!(is_virtual_test_driver(OsStr::new("vkms")));
+        for name in ["amdgpu", "i915", "xe", "nouveau", "nvidia-drm", "simpledrm", ""] {
+            assert!(!is_virtual_test_driver(OsStr::new(name)));
+        }
+    }
+
+    #[test]
+    fn page_flip_sequence_handles_wrap_but_rejects_stale_events() {
+        assert!(sequence_advanced(10, 11));
+        assert!(sequence_advanced(u32::MAX, 0));
+        assert!(!sequence_advanced(10, 10));
+        assert!(!sequence_advanced(10, 9));
+    }
 
     #[test]
     fn fractional_refresh_is_not_rounded_to_integer_hz() {

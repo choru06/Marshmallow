@@ -39,6 +39,15 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::VerifyVkms(path, connector)) => {
+            return match drm_probe::verify_vkms(&path, &connector) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("VKMS verification {} {connector}: {err}", path.display());
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Command::TestDrm(path, connector)) => {
             return match drm_probe::test_atomic(&path, &connector) {
                 Ok(()) => ExitCode::SUCCESS,
