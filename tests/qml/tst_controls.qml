@@ -321,6 +321,29 @@ Item {
             compare(countdown.active, false);
             compare(countdown.finished, false);
         }
+        function test_current_timer_focus_follows_live_state_without_starting_or_canceling() {
+            countdown.cancel();
+            verify(controls.focusControl("timerCurrent"));
+            verify(button("timerStartToggle").activeFocus);
+            verify(!countdown.active);
+            verify(countdown.startFocus(5));
+            verify(controls.focusControl("timerCurrent"));
+            verify(button("timerPause").activeFocus);
+            verify(countdown.running);
+            countdown.pause();
+            verify(controls.focusControl("timerCurrent"));
+            verify(button("timerPause").activeFocus);
+            verify(countdown.paused);
+            countdown.resume();
+            countdown.tick(countdown.endsAt);
+            verify(controls.focusControl("timerCurrent"));
+            verify(button("timerCancel").activeFocus);
+            verify(countdown.finished);
+            countdown.cancel();
+            verify(controls.focusControl("timerCurrent"));
+            verify(button("timerStartToggle").activeFocus);
+            verify(!countdown.active && !countdown.finished);
+        }
         function test_custom_timer_seconds_and_invalid_input() {
             activate("timerStartToggle");
             const mins = button("timerCustomMinutes");

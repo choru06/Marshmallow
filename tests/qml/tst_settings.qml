@@ -47,6 +47,7 @@ TestCase {
         store.finishSave();
         appearance.visible = true;
         tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
+        appearance.selectedSection = "behavior";
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", false);
         verify(config.setOption("roundedEdges", true));
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", true);
@@ -419,10 +420,11 @@ TestCase {
         compare(config.schemaVersion, 5);
     }
     function test_edge_radius_editor_tracks_pending_and_saved_visibility() {
-        // main keeps the radius row mounted and follows roundedEdges with
-        // `enabled`; the slider must track pending and saved choices.
+        // The behavior tab mounts the radius control, whose enabled state
+        // follows pending and saved rounded-edge choices.
         config.applyOptions(config.normalized({roundedEdges:false, edgeRadius:16}));
         appearance.visible = true;
+        appearance.selectedSection = "behavior";
         const slider = findChild(appearance, "edgeRadiusSlider");
         verify(slider !== null);
         tryCompare(slider, "enabled", false);

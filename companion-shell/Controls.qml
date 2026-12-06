@@ -1026,7 +1026,11 @@ Item {
     // "brightnessSlider") and scrolls it into view without activating it.
     // Returns false when that control is absent, hidden or disabled.
     function focusControl(targetName) {
-        const name = String(targetName || "");
+        // Resolve the timer's current surface when focus arrives, not when
+        // the launcher created its search result (completion can race navigation).
+        const name = targetName === "timerCurrent"
+            ? (timerCard.counting ? "timerPause" : timerCard.finished ? "timerCancel" : "timerStartToggle")
+            : String(targetName || "");
         const target = name ? (findControl(contents, name) || findControl(sessionFooter, name)) : null;
         if (!target) return false;
         openDisclosuresAround(target);
