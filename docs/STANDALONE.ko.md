@@ -299,3 +299,21 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 ### 네이티브 작업 관리자 배포
 
 독립 설치 번들은 네이티브 앱 코드·QML·디자인 토큰을 포함합니다. 배포판 시스템 Python(/usr/bin/python3)의 PySide6 Qt Quick/Controls2 런타임은 별도 준비해야 합니다. `python3 touch_session.py install --standalone --task-manager --apply`로 관리 런처를 선택적으로 설치하고, 기존 update/remove/recover로 관리합니다. 기존 독립 설치는 update 후 해당 install 옵션을 추가하세요. 수동 등록 및 수정된 런처는 보존되며 Plasma 번들은 변경하지 않습니다. 실행 중인 네이티브 앱은 종료 후 설치 변경을 적용하세요. 자세한 의존성과 제한: [네이티브 앱 README](../apps/native/README.ko.md).
+
+## 반복 시작 실패 보호 및 진단 전용 안전 모드 (OS-08 1단계)
+
+독립 셸의 `standalone/start.sh --run`은 현재 사용자 소유 Wayland 소켓의 식별자를 기준으로 같은 세션의 시작 요청을 직렬화합니다. 30초 이내 비정상 종료가 최근 120초 동안 3번 발생하면 다음 일반 실행은 종료 코드 76으로 거절합니다. 정상 종료, 의도적인 HUP/INT/TERM 종료 및 30초를 초과한 실행은 초기 실패 연속 기록을 해제합니다. 120초가 지난 실패 기록은 다음 조회에서 제외됩니다. 자동 재시작하지 않습니다.
+
+```sh
+sh companion-shell/standalone/start.sh --recovery-status
+sh companion-shell/standalone/start.sh --safe-mode
+sh companion-shell/standalone/start.sh --retry
+```
+
+- `--recovery-status`: 현재 Wayland 소켓의 ready/blocked/active와 최근 초기 실패 수를 JSON으로 조회합니다. active일 때 실패 수는 null입니다. 기록을 만들거나 수정하지 않습니다.
+- `--safe-mode`: 기존 doctor의 읽기 전용 환경 점검만 실행합니다. TTY에서 Wayland 및 qs/데몬 없이 사용할 수 있습니다(진단 실패는 비정상 종료 코드). 그래픽 안전 셸이나 잠금 우회가 아닙니다. 설정, compositor, 데몬을 시작하거나 재설정하지 않습니다.
+- `--retry`: 문제를 해결한 뒤 차단 상태에서도 일반 셸을 명시적으로 한 번만 시작합니다. 다시 실패하면 기록을 유지합니다.
+
+기록은 사용자 전용 XDG_RUNTIME_DIR 아래 mm-start- 식별자 디렉터리의 1KiB 이내 JSON에 최근 최대 세 개의 monotonic 시간만 저장합니다. 개인 경로/명령/환경/창 제목은 수집하지 않습니다. no-follow, 소유권, 권한, 크기 및 schema 검증, 원자적 교체, 비차단 flock을 적용하며 손상 기록은 덮어쓰지 않습니다. 손상 시 새 세션에서 재시도하거나 해당 런타임 기록을 별도로 확인하세요. 보호 실행 중 다른 보호 시작은 코드 75로 거절합니다. 신호는 직접 실행한 자식에게만 전달하고 강제 종료하지 않습니다.
+
+보호 범위는 독립 진입점의 정상적인 자식 종료 관측입니다. 진입점 사전 검사 실패, 프로세스 강제 종료로 보호기가 함께 사라진 경우, compositor 재생성, 직접 공용 start.sh/qs 실행 등은 집계하지 못합니다. 실제 compositor/Quickshell 충돌과 복구 UI는 후속 검증·구현 대상이며 기존 compositor supervisor, sleep guard, Plasma 진입점은 유지합니다.
