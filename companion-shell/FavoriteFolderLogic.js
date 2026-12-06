@@ -79,3 +79,27 @@ function acceptedUri(uri, path) {
             || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
     try { return decodeURIComponent(uri.slice(7)) === path; } catch (_) { return false; }
 }
+
+
+// The search helper returns only literal paths below the explicitly chosen root.
+function validSearchResult(row, root) {
+    if (!row || !root || folderPath(root) !== root || folderPath(row.path) !== row.path
+            || !["file", "folder"].includes(row.kind)) return false;
+    const prefix = root === "/" ? "/" : root + "/";
+    if (!row.path.startsWith(prefix) || row.path === root) return false;
+    const parts = row.path.slice(prefix.length).split("/");
+    return parts.length <= 17 && parts.every(part => part && !part.startsWith("."));
+}
+
+function validSearchReply(value, root) {
+    return !!value && Array.isArray(value.rows) && value.rows.length <= 40
+        && typeof value.limited === "boolean" && Number.isSafeInteger(value.skipped)
+        && value.skipped >= 0 && value.skipped <= 8192
+        && value.rows.every(row => validSearchResult(row, root))
+        && new Set(value.rows.map(row => row.path)).size === value.rows.length;
+}
+
+function resultFolder(row) {
+    if (row.kind === "folder") return row.path;
+    return row.path.slice(0, row.path.lastIndexOf("/")) || "/";
+}
