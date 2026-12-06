@@ -28,6 +28,14 @@ test('the seek step follows the setting within 5 to 60 seconds', () => {
 });
 
 
+test('storage bytes that round up to 1000 move to the next unit', () => {
+    assert.equal(format.storageBytes(999), '999 B');
+    assert.equal(format.storageBytes(999949), '999.9 KB');
+    assert.equal(format.storageBytes(999950), '1.0 MB', 'never "1000.0 KB"');
+    assert.equal(format.storageBytes(999999999999), '1.0 TB', 'never "1000.0 GB"');
+    assert.equal(format.storageBytes(Number.MAX_SAFE_INTEGER), '9.0 PB');
+});
+
 test('storage capacity is validated and formatted without treating zero as missing', () => {
     const valid = format.storageSpace({total: 1000000000000, available: 250000000000});
     assert.equal(valid.total, 1000000000000);

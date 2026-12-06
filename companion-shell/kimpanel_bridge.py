@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 import session_extras as lifecycle
 
@@ -21,8 +22,24 @@ FCITX = "org.fcitx.Fcitx5"
 MAX_CANDIDATES = 32
 
 
+def continues_cluster(char):
+    """True for code points that only make sense attached to the previous one."""
+    code = ord(char)
+    return (unicodedata.combining(char) != 0 or code == 0x200D
+            or 0xFE00 <= code <= 0xFE0F or 0x1F3FB <= code <= 0x1F3FF
+            or 0x1160 <= code <= 0x11FF or 0xD7B0 <= code <= 0xD7FF)
+
+
 def bounded(value, maximum=256):
-    return str(value).replace("\x00", "")[:maximum]
+    # Cut on a visible character boundary so a long candidate never ends with
+    # half of an emoji sequence or a Hangul syllable split into loose jamo.
+    value = str(value).replace("\x00", "")
+    if len(value) <= maximum:
+        return value
+    cut = maximum
+    while cut > 0 and (continues_cluster(value[cut]) or value[cut - 1] == "\u200d"):
+        cut -= 1
+    return value[:cut]
 
 
 def candidate_rows(labels, texts):

@@ -1,0 +1,62 @@
+.pragma library
+
+// Pure helpers for TasksWidget: the completion summary, the empty-list copy
+// and the keyboard commands of a task row. No QML objects are read here.
+
+// Qt::Key values (qnamespace.h), so the mapping can be tested without Qt.
+var keys = {
+    returnKey: 0x01000004, enter: 0x01000005, deleteKey: 0x01000007,
+    home: 0x01000010, end: 0x01000011, up: 0x01000013, down: 0x01000015,
+    f2: 0x01000031
+};
+// Qt::KeypadModifier: keypad arrows and Enter mean the same as the main keys.
+var keypadModifier = 0x20000000;
+
+function progress(items) {
+    var list = Array.isArray(items) ? items : [];
+    var done = 0;
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].done === true) done += 1;
+    var total = list.length;
+    return {done: done, total: total, remaining: total - done, ratio: total > 0 ? done / total : 0};
+}
+
+// "3/7 완료", plus what is left while anything is.
+function progressLabel(summary) {
+    if (!summary || summary.total <= 0) return "";
+    var text = summary.done + "/" + summary.total + " 완료";
+    return summary.remaining > 0 ? text + " · 남은 " + summary.remaining + "개" : text;
+}
+
+// What an empty list says, and what to do next.
+function emptyMessage(total, visibleCount) {
+    if (visibleCount > 0) return "";
+    if (!(total > 0)) return "할 일이 없습니다. 위 입력란에 적고 추가를 누르세요.";
+    return "남은 할 일이 없습니다. 완료한 할 일은 ‘전체’에서 볼 수 있습니다.";
+}
+
+// Space is left to the button itself (it toggles completion).
+function rowKeyAction(key, modifiers) {
+    var mods = (modifiers | 0) & ~keypadModifier;
+    if (mods !== 0) return "";
+    switch (key) {
+    case keys.f2:
+    case keys.returnKey:
+    case keys.enter: return "edit";
+    case keys.deleteKey: return "remove";
+    case keys.up: return "previous";
+    case keys.down: return "next";
+    case keys.home: return "first";
+    case keys.end: return "last";
+    default: return "";
+    }
+}
+
+// The row a movement lands on; it stays put at either end. -1 for no move.
+function focusIndex(action, index, count) {
+    if (!(count > 0) || index < 0 || index >= count) return -1;
+    if (action === "previous") return Math.max(0, index - 1);
+    if (action === "next") return Math.min(count - 1, index + 1);
+    if (action === "first") return 0;
+    if (action === "last") return count - 1;
+    return -1;
+}

@@ -10,7 +10,7 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
@@ -29,7 +29,8 @@ ColumnLayout {
     ToolTip.text: tools.copyMessage
     RowLayout {
         Layout.fillWidth: true
-        spacing: 4
+        // Five 48 px tabs still fit the narrowest 240 px panel by giving up the gap.
+        spacing: Math.max(0, Math.min(4, (tools.width - tools.tabs.length * 48) / (tools.tabs.length - 1)))
         Repeater {
             id: tabButtons
             model: tools.tabs
@@ -89,6 +90,7 @@ ColumnLayout {
         RatioTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         ColorTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         DateCalculator { theme: tools.theme; today: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
+        TextCountTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
     }
     ToolLabel {
         objectName: "toolsCopyMessage"
