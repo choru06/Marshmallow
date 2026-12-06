@@ -84,21 +84,21 @@ Item {
             settings.selectedSection = "behavior";
             verify(behavior.visible);
             fuzzyCompare(behavior.scale, 0.96, 0.001);
-            verify(behavior.mapToItem(settings, 0, 0).y > behavior.y);
-            tryCompare(behavior, "scale", 1);
-            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
+            verify(behavior.mapToItem(behavior.parent, 0, 0).y > behavior.y);
+            tryVerify(() => Math.abs(behavior.scale - 1) < 0.001
+                && Math.abs(behavior.mapToItem(behavior.parent, 0, 0).y - behavior.y) < 0.001);
 
             settings.selectedSection = "appearance";
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             settings.selectedSection = "behavior";
             compare(behavior.scale, 1);
-            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
+            fuzzyCompare(behavior.mapToItem(behavior.parent, 0, 0).y, behavior.y, 0.001);
 
             settings.selectedSection = "appearance";
             config.applyOptions(config.normalized({animationsEnabled: false, reducedMotion: false}));
             settings.selectedSection = "behavior";
             compare(behavior.scale, 1);
-            fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
+            fuzzyCompare(behavior.mapToItem(behavior.parent, 0, 0).y, behavior.y, 0.001);
         }
         function test_tab_exit_stays_visible_but_cannot_receive_input() {
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false}));

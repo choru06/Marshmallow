@@ -97,6 +97,7 @@ Item {
         function test_disclosures_use_separate_effect_track_and_static_reduced_geometry() {
             config.applyOptions(config.normalized({animationsEnabled: true,
                 reducedMotion: false, motionDistance: 12, motionStrength: 1, fades: true, speed: 0.5}));
+            studio.mode = "mix";
             const panel = control("themeColorComparisonReveal");
             studio.colorComparisonOpen = true;
             tryVerify(() => panel.transition.running && panel.visible);
@@ -148,16 +149,19 @@ Item {
             const images = [];
             for (const effect of ["prism", "aurora", "sugar", "bubbles", "stitches", "foil"]) {
                 surface.effectLayersOverride = [effect];
-                tryVerify(() => !grabImage(surface).equals(plain), 1000, effect + " is visibly painted");
-                const painted = grabImage(surface);
+                let painted;
+                tryVerify(() => {
+                    painted = grabImage(surface);
+                    return !painted.equals(plain) && images.every(previous => !painted.equals(previous));
+                }, 1000, effect + " has its own visible pattern");
                 fuzzyCompare(painted.pixel(130, 75), "#F5D8E3", 0.005, "effects leave the text bed untouched");
-                for (const previous of images) verify(!painted.equals(previous), effect + " has its own pattern");
                 images.push(painted);
             }
             surface.effectLayersOverride = ["prism", "bubbles"];
-            wait(30);
-            const layered = grabImage(surface);
-            verify(!layered.equals(images[0]) && !layered.equals(images[3]), "both selected layers are visible");
+            tryVerify(() => {
+                const layered = grabImage(surface);
+                return !layered.equals(images[0]) && !layered.equals(images[3]);
+            }, 1000, "both selected layers are visible");
             surface.effectStrengthOverride = 0;
             tryVerify(() => grabImage(surface).equals(plain), 1000, "zero strength removes all effect pixels");
             surface.effectStrengthOverride = 100;

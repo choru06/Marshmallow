@@ -567,8 +567,11 @@ Item {
             testTheme.durationLimit = 1200;
             wait(25);
             scene.revealDock(false, true);
-            compare(part("motionRevealAnimation").easing.type, part("dockMotion").easing("enter"));
-            compare(part("motionRevealAnimation").duration, part("dockMotion").duration("enter"));
+            const transition = part("dockMotionTransition");
+            const reveal = findChild(transition, "motionRevealAnimation");
+            verify(reveal !== null);
+            compare(reveal.easing.type, part("dockMotion").easing("enter"));
+            compare(reveal.duration, part("dockMotion").duration("enter"));
             wait(45);
             verify(part("dockBody").scale !== 1, "ordinary opening also scales the dock");
             verify(part("dock").reveal > 0 && part("dock").reveal < 1,
