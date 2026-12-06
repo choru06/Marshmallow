@@ -819,6 +819,39 @@ Item {
             worker.exited(0, 0);
             tryVerify(() => !request.running);
         }
+        function test_nearby_wifi_filters_only_the_visible_scan_and_reset_on_close() {
+            controls.width=260;
+            scene.device={wifi:{enabled:true,name:"",state:"disconnected"},wifiList:[]};
+            const a={name:"Cafe",bssid:"00:11:22:33:44:55",signal:60,open:true,active:false,band:"2.4"};
+            const b={name:"Cafe",bssid:"00:11:22:33:44:66",signal:80,open:false,active:false,band:"5"};
+            const c={name:"Home",bssid:"00:11:22:33:44:77",signal:90,open:true,active:false};
+            activate("wifiSettings");
+            scanNearby([a,b,c]);
+            const name=findChild(controls,"wifiNearbyNameFilter");
+            const band=findChild(controls,"wifiNearbyBandFilter");
+            tryVerify(()=>name.visible && band.visible && name.height>=48 && band.height>=48);
+            compare(button("wifiNearby_"+a.bssid).detail,"2.4 GHz");
+            name.text="ＣＡＦＥ";
+            tryVerify(()=>findChild(controls,"wifiNearby_"+c.bssid)===null);
+            band.activated(2);
+            tryVerify(()=>findChild(controls,"wifiNearby_"+a.bssid)===null);
+            verify(button("wifiNearby_"+b.bssid).visible);
+            const count=scene.actions.length;
+            controls.joinNearbyWifi(a,null);
+            compare(scene.actions.length,count,"filtered-out access point cannot dispatch");
+            compare(findChild(controls,"wifiNearbyFilterCount").text,"검색 결과 1개 / 3개");
+            activate("wifiNearbyFilterReset");
+            tryCompare(name,"text","");
+            tryVerify(()=>findChild(controls,"wifiNearby_"+a.bssid)!==null);
+            name.text="no match";
+            verify(findChild(controls,"wifiNearbyFilterCount").text.includes("없습니다"));
+            activate("wifiSettings");
+            activate("wifiSettings");
+            scanNearby([a,b,c]);
+            compare(name.text,"");
+            compare(band.currentValue,"");
+            verify(button("wifiNearby_"+a.bssid).visible);
+        }
         function test_standalone_secured_wifi_asks_for_a_password_inline() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
             const corp = {name: "Corp", bssid: "00:11:22:33:44:77", signal: 60, open: false, security: "enterprise", active: false};

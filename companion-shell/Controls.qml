@@ -259,22 +259,25 @@ Item {
             && rows.every(row => row && typeof row.name === "string" && row.name.length > 0 && row.name.length <= 256
                 && typeof row.bssid === "string" && /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(row.bssid)
                 && Number.isInteger(row.signal) && row.signal >= 0 && row.signal <= 100
-                && typeof row.open === "boolean" && typeof row.active === "boolean")
+                && typeof row.open === "boolean" && typeof row.active === "boolean"
+                && (row.band === undefined || ["2.4","5","6"].includes(row.band)))
             && new Set(rows.map(row => row.bssid)).size === rows.length;
     }
     function scanNearbyWifi() {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
         controls.closeSecureJoin(false);
         radioDrawer.nearbyOpen = true;
+        radioDrawer.resetNearbyFilter();
         radioDrawer.nearbyRows = [];
         radioDrawer.nearbyMessage = "";
         nearbyScan.generation = ++radioDrawer.nearbyGeneration;
-        nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]);
+        if (!nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]))
+            radioDrawer.nearbyMessage = "주변 Wi-Fi 검색을 시작하지 못했습니다. 다시 시도하세요.";
     }
     function joinNearbyWifi(row, opener) {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
-                || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
+                || !radioDrawer.shownNearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
                     && item.open === row.open && nearbySecurity(item) === nearbySecurity(row) && !item.active)) return;
         if (!row.open) {
             if (secureJoinReady) {
@@ -1904,10 +1907,22 @@ Item {
                 property int nearbyGeneration: 0
                 property var nearbyRows: []
                 property string nearbyMessage: ""
+                property string nearbyBand: ""
+                readonly property var nearbyBands: Standalone.nearbyWifiBandOptions(nearbyRows)
+                readonly property var nearbyBandChoices: [{id:"",label:qsTr("모든 대역")}].concat(
+                    nearbyBands.map(band => ({id:band,label:band === "unknown" ? qsTr("대역 미확인") : band + " GHz"})))
+                readonly property var shownNearbyRows: Standalone.nearbyWifiFilter(nearbyRows, nearbyBand, wifiNameFilter.text)
+                readonly property bool nearbyFilterEditable: !nearbyScan.running && controls.nearbyJoining === ""
+                    && controls.wifiConnecting === "" && controls.secureJoinTarget === null
+                function resetNearbyFilter() {
+                    nearbyBand = "";
+                    wifiNameFilter.clear();
+                }
                 function clearNearby() {
                     controls.closeSecureJoin(false);
                     nearbyGeneration++;
                     nearbyOpen = false;
+                    resetNearbyFilter();
                     nearbyRows = [];
                     nearbyMessage = "";
                 }
@@ -1955,6 +1970,70 @@ Item {
                         status: discovering ? "찾는 중…" : ""
                         label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
                         onClicked: controls.toggleBtDiscovery()
+                    }
+                    ColumnLayout {
+                        objectName: "wifiNearbyFilters"
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen
+                            && radioDrawer.nearbyRows.length > 0
+                        spacing: 6
+                        ToolField {
+                            id: wifiNameFilter
+                            objectName: "wifiNearbyNameFilter"
+                            theme: controls.theme
+                            label: qsTr("주변 Wi-Fi 이름 검색")
+                            placeholderText: qsTr("Wi-Fi 이름 검색")
+                            maximumLength: 120
+                            enabled: radioDrawer.nearbyFilterEditable
+                            Keys.onEscapePressed: event => {
+                                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                                clear();
+                                event.accepted = true;
+                            }
+                        }
+                        ToolChoice {
+                            objectName: "wifiNearbyBandFilter"
+                            theme: controls.theme
+                            label: qsTr("검색된 Wi-Fi 주파수 대역")
+                            visible: radioDrawer.nearbyBands.length > 0
+                            enabled: radioDrawer.nearbyFilterEditable && !wifiNameFilter.inputMethodComposing
+                            model: radioDrawer.nearbyBandChoices
+                            currentIndex: radioDrawer.nearbyBandChoices.findIndex(option => option.id === radioDrawer.nearbyBand)
+                            onModelChanged: currentIndex = Qt.binding(() => radioDrawer.nearbyBandChoices.findIndex(option => option.id === radioDrawer.nearbyBand))
+                            onActivated: index => {
+                                if (index >= 0 && index < radioDrawer.nearbyBandChoices.length)
+                                    radioDrawer.nearbyBand = radioDrawer.nearbyBandChoices[index].id;
+                                currentIndex = Qt.binding(() => radioDrawer.nearbyBandChoices.findIndex(option => option.id === radioDrawer.nearbyBand));
+                            }
+                        }
+                        ToolLabel {
+                            objectName: "wifiNearbyFilterCount"
+                            theme: controls.theme
+                            visible: radioDrawer.nearbyBand !== "" || wifiNameFilter.text.trim() !== ""
+                            text: radioDrawer.shownNearbyRows.length
+                                ? qsTr("검색 결과 %1개 / %2개").arg(radioDrawer.shownNearbyRows.length).arg(radioDrawer.nearbyRows.length)
+                                : qsTr("조건에 맞는 주변 Wi-Fi가 없습니다.")
+                            Accessible.role: Accessible.AlertMessage
+                        }
+                        ToolLabel {
+                            theme: controls.theme
+                            visible: radioDrawer.nearbyBand !== ""
+                            text: qsTr("검색된 대표 접속점의 대역입니다. 저장된 Wi-Fi는 연결 대역이 달라질 수 있습니다.")
+                        }
+                        TouchButton {
+                            objectName: "wifiNearbyFilterReset"
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            visible: radioDrawer.nearbyBand !== "" || wifiNameFilter.text.length > 0
+                            enabled: radioDrawer.nearbyFilterEditable
+                            text: qsTr("필터 초기화")
+                            onClicked: {
+                                wifiNameFilter.forceActiveFocus(Qt.TabFocusReason);
+                                radioDrawer.resetNearbyFilter();
+                            }
+                        }
                     }
                     Flickable {
                         id: radioList
@@ -2080,7 +2159,7 @@ Item {
                                 Accessible.role: Accessible.Heading
                             }
                             Repeater {
-                                model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.nearbyRows : []
+                                model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.shownNearbyRows : []
                                 DrawerRow {
                                     id: nearbyRow
                                     required property var modelData
@@ -2101,8 +2180,10 @@ Item {
                                         : !inlineJoin ? " 보안 설정 열기" : ambiguousSaved ? " 저장된 네트워크 목록에서 선택 필요"
                                         : unsupported ? " 지원하지 않는 보안 방식"
                                         : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
+                                    readonly property string band: Standalone.nearbyWifiBand(modelData)
+                                    detail: band ? band + " GHz" : ""
                                     current: modelData.active
-                                    enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
+                                    enabled: !current && !nearbyScan.running && !wifiNameFilter.inputMethodComposing && controls.nearbyJoining === "" && controls.wifiConnecting === ""
                                         && (modelData.open || radioDrawer.moduleReady || inlineJoin)
                                     navigation: !modelData.open && radioDrawer.moduleReady && !current && !inlineJoin
                                     status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"

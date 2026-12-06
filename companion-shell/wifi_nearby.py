@@ -54,13 +54,30 @@ def security_kind(security):
     return "other"
 
 
+def frequency_band(value):
+    # nmcli's C-locale FREQ is expressed in MHz. Unknown and malformed
+    # frequencies are not evidence of a band; never guess from the SSID.
+    match = re.fullmatch(r"([0-9]{4}) MHz", value)
+    if not match:
+        return None
+    mhz = int(match[1])
+    if 2400 <= mhz <= 2500:
+        return "2.4"
+    if 4900 <= mhz < 5925:
+        return "5"
+    if 5925 <= mhz <= 7125:
+        return "6"
+    return None
+
+
 def parse_scan(raw):
-    rows, conflicts = {}, set()
+    rows, conflicts, band_conflicts = {}, set(), set()
     for line in raw.split("\n"):
         values = fields(line)
-        if not values or len(values) != 5:
+        if not values or len(values) not in (5, 6):
             continue
-        active, name, address, signal, security = values
+        active, name, address, signal, security = values[:5]
+        band = frequency_band(values[5]) if len(values) == 6 else None
         if (active not in ("", "*") or not valid_name(name) or not MAC.fullmatch(address)
                 or not re.fullmatch(r"[0-9]{1,3}", signal) or int(signal) > 100):
             continue
@@ -75,13 +92,20 @@ def parse_scan(raw):
                 continue
             item["signal"] = max(item["signal"], previous["signal"])
             item["active"] = item["active"] or previous["active"]
+            old_band = previous.get("band")
+            if old_band and band and old_band != band:
+                band_conflicts.add(address)
+            band = band or old_band
+        if band and address not in band_conflicts:
+            item["band"] = band
         rows[address] = item
     return sorted((item for address, item in rows.items() if address not in conflicts),
                   key=lambda item: (not item["active"], -item["signal"], item["name"].casefold(), item["bssid"]))
 
 
 def scan_command(rescan):
-    return ["nmcli", "-t", "-e", "yes", "-f", "IN-USE,SSID,BSSID,SIGNAL,SECURITY",
+    columns = "IN-USE,SSID,BSSID,SIGNAL,SECURITY" + (",FREQ" if rescan else "")
+    return ["nmcli", "-t", "-e", "yes", "-f", columns,
             "device", "wifi", "list", "--rescan", "yes" if rescan else "no"]
 
 

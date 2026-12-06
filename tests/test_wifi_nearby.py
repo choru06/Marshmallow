@@ -25,9 +25,10 @@ SAVED = "0f3c1a2b-1111-4222-8333-944455556666"
 NEW = "7d9e0c4a-aaaa-4bbb-8ccc-ddddeeeeffff"
 
 
-def row(address=A, name="Cafe", signal=75, security="--", active=False):
+def row(address=A, name="Cafe", signal=75, security="--", active=False, frequency=None):
     escape = lambda value: str(value).replace("\\", "\\\\").replace(":", "\\:")
-    return ":".join(escape(value) for value in ("*" if active else "", name, address, signal, security))
+    values = ("*" if active else "", name, address, signal, security)
+    return ":".join(escape(value) for value in (values if frequency is None else (*values, frequency)))
 
 
 def profiles(*uuids):
@@ -80,6 +81,30 @@ class NearbyWifiTests(unittest.TestCase):
         self.assertEqual([(item["security"], item["bssid"]) for item in rows], [
             ("personal", "00:11:22:33:44:99"), ("enterprise", B),
             ("other", C), ("open", "00:11:22:33:44:88")])
+        self.assertTrue(rows[0]["active"])
+
+    def test_frequency_is_observed_not_guessed_from_name_and_conflicts_are_unknown(self):
+        rows = wifi.parse_scan("\n".join((
+            row(A, "Office 5G", frequency="2412 MHz"),
+            row(B, "Office", frequency="5180 MHz"),
+            row(C, "Office 2G", frequency="5955 MHz"),
+            row("00:11:22:33:44:88", "bad 6G", frequency="invalid"),
+            row("00:11:22:33:44:99", "conflict", frequency="2412 MHz"),
+            row("00:11:22:33:44:99", "conflict", frequency="5180 MHz"),
+            row("00:11:22:33:44:99", "conflict", frequency="5955 MHz"),
+        )))
+        bands = {item["bssid"]: item.get("band") for item in rows}
+        self.assertEqual(bands, {A:"2.4", B:"5", C:"6", "00:11:22:33:44:88":None,
+                                 "00:11:22:33:44:99":None})
+        self.assertIn("FREQ", wifi.scan_command(True)[5])
+        self.assertNotIn("FREQ", wifi.scan_command(False)[5])
+
+    def test_band_metadata_preserves_connected_representative_and_security_groups(self):
+        raw = "\n".join((row(A, "Mesh", 30, "WPA2", True, "2412 MHz"),
+                          row(B, "Mesh", 95, "WPA2", False, "5180 MHz"),
+                          row(C, "Mesh", 90, "--", False, "5955 MHz")))
+        rows = wifi.scan(Mock(return_value=raw))
+        self.assertEqual([(item["bssid"],item["band"]) for item in rows], [(A,"2.4"),(C,"6")])
         self.assertTrue(rows[0]["active"])
 
     def test_scan_failure_is_not_empty_success(self):
