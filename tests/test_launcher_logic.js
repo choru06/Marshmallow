@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
+        'reduce-motion':'reducedMotionToggle', 'recent-app-history':'recentAppsRecordingToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -460,5 +460,5 @@ test('clear confirmation binds the exact ordered snapshot including uninstalled 
 test('recent app history is a settings navigation target', () => {
     const result = logic.settingMatches('최근 앱 기록', {});
     assert.equal(result[0].id, 'recent-app-history');
-    assert.equal(result[0].focusTarget, 'recentAppsRecordingToggle');
+    assert.equal(logic.settingFocusTarget(result[0]), 'recentAppsRecordingToggle');
 });
