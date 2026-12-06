@@ -139,6 +139,21 @@ Item {
             compare(state.inputRequest, null);
         }
 
+        function test_unanswered_choice_fails_honestly() {
+            live();
+            state.verifyTimeout = 60;
+            verify(state.select(true, root.buds));
+            verify(state.outputRequest);
+            tryVerify(() => state.outputRequest === null, 1000);
+            verify(state.outputMessage.indexOf("바뀌지 않았습니다") >= 0, state.outputMessage);
+            verify(state.outputMessage.indexOf("무선 이어폰") >= 0);
+            compare(state.defaultSinkId, 40);
+            verify(state.select(false, root.headset));
+            tryVerify(() => state.inputRequest === null, 1000);
+            verify(state.inputMessage.indexOf("마이크가 바뀌지") >= 0, state.inputMessage);
+            verify(state.outputMessage.includes("무선 이어폰"), "input failure does not erase output failure");
+        }
+
         function test_speaker_test_requires_observed_target_and_stops_on_change() {
             live();
             const panel=createTemporaryObject(panelComponent,root);
@@ -148,6 +163,12 @@ Item {
             const worker=findChild(card,"speakerTestWorker");
             verify(!worker.running);
             tryVerify(()=>left.visible && left.enabled && left.height>=48);
+            const both=findChild(card,"speakerTestBoth");
+            both.pressed();
+            Pipewire.defaultAudioSink=root.hdmi;
+            both.clicked();
+            verify(!worker.running,"a held button cannot follow a new output");
+            Pipewire.defaultAudioSink=root.speaker;
             verify(card.start("left"));
             compare(worker.command.slice(-2),["140","left"]);
             verify(!card.start("right"));
@@ -179,21 +200,6 @@ Item {
             compare(Pipewire.preferredDefaultAudioSink,null);
             compare(speakerAudio.volume,0.5);
             verify(!speakerAudio.muted);
-        }
-
-        function test_unanswered_choice_fails_honestly() {
-            live();
-            state.verifyTimeout = 60;
-            verify(state.select(true, root.buds));
-            verify(state.outputRequest);
-            tryVerify(() => state.outputRequest === null, 1000);
-            verify(state.outputMessage.indexOf("바뀌지 않았습니다") >= 0, state.outputMessage);
-            verify(state.outputMessage.indexOf("무선 이어폰") >= 0);
-            compare(state.defaultSinkId, 40);
-            verify(state.select(false, root.headset));
-            tryVerify(() => state.inputRequest === null, 1000);
-            verify(state.inputMessage.indexOf("마이크가 바뀌지") >= 0, state.inputMessage);
-            verify(state.outputMessage.includes("무선 이어폰"), "input failure does not erase output failure");
         }
 
         function test_unplug_or_pipewire_loss_while_waiting() {

@@ -22,6 +22,7 @@ ColumnLayout {
     property bool awaitingExit: false
     property bool cancelled: false
     property string message: ""
+    property Item returnFocus: null
     readonly property bool busy: awaitingExit || worker.running
     readonly property bool validTarget: eligible && target !== null && sink === target
         && serial === targetSerial && stereo === targetStereo
@@ -68,12 +69,71 @@ ColumnLayout {
         stopCheck.stop();
         const completed = !cancelled && validTarget && code === 0 && status === 0;
         const aborted = cancelled;
+        const restore = stopButton.activeFocus;
+        const previous = returnFocus;
+        returnFocus = null;
         awaitingExit = false;
         target = null;
         targetSerial = "";
         if (!aborted) message = completed
             ? qsTr("재생 요청이 끝났습니다. 실제로 소리가 들렸는지 확인하세요.")
             : qsTr("테스트 음을 재생하지 못했습니다. 장치 연결과 PipeWire 지원을 확인하세요.");
+        if (restore && requested && visible && enabled) Qt.callLater(() => {
+            if (!card.busy && card.requested && card.visible && card.enabled) {
+                const next = previous && previous.visible && previous.enabled ? previous : bothButton;
+                if (next.visible && next.enabled) next.forceActiveFocus(Qt.TabFocusReason);
+            }
+        });
+    }
+
+    // Hold the observed output throughout a mouse/touch/key press. Releasing
+    // after a target change must not play a tone on the replacement device.
+    component TestButton: TouchButton {
+        id: button
+        required property string channel
+        property var pressedSink: null
+        property string pressedSerial: ""
+        property bool pressedStereo: false
+        property bool held: false
+        property bool invalidated: false
+        property bool hadFocus: false
+        readonly property var liveSink: card.sink
+        readonly property string liveSerial: card.serial
+        readonly property bool liveStereo: card.stereo
+        theme: card.theme
+        Layout.fillWidth: true
+        enabled: card.eligible && !card.busy && Logic.allowedMode(channel,card.stereo)
+        onLiveSinkChanged: if (held) invalidated = true
+        onLiveSerialChanged: if (held) invalidated = true
+        onLiveStereoChanged: if (held) invalidated = true
+        onEnabledChanged: if (held && !enabled) invalidated = true
+        onVisibleChanged: if (held && !visible) invalidated = true
+        onPressed: {
+            pressedSink = liveSink;
+            pressedSerial = liveSerial;
+            pressedStereo = liveStereo;
+            hadFocus = activeFocus;
+            invalidated = false;
+            held = true;
+        }
+        function clearPress() {
+            held = false;
+            pressedSink = null;
+            pressedSerial = "";
+            invalidated = false;
+            hadFocus = false;
+        }
+        onCanceled: clearPress()
+        onClicked: {
+            const valid = enabled && visible && (!held || (!invalidated && pressedSink === liveSink
+                && pressedSerial === liveSerial && pressedStereo === liveStereo));
+            const moveFocus = hadFocus || activeFocus;
+            clearPress();
+            if (valid && card.start(channel) && moveFocus) {
+                card.returnFocus = button;
+                stopButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
     }
     Process {
         id: worker
@@ -120,32 +180,25 @@ ColumnLayout {
         columnSpacing: 6
         rowSpacing: 6
         visible: card.stereo
-        TouchButton {
+        TestButton {
             objectName: "speakerTestLeft"
-            theme: card.theme
-            Layout.fillWidth: true
-            enabled: card.eligible && !card.busy && card.stereo
+            channel: "left"
             text: qsTr("왼쪽 테스트")
-            onClicked: card.start("left")
         }
-        TouchButton {
+        TestButton {
             objectName: "speakerTestRight"
-            theme: card.theme
-            Layout.fillWidth: true
-            enabled: card.eligible && !card.busy && card.stereo
+            channel: "right"
             text: qsTr("오른쪽 테스트")
-            onClicked: card.start("right")
         }
     }
-    TouchButton {
+    TestButton {
+        id: bothButton
         objectName: "speakerTestBoth"
-        theme: card.theme
-        Layout.fillWidth: true
-        enabled: card.eligible && !card.busy
+        channel: "both"
         text: card.stereo ? qsTr("양쪽 테스트") : qsTr("출력 테스트")
-        onClicked: card.start("both")
     }
     TouchButton {
+        id: stopButton
         objectName: "speakerTestStop"
         theme: card.theme
         Layout.fillWidth: true
