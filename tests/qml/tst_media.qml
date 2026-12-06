@@ -180,6 +180,41 @@ Item {
             compare(second.shuffle, true);
             verify(media.pinned);
         }
+        function test_transport_buttons_keep_the_pressed_track_and_player() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            waitForRendering(card);
+            const forward = findChild(card, "mediaCardSeekForward");
+            const toggle = findChild(card, "mediaCardToggle");
+            const guard = findChild(forward, "mediaActionGuard");
+            verify(guard !== null);
+            compare(guard.transportCommand, "seekBy");
+            compare(forward.action, null, "the native Qt Button.action remains untouched");
+            mousePress(forward);
+            verify(guard.held, "the actual button press was captured");
+            first.uniqueId += 1;
+            verify(guard.invalidated);
+            mouseRelease(forward);
+            compare(first.position, 30, "the new track must not be sought");
+            mousePress(toggle);
+            verify(media.selectPlayer(second.dbusName));
+            wait(0);
+            verify(media.selectPlayer(first.dbusName));
+            wait(0);
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "switching away and back invalidates the press");
+            compare(second.toggles, 0);
+            mousePress(toggle);
+            first.playbackState = MprisPlaybackState.Paused;
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "external pause is not reversed by an old press");
+            waitForRendering(card);
+            mouseClick(forward);
+            compare(first.position, 40, "a new gesture uses the current track");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.toggles, 1, "keyboard activation still works");
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};
@@ -600,6 +635,35 @@ Item {
             Mpris.players.values = [first];
             verify(!card.pickerOpen);
             verify(!opener.visible);
+        }
+        function test_direct_picker_rotation_keeps_focus_and_visual_order() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const a = findChild(card, "mediaPicker_" + first.dbusName);
+            const b = findChild(card, "mediaPicker_" + second.dbusName);
+            const c = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(a && b && c);
+            const y = item => item.mapToItem(card, 0, 0).y;
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            a.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [second, third, first];
+            tryVerify(() => y(b) < y(c) && y(c) < y(a));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            Mpris.players.values = [first, second, third];
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(media.player, first);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
         }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];

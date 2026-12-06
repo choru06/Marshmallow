@@ -327,12 +327,22 @@ FocusScope {
     Component {
         id: systemCard
         Frame {
+            id: systemFrame
             title: "기기 상태"
             widgetId: "system"
             // Read here, so the card shows the same numbers in every session
             // type and refreshes every few seconds, only while it is on screen.
-            SystemMetrics { id: liveMetrics; active: board.presentationActive && board.visible }
+            SystemMetrics {
+                id: liveMetrics
+                objectName: "widgetSystemMetrics"
+                active: board.presentationActive && systemFrame.visible
+                onSampled: (reading, timestamp) => {
+                    if (systemWidget) systemWidget.recordSample(reading, timestamp);
+                }
+                onActiveChanged: if (!active && systemWidget) systemWidget.resetHistory()
+            }
             SystemWidget {
+                id: systemWidget
                 Layout.fillWidth: true
                 theme: board.theme
                 metrics: liveMetrics.value ?? board.shell.deviceState?.systemMetrics ?? board.shell.device?.systemMetrics ?? null

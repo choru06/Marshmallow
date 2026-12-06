@@ -144,3 +144,15 @@ test("clipboard bulk clear preserves pins and refuses stale confirmation", () =>
     assert.equal(logic.clearRecorded(keep, keep, true), keep);
     assert.equal(logic.clearRecorded(all, all, false), all);
 });
+
+
+test("repeated current clipboard selection is a no-op, but an older selection is promoted", () => {
+    const recent = ["current", "older"];
+    const snapshot = {pinned: ["saved"], recent};
+    assert.equal(logic.addText(recent, "current", snapshot.pinned), recent);
+    assert.equal(logic.addText(recent, "saved", snapshot.pinned), recent);
+    const changed = logic.addText(recent, "older", snapshot.pinned);
+    assert.notEqual(changed, recent);
+    assert.deepEqual(Array.from(changed), ["older", "current"]);
+    assert.equal(logic.clearRecorded(snapshot, snapshot, false).recent.length, 0);
+});

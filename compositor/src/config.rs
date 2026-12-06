@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Compositor configuration: keyboard layout, keybindings and autostart.
+//!
+//! Read from `$XDG_CONFIG_HOME/marshmallow/compositor.toml` (falling back to
+//! `~/.config`). A missing file means defaults; an invalid file is reported
+//! and also falls back to defaults so a typo never leaves the user without a
+//! way to quit.
+
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+use smithay::input::keyboard::{
+    xkb::{self, KEYSYM_CASE_INSENSITIVE},
+    Keysym, ModifiersState,
+};
+
+/// Something a keybinding can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    CloseWindow,
+    Quit,
+    Spawn(Vec<String>),
+    Minimize,
+    RestoreMinimized,
+    ToggleMaximize,
+    ToggleFullscreen,
+}
+
+/// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub logo: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+impl From<&ModifiersState> for Modifiers {
+    fn from(state: &ModifiersState) -> Self {
+        Self {
+            logo: state.logo,
+            ctrl: state.ctrl,
+            alt: state.alt,
+            shift: state.shift,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyCombo {
+    pub modifiers: Modifiers,
+    /// Lower-case keysym, compared against the key's unshifted keysyms.
+    pub keysym: Keysym,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub combo: KeyCombo,
+    pub action: Action,
+}
+
+/// xkb keymap settings; empty strings mean the libxkbcommon defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeyboardConfig {
+    pub rules: String,
+    pub model: String,
+    pub layout: String,
+    pub variant: String,
+    pub options: Option<String>,
+    pub repeat_delay: Option<i32>,
+    pub repeat_rate: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub keyboard: KeyboardConfig,
+    pub bindings: Vec<Binding>,
+    /// Commands started once the compositor socket is ready (argv form).
+    pub autostart: Vec<Vec<String>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            keyboard: KeyboardConfig::default(),
+            bindings: default_bindings(),
+            autostart: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Read(String),
+    Toml(String),
+    Binding { keys: String, reason: String },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(err) => write!(f, "cannot read config: {err}"),
+            Self::Toml(err) => write!(f, "invalid config: {err}"),
+            Self::Binding { keys, reason } => write!(f, "invalid binding {keys:?}: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    #[serde(default)]
+    keyboard: KeyboardConfig,
+    #[serde(default = "default_true")]
+    default_bindings: bool,
+    #[serde(default)]
+    binding: Vec<RawBinding>,
+    #[serde(default)]
+    autostart: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawBinding {
+    keys: String,
+    action: String,
+    #[serde(default)]
+    command: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Default location of the config file.
+pub fn default_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| Path::new(value).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+    Some(base.join("marshmallow").join("compositor.toml"))
+}
+
+/// Loads the config at `path`; a missing file yields the defaults.
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(err) => Err(ConfigError::Read(err.to_string())),
+    }
+}
+
+pub fn parse(text: &str) -> Result<Config, ConfigError> {
+    let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
+    let mut bindings = if raw.default_bindings {
+        default_bindings()
+    } else {
+        Vec::new()
+    };
+    for raw_binding in raw.binding {
+        let binding = parse_binding(&raw_binding)?;
+        // A user binding replaces any default on the same key combination.
+        bindings.retain(|existing| existing.combo != binding.combo);
+        bindings.push(binding);
+    }
+    let autostart = raw
+        .autostart
+        .into_iter()
+        .filter(|argv| !argv.is_empty())
+        .collect();
+    Ok(Config {
+        keyboard: raw.keyboard,
+        bindings,
+        autostart,
+    })
+}
+
+fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
+    let error = |reason: &str| ConfigError::Binding {
+        keys: raw.keys.clone(),
+        reason: reason.to_owned(),
+    };
+    let combo = parse_combo(&raw.keys).map_err(|reason| error(&reason))?;
+    if raw.action != "spawn" && !raw.command.is_empty() {
+        return Err(error("only spawn takes a command"));
+    }
+    let action = match raw.action.as_str() {
+        "close" => Action::CloseWindow,
+        "quit" => Action::Quit,
+        "minimize" => Action::Minimize,
+        "restore-minimized" => Action::RestoreMinimized,
+        "toggle-maximize" => Action::ToggleMaximize,
+        "toggle-fullscreen" => Action::ToggleFullscreen,
+        "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
+        "spawn" => Action::Spawn(raw.command.clone()),
+        other => return Err(error(&format!("unknown action {other:?}"))),
+    };
+    Ok(Binding { combo, action })
+}
+
+/// Parses `"Super+Shift+Return"` style key combinations.
+pub fn parse_combo(text: &str) -> Result<KeyCombo, String> {
+    let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    let Some((key, modifier_names)) = parts.split_last() else {
+        return Err("empty key combination".into());
+    };
+    if key.is_empty() {
+        return Err("missing key".into());
+    }
+    let mut modifiers = Modifiers::default();
+    for name in modifier_names {
+        let flag = match name.to_ascii_lowercase().as_str() {
+            "super" | "logo" | "mod4" | "meta" | "win" => &mut modifiers.logo,
+            "ctrl" | "control" => &mut modifiers.ctrl,
+            "alt" | "mod1" => &mut modifiers.alt,
+            "shift" => &mut modifiers.shift,
+            _ => return Err(format!("unknown modifier {name:?}")),
+        };
+        if *flag {
+            return Err(format!("modifier {name:?} given twice"));
+        }
+        *flag = true;
+    }
+    let keysym = xkb::keysym_from_name(key, KEYSYM_CASE_INSENSITIVE);
+    if keysym.raw() == 0 {
+        return Err(format!("unknown key {key:?}"));
+    }
+    Ok(KeyCombo {
+        modifiers,
+        keysym: lower(keysym),
+    })
+}
+
+fn lower(keysym: Keysym) -> Keysym {
+    let Some(ch) = keysym.key_char().filter(|ch| ch.is_uppercase()) else {
+        return keysym;
+    };
+    let mut lowered = ch.to_lowercase();
+    match (lowered.next(), lowered.next()) {
+        (Some(single), None) => Keysym::from_char(single),
+        _ => keysym,
+    }
+}
+
+/// Returns the binding matching a key press, given the current modifiers and
+/// the key's unshifted keysyms.
+pub fn find_binding<'a>(
+    bindings: &'a [Binding],
+    modifiers: Modifiers,
+    raw_syms: &[Keysym],
+) -> Option<&'a Binding> {
+    bindings.iter().find(|binding| {
+        binding.combo.modifiers == modifiers
+            && raw_syms.iter().any(|sym| lower(*sym) == binding.combo.keysym)
+    })
+}
+
+fn default_bindings() -> Vec<Binding> {
+    let table: [(&str, Action); 7] = [
+        ("Super+Q", Action::CloseWindow),
+        ("Super+Shift+E", Action::Quit),
+        ("Super+Return", Action::Spawn(vec!["kitty".into()])),
+        ("Super+M", Action::Minimize),
+        ("Super+Shift+M", Action::RestoreMinimized),
+        ("Super+Up", Action::ToggleMaximize),
+        ("Super+F", Action::ToggleFullscreen),
+    ];
+    table
+        .into_iter()
+        .filter_map(|(keys, action)| {
+            parse_combo(keys)
+                .ok()
+                .map(|combo| Binding { combo, action })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action_for(config: &Config, keys: &str) -> Option<Action> {
+        let combo = parse_combo(keys).ok()?;
+        find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn defaults_include_close_quit_and_spawn() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
+        assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
+        assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        assert_eq!(parse(""), Ok(Config::default()));
+    }
+
+    #[test]
+    fn combo_parsing_is_case_insensitive() {
+        assert_eq!(parse_combo("super+shift+q"), parse_combo("Super+Shift+Q"));
+    }
+
+    #[test]
+    fn combo_rejects_unknown_modifier() {
+        assert!(parse_combo("Hyper+Q").is_err());
+    }
+
+    #[test]
+    fn combo_rejects_unknown_key() {
+        assert!(parse_combo("Super+NoSuchKey").is_err());
+    }
+
+    #[test]
+    fn combo_rejects_duplicate_modifier() {
+        assert!(parse_combo("Ctrl+Control+A").is_err());
+    }
+
+    #[test]
+    fn modifiers_must_match_exactly() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Ctrl+Q"), None);
+    }
+
+    #[test]
+    fn shifted_keysym_matches_lowercase_binding() {
+        let config = Config::default();
+        let modifiers = Modifiers {
+            logo: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let upper_e = xkb::keysym_from_name("E", 0);
+        assert_eq!(
+            find_binding(&config.bindings, modifiers, &[upper_e]).map(|b| &b.action),
+            Some(&Action::Quit)
+        );
+    }
+
+    #[test]
+    fn user_binding_replaces_default_on_same_keys() {
+        let config = parse(
+            r#"
+            [[binding]]
+            keys = "Super+Return"
+            action = "spawn"
+            command = ["foot"]
+            "#,
+        );
+        assert_eq!(
+            config.ok().and_then(|c| action_for(&c, "Super+Return")),
+            Some(Action::Spawn(vec!["foot".into()]))
+        );
+    }
+
+    #[test]
+    fn defaults_can_be_disabled() {
+        let config = parse("default_bindings = false");
+        assert_eq!(config.map(|c| c.bindings.len()), Ok(0));
+    }
+
+    #[test]
+    fn spawn_without_command_is_rejected() {
+        let result = parse(
+            r#"
+            [[binding]]
+            keys = "Super+T"
+            action = "spawn"
+            "#,
+        );
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+    }
+
+    #[test]
+    fn command_on_non_spawn_action_is_rejected() {
+        let result = parse(
+            r#"
+            [[binding]]
+            keys = "Super+T"
+            action = "close"
+            command = ["x"]
+            "#,
+        );
+        assert!(matches!(result, Err(ConfigError::Binding { .. })));
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        assert!(matches!(parse("bogus = 1"), Err(ConfigError::Toml(_))));
+    }
+
+    #[test]
+    fn autostart_skips_empty_commands() {
+        let config = parse(r#"autostart = [["qs", "-p", "shell.qml"], []]"#);
+        assert_eq!(
+            config.map(|c| c.autostart),
+            Ok(vec![vec!["qs".to_owned(), "-p".into(), "shell.qml".into()]])
+        );
+    }
+
+    #[test]
+    fn shipped_example_config_parses() {
+        let config = parse(include_str!("../compositor.example.toml"));
+        assert_eq!(
+            config.ok().and_then(|c| action_for(&c, "Ctrl+Alt+BackSpace")),
+            Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn keyboard_section_is_parsed() {
+        let config = parse(
+            r#"
+            [keyboard]
+            layout = "kr"
+            options = "korean:ralt_hangul"
+            "#,
+        );
+        assert_eq!(
+            config.map(|c| (c.keyboard.layout, c.keyboard.options)),
+            Ok(("kr".to_owned(), Some("korean:ralt_hangul".to_owned())))
+        );
+    }
+}

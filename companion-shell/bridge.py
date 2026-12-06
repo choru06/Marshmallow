@@ -1141,6 +1141,56 @@ def lock_and_suspend(*colors):
         raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.") from error
 
 
+def native_lock_state():
+    """Ask this shell's Marshmallow lock (standalone/LockRouter.qml) for its state.
+
+    Only "secure" (compositor-confirmed ext-session-lock) counts as locked.
+    A missing shell, a timeout or any other answer is treated as unlocked.
+    """
+    try:
+        result = subprocess.run(["qs", "ipc", "--path", str(SHELL_DIR / "shell.qml"), "call", "marshmallow", "lockState"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    state = result.stdout.strip() if result.returncode == 0 else ""
+    return state if state in ("secure", "pending", "unlocked", "unavailable") else "unavailable"
+
+
+def suspend_after_native_lock():
+    """Suspend only while the shell's native lock is confirmed secure.
+
+    The shell locks first and calls this after WlSessionLock.secure. The lock
+    is rechecked over IPC right before Suspend, like the swaylock child.
+    """
+    if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin" or not managed_session_request("probe"):
+        raise BridgeError("suspend-unavailable", "관리 세션에서만 잠금 후 절전할 수 있습니다.")
+    endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+    context = suspend_context()
+    if context is None:
+        raise BridgeError("suspend-unavailable", "현재 세션에서 절전 권한을 확인하지 못했습니다.")
+    try:
+        fd = os.open(endpoint.parent / "suspend.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
+                raise ValueError("invalid suspend lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if native_lock_state() != "secure":
+                raise BridgeError("suspend-unconfirmed", "잠금 상태를 확인하지 못해 절전하지 않았습니다.")
+            if not managed_session_request("probe") or suspend_context() != context:
+                raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
+            if native_lock_state() != "secure":
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 잠금 상태를 확인하지 못했습니다.")
+            owner, _ = context
+            output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지됩니다.") from error
+
+
 def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
@@ -1274,10 +1324,14 @@ def capabilities():
         locker = standalone_locker()
         managed = managed_session_request("probe")
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
-        if managed and locker and suspend_context():
+        # The Marshmallow lock (LockRouter.qml) needs the same managed-session
+        # suspend permission, without swaylock.
+        can_suspend = bool(managed and suspend_context())
+        native_suspend = can_suspend and not kwin
+        if managed and locker and can_suspend:
             session.append("suspend")
         session.extend(power_actions())
-        return {"shortcuts": [], "homeAction": "", "session": session,
+        return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
                 "capture": capture_available(),
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
@@ -1292,7 +1346,9 @@ def capabilities():
         pending.append("shortcuts")
     except ValueError:
         shortcuts = []
-    roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
+    roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots = [root for root in roots if os.path.isabs(root)]
     modules = settings_modules()
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
@@ -1445,6 +1501,8 @@ def main(args):
         if len(args) in (2, 4) and args[0] == "session" and args[1] in ("lock", "suspend"):
             colors = [lock_color(color) for color in args[2:]]
             return (lock_standalone if args[1] == "lock" else lock_and_suspend)(*colors)
+        if args == ["session", "suspend-locked"]:
+            return suspend_after_native_lock()
         if len(args) == 2 and args[0] == "session" and args[1] in POWER_METHODS:
             method = POWER_METHODS[args[1]]
             context = local_session()
