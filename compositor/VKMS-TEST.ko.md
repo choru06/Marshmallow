@@ -18,3 +18,16 @@ compositor/target/debug/marshmallow-compositor --verify-vkms /dev/dri/card1 Virt
 성공 기준: TEST_ONLY 통과, 초기 modeset, 두 XRGB8888 framebuffer 간 3회 nonblocking page flip, 각 completion의 CRTC/sequence/timestamp/plane FB 일치, 최종 output disable 및 임시 객체 해제. 이벤트 대기는 각 flip당 최대 3초입니다. 실패 시 nonzero exit status 및 cleanup 오류를 확인합니다.
 
 이 시험은 물리 GPU 성능, GBM/EGL, libseat 또는 실제 Wayland scene의 native scanout을 검증하지 않습니다. GitHub 기본 CI는 컴파일/단위 시험만 실행하며 VKMS 실기기 시험은 별도 환경이 필요합니다.
+
+## 실제 Wayland 장면 연동 시험
+
+`--backend headless --no-autostart --vkms-output PATH CONNECTOR` 옵션은 실제 Wayland 서버를 실행하고 Pixman으로 합성한 화면을 XRGB8888 이중 framebuffer에 복사해 VKMS에서 표시합니다. 출력 크기/주사율은 DRM mode에서 선택합니다. 다른 GPU나 활성 VKMS는 거부하며, 기본 headless 동작에는 변화가 없습니다.
+
+```sh
+MARSHMALLOW_TEST_VKMS_DEVICE=/dev/dri/card1 \
+MARSHMALLOW_TEST_VKMS_CONNECTOR=Virtual-1 \
+cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+  vkms_scanout_presents_real_wayland_commits -- --ignored
+```
+
+시험은 실제 Wayland 클라이언트의 색상 변경 commit 3회, frame callback 및 정상 종료를 검증합니다. scanout 경로 자체에서 page flip completion 및 plane framebuffer 일치를 검사하며 오류 시 서버를 종료합니다. 테스트 실행 계정에는 해당 VKMS 장치 접근 및 KMS 권한이 필요합니다. 수동 시험이므로 기본 CI에서 건너뜁니다. 이 단계의 event 대기는 동기적으로 최대 3초간 진행하며 생산용 이벤트 루프 또는 물리 GPU 성능 구현이 아닙니다. VBlank 타임스탬프는 내부 검증에만 사용하고 wp_presentation은 기존 compositor monotonic clock을 사용합니다. libseat/libinput/GBM/EGL 및 하드웨어 cursor는 아직 미지원입니다.

@@ -20,6 +20,7 @@ use wayland_client::{
     delegate_noop,
     protocol::{
         wl_buffer::WlBuffer,
+        wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
@@ -133,7 +134,8 @@ impl Compositor {
     fn wait(mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(status) = self.child.try_wait().expect("poll child") {
+                assert!(status.success(), "compositor exited unsuccessfully: {status}");
                 return;
             }
             assert!(Instant::now() < deadline, "compositor did not exit");
@@ -181,6 +183,7 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    frame_callbacks: usize,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -398,6 +401,15 @@ impl Dispatch<workspace_handle::ExtWorkspaceHandleV1, ()> for Client {
 impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
     fn event(_: &mut Self, _: &workspace_group::ExtWorkspaceGroupHandleV1, _: workspace_group::Event,
              _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
+impl Dispatch<WlCallback, ()> for Client {
+    fn event(state: &mut Self, _: &WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_callback::Event::Done { .. } => state.frame_callbacks += 1,
+            _ => {}
+        }
+    }
 }
 
 delegate_noop!(Client: ignore WlCompositor);
@@ -762,5 +774,26 @@ fn read_png(path: &Path) -> Png {
 #[test]
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
+    compositor.wait();
+}
+
+#[test]
+#[ignore = "requires a dedicated unused VKMS device"]
+fn vkms_scanout_presents_real_wayland_commits() {
+    let device = std::env::var("MARSHMALLOW_TEST_VKMS_DEVICE").expect("set VKMS device");
+    let connector = std::env::var("MARSHMALLOW_TEST_VKMS_CONNECTOR").expect("set VKMS connector");
+    let compositor = Compositor::start(&["--vkms-output", &device, &connector, "--exit-after", "8"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "VKMS scanout");
+    map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_ff_00_00);
+    for (index, color) in [0xff_00_ff_00, 0xff_00_00_ff, 0xff_ff_00_00].into_iter().enumerate() {
+        let buffer = client.buffer(&qh, 320, 240, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, 320, 240);
+        let _callback = window.surface.frame(&qh, ());
+        window.surface.commit();
+        wait_until(&mut queue, &mut client, "VKMS scene frame", |c| c.frame_callbacks == index + 1);
+    }
     compositor.wait();
 }

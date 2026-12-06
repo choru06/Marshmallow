@@ -11,6 +11,7 @@ usage: marshmallow-compositor [options]
   --config PATH              config file (default: $XDG_CONFIG_HOME/marshmallow/compositor.toml)
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
+  --vkms-output PATH CONNECTOR  experimental headless CPU scanout on unused VKMS only
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
@@ -35,6 +36,7 @@ pub struct Options {
     pub config: Option<PathBuf>,
     pub socket: Option<String>,
     pub size: (i32, i32),
+    pub vkms_output: Option<(PathBuf, String)>,
     pub spawn: Vec<String>,
     pub autostart: bool,
     pub exit_after: Option<Duration>,
@@ -49,6 +51,7 @@ impl Default for Options {
             config: None,
             socket: None,
             size: (1280, 800),
+            vkms_output: None,
             spawn: Vec::new(),
             autostart: true,
             exit_after: None,
@@ -132,6 +135,7 @@ where
             "--config" => options.config = Some(PathBuf::from(value(&arg)?)),
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
+            "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--spawn" => options.spawn.push(value(&arg)?),
             "--no-autostart" => options.autostart = false,
             "--exit-after" => options.exit_after = Some(seconds(&value(&arg)?)?),
@@ -139,6 +143,9 @@ where
             "--screenshot-after" => options.screenshot_after = seconds(&value(&arg)?)?,
             other => return Err(format!("unknown option {other:?}")),
         }
+    }
+    if options.vkms_output.is_some() && (options.backend != BackendKind::Headless || options.autostart) {
+        return Err("--vkms-output requires --backend headless --no-autostart".into());
     }
     Ok(Command::Run(options))
 }
@@ -211,6 +218,17 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn vkms_output_requires_explicit_headless_test_session() {
+        assert_eq!(
+            run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1"]).map(|o| o.vkms_output),
+            Ok(Some((PathBuf::from("/dev/dri/card1"), "Virtual-1".into())))
+        );
+        assert!(run(&["--vkms-output", "/dev/dri/card1", "Virtual-1"]).is_err());
+        assert!(run(&["--backend", "headless", "--vkms-output", "/dev/dri/card1", "Virtual-1"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1"]).is_err());
     }
 
     #[test]

@@ -14,8 +14,8 @@ use std::{
 
 use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
 use smithay::reexports::drm::{
-    self, buffer::DrmFourcc,
-    control::{atomic::AtomicModeReq, connector, crtc, framebuffer, plane, property, AtomicCommitFlags, Event,
+    self, buffer::{Buffer, DrmFourcc},
+    control::{atomic::AtomicModeReq, connector, crtc, dumbbuffer::DumbBuffer, framebuffer, plane, property, AtomicCommitFlags, Event,
         Device as ControlDevice, ModeFlags, ModeTypeFlags, PlaneType, ResourceHandle},
     ClientCapability, Device as BasicDevice,
 };
@@ -232,89 +232,7 @@ fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     }
     // Per-file capability negotiation; no explicit DRM master acquisition.
     device.set_client_capability(ClientCapability::Atomic, true)?;
-    let resources = device.resource_handles()?;
-    if verify {
-        // Do not overwrite an existing virtual desktop, even on VKMS.
-        for &handle in resources.crtcs() {
-            let info = device.get_crtc(handle)?;
-            if info.mode().is_some() || info.framebuffer().is_some() {
-                return Err(invalid("VKMS must have no active CRTC"));
-            }
-        }
-        for handle in device.plane_handles()? {
-            let info = device.get_plane(handle)?;
-            if info.crtc().is_some() || info.framebuffer().is_some() {
-                return Err(invalid("VKMS must have no active plane"));
-            }
-        }
-    }
-    let mut target = None;
-    let mut occupied = Vec::new();
-    let mut other_crtcs = Vec::new();
-    for &handle in resources.connectors() {
-        let info = device.get_connector(handle, false)?;
-        let current = match info.current_encoder() {
-            Some(encoder) => device.get_encoder(encoder)?.crtc(),
-            None => None,
-        };
-        if let Some(crtc) = current {
-            if verify {
-                return Err(invalid("VKMS must have no attached connector"));
-            }
-            occupied.push(crtc);
-        }
-        if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
-            target = Some((info, current));
-        } else if let Some(crtc) = current {
-            other_crtcs.push(crtc);
-        }
-    }
-    let (info, current) = target.ok_or_else(|| invalid(format!("unknown connector {name}")))?;
-    if info.state() != connector::State::Connected {
-        return Err(invalid("connector is not connected"));
-    }
-    let valid_modes: Vec<_> = info.modes().iter().filter_map(|mode| {
-        ModeCandidate::from_drm(mode).map(|candidate| (mode, candidate))
-    }).collect();
-    let candidates: Vec<_> = valid_modes.iter().map(|(_, candidate)| *candidate).collect();
-    let index = choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?;
-    let (mode, candidate) = valid_modes[index];
-    // Limit memory allocated by this diagnostic even for malformed EDIDs.
-    if u64::from(candidate.width) * u64::from(candidate.height) > 64 * 1024 * 1024 {
-        return Err(invalid("test framebuffer exceeds the 64-megapixel diagnostic limit"));
-    }
-
-    let mut possible = Vec::new();
-    for &encoder in info.encoders() {
-        possible.extend(resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs()));
-    }
-    // Do not plan to take a CRTC already serving another connector.
-    let mut selected = current.filter(|crtc| possible.contains(crtc) && !other_crtcs.contains(crtc));
-    if selected.is_none() {
-        for &crtc in &possible {
-            if !occupied.contains(&crtc) && device.get_crtc(crtc)?.mode().is_none() {
-                selected = Some(crtc);
-                break;
-            }
-        }
-    }
-    let crtc = selected.ok_or_else(|| invalid("no unshared compatible CRTC"))?;
-    let mut primary = None;
-    for handle in device.plane_handles()? {
-        let plane = device.get_plane(handle)?;
-        if plane.crtc().is_some_and(|owner| owner != crtc)
-            || !resources.filter_crtcs(plane.possible_crtcs()).contains(&crtc)
-            || !plane.formats().contains(&(DrmFourcc::Xrgb8888 as u32))
-            || !is_primary(&device, handle)?
-        {
-            continue;
-        }
-        primary = Some(handle);
-        if plane.crtc() == Some(crtc) {
-            break;
-        }
-    }
-    let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
+    let OutputPlan { connector, crtc, plane, mode, candidate } = select_output(&device, name, verify)?;
     let size = (u32::from(candidate.width), u32::from(candidate.height));
     let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
     if verify {
@@ -327,28 +245,13 @@ fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     let result = (|| {
         let framebuffer = device.add_framebuffer(&buffer, 24, 32)?;
         let result = (|| {
-            let blob = device.create_property_blob(mode)?;
+            let blob = device.create_property_blob(&mode)?;
             let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
             let result = (|| {
-                let mut request = AtomicModeReq::new();
-                add_property(&device, &mut request, info.handle(), "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
-                add_property(&device, &mut request, crtc, "MODE_ID", blob)?;
-                add_property(&device, &mut request, crtc, "ACTIVE", property::Value::Boolean(true))?;
-                add_property(&device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
-                add_property(&device, &mut request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
-                for (name, value) in [
-                    ("SRC_X", 0), ("SRC_Y", 0),
-                    ("SRC_W", u64::from(size.0) << 16), ("SRC_H", u64::from(size.1) << 16),
-                    ("CRTC_W", u64::from(size.0)), ("CRTC_H", u64::from(size.1)),
-                ] {
-                    add_property(&device, &mut request, plane, name, property::Value::UnsignedRange(value))?;
-                }
-                for name in ["CRTC_X", "CRTC_Y"] {
-                    add_property(&device, &mut request, plane, name, property::Value::SignedRange(0))?;
-                }
+                let request = modeset_request(&device, connector, crtc, plane, size, framebuffer, blob)?;
                 device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request.clone())?;
                 if verify {
-                    run_vkms_flips(&device, info.handle(), crtc, plane, size, framebuffer, request)?;
+                    run_vkms_flips(&device, connector, crtc, plane, size, framebuffer, request)?;
                 }
                 Ok(())
             })();
@@ -410,12 +313,7 @@ fn run_vkms_flips(
     initial: AtomicModeReq,
 ) -> io::Result<()> {
     // Prepare the disable request before activating anything.
-    let mut disable = AtomicModeReq::new();
-    add_property(device, &mut disable, plane, "FB_ID", property::Value::Framebuffer(None))?;
-    add_property(device, &mut disable, plane, "CRTC_ID", property::Value::CRTC(None))?;
-    add_property(device, &mut disable, connector, "CRTC_ID", property::Value::CRTC(None))?;
-    add_property(device, &mut disable, crtc, "ACTIVE", property::Value::Boolean(false))?;
-    add_property(device, &mut disable, crtc, "MODE_ID", property::Value::Blob(0))?;
+    let disable = disable_request(device, connector, crtc, plane)?;
 
     let mut second_buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
     let result = (|| {
@@ -463,6 +361,294 @@ fn sequence_advanced(previous: u32, current: u32) -> bool {
     delta != 0 && delta < (1 << 31)
 }
 
+
+struct OutputPlan {
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    plane: plane::Handle,
+    mode: drm::control::Mode,
+    candidate: ModeCandidate,
+}
+
+fn select_output(device: &ProbeDevice, name: &str, verify: bool) -> io::Result<OutputPlan> {
+    let resources = device.resource_handles()?;
+    if verify {
+        // Do not overwrite an existing virtual desktop, even on VKMS.
+        for &handle in resources.crtcs() {
+            let info = device.get_crtc(handle)?;
+            if info.mode().is_some() || info.framebuffer().is_some() {
+                return Err(invalid("VKMS must have no active CRTC"));
+            }
+        }
+        for handle in device.plane_handles()? {
+            let info = device.get_plane(handle)?;
+            if info.crtc().is_some() || info.framebuffer().is_some() {
+                return Err(invalid("VKMS must have no active plane"));
+            }
+        }
+    }
+    let mut target = None;
+    let mut occupied = Vec::new();
+    let mut other_crtcs = Vec::new();
+    for &handle in resources.connectors() {
+        let info = device.get_connector(handle, false)?;
+        let current = match info.current_encoder() {
+            Some(encoder) => device.get_encoder(encoder)?.crtc(),
+            None => None,
+        };
+        if let Some(crtc) = current {
+            if verify {
+                return Err(invalid("VKMS must have no attached connector"));
+            }
+            occupied.push(crtc);
+        }
+        if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
+            target = Some((info, current));
+        } else if let Some(crtc) = current {
+            other_crtcs.push(crtc);
+        }
+    }
+    let (info, current) = target.ok_or_else(|| invalid(format!("unknown connector {name}")))?;
+    if info.state() != connector::State::Connected {
+        return Err(invalid("connector is not connected"));
+    }
+    let valid_modes: Vec<_> = info.modes().iter().filter_map(|mode| {
+        ModeCandidate::from_drm(mode).map(|candidate| (mode, candidate))
+    }).collect();
+    let candidates: Vec<_> = valid_modes.iter().map(|(_, candidate)| *candidate).collect();
+    let index = choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?;
+    let (mode, candidate) = valid_modes[index];
+    if i32::try_from(candidate.refresh).is_err() {
+        return Err(invalid("mode refresh exceeds signed Wayland range"));
+    }
+    // Limit memory allocated by this diagnostic even for malformed EDIDs.
+    if u64::from(candidate.width) * u64::from(candidate.height) > 64 * 1024 * 1024 {
+        return Err(invalid("test framebuffer exceeds the 64-megapixel diagnostic limit"));
+    }
+
+    let mut possible = Vec::new();
+    for &encoder in info.encoders() {
+        possible.extend(resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs()));
+    }
+    // Do not plan to take a CRTC already serving another connector.
+    let mut selected = current.filter(|crtc| possible.contains(crtc) && !other_crtcs.contains(crtc));
+    if selected.is_none() {
+        for &crtc in &possible {
+            if !occupied.contains(&crtc) && device.get_crtc(crtc)?.mode().is_none() {
+                selected = Some(crtc);
+                break;
+            }
+        }
+    }
+    let crtc = selected.ok_or_else(|| invalid("no unshared compatible CRTC"))?;
+    let mut primary = None;
+    for handle in device.plane_handles()? {
+        let plane = device.get_plane(handle)?;
+        if plane.crtc().is_some_and(|owner| owner != crtc)
+            || !resources.filter_crtcs(plane.possible_crtcs()).contains(&crtc)
+            || !plane.formats().contains(&(DrmFourcc::Xrgb8888 as u32))
+            || !is_primary(device, handle)?
+        {
+            continue;
+        }
+        primary = Some(handle);
+        if plane.crtc() == Some(crtc) {
+            break;
+        }
+    }
+    let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
+    Ok(OutputPlan { connector: info.handle(), crtc, plane, mode: *mode, candidate })
+
+}
+
+fn modeset_request(
+    device: &ProbeDevice, connector: connector::Handle, crtc: crtc::Handle,
+    plane: plane::Handle, size: (u32, u32), framebuffer: framebuffer::Handle,
+    blob: property::Value<'_>,
+) -> io::Result<AtomicModeReq> {
+    let mut request = AtomicModeReq::new();
+    add_property(device, &mut request, connector, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+    add_property(device, &mut request, crtc, "MODE_ID", blob)?;
+    add_property(device, &mut request, crtc, "ACTIVE", property::Value::Boolean(true))?;
+    add_property(device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
+    add_property(device, &mut request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+    for (name, value) in [
+        ("SRC_X", 0), ("SRC_Y", 0),
+        ("SRC_W", u64::from(size.0) << 16), ("SRC_H", u64::from(size.1) << 16),
+        ("CRTC_W", u64::from(size.0)), ("CRTC_H", u64::from(size.1)),
+    ] {
+        add_property(device, &mut request, plane, name, property::Value::UnsignedRange(value))?;
+    }
+    for name in ["CRTC_X", "CRTC_Y"] {
+        add_property(device, &mut request, plane, name, property::Value::SignedRange(0))?;
+    }
+    Ok(request)
+}
+
+fn disable_request(device: &ProbeDevice, connector: connector::Handle, crtc: crtc::Handle, plane: plane::Handle) -> io::Result<AtomicModeReq> {
+    let mut disable = AtomicModeReq::new();
+    add_property(device, &mut disable, plane, "FB_ID", property::Value::Framebuffer(None))?;
+    add_property(device, &mut disable, plane, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, &mut disable, connector, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, &mut disable, crtc, "ACTIVE", property::Value::Boolean(false))?;
+    add_property(device, &mut disable, crtc, "MODE_ID", property::Value::Blob(0))?;
+
+    Ok(disable)
+}
+
+struct ScanoutBuffer {
+    buffer: DumbBuffer,
+    fb: framebuffer::Handle,
+}
+
+impl ScanoutBuffer {
+    fn allocate(device: &ProbeDevice, size: (u32, u32)) -> io::Result<Self> {
+        let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+        let result = (|| {
+            device.map_dumb_buffer(&mut buffer)?.as_mut().fill(0);
+            device.add_framebuffer(&buffer, 24, 32)
+        })();
+        match result {
+            Ok(fb) => Ok(Self { buffer, fb }),
+            Err(err) => {
+                let _ = device.destroy_dumb_buffer(buffer);
+                Err(err)
+            }
+        }
+    }
+
+    fn destroy(self, device: &ProbeDevice) {
+        if let Err(err) = device.destroy_framebuffer(self.fb) {
+            tracing::warn!(%err, "VKMS framebuffer cleanup failed");
+        }
+        if let Err(err) = device.destroy_dumb_buffer(self.buffer) {
+            tracing::warn!(%err, "VKMS buffer cleanup failed");
+        }
+    }
+}
+
+/// Copy packed XRGB8888 rows to a possibly padded KMS framebuffer. Validate
+/// all lengths before writing anything, including the last row's padding.
+fn copy_rows(source: &[u8], destination: &mut [u8], width: usize, height: usize, pitch: usize) -> io::Result<()> {
+    let row = width.checked_mul(4).ok_or_else(|| invalid("row overflow"))?;
+    let source_len = row.checked_mul(height).ok_or_else(|| invalid("source size overflow"))?;
+    let destination_len = pitch.checked_mul(height).ok_or_else(|| invalid("destination size overflow"))?;
+    if width == 0 || height == 0 || pitch < row || source.len() != source_len || destination.len() < destination_len {
+        return Err(invalid("incompatible XRGB framebuffer dimensions or stride"));
+    }
+    for (src, dst) in source.chunks_exact(row).zip(destination[..destination_len].chunks_exact_mut(pitch)) {
+        dst[..row].copy_from_slice(src);
+        dst[row..].fill(0);
+    }
+    Ok(())
+}
+
+/// Temporary single-output CPU scanout for a dedicated VKMS test VM. No
+/// hardware GPU, seat/session acquisition, hotplug, or multi-output support.
+/// A failed flip permanently poisons this instance: never overwrite a
+/// buffer whose scanout lifetime is uncertain.
+pub struct VkmsOutput {
+    device: ProbeDevice,
+    plan: OutputPlan,
+    buffers: [Option<ScanoutBuffer>; 2],
+    front: usize,
+    disable: Option<AtomicModeReq>,
+    last_flip: Option<(u32, Duration)>,
+    poisoned: bool,
+}
+
+impl VkmsOutput {
+    pub fn open(path: &Path, name: &str) -> io::Result<Self> {
+        let device = ProbeDevice(File::options().read(true).write(true).open(path)?);
+        if !is_virtual_test_driver(device.get_driver()?.name()) {
+            return Err(invalid("live CPU scanout is restricted to vkms"));
+        }
+        device.set_client_capability(ClientCapability::Atomic, true)?;
+        let plan = select_output(&device, name, true)?;
+        let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
+        let disable = disable_request(&device, plan.connector, plan.crtc, plan.plane)?;
+        let mut output = Self {
+            device, plan, buffers: [None, None], front: 0, disable: None,
+            last_flip: None, poisoned: false,
+        };
+        for slot in &mut output.buffers {
+            *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
+        }
+        let fb = output.buffers[0].as_ref().ok_or_else(|| invalid("missing initial framebuffer"))?.fb;
+        let blob = output.device.create_property_blob(&output.plan.mode)?;
+        let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
+        let result: io::Result<()> = (|| {
+            let request = modeset_request(&output.device, output.plan.connector, output.plan.crtc, output.plan.plane, size, fb, blob)?;
+            output.device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request.clone())?;
+            output.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
+            output.disable = Some(disable);
+            Ok(())
+        })();
+        result.and(output.device.destroy_property_blob(blob_id))?;
+        Ok(output)
+    }
+
+    pub fn mode(&self) -> ((i32, i32), i32) {
+        ((i32::from(self.plan.candidate.width), i32::from(self.plan.candidate.height)),
+            self.plan.candidate.refresh as i32)
+    }
+
+    pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        if self.poisoned {
+            return Err(io::Error::other("VKMS output has failed; refusing buffer reuse"));
+        }
+        let result = self.present_inner(pixels);
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
+    fn present_inner(&mut self, pixels: &[u8]) -> io::Result<()> {
+        let next = 1 - self.front;
+        let target = self.buffers[next].as_mut().ok_or_else(|| invalid("missing back buffer"))?;
+        let pitch = target.buffer.pitch() as usize;
+        let width = usize::from(self.plan.candidate.width);
+        let height = usize::from(self.plan.candidate.height);
+        {
+            let mut map = self.device.map_dumb_buffer(&mut target.buffer)?;
+            copy_rows(pixels, map.as_mut(), width, height, pitch)?;
+        }
+        let mut request = AtomicModeReq::new();
+        add_property(&self.device, &mut request, self.plan.plane, "FB_ID", property::Value::Framebuffer(Some(target.fb)))?;
+        self.device.atomic_commit(AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, request)?;
+        let (sequence, timestamp) = wait_page_flip(&self.device, self.plan.crtc)?;
+        if self.last_flip.is_some_and(|(last, time)| !sequence_advanced(last, sequence) || timestamp <= time) {
+            return Err(io::Error::other("stale VKMS completion"));
+        }
+        if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(target.fb) {
+            return Err(io::Error::other("unexpected VKMS framebuffer after flip"));
+        }
+        self.last_flip = Some((sequence, timestamp));
+        self.front = next;
+        tracing::debug!(sequence, ?timestamp, "VKMS scene presented");
+        Ok(())
+    }
+}
+
+impl Drop for VkmsOutput {
+    fn drop(&mut self) {
+        if let Some(disable) = self.disable.take() {
+            if let Err(err) = self.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, disable) {
+                // Do not explicitly destroy a potentially still scanned-out
+                // buffer; closing the file lets the kernel clean up its objects.
+                tracing::error!(%err, "VKMS output disable failed");
+                return;
+            }
+        }
+        for slot in &mut self.buffers {
+            if let Some(buffer) = slot.take() {
+                buffer.destroy(&self.device);
+            }
+        }
+    }
+}
+
 fn add_property<H: ResourceHandle>(
     device: &ProbeDevice, request: &mut AtomicModeReq, object: H, name: &str, value: property::Value<'_>,
 ) -> io::Result<()> {
@@ -473,6 +659,20 @@ fn add_property<H: ResourceHandle>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xrgb_copy_respects_padding_and_validates_before_writing() {
+        let source = [1, 2, 3, 4, 5, 6, 7, 8];
+        let mut dest = [0xff; 12];
+        copy_rows(&source, &mut dest, 1, 2, 6).unwrap();
+        assert_eq!(dest, [1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0]);
+        let previous = dest;
+        assert!(copy_rows(&source[..7], &mut dest, 1, 2, 6).is_err());
+        assert!(copy_rows(&source, &mut dest, 1, 2, 3).is_err());
+        assert!(copy_rows(&source, &mut dest, 1, 3, 6).is_err());
+        assert!(copy_rows(&source, &mut dest, usize::MAX, 1, 6).is_err());
+        assert_eq!(dest, previous);
+    }
 
     #[test]
     fn real_commits_are_limited_to_virtual_kernel_modesetting() {

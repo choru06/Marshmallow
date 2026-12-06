@@ -118,7 +118,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = backend::headless::init(options.size)?;
+            let (backend, output) = match &options.vkms_output {
+                Some((path, connector)) => backend::headless::init_vkms(path, connector)?,
+                None => backend::headless::init(options.size)?,
+            };
             (Backend::Headless(backend), output)
         }
     };
@@ -172,6 +175,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             state.backend.schedule_redraw();
         }
     })?;
+    if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+        return Err("VKMS scanout failed".into());
+    }
     info!("compositor stopped");
     Ok(())
 }

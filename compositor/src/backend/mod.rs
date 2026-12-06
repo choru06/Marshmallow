@@ -39,6 +39,7 @@ impl Backend {
     pub fn seat_name(&self) -> &'static str {
         match self {
             Self::Winit(_) => "winit",
+            Self::Headless(backend) if backend.is_vkms() => "vkms",
             Self::Headless(_) => "headless",
         }
     }
@@ -106,6 +107,7 @@ impl State {
             .map(|pointer| pointer.current_location().to_i32_round())
             .unwrap_or_default();
 
+        let pending_lock = matches!(self.lock, LockState::Pending(_));
         let result = {
             let mut scene = scene!(
                 self,
@@ -115,15 +117,37 @@ impl State {
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             match &mut self.backend {
                 Backend::Winit(backend) => backend.render(&scene),
-                Backend::Headless(backend) => backend.render(&scene),
+                Backend::Headless(backend) => backend.render(&scene, pending_lock),
             }
         };
         let time = Duration::from(self.clock.now());
-        match result {
-            Ok(Some(states)) => self.after_render(&states, time),
-            Ok(None) => {}
-            Err(err) => warn!(%err, "rendering failed"),
-        }
+        let presented = match result {
+            Ok(Some(states)) => {
+                self.after_render(&states, time);
+                true
+            }
+            Ok(None) => false,
+            Err(err) => {
+                warn!(%err, "rendering failed");
+                if let Backend::Headless(backend) = &mut self.backend {
+                    if backend.is_vkms() {
+                        // Fail closed if scanout or its completion is uncertain.
+                        // No frame callback, presentation feedback or lock ack.
+                        backend.mark_failed();
+                        self.loop_signal.stop();
+                        return;
+                    }
+                }
+                // Damage history may already have advanced before a failed
+                // submission. Retry with a fresh tracker, not stale contents.
+                match &mut self.backend {
+                    Backend::Winit(backend) => backend.reset_damage(&self.output),
+                    Backend::Headless(backend) => backend.reset_damage(&self.output),
+                }
+                self.needs_redraw = true;
+                false
+            }
+        };
 
         // Frame callbacks are due even when nothing was damaged, otherwise
         // clients waiting for one would stall.
@@ -134,7 +158,12 @@ impl State {
 
         // ext-session-lock: `locked` may only be sent once nothing but the
         // lock screen is on screen, which is the case after this frame.
-        if matches!(self.lock, LockState::Pending(_)) {
+        if pending_lock && !presented {
+            // Do not promise that private content is obscured until the
+            // backend has actually rendered/submitted a protected frame.
+            self.needs_redraw = true;
+        }
+        if pending_lock && presented {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
