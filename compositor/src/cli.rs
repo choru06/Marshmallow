@@ -16,6 +16,7 @@ usage: marshmallow-compositor [options]
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
+  --probe-drm PATH           inspect a DRM primary node without modesetting, then exit
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -58,6 +59,7 @@ impl Default for Options {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(Options),
+    ProbeDrm(PathBuf),
     Help,
     Version,
 }
@@ -113,6 +115,7 @@ where
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
+            "--probe-drm" => return Ok(Command::ProbeDrm(PathBuf::from(value(&arg)?))),
             "--backend" => {
                 options.backend = match value(&arg)?.as_str() {
                     "winit" => BackendKind::Winit,
@@ -202,6 +205,15 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn drm_probe_is_a_separate_command() {
+        assert_eq!(
+            parse(["--probe-drm", "/dev/dri/card0"].iter().map(OsString::from)),
+            Ok(Command::ProbeDrm(PathBuf::from("/dev/dri/card0")))
+        );
+        assert!(parse(["--probe-drm"].iter().map(OsString::from)).is_err());
     }
 
     #[test]
