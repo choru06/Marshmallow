@@ -312,7 +312,7 @@ ColumnLayout {
         pendingUndoFocus = undoButton.activeFocus;
         if (pendingUndoFocus) entry.forceActiveFocus(Qt.TabFocusReason);
         pendingUndo = last.item.id;
-        if (!tasks.restore(last.item, last.index)) {
+        if (!tasks.restore(last.item, last.index, last.beforeId, last.afterId)) {
             pendingUndo = "";
             if (pendingUndoFocus && entry.activeFocus && undoButton.enabled)
                 undoButton.forceActiveFocus(Qt.TabFocusReason);
@@ -379,9 +379,14 @@ ColumnLayout {
         const all = tasks.items;
         const removed = remove ? all.find(item => item.id === id) : null;
         const removedIndex = remove ? all.findIndex(item => item.id === id) : -1;
+        // Capture neighbours from the full list before the mutation, not
+        // from the current filtered rows or the post-save settings snapshot.
+        const record = removed ? {item: removed, index: removedIndex,
+            beforeId: removedIndex > 0 ? all[removedIndex - 1].id : "",
+            afterId: removedIndex + 1 < all.length ? all[removedIndex + 1].id : ""} : null;
         const accepted = remove ? tasks.remove(id) : tasks.toggle(id);
-        if (accepted && removed) {
-            undoStack = undoStack.concat([{item: removed, index: removedIndex}]).slice(-5);
+        if (accepted && record) {
+            undoStack = undoStack.concat([record]).slice(-5);
             undoWindow.restart();
             Qt.callLater(widget.resolveUndo);
         }
