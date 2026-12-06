@@ -4,6 +4,8 @@
 
 현재는 기존 개선 PR 다섯 개와 초보자 진입 흐름을 함께 검증하는 **개발 후보**입니다. [이번 통합의 변경·검사·남은 항목](docs/INTEGRATION-REVIEW.ko.md)과 [앞으로 만들 제품의 기준](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md)을 먼저 확인해 주세요.
 
+개발과 검증의 기준은 Quickshell 셸을 Rust 데몬과 함께 실행하는 **독립 Wayland 세션**(Hyprland·Niri·Wayfire·Labwc 등)입니다. 사용자 설치는 [독립 셸 설치](docs/TOUCH-SESSION.ko.md#독립-셸-설치-실험), 지원 범위는 [독립 세션 안내](docs/STANDALONE.ko.md)와 [로그인 세션 프로필](docs/SESSION-PROFILES.ko.md)을 참고하세요. 아래의 KDE Plasma 6 테마·패널·알림 경로는 아직 동작하지만 곧 제거할 예정입니다.
+
 ![딸기우유 테마의 실제 Plasma 바탕 화면과 Dolphin 창](art/Workspace.png)
 
 위 이미지는 기존 기준판의 가상 Plasma 세션 캡처입니다. 아래의 새 안내 화면은 실제 QML 부품에 예시 기기 상태를 연결해 렌더했습니다.
@@ -174,6 +176,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 - **잠금 화면**의 배경 플러그인에서 마시멜로를 선택합니다. 암호 입력과 지문 인증 등은 기기의 KDE 잠금 화면이 담당합니다.
 - **시스템 설정 → 창 관리 → 작업 전환기**에서 마시멜로를 선택하면 Alt+Tab에서 여러 창의 실시간 미리보기가 한꺼번에 표시됩니다.
 - **제어 센터 → 알림 센터**에서 Plasma의 실제 이력을 엽니다. 네이티브 알림 배너와 이력 팝업에는 Plasma의 공통 표면을 사용합니다. [알림 동작](docs/NOTIFICATION-CENTER.ko.md) · [잠금 배경과 작업 전환기](docs/SYSTEM-SURFACES.ko.md)
+- 독립 세션에서는 Plasma 알림 대신 셸이 알림 서버를 직접 맡습니다. KWin 이외 컴포지터에서는 KDE 잠금 화면 대신 swaylock 또는 선택형 마시멜로 잠금 화면을 사용합니다. [독립 세션 잠금](docs/STANDALONE.ko.md#독립-세션-잠금) · [알림 센터의 독립 세션 동작](docs/NOTIFICATION-CENTER.ko.md)
 
 ## 직접 바꾸기
 
