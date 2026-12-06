@@ -558,6 +558,64 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn dynamic_grid_reflows_five_real_clients_back_to_four_quadrants() {
+    let config = std::env::temp_dir().join(format!("mm-grid-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write grid config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+
+    // Keep connections separate so configure sizes cannot be confused with
+    // another window's. Observe each new mapping before creating the next.
+    let mut windows = Vec::new();
+    for i in 0..5 {
+        let (connection, mut queue, mut client) = compositor.connect();
+        let qh = queue.handle();
+        let window = create_toplevel(&client, &qh, &format!("grid-{i}"));
+        map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+        wait_until(&mut queue, &mut client, "new grid member configured", |c| {
+            c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+                && c.xdg_configure.as_ref().is_some_and(|(surface, _)| surface == &window.xdg_surface)
+        });
+        windows.push((connection, queue, client, window));
+    }
+
+    for (index, (_, queue, client, window)) in windows.iter_mut().enumerate() {
+        let width = if index < 3 {
+            let column = index as i32;
+            OUTPUT_SIZE.0 * (column + 1) / 3 - OUTPUT_SIZE.0 * column / 3
+        } else {
+            OUTPUT_SIZE.0 / 2
+        };
+        let expected = (width, OUTPUT_SIZE.1 / 2);
+        wait_until(queue, client, "five-window grid cell", |c| c.toplevel_size == Some(expected));
+        assert!(client.toplevel_states.contains(&xdg_toplevel::State::TiledLeft));
+        assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Maximized));
+        assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Fullscreen));
+
+        let (surface, serial) = client.xdg_configure.take().expect("grid configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let qh = queue.handle();
+        let buffer = client.buffer(&qh, expected.0, expected.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, expected.0, expected.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("grid buffer commit");
+    }
+
+    let (_connection, mut queue, mut client, last) = windows.pop().expect("fifth window");
+    last.toplevel.destroy();
+    last.xdg_surface.destroy();
+    last.surface.destroy();
+    queue.roundtrip(&mut client).expect("close fifth window");
+    for (_, queue, client, _) in &mut windows {
+        wait_until(queue, client, "four-window quadrant after close", |c| {
+            c.toplevel_size == Some((OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 / 2))
+        });
+    }
+}
+
+#[test]
 fn dynamic_layout_reflows_on_map_and_minimize_with_real_wayland_clients() {
     let config = std::env::temp_dir().join(format!("mm-auto-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write auto-layout config");
