@@ -49,6 +49,10 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
 
+## 마시멜로 컴포지터 · Marshmallow compositor (GPL-3.0-or-later)
+
+`compositor/`(전용 Wayland 컴포지터, 0단계)만 GPL-3.0-or-later이며 전문은 [compositor/LICENSE](compositor/LICENSE)에 있습니다. 셸·데몬·앱과 나머지 저장소는 MIT입니다. 두 부분은 별도 프로세스로 Wayland 프로토콜을 통해서만 연결되고 서로의 코드를 포함하지 않습니다. 컴포지터는 [Smithay](https://github.com/Smithay/smithay) 0.7(MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld)을 라이브러리로 쓰고, Smithay v0.7.0의 예제 anvil·smallvil 코드 일부를 고쳐 포함합니다. 파일별 출처·변경 내용과 Smithay MIT 원문은 [compositor/PROVENANCE.md](compositor/PROVENANCE.md)에 있습니다. 설치 번들(`touch_session.py`)은 `compositor/`를 배포하지 않습니다. [설계와 규칙](docs/COMPOSITOR.ko.md)
+
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).

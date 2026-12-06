@@ -12,12 +12,15 @@ ColumnLayout {
     property color secondary: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.72)
     readonly property bool seekable: !!media && media.canSetPosition === true
     readonly property real duration: media && Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0
+    // A live stream has no length; its position still counts up.
+    readonly property bool durationKnown: duration > 0
     readonly property real playhead: media && Number.isFinite(media.position)
-        ? Math.max(0, Math.min(duration, media.position)) : 0
+        ? Math.max(0, durationKnown ? Math.min(duration, media.position) : media.position) : 0
     readonly property int seekStep: Format.seekStep(theme)
     readonly property string currentTrackKey: media && media.trackKey ? media.trackKey : ""
     readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
     readonly property alias slider: seek
+    readonly property string spokenValue: Format.spokenPosition(previewPosition, duration)
     property bool editing: false
     property bool invalidated: false
     property bool movedDuringEdit: false
@@ -28,7 +31,17 @@ ColumnLayout {
     signal controlFocused(var control)
     spacing: 0
 
-    function clock(seconds) { return Format.elapsed(seconds); }
+    function clock(seconds) { return Format.elapsed(seconds, duration); }
+    // Home and End jump to the start and the end of the track, like the arrows
+    // move by the seek step: one edit that commits on release of the key.
+    function jumpTo(seconds) {
+        if (!seekable || !enabled) return false;
+        beginEdit();
+        draftPosition = Math.max(0, Math.min(duration, seconds));
+        movedDuringEdit = true;
+        finishEdit();
+        return true;
+    }
     function beginEdit() {
         if (editing) return;
         gestureMedia = media;
@@ -61,6 +74,8 @@ ColumnLayout {
         objectName: "mediaSeekSlider"
         Layout.fillWidth: true
         implicitHeight: 48
+        // Without a length there is nothing to scrub; the times below remain.
+        visible: progress.durationKnown
         leftPadding: 10
         rightPadding: 10
         topPadding: 0
@@ -73,8 +88,16 @@ ColumnLayout {
         enabled: progress.seekable
         focusPolicy: Qt.StrongFocus
         Accessible.name: "재생 위치"
-        Accessible.description: enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초 이동"
-            : "이 플레이어는 재생 위치 이동을 지원하지 않습니다"
+        Accessible.description: progress.spokenValue + ", "
+            + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동"
+                       : "이 플레이어는 재생 위치 이동을 지원하지 않습니다")
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) {
+                event.accepted = false;
+                return;
+            }
+            event.accepted = progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
+        }
         Binding {
             target: seek
             property: "value"
@@ -97,19 +120,32 @@ ColumnLayout {
             progress.interacted();
             progress.controlFocused(seek);
         }
-        background: Rectangle {
-            x: seek.leftPadding
-            y: (seek.height - height) / 2
-            width: seek.availableWidth
-            height: 4
-            radius: 2
-            color: Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.20)
+        background: Item {
             Rectangle {
-                width: seek.position * parent.width
-                height: parent.height
-                radius: parent.radius
-                color: progress.foreground
-                opacity: seek.enabled ? 1 : 0.6
+                objectName: "mediaSeekFocusRing"
+                anchors.fill: parent
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                radius: height / 2
+                color: "transparent"
+                visible: seek.visualFocus
+                border.width: progress.theme.highContrast ? 3 : 2
+                border.color: progress.foreground
+            }
+            Rectangle {
+                x: seek.leftPadding
+                y: (parent.height - height) / 2
+                width: seek.availableWidth
+                height: 4
+                radius: 2
+                color: Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.20)
+                Rectangle {
+                    width: seek.position * parent.width
+                    height: parent.height
+                    radius: parent.radius
+                    color: progress.foreground
+                    opacity: seek.enabled ? 1 : 0.6
+                }
             }
         }
         handle: Rectangle {
@@ -126,8 +162,13 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true
+        // The slider carries the spoken value; without it the times speak for themselves.
+        Accessible.role: Accessible.StaticText
+        Accessible.name: progress.durationKnown ? "" : "재생 위치 " + progress.spokenValue
+        Accessible.ignored: progress.durationKnown
         Text {
             objectName: "mediaPositionLabel"
+            Accessible.ignored: true
             text: progress.clock(progress.previewPosition)
             textFormat: Text.PlainText
             color: progress.secondary
@@ -137,7 +178,9 @@ ColumnLayout {
         }
         Item { Layout.fillWidth: true }
         Text {
-            text: progress.clock(progress.duration)
+            objectName: "mediaDurationLabel"
+            Accessible.ignored: true
+            text: Format.mediaLength(progress.duration)
             textFormat: Text.PlainText
             color: progress.secondary
             font.family: progress.theme.fontFamily

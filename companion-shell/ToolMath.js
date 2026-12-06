@@ -171,6 +171,30 @@ function resize(widthText, heightText, targetText, axis) {
             scale: format(Math.round(target / (axis === "width" ? width : height) * 10000) / 100)};
 }
 
+// Scale both original axes independently. Rounding one axis first and then
+// resizing from it changes the requested percentage, especially for small sizes.
+function scaleSize(widthText, heightText, scaleText) {
+    var width = number(widthText), height = number(heightText);
+    if (![width, height].every(function(n) { return n !== null && Number.isInteger(n) && n >= 1 && n <= 10000000; }))
+        return failure("크기는 1~10,000,000 사이의 정수로 입력하세요.");
+    var percentage = number(unitless(scaleText, /%$/));
+    if (percentage === null || percentage <= 0)
+        return failure("배율은 0보다 큰 숫자로 입력하세요.");
+    // A decimal percentage leaves a product such as 161.49999999999997 for
+    // an exact 161.5. Settle it at the 12 digits format() shows, so rounding
+    // and the range check agree with the value the user reads.
+    function settled(n) { return Number((n * percentage / 100).toPrecision(12)); }
+    var exactW = settled(width), exactH = settled(height);
+    if (![exactW, exactH].every(function(n) { return n >= 0.5 && n <= 10000000; }))
+        return failure("계산된 크기가 1~10,000,000 px 범위를 벗어납니다.");
+    var w = Math.round(exactW), h = Math.round(exactH), divisor = gcd(width, height);
+    return {ok: true, width: w, height: h, text: w + " × " + h,
+            ratio: width / divisor + ":" + height / divisor,
+            exact: format(exactW) + " × " + format(exactH),
+            rounded: Math.abs(exactW - w) > 1e-9 || Math.abs(exactH - h) > 1e-9,
+            scale: format(percentage)};
+}
+
 // Fit inside a bounding rectangle without cropping. Integer cross-products
 // choose the limiting axis exactly (each product is at most 10^14).
 function fitSize(widthText, heightText, maxWidthText, maxHeightText, allowUpscale) {
@@ -260,6 +284,31 @@ function hslColor(h, s, l) {
     var offset = lightness - chroma / 2;
     // HEX and integer RGB are the shared, 8-bit representation of a source color.
     return rgbColor.apply(null, channels.map(function(channel) { return Math.round((channel + offset) * 255); }));
+}
+
+// Read the opaque color codes that the tool itself copies, plus the
+// equivalent space-separated CSS syntax. Alpha remains a separate input;
+// reject it here rather than silently dropping transparency.
+function colorCode(text) {
+    if (typeof text !== "string" || text.length > 96) return null;
+    var input = text.normalize("NFKC").trim();
+    var hex = color(input);
+    if (hex) return hex;
+    var match = /^(rgb|hsl)\(\s*([^()]*)\s*\)$/i.exec(input);
+    if (!match || match[2].indexOf("/") !== -1) return null;
+    var body = match[2].trim();
+    var fields = body.indexOf(",") >= 0 ? body.split(",").map(function(value) { return value.trim(); })
+        : body.split(/\s+/);
+    if (fields.length !== 3) return null;
+    if (match[1].toLowerCase() === "rgb") {
+        if (!fields.every(function(value) { return /^\d{1,3}$/.test(value); })) return null;
+        return rgbColor.apply(null, fields);
+    }
+    // Require the CSS percent units on S and L. Reuse the existing hue
+    // wrapping and 8-bit conversion; no clamping or expression evaluation.
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:deg)?$/i.test(fields[0])
+            || !fields.slice(1).every(function(value) { return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)%$/.test(value); })) return null;
+    return hslColor.apply(null, fields);
 }
 
 function rgba(front, opacityText) {

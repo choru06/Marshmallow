@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: MIT
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Layouts
+import "app-icons" as Artwork
+import "icons/Fluent.js" as Fluent
+import "AudioDeviceLogic.js" as Logic
+
+// The control center's sound-device section: output and input device lists,
+// the chosen microphone's level, and the volume of each app that is playing.
+// Controls.qml loads it only while the section is open, so PipeWire devices
+// and app streams are bound for exactly that time.
+ColumnLayout {
+    id: panel
+    required property var theme
+    // Where keyboard focus goes when the focused row disappears (hot-unplug)
+    // and no neighbouring row is left.
+    property Item fallbackFocus: null
+    readonly property alias audio: audio
+    spacing: 6
+    Layout.fillWidth: true
+
+    AudioDeviceState { id: audio }
+
+    readonly property var micNode: audio.defaultSource && audio.defaultSource.audio ? audio.defaultSource : null
+    readonly property int micPercent: Logic.percent(micNode)
+    readonly property bool micMuted: !!micNode && micNode.audio.muted === true
+
+    // Arrow keys walk a device list; focus that would be lost stays in the list.
+    function focusRow(repeater, index) {
+        for (const at of [index, index - 1]) {
+            const item = at >= 0 && at < repeater.count ? repeater.itemAt(at) : null;
+            if (item && item.visible) { item.forceActiveFocus(Qt.TabFocusReason); return true; }
+        }
+        return false;
+    }
+    function holdsFocus(item) {
+        for (let node = panel.Window.activeFocusItem; node; node = node.parent)
+            if (node === item) return true;
+        return false;
+    }
+    function rescueFocus(repeater, index) {
+        Qt.callLater(() => {
+            if (focusRow(repeater, index)) return;
+            if (panel.fallbackFocus && panel.fallbackFocus.visible) panel.fallbackFocus.forceActiveFocus(Qt.TabFocusReason);
+        });
+    }
+    function iconFor(node) {
+        const entries = Artwork.AppIcons.entries || {};
+        const exact = Artwork.AppIcons.exactEntries || {};
+        const keys = Logic.streamIconKeys(node);
+        for (const key of keys) {
+            const entry = exact[key] || entries[key];
+            if (entry) return Artwork.AppIcons.source(entry, "", "application-x-executable");
+        }
+        return "";
+    }
+
+    component Heading: Text {
+        required property string title
+        Layout.fillWidth: true
+        Layout.topMargin: 4
+        leftPadding: 4
+        text: title
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        font.family: panel.theme.fontFamily
+        font.variableAxes: panel.theme.fontAxes(Font.Bold)
+        font.weight: Font.Bold
+        font.pixelSize: panel.theme.typeScale.caption
+        color: panel.theme.secondary
+        Accessible.role: Accessible.Heading
+        Accessible.name: title
+    }
+    component Note: Text {
+        property bool alert: false
+        Layout.fillWidth: true
+        Layout.minimumHeight: 48
+        leftPadding: 12
+        rightPadding: 12
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font.family: panel.theme.fontFamily
+        font.variableAxes: panel.theme.fontAxes(Font.Normal)
+        font.pixelSize: panel.theme.typeScale.control
+        color: alert ? panel.theme.berry : panel.theme.secondary
+        Accessible.role: alert ? Accessible.AlertMessage : Accessible.StaticText
+        Accessible.name: text
+    }
+
+    // One device. Choosing it asks PipeWire for a new default, then waits for
+    // PipeWire to report it before the row is shown as current.
+    component DeviceRow: TouchButton {
+        id: row
+        required property var modelData
+        required property int index
+        required property bool sink
+        required property Repeater list
+        readonly property string kind: Logic.deviceKind(modelData, sink)
+        readonly property bool current: modelData.id === (sink ? audio.defaultSinkId : audio.defaultSourceId)
+        readonly property var pending: audio.pendingFor(sink)
+        readonly property bool waiting: !!pending && pending.id === modelData.id
+        readonly property string status: current ? "사용 중" : waiting ? "바꾸는 중…" : ""
+        objectName: (sink ? "audioDeviceOutput_" : "audioDeviceInput_") + modelData.id
+        theme: panel.theme
+        plain: !current
+        accent: current
+        baseHeight: 56
+        Layout.fillWidth: true
+        leftPadding: 12
+        rightPadding: 12
+        curve: 14
+        text: Logic.deviceLabel(modelData)
+        label: text + ", " + Logic.kindText(kind, sink)
+        Accessible.role: Accessible.RadioButton
+        Accessible.checkable: true
+        Accessible.checked: current
+        Accessible.description: status
+        onClicked: audio.select(sink, modelData)
+        Keys.onUpPressed: event => { event.accepted = index > 0 && panel.focusRow(list, index - 1); }
+        Keys.onDownPressed: event => { event.accepted = index + 1 < list.count && panel.focusRow(list, index + 1); }
+        contentItem: RowLayout {
+            spacing: 10
+            transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
+            ShellGlyph {
+                theme: panel.theme
+                tone: row.background.foreground
+                source: Fluent.urlFor(Logic.kindSymbol(row.kind, row.sink))
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+                Text {
+                    Layout.fillWidth: true
+                    text: row.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: panel.theme.fontFamily
+                    font.variableAxes: panel.theme.fontAxes(row.current ? Font.DemiBold : Font.Normal)
+                    font.weight: row.current ? Font.DemiBold : Font.Normal
+                    font.pixelSize: panel.theme.typeScale.control
+                    color: row.background.foreground
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: Logic.kindText(row.kind, row.sink)
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: panel.theme.fontFamily
+                    font.variableAxes: panel.theme.fontAxes(Font.Normal)
+                    font.pixelSize: panel.theme.typeScale.caption
+                    color: row.current ? row.background.foreground : panel.theme.secondary
+                }
+            }
+            Text {
+                visible: text !== ""
+                text: row.status
+                textFormat: Text.PlainText
+                font.family: panel.theme.fontFamily
+                font.variableAxes: panel.theme.fontAxes(Font.Normal)
+                font.pixelSize: panel.theme.typeScale.caption
+                color: row.current ? row.background.foreground : panel.theme.secondary
+            }
+        }
+    }
+
+    // A square 48 px mute switch shared by the microphone and the app rows.
+    component MuteButton: TouchButton {
+        required property bool muted
+        required property string target
+        theme: panel.theme
+        plain: !muted
+        accent: muted
+        symbol: muted ? "volume-mute" : "speaker"
+        baseHeight: 48
+        Layout.preferredWidth: 48
+        Layout.preferredHeight: 48
+        Layout.alignment: Qt.AlignVCenter
+        label: target + (muted ? " 음소거 해제" : " 음소거")
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: muted
+    }
+
+    Note {
+        objectName: "audioDevicesUnavailable"
+        visible: !audio.ready
+        text: "PipeWire에 연결되지 않아 소리 장치를 바꿀 수 없습니다."
+    }
+
+    // ── 소리 출력 ──
+    Heading { visible: audio.ready; title: "소리 출력" }
+    Note {
+        objectName: "audioOutputsEmpty"
+        visible: audio.ready && audio.outputs.length === 0
+        text: "소리 출력 장치가 없습니다."
+    }
+    Repeater {
+        id: outputList
+        model: audio.outputs
+        DeviceRow {
+            sink: true
+            list: outputList
+        }
+        onItemRemoved: (index, item) => { if (panel.holdsFocus(item)) panel.rescueFocus(outputList, index); }
+    }
+    Note {
+        objectName: "audioOutputOther"
+        visible: audio.ready && !!audio.defaultSink && !audio.outputs.some(node => node.id === audio.defaultSinkId)
+        text: visible ? "지금 기본 출력: " + Logic.deviceLabel(audio.defaultSink) + " (목록 밖의 가상 장치)" : ""
+    }
+    Note {
+        objectName: "audioOutputMessage"
+        visible: audio.outputMessage !== ""
+        alert: true
+        text: audio.outputMessage
+    }
+
+    // ── 마이크 ──
+    Heading { visible: audio.ready; title: "마이크" }
+    Note {
+        objectName: "audioInputsEmpty"
+        visible: audio.ready && audio.inputs.length === 0
+        text: "마이크가 없습니다."
+    }
+    Repeater {
+        id: inputList
+        model: audio.inputs
+        DeviceRow {
+            sink: false
+            list: inputList
+        }
+        onItemRemoved: (index, item) => { if (panel.holdsFocus(item)) panel.rescueFocus(inputList, index); }
+    }
+    Note {
+        objectName: "audioInputMessage"
+        visible: audio.inputMessage !== ""
+        alert: true
+        text: audio.inputMessage
+    }
+    RowLayout {
+        objectName: "selectedMicrophone"
+        visible: audio.ready && panel.micPercent >= 0
+        Layout.fillWidth: true
+        spacing: 6
+        LevelBar {
+            objectName: "selectedMicrophoneLevel"
+            theme: panel.theme
+            Layout.fillWidth: true
+            adaptiveLabel: true
+            label: "선택한 마이크"
+            symbol: "audio-input-microphone"
+            level: Math.max(0, Math.min(100, panel.micPercent))
+            onSettled: amount => audio.setNodeVolume(panel.micNode, amount)
+        }
+        MuteButton {
+            objectName: "selectedMicrophoneMute"
+            muted: panel.micMuted
+            target: "선택한 마이크"
+            onClicked: audio.toggleNodeMute(panel.micNode)
+        }
+    }
+
+    // ── 앱 음량 ──
+    Heading { visible: audio.ready; title: "앱 음량" }
+    Note {
+        objectName: "appVolumesEmpty"
+        visible: audio.ready && audio.streams.length === 0
+        text: "지금 소리를 내는 앱이 없습니다."
+    }
+    Repeater {
+        id: streamList
+        model: audio.streams
+        RowLayout {
+            id: stream
+            required property var modelData
+            required property int index
+            readonly property int percent: Logic.percent(modelData)
+            readonly property string name: Logic.streamLabel(modelData)
+            readonly property string icon: panel.iconFor(modelData)
+            readonly property Item levelBar: appLevel
+            objectName: "appVolume_" + modelData.id
+            Layout.fillWidth: true
+            spacing: 6
+            Item {
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                Layout.alignment: Qt.AlignVCenter
+                Accessible.ignored: true
+                Image {
+                    anchors.fill: parent
+                    visible: stream.icon !== "" && status === Image.Ready
+                    source: stream.icon
+                    sourceSize: Qt.size(64, 64)
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                }
+                ShellGlyph {
+                    anchors.centerIn: parent
+                    width: 22
+                    height: 22
+                    visible: stream.icon === ""
+                    theme: panel.theme
+                    tone: panel.theme.secondary
+                    source: Fluent.urlFor("apps")
+                }
+            }
+            LevelBar {
+                id: appLevel
+                objectName: "appVolumeLevel_" + stream.modelData.id
+                theme: panel.theme
+                Layout.fillWidth: true
+                adaptiveLabel: true
+                enabled: stream.percent >= 0
+                label: stream.name
+                symbol: ""
+                level: Math.max(0, Math.min(100, stream.percent))
+                Accessible.name: stream.name + " 음량"
+                onSettled: amount => audio.setNodeVolume(stream.modelData, amount)
+            }
+            MuteButton {
+                objectName: "appVolumeMute_" + stream.modelData.id
+                enabled: stream.percent >= 0
+                muted: !!stream.modelData.audio && stream.modelData.audio.muted === true
+                target: stream.name
+                onClicked: audio.toggleNodeMute(stream.modelData)
+            }
+        }
+        // A closed app takes its row with it; focus moves to a neighbour's slider.
+        onItemRemoved: (index, item) => {
+            if (!panel.holdsFocus(item)) return;
+            Qt.callLater(() => {
+                const next = streamList.itemAt(Math.min(index, streamList.count - 1));
+                const bar = next ? next.levelBar : null;
+                if (bar && bar.visible && bar.enabled) bar.forceActiveFocus(Qt.TabFocusReason);
+                else if (panel.fallbackFocus && panel.fallbackFocus.visible) panel.fallbackFocus.forceActiveFocus(Qt.TabFocusReason);
+            });
+        }
+    }
+}

@@ -359,6 +359,35 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_replacement_interrupts_only_automatic_departure() {
+            notificationTheme.fades = true;
+            notificationTheme.motionOverrides = ({exitStyle: "shrink"});
+            const value = root.note(63);
+            value.expireTimeout = 0;
+            notificationCenter.arrivalOrder = ({63: 1});
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            card.expirePopup();
+            tryVerify(() => card.dismissalScale < 1 && card.dismissing);
+            const scale = card.dismissalScale;
+            const offset = card.restingOffset;
+            const opacity = card.dismissalOpacity;
+            notificationCenter.arrivalOrder = ({63: 2});
+            compare(card.dismissing, false);
+            fuzzyCompare(card.dismissalScale, scale, 0.001);
+            fuzzyCompare(card.restingOffset, offset, 0.001);
+            fuzzyCompare(card.dismissalOpacity, opacity, 0.001);
+            tryCompare(card, "dismissalScale", 1, 2000);
+            tryCompare(card, "dismissalOpacity", 1, 2000);
+            tryCompare(card, "returning", false, 2000);
+            compare(expired.count, 0, "the old automatic exit is not delivered");
+            compare(findChild(card, "notificationExpiry").running, false, "never-expire stays disabled");
+            card.dismissWithSwipe(1);
+            notificationCenter.arrivalOrder = ({63: 3});
+            compare(card.dismissing, true, "an explicit dismissal is not reversed");
+            tryCompare(swiped, "count", 1, 2000);
+            compare(expired.count, 0);
+        }
         function test_popup_expiry_does_not_race_return_writer() {
             const value = root.note(61);
             value.expireTimeout = 0;
@@ -894,6 +923,21 @@ Item {
             notificationState.page = "notifications";
         }
         // C32: a transient popup is never kept in the history, so its swipe says "닫기".
+        // Keyboard users dismiss the focused card without tabbing to its close button.
+        function test_delete_key_dismisses_focused_card_without_activation() {
+            const card = makeCard({floating: true});
+            card.finishEntrance();
+            const surface = findChild(card, "notificationSurface");
+            surface.forceActiveFocus();
+            verify(surface.activeFocus);
+            verify(surface.Accessible.description.indexOf("Delete") >= 0);
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+            compare(root.defaultCalls, 0);
+            card.dismissing = true;
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+        }
         function test_transient_popup_swipe_says_close() {
             const kept = makeCard({floating: true});
             compare(findChild(kept, "swipeHint").text, "보관");

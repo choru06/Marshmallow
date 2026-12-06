@@ -18,7 +18,8 @@ var aliases = {
     "remote-control": "remote", "utilities": "tools", "toolbox": "tools",
     "sparkles": "sparkle", "magic": "sparkle", "edit-paste": "clipboard",
     "favorite": "heart", "favourite": "heart", "audio-volume-muted": "volume-mute",
-    "audio-volume-off": "volume-mute", "audio-input-microphone": "microphone", "processor": "cpu"
+    "audio-volume-off": "volume-mute", "audio-input-microphone": "microphone", "processor": "cpu",
+    "night-light-symbolic": "night-light", "redshift": "night-light"
 };
 var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "columns", "grid",
              "speaker", "sun", "dismiss", "restore", "keyboard", "palette", "list",
@@ -26,7 +27,7 @@ var names = ["bell", "home", "apps", "windows", "search", "settings", "swap", "c
              "wifi", "bluetooth", "next", "back", "display", "battery", "moon", "pin",
              "lock", "logout", "restart", "power", "play", "pause", "skip-next", "skip-back", "timer", "camera", "edit", "help",
              "calendar", "memo", "tasks", "weather", "remote", "tools", "sparkle",
-             "clipboard", "heart", "volume-mute", "cpu", "microphone"];
+             "clipboard", "heart", "volume-mute", "cpu", "microphone", "night-light"];
 
 function urlFor(id) {
     var name = aliases[id] || id;

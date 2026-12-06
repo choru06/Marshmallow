@@ -91,12 +91,38 @@ class OutputTests(unittest.TestCase):
                  patch.object(out, "managed_socket", return_value=Path(tmp)/"control"), \
                  patch.object(out, "current_outputs", side_effect=states), patch.object(out, "run") as run, \
                  contextlib.redirect_stdout(io.StringIO()) as stream:
-                self.assertEqual(out.main(["--output","DP-1","--rotation","90","--apply","--gui-confirm"]), 0)
+                self.assertEqual(out.main(["--output","DP-1","--rotation","90","--apply","--gui-confirm",
+                                           "--expected-state",out.state_fingerprint("kwin", original)]), 0)
                 events = [json.loads(line)["event"] for line in stream.getvalue().splitlines()]
                 self.assertEqual(events, ["pending", final])
                 self.assertEqual(run.call_count, 1 if final == "kept" else 2)
                 if final == "reverted":
                     self.assertIn("output.7.rotation.normal", run.call_args.args[0])
+
+    def test_gui_preview_fingerprint_rejects_stale_same_name_before_any_write(self):
+        original = out.row("DP-1", 1, "normal", id=7)
+        env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_COMPOSITOR":"kwin", "WAYLAND_DISPLAY":"test"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True), \
+             patch.object(out, "managed_socket", return_value=Path(tmp)/"control"), \
+             patch.object(out, "current_outputs", return_value=[original]), contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(out.main(["--preview"]), 0)
+            token = json.loads(stream.getvalue())["value"]["expectedState"]
+        self.assertEqual(token, out.state_fingerprint("kwin", original))
+        for changed in (dict(original, scale=1.25), dict(original, rotation="180"), dict(original, id=8)):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp, \
+                 patch.dict(os.environ, env, clear=True), patch.object(out, "managed_socket", return_value=Path(tmp)/"control"), \
+                 patch.object(out, "current_outputs", return_value=[changed]), patch.object(out, "apply_commands") as apply, \
+                 contextlib.redirect_stdout(io.StringIO()) as stream, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(out.main(["--output","DP-1","--rotation","90","--apply","--gui-confirm","--expected-state",token]), 1)
+                self.assertEqual(json.loads(stream.getvalue()), {"event":"stale"})
+                apply.assert_not_called()
+
+    def test_gui_cannot_apply_without_valid_preview_fingerprint(self):
+        for extra in ([], ["--expected-state","invalid"]):
+            with patch.object(out, "current_outputs") as current, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    out.main(["--output","DP-1","--rotation","90","--apply","--gui-confirm",*extra])
+                current.assert_not_called()
 
     def test_preview_requires_single_managed_supported_output(self):
         state = out.row("DP-1", 1, "normal")
