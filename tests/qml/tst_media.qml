@@ -88,8 +88,9 @@ Item {
             theme.travel = 0;
             card.pickerOpen = false;
             Mpris.players.values = [];
-            media.preferredPlayer = "";
-            media.recentPlayer = "";
+            media.preferredInstance = null;
+            media.recentInstance = null;
+            media.playingAtChoice = [];
             media.lastShown = "";
             media.trackProgress = false;
             for (const player of [first, second, third, replacement]) {
@@ -339,7 +340,7 @@ Item {
             verify(!media.raisePlayer());
             compare(first.raiseCalls, 1);
             first.playbackState = MprisPlaybackState.Paused;
-            media.preferredPlayer = first.dbusName;
+            verify(media.selectPlayerInstance(first));
             Mpris.players.values = [first, second];
             compare(media.player, first);
             verify(media.paused);
@@ -505,7 +506,7 @@ Item {
         }
         function test_shared_card_pause_selection_and_narrow_controls() {
             Mpris.players.values = [first, second];
-            media.preferredPlayer = first.dbusName;
+            verify(media.selectPlayerInstance(first));
             card.width = 232;
             wait(30);
             mouseClick(findChild(card, "mediaCardToggle"));
@@ -593,6 +594,42 @@ Item {
             media.cyclePlayer();
             compare(media.player, first);
             compare(media.preferredPlayer, first.dbusName, "the swap button is an explicit choice");
+        }
+        function test_restarted_pinned_player_returns_to_automatic_mode() {
+            second.playbackState = MprisPlaybackState.Paused;
+            replacement.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayerInstance(second));
+            verify(media.pinned);
+            compare(media.player,second);
+            Mpris.players.values = [first,replacement];
+            compare(media.preferredPlayer,"");
+            verify(!media.pinned);
+            compare(media.player,first);
+            verify(media.selectPlayerInstance(replacement));
+            compare(media.player,replacement);
+            verify(media.pinned);
+        }
+        function test_recent_choice_does_not_transfer_to_restarted_player() {
+            Mpris.players.values = [second,first];
+            media.toggle();
+            compare(media.player,second);
+            verify(!second.isPlaying);
+            replacement.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [replacement,first];
+            compare(media.recentPlayer,"");
+            compare(media.player,first);
+            verify(!media.pinned);
+        }
+        function test_restarted_playing_peer_takes_over_recent_paused_player() {
+            Mpris.players.values = [first,second];
+            media.toggle();
+            compare(media.player,first);
+            verify(!first.isPlaying);
+            Mpris.players.values = [first,replacement];
+            compare(media.player,replacement);
+            compare(media.recentPlayer,"");
+            verify(!media.pinned);
         }
         function test_explicit_pin_can_return_to_automatic_selection() {
             first.playbackState = MprisPlaybackState.Paused;
