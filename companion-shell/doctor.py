@@ -21,7 +21,9 @@ SHELL_DIR = Path(__file__).resolve().parent
 # exactly the same files. Groups only label the report.
 TOOL_FILES = frozenset("""
     ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml
-    ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml
+    ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml WorldClock.js WorldClockTool.qml
+    SplitMath.js SplitTool.qml
+    RandomPick.js RandomTool.qml
 """.split())
 CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py portal_capture.py".split())
 REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
@@ -45,22 +47,24 @@ FILE_GROUPS = (
      or name == "../apps/run_app.py"),
     ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
     ("weather", "날씨 파일", lambda name: name.startswith(("weather/", "Weather"))),
-    ("integration", "KDE 연결 파일", lambda name: name in INTEGRATION_FILES),
+    ("integration", "세션 연결 파일", lambda name: name in INTEGRATION_FILES),
     ("icons", "아이콘 파일", lambda name: name.startswith("icons/") and name.endswith(".svg")),
 )
 START_FILE_LIST = re.compile(r"^for file in (.+?); do$", re.MULTILINE | re.DOTALL)
+PLASMA_FILE_LIST = re.compile(r"^for plasma_file in (.+?); do$", re.MULTILINE | re.DOTALL)
 
 
-def required_files(shell_dir=SHELL_DIR):
+def required_files(shell_dir=SHELL_DIR, *, standalone=False):
     """Return start.sh's required bundle files, or None when it cannot be read."""
     try:
         text = (Path(shell_dir) / "start.sh").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
     match = START_FILE_LIST.search(text)
-    if not match:
+    plasma = PLASMA_FILE_LIST.search(text)
+    if not match or not plasma:
         return None
-    names = match.group(1).replace("\\\n", " ").split()
+    names = (match.group(1) + ("" if standalone else " " + plasma.group(1))).replace("\\\n", " ").split()
     if not names or any(name.startswith("/") or "\0" in name or "$" in name for name in names):
         return None
     return list(dict.fromkeys(names))
@@ -233,7 +237,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
             ("Plasma Wayland 세션" if kind == "plasma" else "KWin 독립 세션")
             + "의 터미널에서 다시 확인하세요. 점검 도구는 서비스를 시작하지 않습니다.")
 
-    names = required_files(shell_dir)
+    names = required_files(shell_dir, standalone=kind != "plasma")
     if names is None:
         add("files-shell", "배포 파일", "셸 핵심 파일", "fail", "start.sh에서 필수 파일 목록을 읽지 못했습니다.",
             "새 배포본을 다시 받거나 설치 업데이트를 확인하세요. 개인 설정 파일은 별도입니다.")

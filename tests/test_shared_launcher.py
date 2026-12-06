@@ -25,7 +25,9 @@ class SharedLauncherTests(unittest.TestCase):
         shutil.copyfile(SOURCE, self.launcher)
         manifest = re.search(r'for file in (.*?)\s*; do\n\s*\[ -f "\$base/\$file" \]',
                              SOURCE.read_text(), re.S).group(1)
-        for name in manifest.replace('\\\n', ' ').split():
+        plasma = re.search(r'^for plasma_file in (.*?); do$', SOURCE.read_text(), re.S | re.M).group(1)
+        self.plasma_files = plasma.replace('\\\n', ' ').split()
+        for name in manifest.replace('\\\n', ' ').split() + self.plasma_files:
             path = self.shell / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('fixture\n')
@@ -80,6 +82,40 @@ def stop_shells(path):
                 self.assertEqual(calls, ['qs:--version'])
                 self.assertNotIn('KWin 동작:', result.stdout)
                 self.assertIn('Rust', result.stdout)
+
+    def test_trimmed_bundle_runs_only_in_standalone_mode(self):
+        for name in self.plasma_files:
+            (self.shell / name).unlink()
+        for mode in ('--check', '--dry-run', '--run'):
+            with self.subTest(mode=mode):
+                result, calls = self.launch(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ['qs:--no-duplicate' if mode == '--run' else 'qs:--version'])
+        result, calls = self.launch('--run', standalone=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ClockWindowState.qml', result.stderr)
+        self.assertEqual(calls, [])
+        (self.shell / 'window-state/WindowStateLogic.js').unlink()
+        result, calls = self.launch('--check')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('WindowStateLogic.js', result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_missing_switcher_layout_fails_before_starting_the_shell(self):
+        # Build the dependency even on the old manifest, then remove it as a
+        # damaged installation would. Test behavior, not just list membership.
+        layout = self.shell / 'standalone/SwitcherLayout.js'
+        layout.touch()
+        result, calls = self.launch('--check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        layout.unlink()
+        for standalone in (True, False):
+            for mode in ('--check', '--dry-run', '--run'):
+                with self.subTest(standalone=standalone, mode=mode):
+                    result, calls = self.launch(mode, standalone=standalone)
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('배포 파일을 읽을 수 없습니다: standalone/SwitcherLayout.js', result.stderr)
+                    self.assertEqual(calls, [], 'must fail before invoking qs or the bridge')
 
     def test_standalone_preflight_requires_daemon(self):
         self.daemon.unlink()

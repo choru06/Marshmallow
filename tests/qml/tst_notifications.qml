@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "shell" as Shell
+import "shell/NotificationPolicy.js" as Policy
 
 Item {
     id: root
@@ -43,6 +45,8 @@ Item {
         id: notificationCenter
         property var list: []
         property var arrivalOrder: ({})
+        property var readOrder: null
+        function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
@@ -98,8 +102,10 @@ Item {
             root.actionCalls = 0;
             root.dismissCalls = 0;
             root.clearAllCalls = 0;
+            Quickshell.clipboardText = "";
             notificationCenter.list = [];
             notificationCenter.arrivalOrder = ({});
+            notificationCenter.readOrder = null;
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -125,6 +131,38 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_mark_read_keeps_notifications_and_limits_app_scope() {
+            const first = root.note(1), second = root.note(2);
+            first.appName = "메일";
+            second.appName = "메신저";
+            notificationCenter.list = [first, second];
+            notificationCenter.arrivalOrder = ({1:1, 2:2});
+            notificationCenter.readOrder = ({});
+            const history = createTemporaryObject(historyComponent, root, {width:260,height:480});
+            verify(history !== null);
+            waitForRendering(history);
+            const mark = findChild(history,"notificationMarkRead");
+            const list = findChild(history,"notificationHistory");
+            tryCompare(mark,"visible",true);
+            verify(mark.width >= 48 && mark.height >= 48);
+            history.selectedApp = "메일";
+            tryCompare(list,"count",1);
+            tryCompare(mark,"text","읽음 처리 · 1개");
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[1],1);
+            verify(notificationCenter.readOrder[2] === undefined);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,2);
+            history.selectedApp = "";
+            tryCompare(mark,"visible",true);
+            mouseClick(mark);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[2],2);
+            compare(list.count,2);
+            compare(root.dismissCalls,0);
+        }
         function test_touch_tracks_finger_then_commits_without_activation() {
             const card = makeCard();
             const seq = touchEvent(card);
@@ -240,6 +278,62 @@ Item {
             compare(root.defaultCalls, 0);
             compare(swiped.count, 0);
         }
+        function test_history_copy_full_text_without_activation_or_dismissal() {
+            const value = root.note(93);
+            value.summary = "<b>제목</b>";
+            value.body = "첫 줄<br/>둘째 &amp; " + "긴 본문 ".repeat(100);
+            notificationCenter.list = [value];
+            notificationTheme.motionEnabled = false;
+            const history = createTemporaryObject(historyComponent, root, {width: 280, height: 650});
+            verify(history !== null);
+            const list = findChild(history, "notificationHistory");
+            tryCompare(list, "count", 1);
+            tryVerify(() => list.itemAtIndex(0) !== null);
+            const row = list.itemAtIndex(0);
+            const copy = findChild(row, "notificationCopyText");
+            verify(copy !== null && copy.visible);
+            tryVerify(() => copy.width >= 48 && copy.height >= 48);
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "제목\n첫 줄\n둘째 & " + "긴 본문 ".repeat(100));
+            compare(copy.text, "복사했습니다");
+            compare(root.defaultCalls, 0);
+            compare(root.actionCalls, 0);
+            compare(root.dismissCalls, 0);
+            compare(notificationState.page, "notifications");
+            compare(notificationCenter.list.length, 1);
+            keyClick(Qt.Key_Space);
+            compare(root.defaultCalls, 0);
+            const stale = makeCard({historyCopyEnabled: true, note: value});
+            const other = root.note(93);
+            other.body = "새 알림";
+            notificationCenter.list = [other];
+            verify(!stale.copyContents(), "a stale row must not copy an already replaced notification");
+        }
+        function test_copy_is_history_only_and_does_not_override_swipe_or_empty_content() {
+            const value = root.note(94);
+            notificationCenter.list = [value];
+            const popup = makeCard({floating: true, historyCopyEnabled: true, note: value});
+            verify(!findChild(popup, "notificationCopyText").visible);
+            verify(!popup.copyContents());
+            const row = makeCard({historyCopyEnabled: true, note: value});
+            row.activationBlocked = true;
+            verify(!row.copyContents());
+            row.activationBlocked = false;
+            row.dismissing = true;
+            verify(!row.copyContents());
+            row.dismissing = false;
+            notificationCenter.list = [];
+            verify(!row.copyContents());
+            const empty = root.note(95);
+            empty.summary = "";
+            empty.body = " ";
+            notificationCenter.list = [empty];
+            row.note = empty;
+            verify(!findChild(row, "notificationCopyText").visible);
+            verify(!row.copyContents());
+            compare(Quickshell.clipboardText, "");
+        }
         function test_actions_and_close_have_large_touch_targets() {
             const card = makeCard();
             const close = findChild(card, "notificationClose");
@@ -301,6 +395,35 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_replacement_interrupts_only_automatic_departure() {
+            notificationTheme.fades = true;
+            notificationTheme.motionOverrides = ({exitStyle: "shrink"});
+            const value = root.note(63);
+            value.expireTimeout = 0;
+            notificationCenter.arrivalOrder = ({63: 1});
+            const card = makeCard({floating: true, note: value});
+            card.finishEntrance();
+            card.expirePopup();
+            tryVerify(() => card.dismissalScale < 1 && card.dismissing);
+            const scale = card.dismissalScale;
+            const offset = card.restingOffset;
+            const opacity = card.dismissalOpacity;
+            notificationCenter.arrivalOrder = ({63: 2});
+            compare(card.dismissing, false);
+            fuzzyCompare(card.dismissalScale, scale, 0.001);
+            fuzzyCompare(card.restingOffset, offset, 0.001);
+            fuzzyCompare(card.dismissalOpacity, opacity, 0.001);
+            tryCompare(card, "dismissalScale", 1, 2000);
+            tryCompare(card, "dismissalOpacity", 1, 2000);
+            tryCompare(card, "returning", false, 2000);
+            compare(expired.count, 0, "the old automatic exit is not delivered");
+            compare(findChild(card, "notificationExpiry").running, false, "never-expire stays disabled");
+            card.dismissWithSwipe(1);
+            notificationCenter.arrivalOrder = ({63: 3});
+            compare(card.dismissing, true, "an explicit dismissal is not reversed");
+            tryCompare(swiped, "count", 1, 2000);
+            compare(expired.count, 0);
+        }
         function test_popup_expiry_does_not_race_return_writer() {
             const value = root.note(61);
             value.expireTimeout = 0;
@@ -836,6 +959,21 @@ Item {
             notificationState.page = "notifications";
         }
         // C32: a transient popup is never kept in the history, so its swipe says "닫기".
+        // Keyboard users dismiss the focused card without tabbing to its close button.
+        function test_delete_key_dismisses_focused_card_without_activation() {
+            const card = makeCard({floating: true});
+            card.finishEntrance();
+            const surface = findChild(card, "notificationSurface");
+            surface.forceActiveFocus();
+            verify(surface.activeFocus);
+            verify(surface.Accessible.description.indexOf("Delete") >= 0);
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+            compare(root.defaultCalls, 0);
+            card.dismissing = true;
+            keyClick(Qt.Key_Delete);
+            compare(closeRequested.count, 1);
+        }
         function test_transient_popup_swipe_says_close() {
             const kept = makeCard({floating: true});
             compare(findChild(kept, "swipeHint").text, "보관");

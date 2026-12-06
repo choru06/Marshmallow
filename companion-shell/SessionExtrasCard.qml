@@ -4,6 +4,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "SessionExtrasLogic.js" as Logic
+import "ListSync.js" as ListSync
+import "templates" as Templates
 
 // Clipboard history, the input candidate window and live window previews.
 // Power mode and "화면 켜 두기" live once, in the control center's 지금 tier.
@@ -13,9 +15,52 @@ Group {
     property string artwork: ""
     property var stateModel: null
     property bool pinnedOnly: false
+    property var clearSnapshot: null
+    property bool keepPins: true
+    // Only one exact recorded value may be expanded. The view is destroyed
+    // and the reference cleared when it no longer belongs to this history.
+    property string previewValue: ""
+    function closePreview() { previewValue = ""; }
+    function togglePreview(value) {
+        if (!visible || !extras.recordingUsable() || !extras.recordingReady) {
+            closePreview();
+            return;
+        }
+        previewValue = previewValue === value ? "" : Logic.previewTarget(visibleHistory, value, true);
+    }
+    function validatePreview() {
+        if (previewValue && (!visible || !extras.recording
+                || Logic.previewTarget(visibleHistory, previewValue, extras.recordingReady) === ""))
+            closePreview();
+    }
+    function askClear(preserve, opener) {
+        if (!extras.recordingReady || !(preserve ? extras.clipboardHistory.recent.length : extras.history.length)) return;
+        keepPins = preserve;
+        clearSnapshot = extras.clipboardHistory;
+        clearBar.ask(opener);
+    }
+    function confirmClear() {
+        const snapshot = clearSnapshot;
+        clearSnapshot = null;
+        if (extras.clearConfirmedHistory(snapshot, keepPins))
+            filter.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelClear() {
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        clearSnapshot = null;
+    }
+    onVisibleChanged: if (!visible) { cancelClear(); closePreview(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     readonly property var visibleHistory: extras.recording
         ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
+    // A JS array model recreates every delegate on history/filter changes.
+    // Keep the existing record buttons alive for surviving clipboard values.
+    ListModel { id: recordModel }
+    function syncRecords() {
+        ListSync.syncKeyed(recordModel, "entryText", visibleHistory);
+    }
+    onVisibleHistoryChanged: { validatePreview(); syncRecords(); }
+    Component.onCompleted: syncRecords()
     function focusEntry(value, action) {
         Qt.callLater(() => {
             const index = card.visibleHistory.indexOf(value);
@@ -44,7 +89,22 @@ Group {
     }
     Connections {
         target: card.extras
-        function onRecordingChanged() { if (!card.extras.recording) card.resetFilter(); }
+        function onRecordingChanged() {
+            if (!card.extras.recording) {
+                card.cancelClear();
+                card.closePreview();
+                card.resetFilter();
+            }
+        }
+        function onClipboardHistoryChanged() {
+            if (clearBar.confirming && card.clearSnapshot !== card.extras.clipboardHistory) card.cancelClear();
+            card.validatePreview();
+        }
+        function onRecordingReadyChanged() { card.validatePreview(); }
+        function onRecordingDeadlineChanged() {
+            if (card.extras.recordingDeadline > 0 && card.extras.recordingDeadline <= Date.now())
+                card.closePreview();
+        }
     }
     ColumnLayout {
         Layout.fillWidth: true
@@ -130,33 +190,57 @@ Group {
                 onClicked: { filter.clear(); filter.forceActiveFocus(Qt.OtherFocusReason); }
             }
         }
-        GridLayout {
-            Layout.fillWidth: true
+        TouchButton {
+            objectName: "clipboardPinnedOnly"
             visible: card.extras.recording
-            columns: card.compact ? 1 : 2
-            columnSpacing: 4
-            rowSpacing: 4
-            TouchButton {
-                objectName: "clipboardPinnedOnly"
-                theme: card.theme
+            theme: card.theme
+            Layout.fillWidth: true
+            text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
+            accent: card.pinnedOnly
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: card.pinnedOnly
+            onClicked: card.pinnedOnly = !card.pinnedOnly
+        }
+        Templates.InlineConfirmBar {
+            id: clearBar
+            objectName: "clipboardClearConfirmation"
+            theme: card.theme
+            visible: card.extras.recording
+            confirmText: "지우기"
+            message: !card.clearSnapshot ? "" : card.keepPins
+                ? "고정하지 않은 기록 " + card.clearSnapshot.recent.length + "개를 지웁니다. 고정 기록과 현재 클립보드는 유지합니다."
+                : "고정한 기록을 포함해 " + (card.clearSnapshot.pinned.length + card.clearSnapshot.recent.length)
+                    + "개를 지웁니다. 현재 클립보드는 유지합니다."
+            onConfirmed: card.confirmClear()
+            onCanceled: card.clearSnapshot = null
+            GridLayout {
                 Layout.fillWidth: true
-                text: card.pinnedOnly ? "전체 기록 보기" : "고정한 기록만"
-                accent: card.pinnedOnly
-                Accessible.role: Accessible.CheckBox
-                Accessible.checkable: true
-                Accessible.checked: card.pinnedOnly
-                onClicked: card.pinnedOnly = !card.pinnedOnly
-            }
-            TouchButton {
-                objectName: "clipboardClearHistory"
-                theme: card.theme
-                Layout.fillWidth: true
-                text: "모든 기록 지우기"
-                enabled: card.extras.history.length > 0
-                onClicked: {
-                    const keyboard = visualFocus;
-                    card.extras.clearHistory();
-                    if (keyboard) filter.forceActiveFocus(Qt.TabFocusReason);
+                columns: card.compact ? 1 : 2
+                columnSpacing: 4
+                rowSpacing: 4
+                TouchButton {
+                    id: clearRecent
+                    objectName: "clipboardClearUnpinned"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "고정 외 지우기"
+                    label: "고정하지 않은 모든 기록 지우기"
+                    enabled: card.extras.recordingReady && card.extras.clipboardHistory.recent.length > 0
+                    disabledReason: card.extras.recordingReady ? "고정하지 않은 기록이 없습니다." : "기록을 준비하는 중입니다."
+                    onClicked: card.askClear(true, clearRecent)
+                }
+                TouchButton {
+                    id: clearAll
+                    objectName: "clipboardClearHistory"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "모든 기록 지우기"
+                    enabled: card.extras.recordingReady && card.extras.history.length > 0
+                    disabledReason: card.extras.recordingReady ? "지울 기록이 없습니다." : "기록을 준비하는 중입니다."
+                    onClicked: card.askClear(false, clearAll)
                 }
             }
         }
@@ -208,15 +292,16 @@ Group {
         }
         Repeater {
             id: records
-            model: card.visibleHistory
+            model: recordModel
             ColumnLayout {
                 id: record
                 objectName: "clipboardRecord"
-                required property string modelData
-                readonly property string preview: modelData.replace(/\s+/g, " ").slice(0, 100)
-                readonly property bool pinned: card.extras.pinnedHistory.includes(modelData)
+                required property string entryText
+                readonly property string preview: entryText.replace(/\s+/g, " ").slice(0, 100)
+                readonly property bool pinned: card.extras.pinnedHistory.includes(entryText)
                 property alias pinButton: pin
                 property alias copyButton: copyEntry
+                readonly property bool expanded: card.previewValue === entryText && card.extras.recordingReady
                 Layout.fillWidth: true
                 spacing: 4
                 TouchButton {
@@ -226,7 +311,7 @@ Group {
                     Layout.fillWidth: true
                     text: record.preview
                     label: "클립보드 항목 복사: " + text
-                    onClicked: card.extras.copy(record.modelData)
+                    onClicked: card.extras.copy(record.entryText)
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -243,10 +328,11 @@ Group {
                         label: text + ": " + record.preview
                         accent: record.pinned
                         enabled: record.pinned || card.extras.pinnedHistory.length < card.extras.pinLimit
+                        disabledReason: "고정은 " + card.extras.pinLimit + "개까지 할 수 있습니다. 다른 기록의 고정을 먼저 해제하세요."
                         Accessible.role: Accessible.CheckBox
                         Accessible.checkable: true
                         Accessible.checked: record.pinned
-                        onClicked: card.togglePin(record.modelData, visualFocus)
+                        onClicked: card.togglePin(record.entryText, visualFocus)
                     }
                     TouchButton {
                         objectName: "clipboardPasteEntry"
@@ -256,7 +342,7 @@ Group {
                         visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
                         text: "붙여넣기"
                         label: "이전 창에 붙여넣기"
-                        onClicked: card.stateModel.pastePrevious(record.modelData)
+                        onClicked: card.stateModel.pastePrevious(record.entryText)
                     }
                     TouchButton {
                         objectName: "clipboardDeleteEntry"
@@ -265,7 +351,82 @@ Group {
                         Layout.preferredWidth: 1
                         symbol: "window-close"
                         label: "이 기록만 지우기: " + record.preview
-                        onClicked: card.removeEntry(record.modelData, visualFocus)
+                        onClicked: card.removeEntry(record.entryText, visualFocus)
+                    }
+                    TouchButton {
+                        id: previewButton
+                        objectName: "clipboardPreviewEntry"
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: record.expanded ? "미리보기 닫기" : "미리보기"
+                        label: text + ": " + record.preview
+                        enabled: card.extras.recordingReady
+                        accent: record.expanded
+                        Accessible.checkable: true
+                        Accessible.checked: record.expanded
+                        onClicked: card.togglePreview(record.entryText)
+                        Keys.onEscapePressed: event => {
+                            if (!record.expanded) { event.accepted = false; return; }
+                            card.closePreview();
+                            event.accepted = true;
+                        }
+                    }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: active ? 176 : 0
+                    visible: active
+                    active: record.expanded && card.visible
+                    sourceComponent: Rectangle {
+                        radius: Math.min(14, card.theme.radius)
+                        color: card.theme.paper
+                        border.color: viewport.activeFocus ? card.theme.berry : card.theme.stroke
+                        border.width: viewport.activeFocus ? 2 : 1
+                        Flickable {
+                            id: viewport
+                            objectName: "clipboardPreviewViewport"
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            contentWidth: width
+                            contentHeight: fullText.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.VerticalFlick
+                            activeFocusOnTab: true
+                            Accessible.name: "클립보드 원문 미리보기"
+                            function step(delta) {
+                                contentY = Math.max(0, Math.min(Math.max(0, contentHeight - height), contentY + delta));
+                            }
+                            Keys.onUpPressed: step(-32)
+                            Keys.onDownPressed: step(32)
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_PageUp) step(-height);
+                                else if (event.key === Qt.Key_PageDown) step(height);
+                                else if (event.key === Qt.Key_Home) contentY = 0;
+                                else if (event.key === Qt.Key_End) contentY = Math.max(0, contentHeight - height);
+                                else { event.accepted = false; return; }
+                                event.accepted = true;
+                            }
+                            Keys.onEscapePressed: event => {
+                                previewButton.forceActiveFocus(Qt.TabFocusReason);
+                                card.closePreview();
+                                event.accepted = true;
+                            }
+                            ScrollBar.vertical: ScrollBar {}
+                            Text {
+                                id: fullText
+                                objectName: "clipboardPreviewText"
+                                width: Math.max(1, viewport.width - 12)
+                                text: record.expanded ? record.entryText : ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: card.theme.ink
+                                font.family: card.theme.fontFamily
+                                font.pixelSize: card.theme.typeScale.control
+                                Accessible.role: Accessible.StaticText
+                            }
+                        }
                     }
                 }
             }

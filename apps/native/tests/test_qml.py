@@ -21,7 +21,13 @@ class QmlTests(unittest.TestCase):
         cls.app = QGuiApplication.instance() or QGuiApplication([])
 
     def load(self, name, **options):
+        seed_draft = options.pop("seed_draft", None)
         self.notes_temp = tempfile.TemporaryDirectory() if name == "notes" else None
+        if seed_draft is not None:
+            from apps.native.notes_drafts import DraftStore
+            from contextlib import closing
+            with closing(DraftStore(Path(self.notes_temp.name) / "draft-recovery.sqlite3")) as store:
+                store.checkpoint(*seed_draft)
         self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
@@ -66,6 +72,263 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_process_manager(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [{"pid": 42, "name": "Blender", "state": "S", "rssBytes": 1048576, "cpuPercent": 0.0},
+                             {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096, "cpuPercent": 150.0}],
+                    "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        self.assertEqual(self.host.order, "cpu")
+        self.click("sortMemory")
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.item("processSearch").forceActiveFocus()
+        for key in (Qt.Key.Key_B, Qt.Key.Key_L, Qt.Key.Key_E, Qt.Key.Key_N,
+                    Qt.Key.Key_D, Qt.Key.Key_E, Qt.Key.Key_R):
+            QTest.keyClick(self.window, key)
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.click("refreshProcesses")
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_live_refresh_and_failure(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            if len(calls) >= 2:
+                raise OSError("fixture failure")
+            return {"rows": [], "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.click("liveRefresh")
+        self.assertTrue(self.window.property("liveRefresh"))
+        self.window.hide()
+        QTest.qWait(2200)
+        self.assertFalse(self.window.property("liveRunning"))
+        self.assertEqual(len(calls), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.assertFalse(self.window.property("liveRunning"))
+        self.assertEqual(self.warnings, [])
+
+    def test_process_resource_view(self):
+        def reader():
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"totalBytes": 2**30, "usedBytes": 2**29, "percent": 50.0},
+                                  "gpu": {"status": "ok", "devices": [
+                                      {"card": "card0", "vendor": "0x1002", "device": "0x1234",
+                                       "busyPercent": 0, "vramUsedBytes": 0, "vramTotalBytes": 2**30}]} }}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.resources["cpuPercent"], 20.0)
+        self.assertEqual(self.host.resourceHistory[-1]["memory"], 50.0)
+        self.click("openResources")
+        QTest.qWait(50)
+        # Popup is a QObject rather than a QQuickWindow; find by QObject.
+        from PySide6.QtCore import QObject
+        dialog = self.window.findChild(QObject, "resourceDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.property("visible"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(self.warnings, [])
+
+    def test_process_tree_view_and_context_stop_guard(self):
+        from unittest.mock import patch
+        rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
+                 "cpuPercent": 1.0, "state": "S", "threads": 1},
+                {"pid": 43, "parentPid": 42, "name": "Blender", "rssBytes": 8192,
+                 "cpuPercent": 10.0, "state": "S", "threads": 4}]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"], device=1, inode=row["pid"])
+                      for row in rows}
+        def reader():
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        token = self.host.rows[0]["selectionToken"]
+        self.click("toggleProcessTree")
+        self.assertTrue(self.host.treeMode)
+        self.assertEqual([(r["pid"], r["treeDepth"]) for r in self.host.rows], [(42, 0), (43, 1)])
+        self.click("branchToggle42")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42])
+        self.assertTrue(self.host.rows[0]["treeCollapsed"])
+        self.click("expandAllBranches")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42, 43])
+        with patch("apps.native.process_host.StopRequest.prepare") as prepare:
+            self.assertFalse(self.host.prepareStop(43, token))
+            self.host.searchProcesses("Blender")
+            QTest.qWait(50)
+            self.assertEqual(self.item("processList").property("count"), 2)
+            parent = self.host.rows[0]
+            self.assertTrue(parent["contextOnly"])
+            self.assertFalse(parent["stopAllowed"])
+            self.assertFalse(self.host.prepareStop(42, parent["selectionToken"]))
+            prepare.assert_not_called()
+        self.click("toggleProcessTree")
+        self.assertFalse(self.host.treeMode)
+        self.assertEqual([r["pid"] for r in self.host.rows], [43])
+        self.assertEqual(self.warnings, [])
+
+    def test_process_gpu_detail_selection_guard(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        token = self.host.rows[0]["selectionToken"]
+        detail = {"pid": 42, "name": "worker", "status": "ok", "clients": [
+            {"driver": "xe", "pci": "0000:01:00.0", "engines": [{"name": "rcs", "percent": 25.0}],
+             "memory": [{"region": "vram0", "bytes": 1048576}]}]}
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", return_value=detail) as read_gpu:
+            self.assertFalse(self.host.refreshProcessGpu(42, "stale"))
+            self.assertFalse(self.host.refreshProcessGpu(43, token))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertEqual(self.host.resources["processGpu"], detail)
+            read_gpu.assert_called_once_with(identity)
+            self.assertFalse(self.host.refreshProcessGpu(42, token))
+        self.click("openResources")
+        QTest.qWait(50)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertNotIn("processGpu", self.host.resources)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_nvidia_explicit_only(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+                    "resources": {"gpu": {"status": "ok", "devices": [{"vendor": "0x10de", "card": "card0"}]}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", side_effect=lambda _: {"pid": 42, "name": "worker", "status": "empty", "clients": []}), \
+                patch("apps.native.process_host.sample_nvidia_process", return_value={"status": "ok", "devices": []}) as read_gpu:
+            token = self.host.rows[0]["selectionToken"]
+            self.assertFalse(self.host.refreshProcessNvidia(42, "stale"))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_not_called()
+            self.assertTrue(self.host.refreshProcessNvidia(42, self.host.rows[0]["selectionToken"]))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_called_once_with(identity)
+            self.assertEqual(self.host.resources["processGpu"]["nvidia"]["status"], "ok")
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertNotIn("processGpu", self.host.resources)
+            self.assertEqual(read_gpu.call_count, 1)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_stop_requires_fresh_selection(self):
+        from unittest.mock import Mock, patch
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 5, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=1)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        token = self.host.rows[0]["selectionToken"]
+        request = Mock()
+        request.confirm.return_value = "sent"
+        with patch("apps.native.process_host.StopRequest.prepare", return_value=request) as prepare:
+            self.assertFalse(self.host.prepareStop(42, "stale"))
+            prepare.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.assertTrue(self.host.stopPending)
+            self.host.refreshProcesses()
+            self.assertFalse(self.host.busy)
+            self.host.cancelStop()
+            request.cancel.assert_called_once()
+            request.confirm.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.assertIn("신호를 전달", self.host.stopMessage)
+            self.assertFalse(self.host.prepareStop(42, token))
+            self.assertFalse(self.host.prepareStop(42, self.host.rows[0]["selectionToken"]))
+            self.assertEqual(prepare.call_count, 2)
+        self.assertEqual(self.warnings, [])
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")
@@ -101,6 +364,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("copy").property("enabled"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_grouped_input_keyboard_result_and_history(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.forceActiveFocus()
+        self.app.clipboard().setText("1,920 × 1,080")
+        QTest.keyClick(self.window, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(field.property("text"), "1,920 × 1,080")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "2073600")
+        self.assertEqual(self.host.calculationHistory[0]["expression"], "1,920 × 1,080")
+        self.click("copy")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        field.setProperty("text", "1,2")
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(self.item("error").property("text"))
+        self.assertFalse(self.item("copy").property("enabled"))
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_percent_key_and_keyboard(self):
         self.load("calculator")
         field = self.item("expression")
@@ -121,6 +406,68 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(30)
         self.assertEqual(field.property("text"), "25%")
         self.assertEqual(self.item("result").property("text"), "0.25")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_continues_result_with_touch_and_keyboard(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("key×")
+        self.assertEqual(field.property("text"), "5×")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("key4")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "20")
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", len(field.property("text")))
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "20-")
+        QTest.keyClick(self.window, Qt.Key.Key_3)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "17")
+        self.assertEqual([row["answer"] for row in self.host.calculationHistory],
+                         ["17", "20", "5"])
+        # Continuing from a result must leave the field following the host:
+        # an entry reused from the history replaces what the field shows.
+        self.click("openCalculationHistory")
+        self.click("historyExpression2")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2+3")
+        self.click("key=")
+        self.assertEqual(self.item("result").property("text"), "5")
+        self.click("useCalculatorResult")
+        self.assertEqual(field.property("text"), "5")
+        # Re-evaluating 2+3 moved it to the top; 20-3 is next.
+        self.click("openCalculationHistory")
+        self.click("historyExpression1")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "20-3")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_continuation_keeps_explicit_expression_edits(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "2+3")
+        field.setProperty("cursorPosition", 3)
+        self.host.evaluateCalculator()
+        field.forceActiveFocus()
+        field.setProperty("cursorPosition", 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Minus)
+        self.assertEqual(field.property("text"), "2-+3")
+
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        field.setProperty("cursorPosition", 3)
+        QTest.keyClick(self.window, Qt.Key.Key_Left, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyClick(self.window, Qt.Key.Key_4)
+        self.assertEqual(field.property("text"), "2+4")
+        self.host.evaluateCalculator()
+        QTest.keyClick(self.window, Qt.Key.Key_Percent)
+        self.assertEqual(field.property("text"), "2+4%")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator_history_reuse_and_clear(self):
@@ -163,6 +510,37 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(150)
         self.assertTrue(self.item("openCalculationHistory").hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_history_copy_keeps_current_input_and_history(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "7*6")
+        self.host.evaluateCalculator()
+        field.setProperty("text", "2+3")
+        self.host.evaluateCalculator()
+        field.setProperty("text", "1/0")
+        self.host.evaluateCalculator()
+        before = self.host.calculationHistory
+        error = self.item("error").property("text")
+        self.app.clipboard().setText("unchanged")
+        self.click("openCalculationHistory")
+        self.assertEqual(self.app.clipboard().text(), "unchanged")
+        self.click("historyCopy1")
+        self.assertEqual(self.app.clipboard().text(), "42")
+        self.assertEqual(self.item("historyCopyFeedback").property("text"), "결과를 복사했습니다")
+        self.assertTrue(self.item("closeCalculationHistory").property("visible"))
+        first = self.item("historyCopy0")
+        first.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.app.clipboard().text(), "5")
+        self.assertEqual(self.host.calculationHistory, before)
+        self.click("closeCalculationHistory")
+        self.assertEqual(field.property("text"), "1/0")
+        self.assertEqual(self.item("error").property("text"), error)
+        self.click("openCalculationHistory")
+        self.assertFalse(self.item("historyCopyFeedback").property("visible"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_ai_calculator(self):
@@ -286,6 +664,364 @@ class QmlTests(unittest.TestCase):
         finally:
             other.close()
         self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_close_is_never_blocked_by_a_failing_draft_store(self):
+        import sqlite3
+        self.load("notes")
+        self.assertTrue(self.host.draftAvailable)
+
+        def broken(*_args):
+            raise sqlite3.OperationalError("disk is full")
+
+        # A full or read-only disk: the recovery copy can no longer be removed.
+        self.host._draft.clear = broken
+        self.window.close()
+        QTest.qWait(50)
+        self.assertFalse(self.window.isVisible(), "a clean window must close")
+
+        self.window.show()
+        QTest.qWait(50)
+        self.window.setProperty("closeConfirmed", False)
+        self.click("newNote")
+        self.item("noteBody").setProperty("text", "unsaved")
+        self.assertTrue(self.window.property("dirty"))
+        self.window.close()
+        QTest.qWait(200)
+        self.assertTrue(self.window.isVisible(), "unsaved text still asks first")
+        self.click("confirmButton")
+        QTest.qWait(200)
+        self.assertFalse(self.window.isVisible(), "discarding must close the window")
+
+    def test_notes_markdown_format_selection_and_checklist(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "한글 😀")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.app.clipboard().setText("unchanged")
+        self.click("openNoteFormat")
+        self.click("format_bold")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "**한글 😀**")
+        self.assertEqual(body.property("selectedText"), "한글 😀")
+        self.assertTrue(body.property("activeFocus"))
+        self.assertTrue(body.property("canUndo"))
+        self.assertEqual(self.app.clipboard().text(), "unchanged")
+        # Qt's native remove/insert history may require two undo steps.
+        for _ in range(2):
+            if body.property("text") == "한글 😀":
+                break
+            self.click("undoNoteBody")
+        self.assertEqual(body.property("text"), "한글 😀")
+        body.setProperty("text", "first\n- second\n- [x] third")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+        self.click("openNoteFormat")
+        self.click("format_checklist")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "- [ ] first\n- [ ] second\n- [x] third")
+        self.click("openNoteFormat")
+        self.click("format_toggleTask")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "- [x] first\n- [x] second\n- [x] third")
+        self.click("openNoteFormat")
+        self.click("format_toggleTask")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "- [ ] first\n- [ ] second\n- [ ] third")
+        self.click("openNoteFormat")
+        self.click("cancelButton")
+        self.assertEqual(body.property("text"), "- [ ] first\n- [ ] second\n- [ ] third")
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.click("toggleNotePreview")
+        self.assertIn("☐", self.window.property("previewHtml"))
+        self.assertFalse(self.item("openNoteFormat").property("visible"))
+        self.click("toggleNotePreview")
+        self.click("discardNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_markdown_preview_preserves_source_and_undo(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "# 한글 😀\n\n**강조**\n\n- 항목\n\n[링크](https://example.invalid)\n\n![대체](file:///private)\n\n<img src='https://example.invalid/pixel'>"
+        body.setProperty("text", source)
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_X)
+        edited = body.property("text")
+        self.assertTrue(body.property("canUndo"))
+        self.app.clipboard().setText("unchanged")
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").property("readOnly"))
+        html = self.window.property("previewHtml")
+        self.assertIn("<h1", html)
+        self.assertIn("한글", html)
+        self.assertIn("강조", html)
+        self.assertIn("<ul", html)
+        self.assertIn("링크", html)
+        self.assertIn("[이미지", html)
+        # Escaped raw HTML may appear as literal text; no active resource
+        # attributes or link elements may reach the preview renderer.
+        from html.parser import HTMLParser
+
+        class Check(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if tag in ("a", "img", "script", "iframe", "object", "svg"):
+                    raise AssertionError("Unexpected active element: " + tag)
+                if any(key != "style" for key, _ in attrs):
+                    raise AssertionError("Unexpected attribute: " + str(attrs))
+
+        Check().feed(html)
+        self.assertNotIn("file:///private", html)
+        self.assertEqual(body.property("text"), edited)
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.assertEqual(self.app.clipboard().text(), "unchanged")
+        self.click("toggleNotePreview")
+        self.assertFalse(self.window.property("previewOpen"))
+        self.assertTrue(body.property("activeFocus"))
+        self.assertTrue(body.property("canUndo"))
+        self.shortcut(Qt.Key.Key_Z)
+        self.assertEqual(body.property("text"), source)
+        self.click("toggleNotePreview")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(self.window.property("previewOpen"))
+        self.click("discardNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_preview_limit_and_trash_read_only(self):
+        self.load("notes")
+        self.assertFalse(self.host.previewMarkdown("x" * 65537)["ok"])
+        note = self.host.saveNote("", 0, "saved", "# Heading")["value"]
+        self.host.trashNote(note["id"], note["revision"], True)
+        self.shortcut(Qt.Key.Key_F)
+        self.click("trashTab")
+        self.click("note_" + note["id"])
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").property("readOnly"))
+        self.assertFalse(self.window.property("dirty"))
+        self.click("toggleNotePreview")
+        self.assertTrue(self.item("noteBody").property("readOnly"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_tags_filter_and_draft_protection(self):
+        self.load("notes")
+        first = self.host.saveNote("", 0, "Zulu", "shared")["value"]["id"]
+        second = self.host.saveNote("", 0, "Alpha", "shared")["value"]["id"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("note_" + first)
+        self.click("editNoteTags")
+        field = self.item("noteTagsField")
+        field.setProperty("text", "작업, Café, café")
+        self.click("confirmButton")
+        self.assertEqual(self.window.property("noteTags"), "작업, Café")
+        self.assertEqual(self.host.readNote(first)["value"]["tags"], "작업, Café")
+        self.assertFalse(self.window.property("dirty"))
+        body = self.item("noteBody")
+        body.setProperty("text", "unsaved")
+        self.assertFalse(self.item("editNoteTags").property("enabled"))
+        self.click("backToNotes")
+        self.click("openTagFilter")
+        self.item("tagFilterField").setProperty("text", "CAFÉ")
+        self.click("confirmButton")
+        self.assertEqual(self.window.property("tagFilter"), "CAFÉ")
+        self.assertEqual(self.item("notesList").property("count"), 1)
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("text"), "unsaved")
+        self.click("clearTagFilter")
+        self.assertEqual(self.item("notesList").property("count"), 2)
+        self.assertEqual(self.window.property("tagFilter"), "")
+        self.click("resumeDraft")
+        self.click("discardNote")
+        self.click("editNoteTags")
+        self.item("noteTagsField").setProperty("text", "")
+        self.click("confirmButton")
+        self.assertEqual(self.host.readNote(first)["value"]["tags"], "")
+        self.assertEqual(self.host.readNote(second)["value"]["tags"], "")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_checkpoint_and_explicit_save(self):
+        self.load("notes")
+        self.click("newNote")
+        self.item("noteTitle").setProperty("text", "recoverable")
+        self.item("noteBody").setProperty("text", "한글 😀")
+        QTest.qWait(950)
+        self.assertEqual(self.host.draftStatus, "복구용 초안 보관됨 · 메모는 미저장")
+        self.assertEqual(self.host._draft.snapshot, {"title": "recoverable", "body": "한글 😀"})
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.click("saveNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertFalse(self.window.property("dirty"))
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["title"], "recoverable")
+        self.item("noteBody").setProperty("text", "second edit")
+        QTest.qWait(950)
+        self.assertIsNotNone(self.host._draft.snapshot)
+        self.click("discardNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.item("noteBody").property("text"), "한글 😀")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_deferral_then_restore_as_new(self):
+        self.load("notes", seed_draft=("old draft", "recover this"))
+        self.assertTrue(self.host.draftPending)
+        self.click("openDraftRecovery")
+        self.click("cancelButton")
+        self.assertTrue(self.host.draftPending)
+        self.click("newNote")
+        self.item("noteBody").setProperty("text", "other draft")
+        QTest.qWait(950)
+        self.assertEqual(self.host._draft.snapshot["body"], "recover this")
+        self.assertFalse(self.item("openDraftRecovery").property("enabled"))
+        self.click("discardNote")
+        self.click("openDraftRecovery")
+        self.click("confirmButton")
+        self.assertFalse(self.host.draftPending)
+        self.assertEqual(self.window.property("noteId"), "")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.item("noteBody").property("text"), "recover this")
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.click("saveNote")
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.host.listNotes("", False)["value"][0]["title"], "old draft")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_recovery_discard_requires_confirmation(self):
+        self.load("notes", seed_draft=("draft", "keep"))
+        self.click("openDraftRecovery")
+        self.click("discardPendingDraft")
+        self.click("cancelButton")
+        self.assertTrue(self.host.draftPending)
+        self.click("openDraftRecovery")
+        self.click("discardPendingDraft")
+        self.click("confirmButton")
+        self.assertFalse(self.host.draftPending)
+        self.assertIsNone(self.host._draft.snapshot)
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_editor_undo_redo_and_identical_document_history(self):
+        self.load("notes")
+        first = self.host.saveNote("", 0, "same", "same")["value"]["id"]
+        second = self.host.saveNote("", 0, "same", "same")["value"]["id"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("note_" + first)
+        body = self.item("noteBody")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_X)
+        self.assertTrue(self.item("undoNoteBody").property("enabled"))
+        self.assertTrue(self.window.property("dirty"))
+        self.click("undoNoteBody")
+        self.assertEqual(body.property("text"), "same")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertTrue(self.item("redoNoteBody").property("enabled"))
+        self.click("redoNoteBody")
+        self.assertNotEqual(body.property("text"), "same")
+        self.shortcut(Qt.Key.Key_Z)
+        self.assertEqual(body.property("text"), "same")
+        self.assertTrue(body.property("canRedo"))
+
+        title = self.item("noteTitle")
+        title.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End)
+        QTest.keyClick(self.window, Qt.Key.Key_X)
+        self.shortcut(Qt.Key.Key_Z)
+        self.assertEqual(title.property("text"), "same")
+        self.assertTrue(title.property("canRedo"))
+        self.click("backToNotes")
+        self.click("note_" + second)
+        self.assertEqual(self.window.property("noteId"), second)
+        self.assertFalse(body.property("canUndo"))
+        self.assertFalse(body.property("canRedo"))
+        self.assertFalse(title.property("canRedo"))
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_body_search_unicode_count_and_draft(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "😀한글\n😀한글")
+        self.assertEqual(self.window.property("bodyCharacterCount"), 7)
+        self.assertIn("7 / 65536", self.item("bodyCharacterCount").property("text"))
+        self.click("openBodySearch")
+        query = self.item("bodySearchField")
+        query.setProperty("text", "한글")
+        self.assertEqual(body.property("selectionStart"), 2)
+        self.assertEqual(body.property("selectedText"), "한글")
+        self.assertEqual(self.item("bodySearchStatus").property("text"), "1 / 2개")
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 7)
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 2)
+        self.click("previousBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 7)
+        query.setProperty("text", "없는 말")
+        self.assertFalse(self.item("nextBodyMatch").property("enabled"))
+        self.assertEqual(self.item("bodySearchStatus").property("text"), "검색 결과가 없습니다.")
+        query.setProperty("text", "한글")
+        body.setProperty("text", "한글")
+        self.assertEqual(self.item("bodySearchStatus").property("text"), "1개 일치")
+        self.click("nextBodyMatch")
+        self.assertEqual(body.property("selectionStart"), 0)
+        self.click("closeBodySearch")
+        self.assertFalse(self.window.property("bodySearchOpen"))
+        self.assertTrue(body.property("activeFocus"))
+        self.assertEqual(body.property("text"), "한글")
+        self.assertTrue(self.window.property("dirty"))
+        body.setProperty("text", "x" * 65537)
+        self.assertIn("한도 초과", self.item("bodyCharacterCount").property("text"))
+        self.click("discardNote")
+        self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_document_exchange_preserves_draft_and_revision(self):
+        from PySide6.QtCore import QUrl
+        self.load("notes")
+        first = self.host.saveNote("", 0, "saved", "original")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        self.click("openNotesBackup")
+        self.assertTrue(self.item("importNoteDocument").property("visible"))
+        self.click("cancelButton")
+        self.click("note_" + first["id"])
+        export = self.item("exportNoteDocument")
+        self.assertTrue(export.property("enabled"))
+        body = self.item("noteBody")
+        body.setProperty("text", "draft")
+        self.assertFalse(export.property("enabled"))
+        path = Path(self.notes_temp.name) / "external.md"
+        path.write_text("# Heading", encoding="utf-8")
+        imported = self.host.importNoteDocument(QUrl.fromLocalFile(str(path)))
+        self.assertTrue(imported["ok"])
+        self.assertEqual(imported["value"]["title"], "external")
+        self.assertEqual(body.property("text"), "draft")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.window.property("noteId"), first["id"])
+        self.click("discardNote")
+        self.assertTrue(export.property("enabled"))
+        target = Path(self.notes_temp.name) / "saved.txt"
+        url = QUrl.fromLocalFile(str(target))
+        self.assertTrue(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "saved\n\noriginal")
+        self.assertFalse(self.host.exportNoteDocument(url, first["id"], 1)["ok"])
+        self.host.saveNote(first["id"], 1, "new", "updated")
+        stale = Path(self.notes_temp.name) / "stale.txt"
+        self.assertFalse(self.host.exportNoteDocument(QUrl.fromLocalFile(str(stale)), first["id"], 1)["ok"])
+        self.assertFalse(stale.exists())
+        self.assertFalse(self.host.importNoteDocument(QUrl("https://example.invalid/note.md"))["ok"])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_sort_pin_and_draft_protection(self):

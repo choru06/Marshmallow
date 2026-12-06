@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+// No third-party packages: execute the same JS imported by production QML.
+// Node ships full ICU, so the hand-written offset rules are checked against
+// Intl here even though the Qt JavaScript engine has no Intl at runtime.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const {test} = require("node:test");
+const clock = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/WorldClock.js"), "utf8")
+    .replace(/^\.pragma library\s*$/m, ""), clock);
+
+const formatters = {};
+function intlOffset(zone, utcMs) {
+    const parts = {};
+    formatters[zone] = formatters[zone] || new Intl.DateTimeFormat("en-US", {timeZone: zone, hourCycle: "h23",
+        year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric"});
+    for (const p of formatters[zone].formatToParts(new Date(utcMs))) parts[p.type] = +p.value;
+    const wall = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    return Math.round((wall - Math.floor(utcMs / 60000) * 60000) / 60000);
+}
+
+test("every city matches the IANA zone through 2024-2030, including DST edges", () => {
+    for (const c of clock.cities) {
+        // Every 3 hours over seven years crosses each transition window.
+        for (let t = Date.UTC(2024, 0, 1); t < Date.UTC(2031, 0, 1); t += 3 * 3600000) {
+            assert.equal(clock.offsetAt(c.id, t), intlOffset(c.zone, t), c.zone + " at " + new Date(t).toISOString());
+        }
+    }
+});
+
+test("transition instants switch at the exact minute", () => {
+    // 2026: EU 29 Mar/25 Oct 01:00 UTC, US 8 Mar/1 Nov, AU 5 Apr/4 Oct, NZ 5 Apr/27 Sep.
+    const edges = [
+        ["london", Date.UTC(2026, 2, 29, 1)], ["london", Date.UTC(2026, 9, 25, 1)],
+        ["newyork", Date.UTC(2026, 2, 8, 7)], ["newyork", Date.UTC(2026, 10, 1, 6)],
+        ["losangeles", Date.UTC(2026, 2, 8, 10)], ["losangeles", Date.UTC(2026, 10, 1, 9)],
+        ["sydney", Date.UTC(2026, 3, 4, 16)], ["sydney", Date.UTC(2026, 9, 3, 16)],
+        ["auckland", Date.UTC(2026, 3, 4, 14)], ["auckland", Date.UTC(2026, 8, 26, 14)]
+    ];
+    for (const [id, edge] of edges) {
+        const zone = clock.city(id).zone;
+        for (const t of [edge - 60000, edge]) assert.equal(clock.offsetAt(id, t), intlOffset(zone, t), id + " " + t);
+        assert.notEqual(clock.offsetAt(id, edge - 60000), clock.offsetAt(id, edge));
+    }
+});
+
+test("rows show local time, difference from Seoul and the day relation", () => {
+    // 2026-12-06 09:30 in Seoul.
+    const t = Date.UTC(2026, 11, 6, 0, 30);
+    const rows = clock.rows(["seoul", "newyork", "newdelhi", "auckland"], "seoul", t);
+    assert.deepEqual(JSON.parse(JSON.stringify(rows.map(r => [r.name, r.time, r.date, r.difference, r.day]))), [
+        ["서울", "09:30", "12월 6일 (일)", "기준", "같은 날"],
+        ["뉴욕", "19:30", "12월 5일 (토)", "14시간 느림", "전날"],
+        ["뉴델리", "06:00", "12월 6일 (일)", "3시간 30분 느림", "같은 날"],
+        ["오클랜드", "13:30", "12월 6일 (일)", "4시간 빠름", "같은 날"]
+    ]);
+    assert.equal(rows[3].summer, true);
+    assert.equal(rows[3].offset, "UTC+13");
+    assert.equal(rows[2].offset, "UTC+5:30");
+    const late = clock.rows(["seoul", "auckland"], "seoul", Date.UTC(2026, 11, 6, 14));
+    assert.equal(late[1].day, "다음 날");
+    assert.equal(clock.summary(late), "서울 12월 6일 (일) 23:00 (기준)\n오클랜드 12월 7일 (월) 03:00 · 4시간 빠름 · 다음 날");
+});
+
+test("difference labels", () => {
+    assert.equal(clock.differenceLabel(0), "시차 없음");
+    assert.equal(clock.differenceLabel(-420), "7시간 느림");
+    assert.equal(clock.differenceLabel(30), "30분 빠름");
+    assert.equal(clock.differenceLabel(-210), "3시간 30분 느림");
+});
+
+test("parseTime accepts common Korean and 12-hour forms and rejects others", () => {
+    const cases = {"14:30": 870, "1430": 870, "9": 540, "9:5": 545, "09.05": 545, "0:00": 0, "23:59": 1439,
+        "오후 2:30": 870, "오전 12:10": 10, "오후 12": 720, "pm 7": 1140, "7pm": 1140, "9시": 540, "9시 30분": 570};
+    for (const [text, minutes] of Object.entries(cases)) assert.equal(clock.parseTime(text), minutes, text);
+    for (const text of ["", " ", "24:00", "12:60", "오후 13:00", "abc", "1:2:3", "-1", null, undefined])
+        assert.equal(clock.parseTime(text), null, String(text));
+});
+
+test("toUtc converts a city's wall clock, including skipped and repeated hours", () => {
+    assert.equal(clock.toUtc("seoul", 2026, 12, 6, 9 * 60).utcMs, Date.UTC(2026, 11, 6, 0));
+    assert.equal(clock.toUtc("london", 2026, 7, 1, 12 * 60).utcMs, Date.UTC(2026, 6, 1, 11));
+    // 02:30 on 8 March 2026 does not exist in New York: read as 03:30 EDT.
+    const skipped = clock.toUtc("newyork", 2026, 3, 8, 150);
+    assert.equal(skipped.shifted, true);
+    assert.equal(clock.localParts("newyork", skipped.utcMs).hour, 3);
+    // 01:30 on 1 November 2026 happens twice: the first (EDT) one is used.
+    const repeated = clock.toUtc("newyork", 2026, 11, 1, 90);
+    assert.equal(repeated.shifted, false);
+    assert.equal(repeated.utcMs, Date.UTC(2026, 10, 1, 5, 30));
+    assert.equal(clock.toUtc("nowhere", 2026, 1, 1, 0), null);
+});
+
+
+test("both repeated wall times can be chosen without changing other conversions", () => {
+    for (const [id, month, day, minutes] of [
+        ["london", 10, 25, 90], ["newyork", 11, 1, 90],
+        ["losangeles", 11, 1, 90], ["sydney", 4, 5, 150], ["auckland", 4, 5, 150]
+    ]) {
+        const earlier = clock.toUtc(id, 2026, month, day, minutes);
+        const later = clock.toUtc(id, 2026, month, day, minutes, true);
+        assert.equal(earlier.repeated, true, id);
+        assert.equal(later.repeated, true, id);
+        assert.equal(later.utcMs - earlier.utcMs, 3600000, id);
+        assert.equal(earlier.earlierUtcMs, earlier.utcMs);
+        assert.equal(earlier.laterUtcMs, later.utcMs);
+        for (const result of [earlier, later]) {
+            const local = clock.localParts(id, result.utcMs);
+            assert.deepEqual([local.year, local.month, local.day, local.hour * 60 + local.minute], [2026, month, day, minutes]);
+            assert.equal(local.offset, intlOffset(clock.city(id).zone, result.utcMs));
+        }
+    }
+    for (const args of [["seoul", 2026, 11, 1, 90], ["newyork", 2026, 3, 8, 150],
+                        ["newyork", 2026, 11, 1, 120]]) {
+        assert.deepEqual(clock.toUtc(...args, true), clock.toUtc(...args, false));
+    }
+});

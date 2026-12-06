@@ -243,9 +243,12 @@ class ReleaseTests(unittest.TestCase):
         for name in ("Marshmallow.qss.in", "build_styles.py"):
             shutil.copy2(ROOT / "apps" / name, build / "apps" / name)
         (build / "companion-shell").mkdir()
-        # build_design.py mirrors the wallpaper's weather scene into the shell.
-        weather = "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather"
+        # build_design.py mirrors the shell's weather scene into the Plasma wallpaper.
+        weather = "companion-shell/weather"
         shutil.copytree(ROOT / weather, build / weather)
+        # The generated mirror is written into the wallpaper's folder, which a
+        # checkout always has; the comparison below then covers every mirror file.
+        (build / "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather").mkdir(parents=True)
         for generator in ("source/build_design.py", "source/build_theme.py", "source/build_aurorae.py",
                           "source/build_icons.py", "apps/build_styles.py"):
             self.python(str(build / generator))

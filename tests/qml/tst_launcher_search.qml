@@ -105,6 +105,10 @@ Item {
         id: standalone
         property var requests: []
         property bool accepts: true
+        property bool ready: true
+        property bool canActivate: true
+        property bool actionBusy: false
+        property int observedEpoch: 1
         property var windows: [
             {id: "0x1", appId: "firefox", output: "HDMI-1", active: false},
             {id: "0x2", appId: "firefox", output: "DP-1", active: false}]
@@ -133,6 +137,7 @@ Item {
         }
         function init() {
             launcher.category = "";
+            launcher.settingsMode = false;
             search.text = "";
             model.page = "apps";
             model.customization = "";
@@ -157,9 +162,71 @@ Item {
             plasma.requests = [];
             standalone.requests = [];
             standalone.accepts = true;
+            standalone.ready = true;
+            standalone.canActivate = true;
+            standalone.actionBusy = false;
+            standalone.observedEpoch = 1;
+            standalone.windows = [
+                {id: "0x1", appId: "firefox", output: "HDMI-1", active: false},
+                {id: "0x2", appId: "firefox", output: "DP-1", active: false}];
             activated.clear();
             fixture.width = 900;
             fixture.height = 760;
+        }
+        function test_window_search_switches_exact_document_and_never_launches_app() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [
+                {id:"one", appId:"blender", title:"Scene.blend"},
+                {id:"two", appId:"blender", title:"Other.blend"}];
+            fixture.width = 320;
+            fixture.height = 420;
+            const chip = findChild(launcher, "findWindows");
+            verify(chip.visible);
+            verify(chip.height >= 48);
+            verify(waitForPolish(chip.Window.window));
+            const position = chip.mapToItem(launcher, chip.width / 2, chip.height / 2);
+            verify(position.x > 0 && position.x < launcher.width && position.y > 0 && position.y < launcher.height);
+            mouseClick(chip);
+            tryCompare(search, "text", "창:");
+            tryCompare(grid, "count", 0);
+            compare(launcher.actions.length, 2);
+            search.text = "창: other";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, "Other.blend");
+            const row = findChild(launcher, "quickAction-0");
+            verify(row.height >= 48);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests, [["activate", "two"]]);
+            compare(model.page, "");
+            compare(Quickshell.testLastLaunch, "");
+        }
+        function test_window_search_rejects_stale_busy_and_unsupported_results() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [{id:"one", appId:"firefox", title:"First"}];
+            search.text = "창: first";
+            tryCompare(launcher, "enterTarget", "action");
+            const stale = launcher.actions[0];
+            standalone.observedEpoch++;
+            verify(!stale.run());
+            standalone.actionBusy = true;
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests.length, 0);
+            standalone.actionBusy = false;
+            standalone.canActivate = false;
+            tryCompare(launcher, "noResults", true);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests.length, 0);
+            compare(model.page, "apps");
+            keyClick(Qt.Key_Escape);
+            compare(launcher.windowSearching, false);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
             launcher.settingsMode = false;
@@ -194,6 +261,115 @@ Item {
             search.text = "firefox";
             tryCompare(grid, "count", 1);
             compare(launcher.enterTarget, "app");
+        }
+        function finishRecent(result, code) {
+            const request = findChild(launcher, "launcherRecentRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(code, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_recent_file_search_is_explicit_and_opens_selected_file() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            fixture.width = 320;
+            fixture.height = 420;
+            let opened = "";
+            launcher.openRecentUri = uri => { opened = uri; return true; };
+            const request = findChild(launcher, "launcherRecentRequest");
+            search.text = "blender";
+            verify(!request.running);
+            search.text = "최근 파일";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(launcher, "recentSearching", true);
+            compare(launcher.recentQuery, "");
+            verify(!request.running);
+            search.text = "최근 파일: 한글";
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["search", "한글"]);
+            const row = {id: "a".repeat(64), name: "한글.blend", folder: "/home/user/Documents", canOpen: true};
+            finishRecent({ok:true, value:{rows:[row]}}, 0);
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions[0].label, row.name);
+            const action = findChild(launcher, "quickAction-0");
+            verify(action.height >= 48);
+            verify(action.width <= fixture.width);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => action.activeFocus);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-4), ["resolve-search", row.id, "file", "한글"]);
+            finishRecent({ok:true, value:{uri:"file:///home/user/Documents/test.blend"}}, 0);
+            compare(opened, "file:///home/user/Documents/test.blend");
+            compare(model.page, "");
+        }
+        function test_recent_file_search_discards_stale_search_and_open_replies() {
+            launcher.settingsMode = false;
+            model.standaloneMode = true;
+            let opened = "";
+            launcher.openRecentUri = uri => { opened = uri; return true; };
+            const request = findChild(launcher, "launcherRecentRequest");
+            search.text = "최근 파일: old";
+            tryCompare(launcher, "recentQuery", "old");
+            tryVerify(() => request.running, 2000, "direct entry into recent search must start the first request");
+            const old = {id:"a".repeat(64), name:"old.blend", folder:"/home/user", canOpen:true};
+            const current = {id:"b".repeat(64), name:"new.sh", folder:"/home/user", canOpen:false};
+            search.text = "최근 파일: new";
+            finishRecent({ok:true, value:{rows:[old]}}, 0);
+            compare(launcher.recentRows.length, 0);
+            tryVerify(() => request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-2), ["search", "new"]);
+            finishRecent({ok:true, value:{rows:[current]}}, 0);
+            compare(launcher.recentRows.length, 1);
+            compare(launcher.actions[0].hint, "폴더 열기 · /home/user");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(findChild(request, "bridgeWorker").command.slice(-4), ["resolve-search", current.id, "folder", "new"]);
+            search.text = "firefox";
+            finishRecent({ok:true, value:{uri:"file:///home/user"}}, 0);
+            compare(opened, "");
+            compare(model.page, "apps");
+            compare(launcher.recentRows.length, 0);
+            verify(!launcher.recentSearching);
+        }
+        function test_literal_folder_path_is_explicit_and_stale_rows_do_not_open() {
+            launcher.settingsMode = false;
+            search.text = "폴더: ~/Work/Blender #1";
+            tryCompare(launcher,"fileSearching",true);
+            compare(grid.count,0);
+            compare(launcher.actions.length,1);
+            const stale=launcher.actions[0];
+            search.text="folder: ~/Work/CaseSensitive";
+            stale.run();
+            compare(model.openedPlaces.length,0);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces,["folder:~/Work/CaseSensitive"]);
+            model.filePlaceBusy=true;
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            model.filePlaceBusy=false;
+            search.text="폴더: ~/../etc";
+            tryCompare(launcher,"noResults",true);
+            verify(!findChild(launcher,"noResultsSettings").visible);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            search.text="폴더: ~/" + "x".repeat(search.maximumLength);
+            tryCompare(launcher,"noResults",true);
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces.length,1);
+            verify(!launcher.openFolderPath(launcher.folderQuery));
+            search.text="파일: ~/Work";
+            compare(launcher.actions.length,0);
+            search.text="폴더: ~/Work";
+            keyClick(Qt.Key_Escape);
+            verify(!launcher.fileSearching);
         }
         function finishTrash(result, code) {
             const request = findChild(launcher,"trashRequest");
@@ -672,17 +848,47 @@ Item {
             search.text = "설정: 밝기";
             compare(launcher.actions[0].label, "화면 밝기");
         }
+        function test_settings_entry_browses_all_and_keeps_namespace_when_cleared() {
+            fixture.width = 400;
+            fixture.height = 650;
+            const entry = findChild(launcher, "settingsSearchEntry");
+            verify(entry.visible && entry.height >= 48);
+            entry.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(launcher, "settingsSearching", true);
+            verify(launcher.actions.length > 20);
+            verify(!findChild(launcher, "categoryStrip").visible);
+            compare(findChild(launcher, "settingsResultCount").text, "설정 " + launcher.actions.length + "개");
+            search.text = "설정: 최근 파일";
+            compare(launcher.actions[0].label, "최근 파일");
+            model.focusSetting = target => { model.customizationTarget = target; };
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "controls");
+            compare(model.customizationTarget, "recentFilesToggle");
+            model.page = "apps";
+            search.text = "settings: no-such-setting";
+            compare(findChild(launcher, "noResultsText").text, "맞는 설정이 없습니다.");
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            verify(launcher.settingsSearching);
+            verify(launcher.actions.length > 20);
+            keyClick(Qt.Key_Escape);
+            verify(!launcher.settingsSearching);
+            verify(findChild(launcher, "categoryStrip").visible);
+        }
         function test_browsing_settings_scrolls_within_the_sheet() {
             fixture.height = 500;
             search.text = "설정:";
-            compare(launcher.actions.length, 10);
+            verify(launcher.actions.length > 20);
             waitForPolish(launcher);
             const scroll = findChild(launcher, "actionScroll");
             tryVerify(() => scroll.contentHeight > scroll.height);
             verify(scroll.y + scroll.height <= launcher.height + 1);
             search.forceActiveFocus(Qt.TabFocusReason);
-            for (let index = 0; index < 10; index++) keyClick(Qt.Key_Down);
-            const last = findChild(launcher, "quickAction-9");
+            const count = launcher.actions.length;
+            for (let index = 0; index < count; index++) keyClick(Qt.Key_Down);
+            const last = findChild(launcher, "quickAction-" + (count - 1));
             verify(last.activeFocus);
             verify(scroll.contentY > 0, "the focused row is scrolled into view");
         }
@@ -762,7 +968,7 @@ Item {
             compare(launcher.settingsMode, true);
             compare(launcher.settingsSearching, true);
             verify(findChild(launcher, "settingsModeHeader").visible);
-            compare(launcher.actions.length, 10);
+            verify(launcher.actions.length > 20);
             compare(actions.visible, false);
             search.text = "글꼴";
             compare(launcher.actions[0].label, "글꼴");

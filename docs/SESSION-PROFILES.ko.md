@@ -65,6 +65,10 @@ KWin은 별도 restricted Wayland 권한 등록이 필요할 수 있다. Wayfire
 Niri와 Hyprland는 별도 config로 시작한다. Labwc는 독립 config-dir을 사용한다.
 KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 IME는 미검증이다.
 
+Wayfire 프로필은 기본 제공 플러그인 input-method-v1(text-input-v3 포함, fcitx5 한글 조합용), xdg-activation(앱 사이 포커스 넘기기),
+shortcuts-inhibit(원격·가상 머신 창의 단축키 전달)도 켠다. 중첩 Wayfire 0.11에서 해당 프로토콜이 광고되는 것만 확인했으며,
+실제 한글 조합은 실제 세션에서 확인해야 한다. 이미 만든 프로필은 자동으로 바뀌지 않는다.
+
 ## 제스처 및 키 대안
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
@@ -141,7 +145,12 @@ preparingForSleep, lockedHint 불리언이 있다. unavailable 레코드는 이�
 QML의 StandaloneWindowMonitor.sessionLifecycle은 관측값만 노출하며 데몬 종료 시 지워진다.
 
 LockedHint는 logind에 보고된 힌트이지 compositor 잠금 완료 증거가 아니다. 이 스트림은
-잠금/절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+절전/로그아웃 실행 권한에 사용하지 않고 시스템 상태를 변경하지 않는다.
+예외로 고정한 logind 소유자가 대상 세션 객체에서 보낸 Session.Lock/Unlock 신호
+(`loginctl lock-session`/`unlock-session`)는 `{"version":1,"kind":"session-request",
+"request":"lock"|"unlock"}` 레코드로 전달한다. 셸은 마시멜로 잠금 화면이 선택·사용 중일
+때만 이를 따르며(docs/STANDALONE.ko.md의 ‘마시멜로 잠금 화면’), swaylock 경로에는
+영향이 없다.
 신호는 상태 재조회 계기이므로 매우 짧은 절전 전이의 모든 이벤트 전달을 보장하지 않는다.
 외부 절전 inhibitor와 화면 잠금의 실제 작동은 별도 기능 및 실기기 검증 범위이다.
 참고: https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html
@@ -172,3 +181,22 @@ https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
 
 Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
 같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.
+
+### 작업 관리자 단축키 (실험, opt-in)
+
+소스 체크아웃의 네이티브 앱과 PySide6-Essentials가 준비된 절대 Python 실행 경로를 사용합니다. 예: `python3 companion-shell/standalone/session_profile.py niri --output /tmp/mm-task-profile --task-manager-python /home/user/venv/bin/python`. Wayfire, Labwc, Hyprland Lua/conf 및 Niri의 신규 프로필에서 Ctrl+Shift+Esc로 작업 관리자를 엽니다. 생성한 task-manager.sh는 해당 소스 디렉터리에서 고정 Python 모듈을 실행하며 로그인 시 자동으로 앱을 열지 않습니다. KWin 요청은 사전 거절합니다. 기존 프로필과 단축키는 변경하지 않으며 실제 세션의 외부 단축키 충돌 여부는 별도 검증이 필요합니다. 설치된 셸 번들에는 네이티브 앱이 없을 수 있어 소스 체크아웃이 필요합니다.
+
+## 선택형 자동 시작 앱
+
+새 프로필을 생성할 때 `--startup-apps`를 명시하면 로그인 시 실행할 앱을 관리할 수 있다.
+
+    python3 -B companion-shell/standalone/session_profile.py niri --output /tmp/mm-niri-startup --startup-apps
+
+기존 프로필은 자동 변경하지 않는다. 생성된 로그인 스크립트를 검토한 뒤 새 TTY 또는 로그인 매니저에서 실행한다. 제어 센터 → 기기 정보와 문제 해결 → 자동 시작 앱에서 앱을 추가하거나 제외한다. 앱 보관함에서 '자동 시작', '시작 프로그램', 'autostart'를 검색하면 버튼에 초점을 이동한다. 설정을 검색하거나 앱을 선택하는 것만으로 목록을 변경하지 않는다.
+
+- 기본값은 꺼짐이며, 선택 앱 목록은 프로필의 개인 `XDG_CONFIG_HOME/marshmallow-startup-apps.json`에 저장한다. 최대 20개, 표시 가능한 설치 앱 중 처음 300개를 후보로 제시한다. 제거된 앱도 목록에서 제외할 수 있다.
+- 관리형 supervisor의 로그인별 개인 runtime 디렉터리를 사용해 셸 재시작이나 다중 출력에서도 같은 로그인에서 한 번만 실행을 시도한다. 로그인 시 읽은 목록을 고정하며 이후 편집은 다음 로그인부터 적용한다. 실행에 실패한 앱은 같은 로그인에서 자동 재시도하지 않는다.
+- XDG Desktop Entry ID와 GIO의 DesktopAppInfo를 사용한다. 별도 Exec 문자열, 스크립트 경로, 셸 명령을 받지 않는다. 사용자/시스템 XDG Autostart 디렉터리의 기존 항목은 읽거나 변경하거나 실행하지 않는다. 따라서 일반 XDG Autostart 관리자의 대체품은 아니며, 별도로 설정한 외부 자동 시작 서비스와 동일 앱을 등록하지 않아야 한다.
+- Python GObject/GIO가 필요하다. 실행 시도 오류는 셸 로그로 안내하며 실제 창 표시나 앱의 준비 완료를 보장하지 않는다. 현재 실행 중인 앱을 종료하지 않는다. 동시 편집은 잠금과 이전 목록 재검증을 사용한다. 손상된 목록은 자동 초기화하지 않는다.
+
+실기 검증: 해당 프로필에 앱을 추가해 로그아웃/로그인하고 한 번만 시작되는지 확인한다. 셸을 같은 로그인에서 재시작하거나 화면을 추가해도 재실행하지 않아야 한다. 앱을 제외하고 다음 로그인에서 실행되지 않는지, 다른 프로필 및 기존 자동 시작 파일이 보존되는지 확인한다.

@@ -723,6 +723,17 @@ FocusScope {
             }
         }
     }
+    component MediaRoundButton: RoundButton {
+        id: transport
+        required property string transportCommand
+        property real seconds: 0
+        MediaActionGuard {
+            control: transport
+            media: island.media
+            transportCommand: transport.transportCommand
+            seconds: transport.seconds
+        }
+    }
     component ProgressTrack: Rectangle {
         id: track
         property real progress: 0
@@ -769,6 +780,7 @@ FocusScope {
         theme: island.theme
         surfaceRole: "panel"
         decorative: island.expanded
+        holdFinishRaster: island.morphing || island.sizeHeld
         anchors.horizontalCenter: parent.horizontalCenter
         // The displayed spring is bounded both around its target and by the
         // space reserved by ScreenShell, including a narrow/rotated screen.
@@ -1052,7 +1064,9 @@ FocusScope {
                             Label {
                                 objectName: "islandTimerClock"
                                 Layout.fillWidth: true
-                                text: island.timer && island.timer.finished ? "시간이 다 됐습니다" : island.clock(island.timer ? island.timer.remaining : 0)
+                                text: island.timer && island.timer.finished
+                                    ? (island.timer.canRepeat === true ? island.clock(island.timer.total) + " 완료" : "시간이 다 됐습니다")
+                                    : island.clock(island.timer ? island.timer.remaining : 0)
                                 textWeight: Font.Bold
                                 font.features: island.tabularFigures
                                 font.pixelSize: island.timer && island.timer.finished ? 23 : 32
@@ -1085,8 +1099,35 @@ FocusScope {
                                         textWeight: Font.DemiBold
                                     }
                                 }
+                                RoundButton {
+                                    id: repeatTimer
+                                    objectName: "islandTimerRepeat"
+                                    visible: !!island.timer && island.timer.finished && island.timer.canRepeat === true
+                                    implicitWidth: 76
+                                    solid: true
+                                    text: "다시"
+                                    Accessible.name: visible ? island.clock(island.timer.total) + " 타이머 다시 시작" : text
+                                    function activate() {
+                                        const restoreFocus = activeFocus;
+                                        if (island.timer.repeatCompleted() && restoreFocus)
+                                            Qt.callLater(() => {
+                                                if (island.expanded && islandPause.visible && islandPause.enabled)
+                                                    islandPause.forceActiveFocus(Qt.TabFocusReason);
+                                            });
+                                    }
+                                    onClicked: activate()
+                                    Keys.onReturnPressed: event => {
+                                        if (!event.isAutoRepeat) repeatTimer.click();
+                                        event.accepted = true;
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        if (!event.isAutoRepeat) repeatTimer.click();
+                                        event.accepted = true;
+                                    }
+                                }
                                 Item { Layout.fillWidth: true }
                                 RoundButton {
+                                    id: islandPause
                                     objectName: "islandTimerPause"
                                     visible: !!island.timer && !island.timer.finished && typeof island.timer.togglePause === "function"
                                     symbol: island.timer && island.timer.paused ? "play" : "pause"
@@ -1099,7 +1140,7 @@ FocusScope {
                                     objectName: "islandTimerCancel"
                                     symbol: "dismiss"
                                     // Cancelling is not the main action unless it is the only one left.
-                                    solid: !!island.timer && island.timer.finished
+                                    solid: !!island.timer && island.timer.finished && island.timer.canRepeat !== true
                                     Accessible.name: island.timer && island.timer.finished ? "타이머 완료 지우기" : "타이머 취소"
                                     onClicked: island.timer.cancel()
                                 }
@@ -1227,16 +1268,16 @@ FocusScope {
                                 columns: narrow ? 3 : 5
                                 columnSpacing: 8
                                 rowSpacing: 8
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaPrevious"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 0 : 1
                                     symbol: "skip-back"
                                     enabled: !!island.media && island.media.canPrevious === true
                                     Accessible.name: "이전 곡"
-                                    onClicked: island.media.previous()
+                                    transportCommand: "previous"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaToggle"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 1 : 2
@@ -1244,34 +1285,36 @@ FocusScope {
                                     solid: true
                                     enabled: !!island.media && island.media.canToggle === true
                                     Accessible.name: island.media && island.media.playing ? "미디어 일시 정지" : "미디어 재생"
-                                    onClicked: island.media.toggle()
+                                    transportCommand: "toggle"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaNext"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 2 : 3
                                     symbol: "skip-next"
                                     enabled: !!island.media && island.media.canNext === true
                                     Accessible.name: "다음 곡"
-                                    onClicked: island.media.next()
+                                    transportCommand: "next"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaSeekBack"
                                     Layout.row: parent.narrow ? 1 : 0
                                     Layout.column: 0
                                     text: "−" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 뒤로 이동"
-                                    onClicked: island.media.seekBy(-island.seekStep, island.media.trackKey)
+                                    transportCommand: "seekBy"
+                                    seconds: -island.seekStep
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaSeekForward"
                                     Layout.row: parent.narrow ? 1 : 0
                                     Layout.column: parent.narrow ? 2 : 4
                                     text: "+" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 앞으로 이동"
-                                    onClicked: island.media.seekBy(island.seekStep, island.media.trackKey)
+                                    transportCommand: "seekBy"
+                                    seconds: island.seekStep
                                 }
                             }
                         }

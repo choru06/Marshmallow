@@ -25,6 +25,9 @@ Item {
         property var standaloneScreens: []
         property var targetScreen: null
         property bool standaloneWindowBusy: false
+        property int standaloneWindowSessionEpoch: 0
+        property var standaloneWorkspacePreset: null
+        property var taskMonitor: null
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -68,8 +71,11 @@ Item {
             windowState.standaloneWindowCapabilities = [];
             windowState.standaloneWorkspaces = [];
             windowState.standaloneScreens = [];
+            windowState.standaloneWindowSessionEpoch = 0;
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
+            windowState.standaloneWorkspacePreset = null;
+            windowState.taskMonitor = null;
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
         }
@@ -136,6 +142,55 @@ Item {
             tryCompare(part("windowGrid"), "count", 1);
             compare(part("windowCard-b").current, false);
         }
+        function test_display_move_uses_explicit_current_destination_and_invalidates_changed_selection() {
+            root.height=760;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowSessionEpoch=7;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","window-move-workspace-ref"];
+            windowState.standaloneScreens=[{name:"DP-1"},{name:"HDMI-A-1"}];
+            const spaces=[{id:"niri:1",name:"Work",index:1,active:true,focused:true,output:"DP-1"},
+                {id:"niri:2",name:"Reference",index:2,active:true,focused:false,output:"HDMI-A-1"},
+                {id:"niri:3",name:"Other",index:3,active:false,focused:false,output:"HDMI-A-1"}];
+            windowState.standaloneWorkspaces=spaces;
+            open([Object.assign(windowRow("niri:50","blender"),{workspaceRef:"niri:1",output:"DP-1"})],"");
+            tryCompare(part("windowOutputMoveRow"),"visible",true);
+            const combo=part("windowOutputDestination"), button=part("windowOutputMove");
+            verify(combo.height>=48 && button.height>=48);
+            verify(!button.enabled);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            windowState.standaloneWorkspaces=spaces.map(ws=>ws.output==="HDMI-A-1"?Object.assign({},ws,{active:!ws.active}):ws);
+            tryCompare(button,"enabled",false);
+            compare(windowState.calls.length,0);
+            combo.activated(0);
+            tryCompare(button,"enabled",true);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(lastCall().action,"move-output");
+            compare(lastCall().argument.workspaceRef,"niri:3");
+            compare(lastCall().argument.output,"HDMI-A-1");
+            combo.activated(0);
+            windowState.standaloneScreens=[{name:"DP-1"}];
+            tryCompare(part("windowOutputMoveRow"),"visible",false);
+            verify(!page.moveSelectedOutput());
+            compare(windowState.calls.length,1);
+        }
+        function test_workspace_preset_is_capability_gated_and_keyboard_accessible() {
+            windowState.standaloneMode=true;
+            windowState.standaloneWorkspacePreset = {supported:true,canSave:true,canRestore:false,busy:false,
+                message:"",save:()=>{windowState.runAction("preset-save","");}};
+            root.height=640;
+            open([windowRow("a")],"");
+            const save=part("workspacePresetSave");
+            verify(part("windowWorkspacePreset").visible);
+            verify(save.width>=48 && save.height>=48);
+            verify(!part("workspacePresetRestore").enabled);
+            save.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action,"preset-save");
+            windowState.standaloneMode=false;
+            tryCompare(part("windowWorkspacePreset"),"visible",false);
+        }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;
             open([windowRow("a")],"");
@@ -199,6 +254,55 @@ Item {
             compare(lastCall().argument, "b");
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
+        }
+        function test_minimize_restore_selected_window_and_reject_stale_press() {
+            root.width = 320;
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-minimize"];
+            const a = Object.assign(windowRow("a"), {minimized:false,minimizable:true});
+            const b = Object.assign(windowRow("b"), {minimized:false,minimizable:true});
+            open([a,b], "");
+            tryCompare(page, "readOnlyList", false);
+            verify(part("windowLayoutBar").visible);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "b");
+            const minimize = part("windowLayout-minimize");
+            verify(minimize.width >= 48 && minimize.height >= 48);
+            const stale = page.captureLayoutTarget("minimize");
+            verify(stale !== null);
+            verify(page.focusCard(0, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "a");
+            verify(!page.dispatchLayoutTarget(stale));
+            compare(windowState.calls.length,0);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "b");
+            windowState.taskMonitor = ({observedEpoch:1});
+            const previousEpoch = page.captureLayoutTarget("minimize");
+            windowState.taskMonitor = ({observedEpoch:2});
+            verify(!page.dispatchLayoutTarget(previousEpoch));
+            windowState.standaloneWindowBusy = true;
+            tryCompare(part("windowLayout-minimize"), "enabled", false);
+            verify(!page.dispatchLayoutTarget(stale));
+            windowState.standaloneWindowBusy = false;
+            const button = part("windowLayout-minimize");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(windowState.calls.length,1);
+            compare(lastCall().action,"minimize");
+            compare(lastCall().argument,"b");
+            windowState.windows = [a,Object.assign({},b,{minimized:true})];
+            tryVerify(() => findChild(page,"windowLayout-restore") !== null);
+            verify(!page.dispatchLayoutTarget(page.captureLayoutTarget("minimize")));
+            compare(windowState.calls.length,1);
+            const restore = part("windowLayout-restore");
+            mouseClick(restore);
+            compare(windowState.calls.length,2);
+            compare(lastCall().action,"restore");
+            compare(lastCall().argument,"b");
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            tryCompare(page,"readOnlyList",true);
+            tryCompare(part("windowLayoutBar"),"visible",false);
         }
         function test_monitor_filter_keeps_unknown_windows_in_all_and_resets_on_disconnect() {
             root.width = 320;
@@ -491,6 +595,44 @@ Item {
             verify(findChild(page, "windowCard-a") !== null);
             part("windowFilterField").text = "없는 창";
             compare(part("windowGrid").count, 0);
+        }
+        function test_multiple_window_terms_and_omitted_korean_spacing() {
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list", "window-focus"];
+            root.width = 340;
+            root.height = 640;
+            open([
+                {id: "a", title: "받은 편지함", appId: "org.mozilla.firefox", icon: "browser"},
+                {id: "b", title: "편지 초안", appId: "org.kde.kate", icon: "editor"},
+                {id: "c", title: "기록", appId: "org.mozilla.firefox", icon: "browser"},
+                {id: "d", title: "카카오톡", appId: "kakaotalk", icon: ""}
+            ], "");
+            page.openFilter();
+            const field = part("windowFilterField");
+            const grid = part("windowGrid");
+            tryVerify(() => field.activeFocus);
+            for (const pair of [["firefox 편지", "a"], ["편지 firefox", "a"],
+                ["ＦＩＲＥＦＯＸ　편지", "a"], ["firefox  ㅍㅈㅎ", "a"],
+                ["받은편지함", "a"], ["zkzk kakaotalk", "d"],
+                ["browser 기록", "c"], ["편지 kate", "b"]]) {
+                field.text = pair[0];
+                tryCompare(grid, "count", 1);
+                tryVerify(() => grid.currentItem && grid.currentItem.windowId === pair[1]);
+                tryCompare(part("windowFilterCount"), "text", "1개");
+            }
+            compare(windowState.calls.length, 0, "searching never activates a window");
+            field.text = "firefox 없는";
+            tryCompare(grid, "count", 0);
+            keyClick(Qt.Key_Return);
+            compare(windowState.calls.length, 0, "Enter with no results does nothing");
+            field.text = "firefox 편지";
+            tryCompare(grid, "count", 1);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action, "activate");
+            compare(lastCall().argument, "a");
+            keyClick(Qt.Key_Escape);
+            tryCompare(grid, "count", 4);
+            compare(root.sheetCloses, 0);
         }
         function test_backspace_and_escape_clear_the_filter_before_closing() {
             open(namedRows(), "");

@@ -85,13 +85,19 @@ Item {
             width: transformedScroll.availableWidth
             implicitHeight: 620
             height: implicitHeight
-            Button {
-                id: transformedButton
-                x: 10; y: 190
-                width: 100; height: 40
+            Item {
+                id: transformedParent
+                width: parent.width
+                height: 300
                 transformOrigin: Item.TopLeft
-                scale: 2
-                text: "확대된 버튼"
+                Button {
+                    id: transformedButton
+                    x: 10; y: 190
+                    width: 100; height: 40
+                    transformOrigin: Item.TopLeft
+                    scale: 2
+                    text: "확대된 버튼"
+                }
             }
         }
     }
@@ -146,6 +152,8 @@ Item {
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
             tallScroll.scrollToTop();
+            transformedParent.y = 0;
+            transformedParent.scale = 1;
             transformedButton.scale = 2;
             transformedButton.rotation = 0;
             transformedScroll.scrollToTop();
@@ -373,6 +381,45 @@ Item {
             transformedButton.scale = 1;
             transformedButton.rotation = 60;
             tryVerify(fullyVisible);
+        }
+        function test_ancestor_geometry_reveals_focus_without_moving_the_child() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            wait(20);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            function fullyVisible() {
+                const top = transformedButton.mapToItem(transformedScroll, 0, 0).y;
+                const bottom = transformedButton.mapToItem(transformedScroll, 0, transformedButton.height).y;
+                return top >= -1 && bottom <= transformedScroll.height + 1;
+            }
+            tryVerify(fullyVisible);
+            const originalY = transformedButton.y;
+            const originalHeight = transformedScroll.flickable.contentHeight;
+            transformedParent.y = 250;
+            tryVerify(fullyVisible, 1000, "a moved ancestor must reveal its focused descendant");
+            compare(transformedButton.y, originalY);
+            compare(transformedScroll.flickable.contentHeight, originalHeight);
+            transformedParent.y = 0;
+            tryVerify(fullyVisible);
+            transformedParent.scale = 2;
+            tryVerify(fullyVisible, 1000, "an ancestor scale change also moves painted bounds");
+            verify(transformedButton.activeFocus);
+        }
+        function test_ancestor_changes_defer_reveal_while_held() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            wait(20);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const previous = transformedScroll.flickable.contentY;
+            transformedScroll.acquireScrollLock(true);
+            transformedParent.y = 250;
+            tryCompare(transformedScroll, "revealPending", true);
+            compare(transformedScroll.flickable.contentY, previous);
+            transformedScroll.releaseScrollLock();
+            tryVerify(() => transformedButton.mapToItem(transformedScroll, 0, transformedButton.height).y
+                <= transformedScroll.height + 1);
+            verify(transformedButton.activeFocus);
         }
         function test_hidden_section_focus_does_not_override_scroll_to_top() {
             root.panel = "appearance";

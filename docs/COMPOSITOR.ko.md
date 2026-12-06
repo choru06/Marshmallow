@@ -1,0 +1,138 @@
+# 마시멜로 전용 Wayland 컴포지터
+
+마시멜로는 지금까지 Hyprland·Niri·Wayfire·Labwc·KWin 위에서 컴포지터별 어댑터로 동작했습니다([독립 세션](STANDALONE.ko.md), [프로토콜](STANDALONE-PROTOCOLS.ko.md), [컴포지터 평가](COMPOSITOR-EVALUATION.ko.md)). 터치·태블릿 중심의 떠 있는 창 데스크톱, 독·상단 막대·시트·말랑한 움직임을 끝까지 제어하기 위해 전용 컴포지터 `marshmallow-compositor`를 만듭니다. Rust와 [Smithay](https://github.com/Smithay/smithay) 0.7을 쓰고, 검증된 부분은 기존 컴포지터에서 이식합니다.
+
+지금은 **0단계**입니다. 현재 Wayland 세션 안의 창(winit)이나 창 없는 headless 모드로 실행하며, 마시멜로 셸과 일반 앱을 띄울 수 있습니다. 실제 TTY·DRM·좌석(seat)은 1단계에서 다룹니다. 설치 대상이 아니며 `touch_session.py`·`manage.py`는 `compositor/`를 배포하지 않습니다.
+
+## 라이선스와 이식 규칙
+
+- **`compositor/`만 GPL-3.0-or-later입니다.** 셸(`companion-shell/`), Rust 데몬, `apps/`와 나머지 저장소는 MIT 그대로입니다. 저장소 최상위 [LICENSE](../LICENSE)는 MIT이며, 컴포지터의 전문은 [compositor/LICENSE](../compositor/LICENSE)에 있습니다. 모든 컴포지터 소스 파일의 첫 줄은 `SPDX-License-Identifier: GPL-3.0-or-later`입니다.
+- **경계:** `compositor/`의 코드는 MIT 부분으로 복사하거나 링크하지 않습니다. 컴포지터는 MIT 코드에 의존할 수 있지만 반대는 안 됩니다. 셸·데몬과 컴포지터는 별도 프로세스이며 Wayland 프로토콜과 소켓으로만 대화합니다. 데몬에 컴포지터 인식이 필요하면 데몬 크레이트 안에 MIT로 새로 씁니다.
+- **가져올 수 있는 코드:** MIT/BSD 계열(Smithay와 예제 anvil·smallvil, Wayfire, sway, wlroots, Hyprland — BSD-3-Clause 고지 유지)과 GPL-3.0 호환 코드(niri GPL-3.0-or-later, cosmic-comp GPL-3.0, KWin 중 GPL-2.0-or-later 파일). 파일마다 SPDX 머리말을 먼저 확인합니다.
+- **가져올 수 없는 코드:** GPL-2.0-only(labwc 등)와 라이선스가 불분명하거나 호환되지 않는 코드.
+- **클린룸 규칙:** 가져올 수 없는 코드의 동작이 필요하면 (1) 구현하는 동안 그 소스를 열거나 읽지 않습니다. 이미 읽은 적이 있으면 보고하고 그 기억으로 해당 기능을 쓰지 않습니다. (2) 프로토콜 XML·명세, 공식 문서, man 페이지, 프로그램을 실행해 관찰한 동작만 근거로 씁니다. (3) 동작 설명이 필요하면 `docs/`에 "무엇을 하는지"만 담은 평문 명세를 쓰고(코드 구조는 쓰지 않음) 그 명세로 구현합니다. (4) [PROVENANCE.md](../compositor/PROVENANCE.md)에 "clean-room"과 근거 문서를 기록합니다.
+- 가져온 조각은 모두 [compositor/PROVENANCE.md](../compositor/PROVENANCE.md)에 저장소·커밋·파일·라이선스·변경 내용과 함께 적고, 원래 저작권 고지를 보존합니다. 0단계는 Smithay v0.7.0의 anvil·smallvil(MIT)만 사용했습니다.
+
+## 구조
+
+```
+compositor/
+  Cargo.toml, Cargo.lock      패키지·실행 파일 marshmallow-compositor, rust-version 1.80.1
+  LICENSE, PROVENANCE.md      GPL-3.0 전문, 출처 기록
+  compositor.example.toml     설정 예시 (단위 테스트가 파싱을 확인)
+  src/main.rs                 인자 → 설정 → 백엔드 → State → 타이머·자동 시작 → 이벤트 루프
+  src/cli.rs                  명령줄 옵션 (순수, 테스트)
+  src/config.rs               TOML 설정·키 조합 해석·바인딩 검색 (순수, 테스트)
+  src/wm/stack.rs             쌓임 순서·최소화 (순수, 테스트)
+  src/wm/focus.rs             키보드 포커스 정책 (순수, 테스트)
+  src/wm/geometry.rs          배치·계단식·도달 가능 영역·크기 조절 계산 (순수, 테스트)
+  src/state.rs                Smithay 프로토콜 상태, 소켓, 클라이언트 신뢰 판정
+  src/shell.rs                wm 규칙을 Space·xdg 상태·포커스·외부 창 목록에 적용
+  src/handlers/               compositor·xdg·layer·lock 및 나머지 프로토콜 핸들러
+  src/grabs.rs                이동·크기 조절 포인터 grab
+  src/input.rs                키 바인딩·포인터·스크롤·터치 라우팅
+  src/render.rs               렌더러 제네릭 장면 구성, 프레임 콜백, PNG 캡처
+  src/backend/mod.rs          Backend 열거형, render_frame, take_screenshot
+  src/backend/winit.rs        중첩 창, GLES, dmabuf
+  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 16 ms 프레임 타이머
+  src/spawn.rs                자식 프로세스 실행 (WAYLAND_DISPLAY 지정)
+  tests/headless.rs           실제 Wayland 클라이언트로 하는 블랙박스 프로토콜 시험
+```
+
+**백엔드 경계.** 나머지 코드는 `Backend`의 `seat_name`·`schedule_redraw`·`update_cursor`와 `State::render_frame`·`take_screenshot`만 씁니다. 장면 구성(`render::scene_elements`)과 캡처는 `Renderer + ImportAll (+ Offscreen + ExportMem)`에 대해 제네릭이라 GLES와 pixman이 같은 코드를 씁니다. 1단계의 `Backend::Udev`는 출력마다 DRM 컴포지터·손상 추적기를 갖고 vblank마다 `render_frame`을 출력별로 부르는 형태로 추가합니다.
+
+**창 관리.** 쌓임 순서의 기준은 `wm::Stack`이고 Smithay `Space`는 매번 이 순서로 다시 맞춥니다. 렌더·적중 시험 순서는 같습니다: 커서 → (잠금 중이면 잠금 화면만) → overlay 레이어 → 맨 위 창이 전체화면이면 그 창 → top 레이어 → 창들 → bottom → background.
+
+- 새 창: 첫 버퍼 커밋 때 사용 가능 영역(레이어 exclusive zone을 뺀 영역) 가운데에 놓고, 같은 자리에 창이 있으면 32 px씩 계단식으로 내립니다. 영역보다 크면 영역 왼쪽 위에 둡니다.
+- 클릭·탭하면 올리고 포커스. Super+왼쪽 끌기는 이동, Super+오른쪽 끌기는 가까운 모서리로 크기 조절. 클라이언트의 move/resize 요청도 처리합니다(포인터만, 터치 grab은 2단계).
+- 최대화는 사용 가능 영역을 채우고, bar·dock의 exclusive zone이 바뀌면 다시 맞춥니다. 전체화면은 출력 전체이며 top 레이어 위에 그립니다. 최소화하면 Space에서 빼고 스택에 남깁니다. 활성화 요청(xdg-activation)이나 `restore-minimized`로 되돌립니다.
+- 키보드 포커스 우선순위: 잠금 중에는 잠금 화면만 → top·overlay의 `exclusive` 레이어(위쪽 층·최근 것 우선) → 사용자가 누른 `on_demand` 레이어 → 맨 위 창. bottom·background의 exclusive는 포커스를 빼앗지 않습니다.
+- 잠금: `ext-session-lock`을 받으면 다음 프레임부터 잠금 화면(없으면 검은 화면)만 그린 뒤 `locked`를 보냅니다. 잠금 클라이언트가 죽어도 잠금은 유지됩니다. 잠금 중 키 바인딩은 `quit`만 동작합니다.
+- 샌드박스(security-context) 클라이언트는 layer-shell·session-lock·데이터 제어·입력기·가상 키보드·외부 창 목록 전역을 볼 수 없습니다.
+
+## 실제로 광고하는 프로토콜
+
+중첩 컴포지터 안에서 `wayland-info`를 클라이언트로 실행해 확인한 36개 전역(버전)입니다. headless 모드에는 `zwp_linux_dmabuf_v1`만 빠집니다(35개).
+
+| 범주 | 전역 |
+| --- | --- |
+| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit만, 기본 피드백 포함) |
+| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(항상 클라이언트 장식), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
+| 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
+| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
+| 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
+| 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
+
+**광고하지 않는 것:** `relative-pointer`, `pointer-gestures`, `pointer-constraints`(winit은 상대 이동·제스처를 주지 않아 의미 없음 → 1단계 libinput과 함께), `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+
+## 빌드와 실행
+
+```sh
+~/.cargo/bin/cargo build --locked --manifest-path compositor/Cargo.toml \
+    --target-dir ~/.cache/mm-compositor-target -j4
+~/.cargo/bin/cargo test --locked --manifest-path compositor/Cargo.toml \
+    --target-dir ~/.cache/mm-compositor-target -j4
+```
+
+필요한 시스템 라이브러리(우분투 이름): `pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data`. EGL·GL 드라이버는 winit 실행 시에만 필요합니다. `Cargo.lock`은 rust-version 1.80.1에 맞춰 해석했습니다. 다시 만들 때는 `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo generate-lockfile`을 씁니다.
+
+```sh
+B=~/.cache/mm-compositor-target/debug/marshmallow-compositor
+$B --spawn kitty                                  # 현재 세션 안의 창
+$B --backend headless --exit-after 5 \
+   --screenshot /tmp/shot.png --screenshot-after 3 # 창 없이 PNG만
+```
+
+옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
+
+설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환입니다. 창 전환은 0단계에서 별도 미리보기 없이 즉시 보이는 창의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. 중첩 실행에서는 호스트 컴포지터가 Super 또는 Alt+Tab 조합을 먼저 가져갈 수 있습니다. 설정이 잘못되면 경고를 남기고 기본값으로 시작합니다.
+
+### 중첩 컴포지터에서 마시멜로 셸 띄우기
+
+데몬은 이미 표준 `ext-foreign-toplevel-list`를 읽는 `ext-toplevel` 모드(창 목록 읽기 전용)를 지원하므로 데몬 수정은 필요하지 않았습니다. 실제 사용자 설정을 건드리지 않도록 임시 디렉터리를 씁니다. 소켓 경로가 108바이트를 넘지 않게 `XDG_RUNTIME_DIR`은 짧은 경로로, 호스트 소켓은 절대 경로로 줍니다.
+
+```sh
+I=~/.local/share/marshmallow-standalone/0.1.0/companion-shell
+RT=$(mktemp -d /tmp/mmrt.XXXX); T=$(mktemp -d)
+env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
+    WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY \
+    XDG_CONFIG_HOME=$T/cfg XDG_STATE_HOME=$T/state XDG_CACHE_HOME=$T/cache XDG_DATA_HOME=$T/data \
+    MARSHMALLOW_STANDALONE=1 MARSHMALLOW_DAEMON=$I/bin/marshmallow-daemon MARSHMALLOW_COMPOSITOR=ext-toplevel \
+    dbus-run-session -- $B --exit-after 30 --screenshot $T/shell.png --screenshot-after 18 \
+    --spawn "$I/standalone/start.sh --run > $T/shell.log 2>&1" \
+    --spawn "sleep 8; kitty -o remember_window_size=no"
+```
+
+## 검증 기록 (0단계)
+
+**실행한 것**
+
+- 빌드: `cargo build --locked` 경고 0. 단위 테스트 68개(cli·config·spawn·wm), headless 프로토콜 시험 5개 통과.
+- headless 프로토콜 시험(`tests/headless.rs`, 사설 `XDG_RUNTIME_DIR`의 실제 바이너리 + wayland-client): xdg toplevel의 configure·키보드 포커스·activated 상태·`ext-foreign-toplevel-list` 제목, exclusive zone 40 px 막대가 있을 때 최대화 configure가 1280×760인지, 세션 잠금 시 `locked`·잠금 화면 포커스·해제 후 창으로 복귀, `--screenshot` PNG(가운데 창 빨강, 위쪽 막대 파랑, 뒤집힘 없음), `--exit-after`.
+- 중첩(winit, 호스트 KDE Plasma Wayland, 배율 1.2): kitty 실행과 캡처, `wayland-info` 전역 36개, 마시멜로 독립 셸(설치본 0.1.0, `ext-toplevel` 모드)이 layer-shell 막대·위젯·배경을 그리고 kitty가 그 위 가운데에 뜨는 캡처, 셸 IPC `lockForSleep`로 `ext-session-lock` 잠금 화면이 뜨고 상태가 `secure`가 되는 캡처, fcitx5가 `zwp_input_method_v2`를 만들고 kitty에 포커스가 갈 때 `activate`·`content_type`을 받는 것.
+
+**실행하지 않았거나 확인하지 못한 것**
+
+- 실제 TTY·DRM·libinput·libseat(0단계 범위 밖), 다중 출력, 실제 터치 기기, 태블릿, XWayland.
+- 한글 조합 입력 자체(키 입력을 주입하지 않음 — 입력기 활성화까지만 확인), 클립보드 복사·붙여넣기, 끌어 놓기, 팝업 grab의 실제 클릭 시나리오, 사람이 하는 이동·크기 조절.
+- Rust 1.80.1 툴체인으로의 빌드(로컬에 없음 — CI의 `msrv` 작업이 확인), clippy(로컬에 구성 요소 없음), CI 워크플로 자체의 실행.
+- 셸 첫 실행(캐시가 빈 상태)의 26초 캡처에서는 셸이 보이지 않았습니다. 이후 같은 조건으로 캡처한 4회(창 포함·`wayland-info` 실행 후·잠금 화면)에서는 모두 보였고, 첫 실행의 원인은 확인하지 못했습니다.
+
+## 단계별 계획
+
+| 단계 | 내용 | 주로 참고·이식할 곳 |
+| --- | --- | --- |
+| 1 | DRM/KMS·libinput·libseat 세션, 다중 출력·핫플러그, 분수 배율, 출력 설정 | Smithay anvil `udev.rs`(MIT), niri의 tty·출력 관리(GPL-3.0-or-later), cosmic-comp의 kms(GPL-3.0), wlroots 출력 상태 처리(MIT, 개념) |
+| 2 | 터치 제스처, 태블릿, 화면 회전 | niri의 터치·제스처 처리(GPL-3.0-or-later), cosmic-comp(GPL-3.0), Wayfire의 제스처 플러그인(MIT), Hyprland 제스처(BSD-3-Clause) |
+| 3 | XWayland | Smithay `xwayland`·anvil `shell/x11.rs`(MIT), niri의 xwayland-satellite 연동 방식(GPL-3.0-or-later), cosmic-comp(GPL-3.0) |
+| 4 | screencopy·포털·화면 공유 | niri의 screencopy·PipeWire 캐스트(GPL-3.0-or-later), cosmic-comp(GPL-3.0), wlroots/sway의 프로토콜 구현(MIT, 개념) |
+| 5 | 셸 통합: 최소화·스냅·작업 공간 IPC로 어댑터 대체, 셸이 그리는 창 장식, blur/background-effect, 창↔독 모핑 애니메이션 | 마시멜로 고유 설계, Hyprland의 애니메이션·블러(BSD-3-Clause), Wayfire 효과(MIT), niri 애니메이션(GPL-3.0-or-later) |
+| 6 | 로그인 세션(세션 파일, 로그인 관리자 연동) | sway·Wayfire의 세션 파일(MIT), niri 세션 스크립트(GPL-3.0-or-later) |
+
+KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린룸으로만 참고합니다.
+
+## 1단계의 주요 위험
+
+1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 출력 하나와 winit 페이싱에 기대고 있고 버퍼 나이를 쓰지 않습니다. 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치를 한꺼번에 바꿔야 하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
+3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿이 들어오면서 포인터 제약, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 맞춰야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 이 단계에서 실제 키보드로 처음 확인합니다.

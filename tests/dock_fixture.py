@@ -138,7 +138,8 @@ Item {
     QtObject { id: statusSwipe; function cancel() {} }
     QtObject { id: island; function collapse() {} }
     property string islandNotice: ""
-    function showNotice(text) { islandNotice = text; }
+    property var islandNoticeAction: null
+    function showNotice(text, action) { islandNoticeAction = action || null; islandNotice = text; }
     Timer { id: firstNotice; interval: 9000; onTriggered: scene.islandNotice = "" }
     property alias firstNoticeTimer: firstNotice
     AppLaunch.AppLauncher {

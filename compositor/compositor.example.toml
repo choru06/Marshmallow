@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Example for $XDG_CONFIG_HOME/marshmallow/compositor.toml
+# (default ~/.config/marshmallow/compositor.toml). Every key is optional.
+
+# Commands started once the compositor's socket is ready, in argv form.
+# They get WAYLAND_DISPLAY of this compositor; DISPLAY is removed.
+autostart = [
+    # ["sh", "-c", "MARSHMALLOW_STANDALONE=1 MARSHMALLOW_COMPOSITOR=ext-toplevel ~/.local/share/marshmallow-standalone/0.1.0/companion-shell/standalone/start.sh --run"],
+]
+
+# Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
+# Super+Return kitty, Super+M minimize, Super+Shift+M restore,
+# Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# A binding below with the same keys
+# replaces the default one.
+default_bindings = true
+
+[keyboard]
+layout = "kr"
+options = "korean:ralt_hangul,korean:rctrl_hanja"
+# repeat_delay = 200
+# repeat_rate = 25
+
+[[binding]]
+keys = "Super+Return"
+action = "spawn"
+command = ["kitty"]
+
+[[binding]]
+keys = "Ctrl+Alt+BackSpace"
+action = "quit"

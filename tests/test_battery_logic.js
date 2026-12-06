@@ -53,3 +53,64 @@ for (const entry of sequences) test(entry.name, () => {
     });
     assert.deepEqual(events, entry.events);
 });
+
+test("optional battery state and estimate are source-consistent and bounded", () => {
+    const entries = [
+        [true, "charging", 3601, "charging", 3601],
+        [false, "discharging", 1, "discharging", 1],
+        [true, "full", 60, "full", undefined],
+        [false, "empty", 60, "empty", undefined],
+        [true, "pending-charge", 60, "pending-charge", undefined],
+        [false, "pending-discharge", 60, "pending-discharge", undefined],
+        [false, "charging", 120, undefined, undefined],
+        [true, "discharging", 120, undefined, undefined],
+        [true, "unknown", 120, undefined, undefined],
+        [true, "charging", 0, "charging", undefined],
+        [true, "charging", -1, "charging", undefined],
+        [true, "charging", 1.5, "charging", undefined],
+        [true, "charging", "60", "charging", undefined],
+        [false, "discharging", 604801, "discharging", undefined],
+        [false, "discharging", 604800, "discharging", 604800],
+    ];
+    for (const [plugged, state, seconds, expectedState, expectedSeconds] of entries) {
+        const result = policy.reading(undefined, {...row(50, plugged), state, remainingSeconds: seconds});
+        assert.equal(result.state, expectedState);
+        assert.equal(result.remainingSeconds, expectedSeconds);
+        assert.equal(result.percent, 50);
+    }
+    const native = {...row(50, true), state: "charging", remainingSeconds: 120};
+    assert.deepEqual(plain(policy.reading(native, row(50, true))), row(50, true));
+    assert.equal(policy.reading(native, null), null);
+    for (const [seconds, expected] of [[1,1],[60,1],[61,2],[3601,61],[604800,10080],[0,0],[null,0],[604801,0]])
+        assert.equal(policy.estimateMinutes(seconds), expected);
+});
+
+test('quick power summary hides invalid readings and does not invent an estimate', () => {
+    for (const value of [null, undefined, row(-1), row(101), {present:false,plugged:true,percent:50}, {present:true,plugged:1,percent:50}])
+        assert.equal(policy.presentation(value), null);
+    assert.deepEqual(plain(policy.presentation(row(50,true))), {...row(50,true), minutes:0, low:false});
+    assert.deepEqual(plain(policy.presentation({...row(20),state:'discharging',remainingSeconds:3661})), {...row(20),state:'discharging',remainingSeconds:3661,minutes:62,low:true});
+    assert.deepEqual(plain(policy.presentation({...row(5,true),state:'discharging',remainingSeconds:60})), {...row(5,true),minutes:0,low:false});
+    for (const seconds of [0, -1, 1.5, '60', 604801])
+        assert.equal(policy.presentation({...row(50,true),state:'charging',remainingSeconds:seconds}).minutes,0);
+    assert.equal(policy.presentation({...row(100,true),state:'full',remainingSeconds:60}).minutes,0);
+    assert.equal(policy.presentation({...row(50,true),state:'charging',remainingSeconds:1}).minutes,1);
+    assert.equal(policy.presentation(row(21)).low,false);
+});
+
+test("spoken summary is one sentence a screen reader can read", () => {
+    const entries = [
+        [{...row(42, true), state: "charging"}, "배터리 42%, 충전 중"],
+        [{...row(100, true), state: "full"}, "배터리 100%, 충전 완료"],
+        [{...row(80, true), state: "pending-charge"}, "배터리 80%, 충전 대기"],
+        [row(60, true), "배터리 60%, 전원 연결됨"],
+        [{...row(60), state: "discharging"}, "배터리 60%, 배터리 사용 중"],
+        [row(20), "배터리 20%, 배터리 부족"],
+        [row(5), "배터리 5%, 배터리 매우 부족"],
+        [row(0), "배터리 0%, 배터리 매우 부족"],
+        [null, ""],
+        [undefined, ""],
+        [{present: true, plugged: false, percent: Number.NaN}, ""],
+    ];
+    for (const [value, expected] of entries) assert.equal(policy.spokenSummary(value), expected);
+});

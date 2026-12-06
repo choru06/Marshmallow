@@ -49,12 +49,48 @@ class SessionProfileTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     profile.generate(backend, dest, ROOT)
             self.assertIn("autostart_wf_shell = false", (parent / "wayfire/wayfire.ini").read_text())
+            # Korean input (text-input-v3 through input-method-v1), focus hand-over
+            # between apps and shortcut pass-through come from bundled plugins.
+            plugins = re.search(r"^plugins = (.*)$", (parent / "wayfire/wayfire.ini").read_text(), re.M).group(1).split()
+            for plugin in ("input-method-v1", "xdg-activation", "shortcuts-inhibit"):
+                self.assertIn(plugin, plugins)
+            self.assertEqual(len(plugins), len(set(plugins)))
             self.assertIn("spawn-at-startup", (parent / "niri/niri.kdl").read_text())
             ET.parse(parent / "labwc/labwc/rc.xml")
             self.assertIn("hyprland.start", (parent / "hyprland/hyprland.lua").read_text())
             legacy = parent / "hyprland-conf"
             profile.generate("hyprland", legacy, ROOT, "conf")
             self.assertIn("exec-once", (legacy / "hyprland.conf").read_text())
+
+    def test_task_manager_shortcut_opt_in(self):
+        import sys
+        with tempfile.TemporaryDirectory(prefix="mm-task-profile-") as folder:
+            root = Path(folder)
+            variants = (("wayfire", "lua", "wayfire.ini", "<ctrl> <shift> KEY_ESC"),
+                        ("labwc", "lua", "labwc/rc.xml", "C-S-Escape"),
+                        ("hyprland", "lua", "hyprland.lua", "CTRL + SHIFT + Escape"),
+                        ("hyprland", "conf", "hyprland.conf", "CTRL SHIFT, Escape"),
+                        ("niri", "lua", "niri.kdl", "Ctrl+Shift+Escape"))
+            for backend, fmt, filename, chord in variants:
+                dest = root / (backend + "-" + fmt)
+                profile.generate(backend, dest, ROOT, fmt, task_manager_python=Path(sys.executable))
+                script = dest / "task-manager.sh"
+                self.assertTrue(os.access(script, os.X_OK))
+                self.assertIn("-E -s -B -m apps.native processes", script.read_text())
+                subprocess.run(["/bin/sh", "-n", str(script)], check=True)
+                config = (dest / filename).read_text()
+                self.assertIn(chord, config)
+                self.assertIn(str(script), config)
+                self.assertEqual(json.loads((dest / "profile.json").read_text())["taskManagerShortcut"],
+                                 "Ctrl+Shift+Escape")
+            default = profile.generate("niri", root / "default", ROOT)
+            self.assertFalse((default / "task-manager.sh").exists())
+            self.assertNotIn("taskManagerShortcut", json.loads((default / "profile.json").read_text()))
+            for backend, python in (("kwin", Path(sys.executable)), ("niri", root / "missing")):
+                target = root / ("invalid-" + backend)
+                with self.assertRaises(ValueError):
+                    profile.generate(backend, target, ROOT, task_manager_python=python)
+                self.assertFalse(target.exists())
 
     def test_sleep_guard_is_explicit_and_non_kwin_only(self):
         with tempfile.TemporaryDirectory(prefix="mm-guard-profile-") as folder:
@@ -72,6 +108,21 @@ class SessionProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profile.generate("kwin", parent / "kwin", ROOT, sleep_guard=True)
             self.assertFalse((parent / "kwin").exists())
+
+    def test_startup_apps_is_explicit_and_profile_local(self):
+        with tempfile.TemporaryDirectory(prefix="mm-startup-profile-") as folder:
+            parent = Path(folder)
+            for backend in profile.BACKENDS:
+                dest = profile.generate(backend, parent / backend, ROOT, startup_apps=True)
+                login = (dest / "login.sh").read_text()
+                self.assertIn("export MARSHMALLOW_STARTUP_APPS=1", login)
+                self.assertTrue(json.loads((dest / "profile.json").read_text())["startupApps"])
+                self.assertFalse((dest / "config/marshmallow-startup-apps.json").exists())
+                subprocess.run(["/bin/sh", "-n", str(dest / "login.sh")], check=True)
+            default = profile.generate("niri", parent / "default", ROOT)
+            self.assertFalse(json.loads((default / "profile.json").read_text())["startupApps"])
+            self.assertIn("unset MARSHMALLOW_STARTUP_APPS", (default / "login.sh").read_text())
+            self.assertNotIn("export MARSHMALLOW_STARTUP_APPS=1", (default / "login.sh").read_text())
 
     def test_capture_shortcuts_in_supported_profiles(self):
         gesture = ROOT / "companion-shell/standalone/gesture.sh"

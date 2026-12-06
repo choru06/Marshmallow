@@ -84,6 +84,12 @@ function updateDeviceRecords(records, value, decoded) {
     return next;
 }
 
+// Optional BlueZ data must never hide a usable paired device or imply 0%.
+function bluetoothBatteryPercent(row) {
+    const value = row && row.batteryPercent;
+    return row && row.connected === true && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -103,7 +109,13 @@ function decodeDevice(record) {
                 && typeof row.name === "string" && typeof row.connected === "boolean")) return null;
         const addresses = value.btDevices.map(row => row.address.toUpperCase());
         if (new Set(addresses).size !== addresses.length) return null;
-        return {service: "bluetooth", value: {bluetooth: bt, btDevices: value.btDevices}};
+        const devices = value.btDevices.map(row => {
+            const result = {address: row.address, name: row.name, connected: row.connected};
+            const battery = bluetoothBatteryPercent(row);
+            if (battery !== null) result.batteryPercent = battery;
+            return result;
+        });
+        return {service: "bluetooth", value: {bluetooth: bt, btDevices: devices}};
     }
     if (record.service === "power-profiles") {
         const allowed = ["power-saver","balanced","performance"];
@@ -169,6 +181,12 @@ function diagnosticRows(v) {
     for (const tool of ["swaylock","grim","slurp","spectacle"]) {
         if (typeof v.tools[tool]!=="boolean") return null;
         rows.push({label:tool,value:v.tools[tool]?"설치됨":"없음"});
+    }
+    // Night light helpers: optional, so an older daemon report still renders.
+    for (const tool of ["hyprsunset","gammastep","wlsunset"]) {
+        if (!Object.prototype.hasOwnProperty.call(v.tools,tool)) continue;
+        if (typeof v.tools[tool]!=="boolean") return null;
+        rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
     }
     return rows;
 }
@@ -345,10 +363,23 @@ function workspaceTarget(text) {
 function layoutActions(row,caps) {
     if (!row) return [];
     const choices=[];
+    if (typeof row.minimized === "boolean") choices.push([row.minimized?"restore":"minimize",row.minimized?"창 복원":"최소화"]);
     if (typeof row.maximized === "boolean" && row.fullscreen !== true) choices.push([row.maximized?"unmaximize":"maximize",row.maximized?"크기 복원":"최대화"]);
     if (typeof row.fullscreen === "boolean") choices.push([row.fullscreen?"unfullscreen":"fullscreen",row.fullscreen?"전체화면 해제":"전체화면"]);
     if (row.fullscreen !== true && row.minimized !== true) choices.push(["snap-left","왼쪽 절반"],["snap-right","오른쪽 절반"]);
     return choices.filter(choice=>canWindowAction(row,choice[0],caps));
+}
+
+// Capture the explicit layout verb and window identity at press time, never
+// dispatch a different selection or reverse a state that has since changed.
+function layoutTarget(row, verb, caps) {
+    if (!row || typeof row.id !== "string" || !row.id || typeof row.appId !== "string"
+            || !layoutActions(row,caps).some(choice=>choice[0]===verb)) return null;
+    return {id:row.id,appId:row.appId,verb:verb};
+}
+function layoutTargetMatches(target, row, caps) {
+    return !!target && !!row && target.id===row.id && target.appId===row.appId
+        && layoutActions(row,caps).some(choice=>choice[0]===target.verb);
 }
 
 // Semantic actions are idempotent (show, never toggle). The compositor owns
@@ -383,15 +414,60 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    return ["wifi","wifi-connect","wifi-join-secure"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+}
+// Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
+// travels only in the daemon request: it is never part of a pending setting,
+// a queue entry, a result or a message.
+function utf8Length(text) {
+    let length = 0;
+    for (const ch of String(text)) {
+        const code = ch.codePointAt(0);
+        length += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    }
+    return length;
+}
+// WPA-PSK/SAE: 8 to 63 bytes without control characters, or 64 hex digits.
+function wifiPasswordProblem(password) {
+    if (typeof password !== "string" || password === "") return "empty";
+    if (/^[0-9a-fA-F]{64}$/.test(password)) return "";
+    if (/[\x00-\x1f\x7f-\x9f]/.test(password)) return "invalid";
+    const length = utf8Length(password);
+    return length < 8 ? "short" : length > 63 ? "long" : "";
+}
+function validWifiPassword(password) { return wifiPasswordProblem(password) === ""; }
+// The scanned network a join names; no password field.
+function wifiJoinSetting(row) {
+    if (!row || typeof row.name !== "string" || typeof row.bssid !== "string" || row.name === ""
+            || utf8Length(row.name) > 32 || /[\x00-\x1f\x7f-\x9f]/.test(row.name)
+            || !/^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(row.bssid)) return null;
+    return {name: row.name, bssid: row.bssid.toUpperCase()};
 }
 function validDeviceSetting(verb, setting) {
+    if (verb === "wifi-join-secure") {
+        const valid = wifiJoinSetting(setting);
+        return !!valid && Object.keys(setting).length === 2 && valid.bssid === setting.bssid;
+    }
     if (typeof setting !== "string") return false;
     if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
     if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
     if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
     return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
 }
+const wifiJoinMessages = {
+    "wrong-password": "암호가 맞지 않습니다. 확인하고 다시 입력하세요.",
+    "auth-timeout": "인증 시간이 초과되었습니다. 암호와 신호 세기를 확인하세요.",
+    timeout: "연결 시간이 초과되었습니다. 새로 만든 설정은 지웠습니다.",
+    "join-failed": "Wi-Fi에 연결하지 못했습니다. 새로 만든 설정은 지웠습니다.",
+    "unsupported-security": "이 보안 방식은 아직 지원하지 않습니다.",
+    "profile-exists": "이미 저장된 네트워크입니다. 저장된 목록에서 연결하세요.",
+    "cleanup-failed": "연결하지 못했고 새로 만든 Wi-Fi 설정을 지우지 못했습니다. 저장된 네트워크 목록을 확인하세요.",
+    "target-unavailable": "선택한 Wi-Fi가 보이지 않습니다. 다시 검색하세요.",
+    "ambiguous-target": "선택한 Wi-Fi를 하나로 특정할 수 없습니다. 다시 검색하세요.",
+    rejected: "NetworkManager가 연결 요청을 거부했습니다. 권한을 확인하세요.",
+    unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
+    "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
+};
 function radioResult(record, verb, setting) {
     const service = radioService(verb);
     if (!service || !record || record.version !== 1 || record.kind !== "device-action" || record.service !== service || typeof record.ok !== "boolean" || !validDeviceSetting(verb,setting)) return null;
@@ -400,10 +476,20 @@ function radioResult(record, verb, setting) {
     const state = decoded.value && decoded.value[verb];
     if (record.ok && verb === "power-profile" && (!decoded.value || decoded.value.powerProfile !== setting)) return null;
     if (record.ok && verb === "wifi-connect" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting)) return null;
+    if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
+    if (verb === "power-profile") {
+        const messages = {"target-unavailable":"선택한 전원 모드를 사용할 수 없습니다.", rejected:"전원 모드 변경 권한 또는 시스템 상태를 확인하세요.",
+            unavailable:"전원 모드 서비스 연결을 확인하세요.", expired:"전원 모드 변경 요청이 만료되었습니다.", unconfirmed:"전원 모드 변경 결과를 확인하지 못했습니다."};
+        return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error)
+            ? messages[record.error] : "전원 모드를 변경하지 못했습니다. 다시 시도하세요."};
+    }
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
-    return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error) ? messages[record.error] : "무선 제어를 완료하지 못했습니다."};
+    if (verb === "wifi-join-secure") Object.assign(messages, wifiJoinMessages);
+    const known = Object.prototype.hasOwnProperty.call(messages,record.error);
+    return {ok:record.ok,value:decoded.value,error:record.ok ? "" : known ? record.error : "failed",
+            message:record.ok ? "" : known ? messages[record.error] : verb === "wifi-join-secure" ? "Wi-Fi에 연결하지 못했습니다." : "무선 제어를 완료하지 못했습니다."};
 }
 
 /* Resolve one current window from the complete, unfiltered list. A native
@@ -450,7 +536,10 @@ function externalStorageRows(value) {
             || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
         seen.add(row.device);
-        rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
+        const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
+        if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
+            normalized.unmountToken = row.unmountToken;
+        rows.push(normalized);
     }
     return {rows:rows,truncated:value.truncated};
 }
@@ -467,4 +556,223 @@ function windowOutputName(row, names) {
 }
 function windowOutputFilterRows(windows, output, names) {
     return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
+}
+
+// Resolve an output to its observed active workspace. Never create a
+// workspace, guess from geometry, or fall back to a different screen.
+function outputMoveChoices(row,workspaces,screens,caps,epoch) {
+    if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
+            || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
+            || !caps.includes("window-move-workspace-ref")) return [];
+    const names=screens.map(screen=>screen.name).filter(name=>typeof name==="string" && name);
+    if (new Set(names).size!==names.length) return [];
+    const ids=workspaces.map(ws=>ws.id);
+    if (new Set(ids).size!==ids.length) return [];
+    const source=workspaces.find(ws=>ws.id===row.workspaceRef);
+    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
+    const backend=source.id.startsWith("niri:")?"niri":"hyprland";
+    if (!validWorkspaceRef(source.id,backend)) return [];
+    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
+    if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
+    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
+        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+        .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
+            id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
+            workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))
+        }));
+}
+function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
+    if (!choice) return false;
+    const fields=["id","appId","from","fromOutput","output","workspaceRef","sessionEpoch"];
+    return outputMoveChoices(row,workspaces,screens,caps,epoch)
+        .some(candidate=>fields.every(key=>candidate[key]===choice[key]));
+}
+
+// Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
+// BlueZ state; these helpers only validate its records and word them.
+const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+const btKinds = ["audio", "keyboard", "mouse", "gamepad", "phone", "computer", "other"];
+function btText(value, max) {
+    return typeof value === "string" && value.trim() !== "" && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+}
+function decodeBtPairing(record) {
+    if (!record || record.version !== 1 || record.kind !== "bt-pairing" || typeof record.discovering !== "boolean"
+            || !Array.isArray(record.nearby) || record.nearby.length > 24) return null;
+    const seen = new Set();
+    const nearby = [];
+    for (const row of record.nearby) {
+        if (!row || typeof row.address !== "string" || !btAddressPattern.test(row.address) || seen.has(row.address.toUpperCase())
+                || !btText(row.name, 64) || !btKinds.includes(row.kind) || !(row.signal === null || [1, 2, 3].includes(row.signal))) return null;
+        seen.add(row.address.toUpperCase());
+        nearby.push({address: row.address.toUpperCase(), name: row.name, kind: row.kind, signal: row.signal});
+    }
+    let pairing = null;
+    const p = record.pairing;
+    if (p !== null) {
+        if (!p || typeof p.address !== "string" || !btAddressPattern.test(p.address) || typeof p.name !== "string" || p.name.length > 64
+                || !["pairing", "confirm", "display", "connecting"].includes(p.phase) || typeof p.passkey !== "string") return null;
+        const passkeyValid = p.phase === "confirm" ? /^[0-9]{6}$/.test(p.passkey)
+            : p.phase === "display" ? /^[0-9A-Za-z]{1,16}$/.test(p.passkey) : p.passkey === "";
+        if (!passkeyValid) return null;
+        pairing = {address: p.address.toUpperCase(), name: p.name, phase: p.phase, passkey: p.passkey};
+    }
+    let result = null;
+    const r = record.result;
+    if (r !== null) {
+        if (!r || typeof r.address !== "string" || !btAddressPattern.test(r.address) || typeof r.name !== "string" || r.name.length > 64
+                || typeof r.ok !== "boolean" || typeof r.error !== "string" || r.ok !== (r.error === "") || typeof r.connected !== "boolean"
+                || (r.connected && !r.ok)) return null;
+        result = {address: r.address.toUpperCase(), name: r.name, ok: r.ok, error: r.error, connected: r.connected};
+    }
+    return {discovering: record.discovering, nearby: nearby, pairing: pairing, result: result};
+}
+// One typed request; anything else is refused before it reaches the daemon.
+function btPairingRequest(id, verb, arg) {
+    if (!Number.isInteger(id) || id < 1 || id > 2147483647) return null;
+    const request = {version: 1, kind: "bt-pairing-action", requestId: id, verb: verb};
+    if (["discover-start", "discover-stop", "cancel"].includes(verb))
+        return arg === undefined || arg === null || arg === "" ? request : null;
+    if (verb === "pair" || verb === "remove") {
+        if (typeof arg !== "string" || !btAddressPattern.test(arg)) return null;
+        request.address = arg.toUpperCase();
+        return request;
+    }
+    if (verb === "confirm" && typeof arg === "boolean") {
+        request.accept = arg;
+        return request;
+    }
+    return null;
+}
+function btPairingReply(record) {
+    if (!record || record.version !== 1 || record.kind !== "bt-pairing-action" || !Number.isInteger(record.requestId)
+            || typeof record.ok !== "boolean" || typeof record.error !== "string" || record.ok !== (record.error === "")) return null;
+    return {requestId: record.requestId, ok: record.ok, error: record.error};
+}
+const btRequestErrors = {
+    "powered-off": "블루투스가 꺼져 있습니다.",
+    "ambiguous-adapter": "블루투스 어댑터를 하나로 특정할 수 없습니다.",
+    "ambiguous-target": "같은 주소의 기기가 여러 개입니다.",
+    "target-unavailable": "기기를 찾을 수 없습니다. 다시 찾아 보세요.",
+    "already-exists": "이미 페어링된 기기입니다. 목록에서 연결하세요.",
+    busy: "진행 중인 페어링이 끝난 뒤 다시 시도하세요.",
+    "invalid-state": "이미 끝난 요청입니다.",
+    rejected: "블루투스 서비스가 요청을 거절했습니다.",
+    unconfirmed: "결과를 확인하지 못했습니다. 목록을 다시 확인하세요.",
+    unavailable: "블루투스 서비스에 연결할 수 없습니다."
+};
+function btPairingReplyMessage(error) {
+    return Object.prototype.hasOwnProperty.call(btRequestErrors, error) ? btRequestErrors[error] : "블루투스 요청을 완료하지 못했습니다.";
+}
+const btResultErrors = {
+    rejected: "페어링이 거절되었습니다.",
+    timeout: "기기가 제때 응답하지 않았습니다. 기기를 페어링 모드로 두고 다시 찾아 보세요.",
+    "already-exists": "이미 페어링된 기기입니다. 목록에서 연결하세요.",
+    cancelled: "페어링을 취소했습니다.",
+    busy: "다른 페어링이 진행 중입니다.",
+    unconfirmed: "페어링 결과를 확인하지 못했습니다.",
+    unavailable: "블루투스 서비스에 연결할 수 없습니다.",
+    "target-unavailable": "기기를 찾을 수 없습니다. 다시 찾아 보세요."
+};
+// The current step, or the last result, in one sentence.
+function btPairingMessage(state) {
+    if (!state) return "";
+    const p = state.pairing;
+    if (p) {
+        const name = "‘" + (p.name || p.address) + "’";
+        if (p.phase === "confirm") return "두 기기에 같은 숫자가 보이나요?";
+        if (p.phase === "display") return name + " 기기에서 이 숫자를 입력하고 Enter 키를 누르세요.";
+        if (p.phase === "connecting") return name + " 기기에 연결하는 중…";
+        return name + " 기기와 페어링하는 중…";
+    }
+    const r = state.result;
+    if (!r) return "";
+    const name = "‘" + (r.name || r.address) + "’";
+    if (r.ok) return r.connected ? name + " 기기를 페어링하고 연결했습니다."
+                                 : name + " 기기를 페어링했지만 연결하지 못했습니다. 목록에서 다시 연결하세요.";
+    return Object.prototype.hasOwnProperty.call(btResultErrors, r.error) ? btResultErrors[r.error] : "페어링하지 못했습니다.";
+}
+function btLookup(map, key, fallback) {
+    return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : fallback;
+}
+function btKindLabel(kind) {
+    return btLookup({audio: "오디오", keyboard: "키보드", mouse: "마우스", gamepad: "게임패드", phone: "휴대폰", computer: "컴퓨터"}, kind, "기기");
+}
+function btKindSymbol(kind) {
+    return btLookup({audio: "speaker", keyboard: "keyboard", computer: "display"}, kind, "bluetooth");
+}
+function btNearbyStatus(row) {
+    const signal = btLookup({3: "신호 강함", 2: "신호 보통", 1: "신호 약함"}, row && row.signal, "");
+    return [btKindLabel(row && row.kind), signal].filter(Boolean).join(" · ");
+}
+// ---- Marshmallow lock screen (standalone/LockScreen.qml) ------------------
+// swaylock stays the default. The native lock is used only when the user chose
+// it AND every requirement was verified (ext-session-lock-v1, the Pam module,
+// a readable PAM service). Anything else keeps the swaylock path unchanged.
+var lockProviders = ["swaylock", "native"];
+function lockProviderPlan(setting, nativeAvailable) {
+    return setting === "native" && nativeAvailable === true ? "native" : "swaylock";
+}
+// Services tried in order inside /etc/pam.d. swaylock's own policy first (the
+// same rules as the default locker), then the distribution's login policy,
+// which is also Quickshell's default. Never a custom or writable path.
+var lockPamServices = ["swaylock", "login"];
+function lockPamService(found) {
+    if (!Array.isArray(found)) return "";
+    for (const name of lockPamServices) if (found.indexOf(name) >= 0) return name;
+    return "";
+}
+// The control center lists the bridge's verified actions. A native lock adds
+// "lock"; suspend needs the bridge's separate permission check as well.
+function lockSessionActions(bridgeActions, nativeEffective, nativeSuspend) {
+    const result = Array.isArray(bridgeActions) ? bridgeActions.filter(name => typeof name === "string") : [];
+    if (nativeEffective === true) {
+        if (result.indexOf("lock") < 0) result.push("lock");
+        if (nativeSuspend === true && result.indexOf("suspend") < 0) result.push("suspend");
+    }
+    return result;
+}
+// The first two wrong answers retry at once; then a short delay that doubles
+// up to 30 seconds. PAM (pam_faillock) may apply its own, longer policy.
+function lockRetryDelayMs(failures) {
+    const count = Number.isInteger(failures) && failures > 0 ? failures : 0;
+    if (count < 3) return 0;
+    return Math.min(30000, 2000 * Math.pow(2, Math.min(count - 3, 10)));
+}
+// PAM results, by name, from the PamResult enum or a test double. Only
+// "success" unlocks; every other or unknown value keeps the session locked.
+function lockAuthOutcome(result) {
+    if (result === "success") return {unlock: true, failure: false, message: ""};
+    if (result === "failed") return {unlock: false, failure: true, message: "비밀번호가 맞지 않습니다. 다시 입력하세요."};
+    if (result === "maxTries") return {unlock: false, failure: true, message: "시도 횟수를 넘었습니다. 잠시 뒤 다시 시도하세요."};
+    return {unlock: false, failure: false, message: "인증 중 문제가 생겼습니다. 화면은 잠긴 상태로 유지됩니다."};
+}
+function lockPamErrorMessage(error) {
+    if (error === "startFailed") return "인증을 시작하지 못했습니다. 잠시 뒤 다시 시도하세요.";
+    if (error === "tryAuthFailed") return "인증을 확인하지 못했습니다. 다시 시도하세요.";
+    return "인증 모듈에 문제가 생겼습니다. 화면은 잠긴 상태로 유지됩니다.";
+}
+// Externally visible state for IPC and the sleep guards.
+function lockStateName(locked, secure) {
+    return secure === true ? "secure" : locked === true ? "pending" : "unlocked";
+}
+// Clock and date in Korean, following the widget's 12/24-hour choice.
+function lockClockFormat(choice) { return choice === "12h" ? "AP h:mm" : "HH:mm"; }
+// A short weather line from the shared provider, never a location name.
+function lockWeatherSummary(data, label, temperature) {
+    if (!data || typeof label !== "string" || !label) return "";
+    return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
+}
+
+// Staging never invents a setting. Omit unchanged options (including an
+// existing scale outside the GUI's selectable range) from the helper command.
+function displayChange(original,scale,rotation) {
+    const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
+    if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
+            || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
+            || !rotations.includes(original.rotation) || !rotations.includes(rotation)
+            || !Number.isFinite(scale) || (scale!==original.scale && !scales.includes(scale))) return null;
+    const args=[];
+    if (scale!==original.scale) args.push("--scale",String(scale));
+    if (rotation!==original.rotation) args.push("--rotation",rotation);
+    return args.length ? {scale:scale,rotation:rotation,args:args} : null;
 }

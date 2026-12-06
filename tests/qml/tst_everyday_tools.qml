@@ -100,6 +100,69 @@ Item {
             compare(findChild(result, "copyResult").visible, false);
             compare(Quickshell.clipboardText, "2.54");
         }
+        function test_unit_comparison_live_values_and_copy() {
+            create(toolsComponent, {width: 300, height: 240});
+            typeInto("unitAmount", "25.4");
+            const toggle = child("unitComparisonToggle");
+            compare(findChild(widget, "unitComparison_mm"), null);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(toggle.Accessible.expanded);
+            compare(child("unitComparisonValue_in").text, "1 in");
+            compare(child("unitComparisonValue_cm").text, "2.54 cm");
+            compare(child("unitResult").value, "2.54 cm");
+            const copy = child("unitComparisonCopy_in");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "1");
+            compare(child("unitAmount").text, "25.4");
+            compare(child("unitTo").currentValue, "cm");
+            typeInto("unitAmount", "50.8");
+            compare(child("unitComparisonCopy_in"), copy, "value edits keep delegates");
+            compare(child("unitComparisonValue_in").text, "2 in");
+            typeInto("unitAmount", "oops");
+            verify(child("unitComparisonNotice").visible);
+            tryVerify(() => findChild(widget, "unitComparisonCopy_in") === null);
+            compare(Quickshell.clipboardText, "1");
+            typeInto("unitAmount", "25.4");
+            verify(!child("unitComparisonNotice").visible);
+            click(child("swapUnits"));
+            compare(child("unitComparisonValue_mm").text, "254 mm");
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "angle");
+            tryVerify(() => findChild(widget, "unitComparisonCopy_in") === null);
+            typeInto("unitAmount", "180");
+            compare(child("unitComparisonValue_turn").text, "0.5 회전");
+            const turn = child("unitComparisonCopy_turn");
+            turn.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(turn));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "0.5");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(!toggle.Accessible.expanded);
+            tryVerify(() => findChild(widget, "unitComparisonCopy_turn") === null);
+            verify(toggle.activeFocus);
+        }
+        function test_unit_comparison_can_copy_valid_targets_when_one_underflows() {
+            create(toolsComponent);
+            const to = child("unitTo");
+            to.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(to.currentValue, "km");
+            child("unitAmount").text = "5e-324";
+            verify(!child("unitResult").valid);
+            click(child("unitComparisonToggle"));
+            verify(!child("unitComparisonCopy_km").enabled);
+            verify(child("unitComparisonCopy_mm").enabled);
+            click(child("unitComparisonCopy_mm"));
+            compare(Quickshell.clipboardText, "5e-324");
+        }
         function test_new_unit_categories_are_keyboard_accessible_and_copyable() {
             create(toolsComponent);
             const category = child("unitCategory");
@@ -155,6 +218,118 @@ Item {
             compare(child("percentAmount").label, "할인율 (%)");
             typeInto("percentBase", "200"); typeInto("percentAmount", "25");
             compare(child("percentResult").value, "150");
+        }
+        function test_text_count_korean_emoji_and_copy() {
+            create(toolsComponent);
+            click(child("toolTab_text"));
+            compare(sampleState.toolTab, "text");
+            const result = child("textCountResult");
+            compare(result.valid, false);
+            compare(findChild(result, "toolResultText").Accessible.role, Accessible.AlertMessage);
+            child("textCountInput").text = "안녕 하세요\n👨‍👩‍👧‍👦";
+            compare(result.valid, true);
+            compare(result.value, "8자");
+            verify(result.detail.indexOf("공백 제외 6자") >= 0, result.detail);
+            verify(result.detail.indexOf("단어 3개") >= 0, result.detail);
+            verify(result.detail.indexOf("2줄") >= 0, result.detail);
+            click(findChild(result, "copyResult"));
+            compare(child("toolsCopyMessage").text, "복사함 · 8");
+        }
+        function test_text_count_keyboard_focus_and_clear() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_A); keyClick(Qt.Key_B);
+            compare(input.text, "ab");
+            keyClick(Qt.Key_Tab);
+            verify(!input.activeFocus, "Tab leaves the text area");
+            const clear = child("textCountClear");
+            verify(clear.width >= 48 && clear.height >= 48);
+            click(clear);
+            compare(input.text, "");
+            compare(child("textCountResult").valid, false);
+        }
+        function test_text_count_selection_keeps_total_and_copies_selected_count() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const total = child("textCountResult");
+            const selection = child("textSelectionResult");
+            const selectedText = "한글\n👨‍👩‍👧‍👦";
+            const original = "앞 " + selectedText + " 끝";
+            input.text = original;
+            compare(total.value, "8자");
+            verify(!selection.visible);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            input.select(2, 2 + selectedText.length);
+            tryVerify(() => selection.visible && selection.valid);
+            compare(selection.value, "4자");
+            verify(selection.detail.includes("공백 제외 3자"));
+            verify(selection.detail.includes("단어 2개"));
+            verify(selection.detail.includes("2줄"));
+            verify(selection.detail.includes("32바이트"));
+            compare(total.value, "8자");
+            const selectedCopy = findChild(selection, "copyResult");
+            click(selectedCopy);
+            compare(Quickshell.clipboardText, "4");
+            compare(input.text, original);
+            compare(input.selectionStart, 2);
+            compare(input.selectionEnd, 2 + selectedText.length);
+            compare(total.value, "8자");
+            click(findChild(total, "copyResult"));
+            compare(Quickshell.clipboardText, "8");
+            input.forceActiveFocus(Qt.TabFocusReason);
+            input.deselect();
+            verify(!selection.visible && !selection.valid);
+            compare(total.value, "8자");
+            input.cursorPosition = 0;
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            tryVerify(() => selection.visible);
+            compare(selection.value, "1자");
+            input.text = "";
+            verify(!selection.visible && !total.valid);
+        }
+        function test_text_count_clear_undo_and_new_input_invalidates_restore() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const clear = child("textCountClear");
+            const restore = child("textCountRestore");
+            const result = child("textCountResult");
+            const original = "한글과 이모지 👨‍👩‍👧‍👦\n두 번째 줄";
+            input.text = original;
+            input.cursorPosition = 2;
+            const count = result.value;
+            const detail = result.detail;
+            verify(!restore.visible);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, "");
+            verify(!result.valid);
+            verify(input.activeFocus);
+            tryVerify(() => restore.visible && restore.width >= 48 && restore.height >= 48);
+            restore.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, original);
+            compare(input.cursorPosition, 2);
+            compare(result.value, count);
+            compare(result.detail, detail);
+            verify(input.activeFocus && !restore.visible);
+            click(clear);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_A);
+            compare(input.text, "a");
+            verify(!restore.visible);
+            input.clear();
+            verify(!restore.visible, "new input invalidates the previous clear");
+            input.text = "다른 글";
+            click(clear);
+            verify(restore.visible);
+            click(child("toolTab_units"));
+            click(child("toolTab_text"));
+            verify(!restore.visible, "leaving the tool discards its one-step restore");
+            compare(input.text, "");
         }
         function test_choices_work_with_real_keyboard() {
             create(toolsComponent);
@@ -230,6 +405,77 @@ Item {
             verify(copy.width >= 48 && copy.height >= 48);
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText,"300 × 400");
+        }
+        function test_ratio_percentage_scales_both_axes_and_preserves_inputs() {
+            create(toolsComponent);
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(result.value, "960 × 540 px");
+            typeInto("ratioScale", "125");
+            compare(result.value, "2400 × 1350 px");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "2400 × 1350");
+            typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
+            typeInto("ratioScale", "50");
+            compare(result.value, "2 × 3 px");
+            verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("반올림"));
+            typeInto("ratioScale", "0");
+            verify(!result.valid);
+            verify(!findChild(result, "copyResult").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up); keyClick(Qt.Key_Up); keyClick(Qt.Key_Up);
+            tryCompare(mode, "currentValue", "width");
+            compare(child("ratioTarget").text, "1280");
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode, "currentValue", "scale");
+            compare(child("ratioScale").text, "0");
+            verify(!result.valid);
+            typeInto("ratioScale", "50");
+            widget.width = 300; widget.height = 240;
+            const copy = findChild(result, "copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText, "2 × 3");
+        }
+        function test_copied_css_color_codes_round_trip_in_both_fields() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            const front = child("colorForeground");
+            const back = child("colorBackground");
+            front.text = "#123456";
+            click(child("copyColorHSL"));
+            const copiedHsl = Quickshell.clipboardText;
+            front.text = copiedHsl;
+            verify(child("colorPreview").visible);
+            verify(child("colorSourceCodes").text.startsWith("#123456"));
+            click(child("copyColorRGB"));
+            const copiedRgb = Quickshell.clipboardText;
+            back.text = copiedRgb;
+            compare(child("colorContrast").text, "대비 1.00:1");
+            front.text = "RGB(0 0 0)";
+            back.text = "hsl(0, 0%, 100%)";
+            compare(child("colorContrast").text, "대비 21.00:1");
+            selectColorMode(1);
+            compare(child("colorRed").text, "0");
+            selectColorMode(0);
+            compare(front.text, "#000000");
+            front.text = "rgba(0, 0, 0, 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(!child("copyColorHEX").enabled);
+            compare(child("colorOpacity").text, "100");
+            front.text = "rgb(0, 0, 0)";
+            back.text = "rgb(255 255 255 / 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(child("copyColorHEX").enabled);
+            verify(!child("copyColorComposite").enabled);
+            back.text = "#fff";
+            compare(child("colorContrast").text, "대비 21.00:1");
         }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
@@ -516,7 +762,7 @@ Item {
             keyClick(Qt.Key_Right);
             compare(widget.currentTool, "ratio");
             keyClick(Qt.Key_End);
-            compare(widget.currentTool, "date");
+            compare(widget.currentTool, "random");
             keyClick(Qt.Key_Home);
             compare(widget.currentTool, "units");
             compare(child("unitAmount").text, "123");
@@ -563,7 +809,7 @@ Item {
         }
         function test_surface_small_tools_all_tabs_and_escape() {
             create(surfaceComponent, {width: 300, height: 240});
-            for (const tab of ["units", "ratio", "color", "date"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "world", "split", "random"]) {
                 click(child("toolTab_" + tab));
                 compare(sampleState.toolTab, tab);
             }
@@ -578,11 +824,345 @@ Item {
         function test_night_and_reduced_motion_all_tools() {
             sampleTheme.isDark = true;
             create(toolsComponent, {width: 300, height: 500});
-            for (const tab of ["units", "ratio", "color", "date"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "world", "split", "random"]) {
                 click(child("toolTab_" + tab));
                 waitForRendering(widget);
                 verify(child("toolTab_" + tab).width >= 48);
             }
+        }
+        function resultText(name) {
+            return findChild(child(name), "toolResultText");
+        }
+        function test_split_rounds_shares_up_and_copies_won() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("splitResult").text, "1인당 12,500원");
+            typeInto("splitTotal", "10,000");
+            typeInto("splitPeople", "3");
+            compare(resultText("splitResult").text, "1인당 3,334원");
+            child("splitUnit").currentIndex = 1;
+            compare(resultText("splitResult").text, "1인당 3,400원");
+            verify(findChild(child("splitResult"), "copyResult").visible);
+            const details = child("splitResult").children[0].children;
+            let detail = "";
+            for (const item of details) if (item.text !== undefined && item.text.indexOf("남음") >= 0) detail = item.text;
+            compare(detail, "3명 × 3,400원 = 10,200원 · 올림으로 200원 남음");
+            child("splitUnit").currentIndex = 2;
+            compare(resultText("splitResult").text, "1인당 4,000원");
+            const copy = findChild(child("splitResult"), "copyResult");
+            verify(copy.width >= 48 && copy.height >= 48);
+            click(copy);
+            compare(Quickshell.clipboardText, "4,000원");
+            // Grouping settles once editing ends.
+            typeInto("splitTotal", "1234567");
+            keyClick(Qt.Key_Tab);
+            compare(child("splitTotal").text, "1,234,567");
+        }
+        function test_split_input_errors_are_alerts() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            for (const [field, text, message] of [["splitPeople", "0", "인원은 1명 이상이어야 합니다."],
+                    ["splitPeople", "-3", "인원은 1명 이상이어야 합니다."],
+                    ["splitTotal", "", "총액을 입력하세요."],
+                    ["splitTotal", "1000000000000", "총액은 1,000억 원까지 입력할 수 있습니다."]]) {
+                if (text === "") {
+                    child(field).forceActiveFocus(Qt.TabFocusReason);
+                    keyClick(Qt.Key_A, Qt.ControlModifier);
+                    keyClick(Qt.Key_Delete);
+                } else {
+                    typeInto(field, text);
+                }
+                const result = resultText("splitResult");
+                compare(result.text, message);
+                compare(result.Accessible.role, Accessible.AlertMessage);
+                compare(result.color, sampleTheme.berry);
+                verify(!findChild(child("splitResult"), "copyResult").visible);
+                typeInto("splitPeople", "4");
+                typeInto("splitTotal", "50000");
+            }
+        }
+        function test_discount_both_directions() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("discountResult").text, "최종 33,915원");
+            typeInto("discountPrice", "1005");
+            typeInto("discountRate", "10");
+            compare(resultText("discountResult").text, "최종 904원");
+            typeInto("discountRate", "120");
+            compare(resultText("discountResult").text, "할인율은 0~100% 사이여야 합니다.");
+            compare(resultText("discountResult").Accessible.role, Accessible.AlertMessage);
+            child("discountMode").currentIndex = 1;
+            verify(!child("discountRate").visible);
+            verify(child("discountSale").visible);
+            typeInto("discountPrice", "30,000");
+            typeInto("discountSale", "20,000");
+            compare(resultText("discountResult").text, "33.33% 할인");
+            click(findChild(child("discountResult"), "copyResult"));
+            compare(Quickshell.clipboardText, "33.33%");
+            typeInto("discountSale", "40000");
+            compare(resultText("discountResult").text, "판매가가 정가보다 큽니다.");
+        }
+        function test_tool_tabs_scroll_sideways_to_the_chosen_tab() {
+            create(toolsComponent, {width: 240, height: 500});
+            const strip = child("toolTabStrip");
+            verify(strip.contentWidth > strip.width, "Six tabs do not fit 240 px without shrinking");
+            verify(strip.interactive);
+            for (const tab of widget.tabs) verify(child("toolTab_" + tab[0]).width >= 48);
+            child("toolTab_units").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_End);
+            compare(widget.currentTool, "random");
+            verify(child("toolTab_random").activeFocus);
+            tryVerify(() => fullyVisible(child("toolTab_random")), 1000, "End scrolls the last tab into view");
+            verify(strip.contentX > 0);
+            keyClick(Qt.Key_Home);
+            compare(widget.currentTool, "units");
+            tryVerify(() => fullyVisible(child("toolTab_units")), 1000, "Home scrolls back to the first tab");
+            compare(strip.contentX, 0);
+            // A selection made elsewhere (state restore, routing) is revealed too.
+            sampleState.toolTab = "world";
+            tryVerify(() => fullyVisible(child("toolTab_world")), 1000);
+            widget.width = 600;
+            settleLayout();
+            verify(!strip.interactive, "Tabs share a wide panel without scrolling");
+            tryCompare(strip, "contentX", 0);
+        }
+        function withClock(utcMs, run) {
+            const saved = sampleState.clock.date;
+            sampleState.clock.date = new Date(utcMs);
+            try { run(); } finally { sampleState.clock.date = saved; }
+        }
+        function test_world_clock_now_typed_time_and_copy() {
+            // 2026-12-06 09:30 in Seoul, 19:30 the day before in New York.
+            withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
+                create(toolsComponent);
+                click(child("toolTab_world"));
+                compare(child("worldTime_seoul").text, "09:30");
+                compare(child("worldTime_newyork").text, "19:30");
+                verify(child("worldRow_newyork").Accessible.name.indexOf("14시간 느림, 전날") >= 0);
+                compare(child("worldHeading").text, "지금");
+                verify(!child("worldUseNow").enabled);
+                // The bound minute clock moves the list without a timer of its own.
+                sampleState.clock.date = new Date(Date.UTC(2026, 11, 6, 0, 31));
+                compare(child("worldTime_seoul").text, "09:31");
+
+                typeInto("worldTime", "14:30");
+                compare(child("worldHeading").text, "서울 오늘 14:30 기준");
+                compare(child("worldTime_newyork").text, "00:30");
+                verify(child("worldRow_newyork").Accessible.name.indexOf("12월 6일") >= 0);
+                compare(child("worldTime_sydney").text, "16:30");
+                verify(child("worldRow_sydney").Accessible.name.indexOf("2시간 빠름") >= 0);
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.indexOf("서울 12월 6일 (일) 14:30 (기준)") === 0);
+                verify(Quickshell.clipboardText.indexOf("뉴욕 12월 6일 (일) 00:30 · 14시간 느림") > 0);
+
+                typeInto("worldTime", "25:00");
+                verify(child("worldTimeError").visible);
+                compare(child("worldTimeError").Accessible.role, Accessible.AlertMessage);
+                verify(!child("worldCopy").enabled);
+                verify(findChild(widget, "worldRow_seoul") === null);
+
+                click(child("worldUseNow"));
+                compare(child("worldTime").text, "");
+                verify(!child("worldTimeError").visible);
+                compare(child("worldTime_seoul").text, "09:31");
+                verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_repeated_hour_choice_and_copy() {
+            withClock(Date.UTC(2026, 10, 1, 12), () => {
+                create(toolsComponent, {width: 600, height: 820});
+                click(child("toolTab_world"));
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                for (let i = 0; i < 10; i++) keyClick(Qt.Key_Down);
+                compare(base.currentValue, "newyork");
+                typeInto("worldTime", "01:30");
+                const choice = child("worldOccurrence");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0);
+                compare(child("worldTime_seoul").text, "14:30");
+                verify(child("worldHeading").text.endsWith("UTC-4"));
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(choice.currentIndex, 1);
+                compare(child("worldTime_newyork").text, "01:30");
+                compare(child("worldTime_seoul").text, "15:30");
+                verify(child("worldHeading").text.endsWith("UTC-5"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.startsWith("기준 시각: UTC-5\n"));
+                sampleState.clock.date = new Date(Date.UTC(2026, 10, 1, 12, 1));
+                compare(choice.currentIndex, 1, "minute tick must not reset choice");
+                typeInto("worldTime", "02:30");
+                verify(!choice.visible);
+                typeInto("worldTime", "01:30");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0, "new input defaults to first occurrence");
+                compare(child("worldTime_seoul").text, "14:30");
+            });
+        }
+        function test_world_clock_cities_and_base_city_by_keyboard() {
+            withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
+                create(toolsComponent, {width: 300, height: 500});
+                click(child("toolTab_world"));
+                verify(findChild(widget, "worldRow_tokyo") === null);
+                const tokyo = child("worldCity_tokyo");
+                verify(tokyo.width >= 48 && tokyo.height >= 48);
+                click(tokyo);
+                tryVerify(() => findChild(widget, "worldRow_tokyo") !== null);
+                verify(tokyo.Accessible.checked);
+                keyClick(Qt.Key_Space);
+                tryVerify(() => findChild(widget, "worldRow_tokyo") === null);
+                verify(!child("worldCity_seoul").enabled, "The base city stays listed");
+
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(base.currentValue, "tokyo");
+                verify(child("worldCity_seoul").enabled);
+                verify(!child("worldCity_tokyo").enabled);
+                verify(child("worldRow_seoul").Accessible.name.indexOf("시차 없음") >= 0);
+                verify(child("worldRow_london").Accessible.name.indexOf("9시간 느림") >= 0);
+                compare(child("worldTime_tokyo").text, "09:30");
+            });
+        }
+        function chooseByKeyboard(name, index) {
+            const choice = child(name);
+            choice.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 8 && choice.currentIndex !== index; i++)
+                keyClick(choice.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
+            compare(choice.currentIndex, index);
+        }
+        function openRandom(rng) {
+            create(toolsComponent);
+            click(child("toolTab_random"));
+            const tool = child("randomTool");
+            tool.rng = rng;
+            return tool;
+        }
+        function test_random_numbers_draw_copy_repeats_and_errors() {
+            const tool = openRandom(() => 0);
+            const result = child("randomResult");
+            compare(result.visible, false);
+            const draw = child("randomDraw");
+            verify(draw.width >= 48 && draw.height >= 48);
+            click(draw);
+            compare(result.visible, true);
+            compare(result.value, "1");
+            compare(result.detail, "1~100 · 중복 없음");
+            compare(tool.announcement, "뽑기 결과 1, 1~100 · 중복 없음");
+            compare(tool.draws, 1);
+            // The same button draws again from the keyboard and keeps focus.
+            verify(draw.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(tool.draws, 2);
+            verify(draw.activeFocus);
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "1");
+
+            typeInto("randomMax", "3");
+            typeInto("randomCount", "5");
+            click(draw);
+            compare(result.valid, false);
+            verify(result.error.indexOf("3개뿐") >= 0 && result.error.indexOf("중복 허용") >= 0);
+            const message = findChild(result, "toolResultText");
+            compare(message.Accessible.role, Accessible.AlertMessage);
+            compare(tool.announcement, result.error);
+            compare(findChild(result, "copyResult").visible, false);
+
+            const repeats = child("randomAllowRepeats");
+            click(repeats);
+            verify(repeats.Accessible.checked);
+            click(draw);
+            compare(result.value, "1, 1, 1, 1, 1");
+            typeInto("randomCount", "101");
+            click(draw);
+            verify(result.error.indexOf("최대 100개") >= 0);
+            typeInto("randomMin", "x");
+            click(draw);
+            compare(result.error, "최솟값을 정수로 입력하세요.");
+        }
+        function test_random_items_pick_and_order_ignore_blank_entries() {
+            const tool = openRandom(() => 0);
+            chooseByKeyboard("randomMode", 1);
+            compare(tool.mode, "items");
+            const items = child("randomItems");
+            items.text = "철수\n , 영희\n\n  \n민수";
+            compare(child("randomItemCount").text, "항목 3개");
+            typeInto("randomCount", "2");
+            click(child("randomDraw"));
+            const result = child("randomResult");
+            compare(result.value, "철수, 영희");
+            compare(result.detail, "3개 중 2개");
+            typeInto("randomCount", "4");
+            click(child("randomDraw"));
+            verify(result.error.indexOf("3개뿐") >= 0);
+
+            chooseByKeyboard("randomItemAction", 1);
+            // Switching what to do clears the previous result and the count.
+            compare(result.visible, false);
+            compare(child("randomCount").visible, false);
+            compare(child("randomDraw").text, "순서 섞기");
+            click(child("randomDraw"));
+            compare(result.value, "1. 영희\n2. 민수\n3. 철수");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "1. 영희\n2. 민수\n3. 철수");
+            compare(tool.announcement, "뽑기 결과 1. 영희, 2. 민수, 3. 철수, 3개 순서");
+
+            // Tab leaves the multi-line field instead of inserting a tab.
+            items.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Tab);
+            verify(!items.activeFocus);
+            compare(items.text, "철수\n , 영희\n\n  \n민수");
+            items.text = " , ";
+            click(child("randomDraw"));
+            verify(result.error.indexOf("항목을") === 0);
+        }
+        function test_random_dice_and_coins() {
+            const values = [0, 0.5, 0.99999];
+            let index = 0;
+            const tool = openRandom(() => values[index++ % values.length]);
+            chooseByKeyboard("randomMode", 2);
+            compare(child("randomDraw").text, "굴리기");
+            typeInto("randomCount", "3");
+            click(child("randomDraw"));
+            const result = child("randomResult");
+            compare(result.value, "1, 4, 6");
+            compare(result.detail, "6면 3개 · 합계 11");
+            chooseByKeyboard("randomSides", 5);
+            compare(tool.sides, 20);
+            index = 2;
+            typeInto("randomCount", "1");
+            click(child("randomDraw"));
+            compare(result.value, "20");
+            chooseByKeyboard("randomChance", 1);
+            compare(child("randomSides").visible, false);
+            compare(child("randomDraw").text, "던지기");
+            index = 0;
+            typeInto("randomCount", "2");
+            click(child("randomDraw"));
+            compare(result.value, "앞면, 뒷면");
+            compare(result.detail, "앞면 1 · 뒷면 1");
+        }
+        function test_random_result_motion_follows_reduced_motion() {
+            sampleTheme.motionEnabled = true;
+            sampleTheme.reducedMotion = false;
+            sampleTheme.fades = true;
+            sampleTheme.travel = 12;
+            openRandom(() => 0);
+            const transition = child("randomResultTransition");
+            tryCompare(transition, "running", false);
+            click(child("randomDraw"));
+            tryVerify(() => transition.running);
+            verify(transition.poseScale < 1 && transition.poseY > 0);
+            tryCompare(transition, "running", false, 3000);
+            compare(transition.poseScale, 1);
+            compare(child("randomResult").scale, 1);
+            sampleTheme.reducedMotion = true;
+            click(child("randomDraw"));
+            // Reduced motion keeps the card in place; at most a short fade.
+            compare(child("randomResult").scale, 1);
+            tryCompare(transition, "running", false, 1000);
+            compare(child("randomResult").opacity, 1);
         }
     }
 }

@@ -174,3 +174,42 @@ test('search index reflects the latest notification body and query terms are bou
     assert.equal(policy.matchesSearch(policy.searchIndex('메일', note), policy.searchTerms('새 내용')), true);
     assert.equal(policy.searchTerms('a'.repeat(200))[0].length, 120);
 });
+
+
+test('read state is scoped to exact delivery revisions and never removes history', () => {
+    const a = {id:1, summary:'mail', body:'old', urgency:1};
+    const b = {id:2, summary:'chat', urgency:1};
+    const transient = {id:3, transient:true};
+    const notes = [a,b,transient], order = {1:1,2:2,3:3};
+    const entries = [{key:'1',app:'Mail',note:a},{key:'2',app:'Chat',note:b}];
+    const targets = policy.clearTargets(entries, 'Mail', order);
+    assert.equal(policy.unreadCount(notes,order,{}),2);
+    const read = policy.markRead(notes,order,{},targets);
+    assert.equal(policy.unreadCount(notes,order,read),1);
+    assert.equal(policy.isUnread(a,order,read),false);
+    assert.equal(policy.isUnread(b,order,read),true);
+    assert.equal(notes.length,3);
+    assert.equal(policy.markRead(notes,order,read,targets),read);
+    assert.equal(policy.isUnread(a,{...order,1:4},read),true);
+    assert.equal(policy.markRead(notes,{...order,1:4},read,targets),read);
+    assert.equal(policy.markRead([{...a},b],order,{},targets)[1],undefined);
+    assert.equal(policy.isUnread(transient,order,read),false);
+    assert.equal(policy.isUnread({id:5},{},{}),false);
+    a.body = 'new content';
+    const before = {};
+    assert.equal(policy.markRead(notes,order,before,targets),before);
+    assert.equal(policy.retainedTimes([b],read)[1],undefined);
+});
+
+test('copy returns full plain title and body without opening links or actions', () => {
+    const body = '긴 본문<br/>두 번째 줄 &amp; <b>강조</b> ' + '가'.repeat(2000);
+    const note = {summary: '<b>인증</b>', body, appName: '앱', actions: [{text: '열기'}]};
+    const original = JSON.stringify(note);
+    assert.equal(policy.copyText(note), '인증\n긴 본문\n두 번째 줄 & 강조 ' + '가'.repeat(2000));
+    assert.equal(JSON.stringify(note), original);
+    assert.equal(policy.copyText({summary: '  ', body: '  내용  '}), '  내용  ');
+    assert.equal(policy.copyText({summary: '제목', body: ''}), '제목');
+    assert.equal(policy.copyText({body: '&amp;lt;'}), '&lt;');
+    assert.equal(policy.copyText({summary: '<b></b>', body: ' \n'}), '');
+    assert.equal(policy.copyText(null), '');
+});
