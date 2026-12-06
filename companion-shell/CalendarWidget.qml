@@ -21,6 +21,8 @@ FocusScope {
     // Retain the requested day across shorter months and non-leap years.
     // Only an explicit day selection (including Today) replaces the anchor.
     property int monthAnchorDay: 0
+    property bool jumpOpen: false
+    property bool jumpError: false
     readonly property int year: selectedDate.getFullYear()
     readonly property int month: selectedDate.getMonth()
     readonly property int firstWeekday: theme.calendarWeekStart === "monday" ? 1
@@ -89,6 +91,36 @@ FocusScope {
         Qt.callLater(() => calendar.revealSelected(focusDate === true));
         return true;
     }
+    function openJump() {
+        jumpError = false;
+        jumpField.text = CivilDate.formatIso(CivilDate.fromLocalDate(selectedDate));
+        jumpOpen = true;
+        jumpField.forceActiveFocus(Qt.TabFocusReason);
+        jumpField.selectAll();
+    }
+    function closeJump(restoreFocus) {
+        jumpOpen = false;
+        jumpError = false;
+        if (restoreFocus && visible) monthButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function applyJump() {
+        if (!jumpOpen || jumpField.inputMethodComposing) return false;
+        const parsed = CivilDate.parseInput(jumpField.text);
+        if (parsed) {
+            const target = dateAtNoon(parsed.year, parsed.month - 1, parsed.day);
+            // A civil date skipped by a historical local time-zone change
+            // must not silently select the following day.
+            if (CivilDate.formatIso(CivilDate.fromLocalDate(target)) === CivilDate.formatIso(parsed)
+                    && select(target, true)) {
+                closeJump(false);
+                return true;
+            }
+        }
+        jumpError = true;
+        jumpField.forceActiveFocus(Qt.TabFocusReason);
+        return false;
+    }
+    onVisibleChanged: if (!visible && jumpOpen) closeJump(false)
     function moveMonth(amount, focusDate) {
         if (!Number.isInteger(amount)) return false;
         const first = dateAtNoon(year, month + amount, 1);
@@ -149,18 +181,19 @@ FocusScope {
                 enabled: calendar.year > 1 || calendar.month > 0
                 onClicked: calendar.moveMonth(-1, false)
             }
-            Text {
+            TouchButton {
+                id: monthButton
                 objectName: "calendarMonth"
+                theme: calendar.theme
                 Layout.fillWidth: true
-                text: calendar.textLocale.toString(calendar.firstOfMonth, "yyyy · MMMM")
-                textFormat: Text.PlainText
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                color: calendar.theme.ink
-                font.family: calendar.theme.fontFamily
-                font.pixelSize: calendar.theme.typeScale.body + 1
-                font.weight: Font.Bold
-                Accessible.role: Accessible.Heading
+                Layout.preferredWidth: 1
+                baseHeight: 48
+                text: calendar.textLocale.toString(calendar.firstOfMonth, "yyyy · MMMM") + " ⌄"
+                label: calendar.textLocale.toString(calendar.firstOfMonth, "yyyy · MMMM") + ", 날짜로 이동"
+                Accessible.checkable: true
+                Accessible.checked: calendar.jumpOpen
+                accent: calendar.jumpOpen
+                onClicked: calendar.jumpOpen ? calendar.closeJump(true) : calendar.openJump()
             }
             TouchButton {
                 objectName: "calendarNext"
@@ -172,6 +205,67 @@ FocusScope {
                 label: "다음 달"
                 enabled: calendar.year < 9999 || calendar.month < 11
                 onClicked: calendar.moveMonth(1, false)
+            }
+        }
+        ColumnLayout {
+            visible: calendar.jumpOpen
+            Layout.fillWidth: true
+            spacing: 6
+            ToolField {
+                id: jumpField
+                objectName: "calendarJumpDate"
+                theme: calendar.theme
+                Layout.minimumWidth: 48
+                maximumLength: 32
+                label: "이동할 날짜, 연-월-일"
+                placeholderText: "예: 2028-02-29"
+                inputMethodHints: Qt.ImhDate
+                onTextChanged: calendar.jumpError = false
+                onAccepted: calendar.applyJump()
+                Keys.onEscapePressed: event => {
+                    if (!inputMethodComposing) {
+                        event.accepted = true;
+                        calendar.closeJump(true);
+                    }
+                }
+            }
+            Text {
+                objectName: "calendarJumpError"
+                Layout.fillWidth: true
+                visible: calendar.jumpError
+                text: "날짜를 확인하세요. 예: 2028-02-29"
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: calendar.theme.berry
+                font.family: calendar.theme.fontFamily
+                font.pixelSize: calendar.theme.typeScale.caption
+                Accessible.role: Accessible.AlertMessage
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                TouchButton {
+                    objectName: "calendarJumpCancel"
+                    theme: calendar.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "취소"
+                    plain: true
+                    onClicked: calendar.closeJump(true)
+                    Keys.onEscapePressed: event => { event.accepted = true; calendar.closeJump(true); }
+                }
+                TouchButton {
+                    objectName: "calendarJumpApply"
+                    theme: calendar.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: "이동"
+                    label: "입력한 날짜로 이동"
+                    strong: true
+                    enabled: !jumpField.inputMethodComposing
+                    onClicked: calendar.applyJump()
+                    Keys.onEscapePressed: event => { event.accepted = true; calendar.closeJump(true); }
+                }
             }
         }
         Flickable {

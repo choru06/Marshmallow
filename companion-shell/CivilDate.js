@@ -89,7 +89,6 @@ function calendarDaysBetween(from, to) {
     return delta === null ? null : delta < 0 ? delta - 1 : delta + 1;
 }
 
-
 // Calendar distance in civil days, not elapsed hours. Midnight and DST do
 // not change the number of calendar dates between the two endpoints.
 function relativeDayLabel(from, to) {

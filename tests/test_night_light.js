@@ -133,6 +133,38 @@ test("custom times keep their wall-clock meaning across daylight-saving changes"
     assert.equal(new Date(after.since).getHours(), 3);
 });
 
+test("spring-forward cannot turn an inverted or collapsed window into an all-day filter", () => {
+    // The nonexistent 02:45 is normalised to 03:45. With a 03:30 or
+    // 03:45 end the intended interval is empty on the transition day.
+    for (const end of [210, 225]) {
+        const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 165, nightLightEndMinute: end});
+        for (const hour of [0, 3, 4, 12, 23]) {
+            const now = local(2026, 3, 8, hour, 50);
+            const plan = logic.evaluate(s, now, null, 0);
+            assert.equal(plan.wanted, false);
+            assert.equal(plan.temperature, 6500);
+            assert.equal(plan.next, local(2026, 3, 9, 2, 45));
+        }
+        const tomorrow = logic.evaluate(s, local(2026, 3, 9, 3), null, 0);
+        assert.equal(tomorrow.wanted, true, "the normal schedule resumes the next day");
+    }
+});
+
+test("overlapping overnight windows across spring-forward have no false off edge", () => {
+    // 03:15 starts the next window before the previous one's 02:45
+    // (normalised to 03:45) end. Their union stays on.
+    const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 195, nightLightEndMinute: 165});
+    const now = local(2026, 3, 8, 3, 50);
+    const plan = logic.evaluate(s, now);
+    assert.equal(plan.wanted, true);
+    assert.equal(plan.ramping, false);
+    assert.equal(plan.temperature, 3500);
+    assert.equal(plan.since, local(2026, 3, 7, 3, 15));
+    assert.equal(plan.next, local(2026, 3, 9, 2, 45));
+    assert.equal(logic.toggleAction(s, plan, now).override.until, plan.next);
+    assert.equal(logic.evaluate(s, plan.next, null, 0).wanted, false);
+});
+
 test("sunrise and sunset are computed locally", () => {
     // Seoul, 21 June and 21 December 2026 (reference: 05:11/19:57 and 07:43/17:17 KST).
     const summer = logic.sunTimes(Date.UTC(2026, 5, 21, 3), seoul.weatherLatitude, seoul.weatherLongitude);

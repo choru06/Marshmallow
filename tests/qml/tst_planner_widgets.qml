@@ -119,6 +119,51 @@ Item {
             verify(tasks.pendingAdd !== "");
         }
 
+        function test_calendar_jump_to_typed_date_and_cancel_without_selection() {
+            const month = findChild(calendar, "calendarMonth");
+            const field = findChild(calendar, "calendarJumpDate");
+            const apply = findChild(calendar, "calendarJumpApply");
+            const cancel = findChild(calendar, "calendarJumpCancel");
+            const error = findChild(calendar, "calendarJumpError");
+            verify(!field.visible);
+            month.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => field.visible && field.activeFocus);
+            compare(field.text, "2024-02-28");
+            compare(field.selectedText, "2024-02-28");
+            for (const control of [month, field, apply, cancel]) {
+                verify(control.width >= 48 && control.height >= 48);
+                const point = control.mapToItem(calendar, 0, 0);
+                verify(point.x >= -1 && point.x + control.width <= calendar.width + 1);
+            }
+            field.text = "2027-02-29";
+            keyClick(Qt.Key_Return);
+            verify(error.visible && field.activeFocus);
+            compareDate(calendar.selectedDate, 2024, 1, 28);
+            field.text = "2028. 2. 29.";
+            verify(!error.visible);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => !field.visible && selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2028, 1, 29);
+            compare(calendar.monthAnchorDay, 29);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(Quickshell.clipboardText, "2028-02-29", "copy the date selected by direct navigation");
+            keyClick(Qt.Key_Right);
+            compareDate(calendar.selectedDate, 2028, 2, 1);
+            month.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            field.text = "2099-12-31";
+            keyClick(Qt.Key_Escape);
+            verify(!field.visible && month.activeFocus);
+            compareDate(calendar.selectedDate, 2028, 2, 1);
+            keyClick(Qt.Key_Return);
+            compare(field.text, "2028-03-01", "a cancelled draft does not persist");
+            field.text = "2000-02-29";
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryVerify(() => selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2000, 1, 29);
+        }
         function test_calendar_month_navigation_clamps_leap_and_year_boundaries() {
             calendar.select(new Date(2024, 0, 31, 12), false);
             mouseClick(findChild(calendar, "calendarNext"));
