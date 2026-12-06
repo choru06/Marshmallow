@@ -22,6 +22,8 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property bool powerProfileBusy: false
+        property QtObject deviceState: QtObject { property string powerProfileMessage: "" }
         property var batteryState: null
         property var liveVolume: null
         property var audioState: null
@@ -175,6 +177,8 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.powerProfileBusy = false;
+            scene.deviceState.powerProfileMessage = "";
             scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
@@ -1636,6 +1640,29 @@ Item {
             verify(!balanced.Accessible.checked);
             scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
             compare(track.options.map(option => option[0]), ["power-saver", "balanced", "performance"]);
+        }
+        function test_power_profile_blocks_busy_and_shows_verified_feedback() {
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced"]};
+            const track = findChild(controls,"powerModeControl");
+            const status = findChild(controls,"powerModeStatus");
+            verify(track.enabled);
+            scene.powerProfileBusy = true;
+            verify(!track.enabled);
+            verify(status.visible);
+            verify(status.text.includes("앞선 작업"));
+            verify(!controls.choosePower("power-saver"));
+            compare(scene.actions.length,0);
+            scene.powerProfileBusy = false;
+            scene.deviceState.powerProfileMessage = "전원 모드를 변경하지 못했습니다. 다시 시도하세요.";
+            verify(status.text.includes("변경하지 못했습니다"));
+            compare(track.current,"balanced");
+            controls.choosePower("power-saver");
+            compare(scene.actions.length,1);
+            compare(track.current,"balanced");
+            scene.device = {powerProfile:"power-saver",powerProfiles:["power-saver","balanced"]};
+            scene.deviceState.powerProfileMessage = "전원 모드를 변경했습니다.";
+            compare(track.current,"power-saver");
+            compare(status.text,"전원 모드를 변경했습니다.");
         }
         // Power mode and keep-awake appear once even when the session helper
         // also offers them: the clipboard card no longer repeats them.

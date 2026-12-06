@@ -545,6 +545,8 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    readonly property bool powerProfileBusy: action.running || action.mutationToken !== 0 || actionQueue.length > 0
+        || deviceActionBlocked("power-profile") || (!!sessionExtras && sessionExtras.powerBusy === true)
     signal wifiOpenJoinFinished(bool ok, string message)
     // A secured join's outcome goes to the Wi-Fi list that asked for it; the
     // error code ("wrong-password", …) lets it keep the password form open.
@@ -1243,6 +1245,12 @@ Scope {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
             actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
+        if (action.verb === "power-profile") {
+            // The daemon validates the observed active profile against the
+            // requested ID. Transport failures may still carry radio wording.
+            deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
+                : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
+        }
         Qt.callLater(nextAction);
     }
     // Not a runAction verb: an action can wait in actionQueue, and a password
@@ -1306,6 +1314,26 @@ Scope {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // A power mode choice belongs to the displayed capability and current
+        // gesture, not a delayed queue that could outlive a provider switch.
+        if (verb === "power-profile") {
+            if (action.running || action.mutationToken || actionQueue.length > 0
+                    || deviceActionBlocked(verb) || (!!sessionExtras && sessionExtras.powerBusy === true)) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            const fields = nativeRadio(verb) ? taskMonitor.deviceFields : null;
+            if (!fields || !Array.isArray(fields.powerProfiles) || !fields.powerProfiles.includes(arg)) {
+                actionMessage = "전원 모드를 사용할 수 없습니다. 다시 선택하세요.";
+                deviceState.powerProfileMessage = actionMessage;
+                return false;
+            }
+            if (fields.powerProfile === arg) return false;
+            deviceState.powerProfileMessage = "";
+            startAction(verb, arg);
+            return true;
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.

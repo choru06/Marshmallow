@@ -454,6 +454,18 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
+
+test("power profile failures describe power rather than radio connectivity", () => {
+    const value={powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true};
+    for (const error of ["target-unavailable","rejected","unavailable","expired","unconfirmed","other"]) {
+        const result=context.radioResult({version:1,kind:"device-action",service:"power-profiles",ok:false,error,value},"power-profile","power-saver");
+        assert.equal(result.ok,false);
+        assert.ok(result.message.includes("전원 모드"));
+        assert.equal(result.message.includes("무선"),false);
+        assert.equal(result.value.powerProfile,"balanced");
+    }
+});
+
 const btRecord = extra => ({version: 1, kind: "bt-pairing", discovering: true, nearby: [], pairing: null, result: null, ...extra});
 const btRow = {address: "aa:bb:cc:00:00:01", name: "키보드", kind: "keyboard", signal: 3};
 test("bluetooth pairing records are validated and normalized", () => {
