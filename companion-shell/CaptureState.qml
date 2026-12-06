@@ -41,6 +41,8 @@ Scope {
     readonly property string busyMessage: "다른 화면에서 창 배치나 알림 전환이 진행 중입니다. 끝난 뒤 다시 캡처하세요."
     signal hideRequested()
     signal completed(var result)
+    signal markPreviewFinished(var owner, var source, var value)
+    signal markSaved(var owner, var source, var value)
 
     function registerSurface(surface) {
         if (!surface || surfaces.indexOf(surface) !== -1) return;
@@ -296,16 +298,18 @@ Scope {
         errorMessage = "";
         return true;
     }
-    function runResultAction(args) {
+    function runResultAction(args, markOwner) {
         if (busy || opening || opener.running) return false;
         failedRequest = null;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";
         opener.editSource = args[0] === "edit-copy" ? lookupCapture(args[1]) : null;
         opener.editKind = args[0] === "edit-copy" ? args[2] : "";
+        opener.markOwner = markOwner || null;
         opener.timedOut = false;
         opening = true;
-        statusText = editingImage ? "편집본을 저장하고 있습니다."
+        statusText = opener.editKind === "mark-preview" ? "미리보기를 불러오고 있습니다."
+            : editingImage ? "편집본을 저장하고 있습니다."
             : copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
         opener.ticket++;
         opener.reply = "";
@@ -328,6 +332,16 @@ Scope {
         return !!entry && ["rotate-left", "rotate-right", "crop-square"].includes(kind)
             && runResultAction(["edit-copy", entry.path, kind]);
     }
+    function previewMark(path, owner) {
+        const entry = lookupCapture(path);
+        return !!entry && !!owner && runResultAction(["edit-copy", entry.path, "mark-preview"], owner);
+    }
+    function saveMark(path, kind, values, preview, owner) {
+        const entry = lookupCapture(path);
+        const rect = History.markRect(values, preview);
+        return !!entry && !!owner && !!rect && ["redact", "outline"].includes(kind)
+            && runResultAction(["edit-copy", entry.path, kind, values.join(","), preview.token], owner);
+    }
     function copyLastImage() { return !!lastCapture && copyCaptureImage(lastCapture.path); }
     function copyLastPath() { return !!lastCapture && copyCapturePath(lastCapture.path); }
     function copyCapturePath(path) {
@@ -345,9 +359,24 @@ Scope {
         const result = opener.timedOut
             ? {ok: false, message: "결과 작업 시간이 초과되었습니다. 다시 시도하세요."}
             : decode(opener.reply, exitCode, exitStatus);
+        opener.reply = "";
         const copied = copyingImage;
         const edited = editingImage;
         const source = opener.editSource;
+        const markOwner = opener.markOwner;
+        const kind = opener.editKind;
+        if (kind === "mark-preview") {
+            const value = result.ok && History.validMarkPreview(result.value)
+                && lookupCapture(source.path) === source ? result.value : null;
+            statusText = value ? "영역을 선택하세요." : "";
+            errorMessage = value ? "" : result.message || "미리보기를 확인하지 못했습니다.";
+            opening = false;
+            opener.editSource = null;
+            opener.editKind = "";
+            opener.markOwner = null;
+            markPreviewFinished(markOwner, source, value);
+            return;
+        }
         const validEdit = edited && result.ok && validImage(result.value)
             && result.value.folder === source.folder
             && result.value.path !== source.path
@@ -366,6 +395,9 @@ Scope {
         opening = false;
         opener.editSource = null;
         opener.editKind = "";
+        opener.markOwner = null;
+        if (validEdit && ["redact", "outline"].includes(kind))
+            markSaved(markOwner, source, result.value);
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
@@ -452,6 +484,7 @@ Scope {
         property bool copyImage: false
         property var editSource: null
         property string editKind: ""
+        property var markOwner: null
         property bool timedOut: false
         property int ticket: 0
         property string reply: ""

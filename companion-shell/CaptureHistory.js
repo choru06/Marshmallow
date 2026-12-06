@@ -60,3 +60,32 @@ function countdownNotice(seconds, total) {
     if (seconds !== total && seconds > 5 && seconds % 10 !== 0) return "";
     return seconds + "초 뒤 캡처합니다.";
 }
+
+function validMarkPreview(value) {
+    return !!value && Number.isSafeInteger(value.width) && Number.isSafeInteger(value.height)
+        && value.width > 0 && value.height > 0 && value.width * value.height <= 16000000
+        && typeof value.token === "string" && /^[0-9a-f]{64}$/.test(value.token)
+        && typeof value.png === "string" && value.png.length <= 699052 && value.png.length % 4 === 0
+        && value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png)
+        && !/\s/.test(value.png);
+}
+
+function markRect(values, preview) {
+    if (!validMarkPreview(preview) || !Array.isArray(values) || values.length !== 4
+            || !values.every(v => typeof v === "string" && /^(0|[1-9][0-9]{0,7})$/.test(v))) return null;
+    const [left, top, right, bottom] = values.map(Number);
+    return left < right && top < bottom && right <= preview.width && bottom <= preview.height
+        ? {left, top, right, bottom} : null;
+}
+
+// Work in original pixel coordinates; cover every intersected pixel.
+function dragMark(x1, y1, x2, y2, width, height, preview) {
+    if (!validMarkPreview(preview) || ![x1,y1,x2,y2,width,height].every(Number.isFinite)
+            || width <= 0 || height <= 0) return null;
+    const bound = (n, max) => Math.max(0, Math.min(max, n));
+    const l = bound(Math.min(x1,x2),width), r = bound(Math.max(x1,x2),width);
+    const t = bound(Math.min(y1,y2),height), b = bound(Math.max(y1,y2),height);
+    if (r <= l || b <= t) return null;
+    return [Math.floor(l/width*preview.width), Math.floor(t/height*preview.height),
+        Math.ceil(r/width*preview.width), Math.ceil(b/height*preview.height)].map(String);
+}

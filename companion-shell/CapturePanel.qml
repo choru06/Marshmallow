@@ -20,6 +20,41 @@ Item {
     property bool historyExpanded: false
     property string selectedPath: ""
     property string resultNotice: ""
+    property var markOwner: null
+    property var markPreview: null
+    property string markKind: "redact"
+    readonly property var markValues: [markLeft.text, markTop.text, markRight.text, markBottom.text]
+    readonly property var markedRect: History.markRect(markValues, markPreview)
+    function clearMark() {
+        markOwner = null;
+        markPreview = null;
+        markKind = "redact";
+        if (markLeft) {
+            markLeft.text = ""; markTop.text = "";
+            markRight.text = ""; markBottom.text = "";
+        }
+    }
+    function requestMark(target) {
+        if (!visible || captureState.busy || captureState.opening
+                || !History.sameTarget(captureState.recentCaptures, selectedCapture, target)) return false;
+        clearMark();
+        markOwner = {};
+        if (captureState.previewMark(target.path, markOwner)) return true;
+        clearMark();
+        return false;
+    }
+    function saveMark() {
+        const target = resultTarget();
+        return !!markOwner && !!markPreview && !!markedRect && !!target
+            && markImage.status === Image.Ready
+            && captureState.saveMark(target.path, markKind, markValues, markPreview, markOwner);
+    }
+    function updateMark(x1,y1,x2,y2) {
+        const coords = History.dragMark(x1,y1,x2,y2,markImage.width,markImage.height,markPreview);
+        if (!coords) return;
+        markLeft.text=coords[0]; markTop.text=coords[1];
+        markRight.text=coords[2]; markBottom.text=coords[3];
+    }
     function resultTarget() {
         return visible && !captureState.busy && !captureState.opening ? selectedCapture : null;
     }
@@ -94,8 +129,12 @@ Item {
     }
     readonly property var selectedCapture: selectedPath === "" ? captureState.lastCapture
         : captureState.lookupCapture(selectedPath)
-    onSelectedCaptureChanged: resultNotice = ""
+    onSelectedCaptureChanged: {
+        resultNotice = "";
+        clearMark();
+    }
     onVisibleChanged: if (!visible) {
+        clearMark();
         if (!captureProbe.running) recheckMessage = "";
         historyExpanded = false;
         selectedPath = "";
@@ -116,6 +155,20 @@ Item {
         }
         function onPhaseChanged() {
             if (panel.captureState.phase !== "waiting") panel.countdownNotice = "";
+            if (panel.captureState.phase !== "idle") panel.clearMark();
+        }
+        function onMarkPreviewFinished(owner, source, value) {
+            if (!panel.visible || owner !== panel.markOwner
+                    || !History.sameTarget(panel.captureState.recentCaptures, panel.selectedCapture, source)) return;
+            if (value) panel.markPreview = value;
+            else panel.clearMark();
+        }
+        function onMarkSaved(owner, source, value) {
+            if (panel.visible && owner === panel.markOwner
+                    && History.sameTarget(panel.captureState.recentCaptures, panel.selectedCapture, source)) {
+                panel.selectedPath = value.path;
+                panel.clearMark();
+            }
         }
         function onRecentCapturesChanged() {
             if (panel.captureState.recentCaptures.length === 0) {
@@ -617,6 +670,143 @@ Item {
                                     panel.applyResultAction(modelData[0], target);
                                 }
                             }
+                        }
+                    }
+                    TouchButton {
+                        objectName: "captureMarkOpen"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        visible: !!panel.selectedCapture
+                        enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
+                        text: panel.markOwner ? "영역 편집 닫기" : "가리기·강조"
+                        onClicked: {
+                            if (panel.markOwner) panel.clearMark();
+                            else panel.requestMark(panel.resultTarget());
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: !!panel.markPreview
+                        enabled: !panel.captureState.busy && !panel.captureState.opening
+                        ToolLabel {
+                            theme: panel.theme
+                            text: "드래그하거나 원본 픽셀 좌표를 입력하세요."
+                        }
+                        ToolChoice {
+                            theme: panel.theme
+                            label: "영역 편집 방법"
+                            model: [{id:"redact",label:"검정으로 가리기"},{id:"outline",label:"노란 테두리 강조"}]
+                            currentIndex: panel.markKind === "redact" ? 0 : 1
+                            onActivated: index => panel.markKind = index === 0 ? "redact" : "outline"
+                        }
+                        Item {
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.preferredWidth: panel.markPreview
+                                ? Math.min(320, recent.width - 16, 280 * panel.markPreview.width / panel.markPreview.height) : 0
+                            Layout.preferredHeight: panel.markPreview && width > 0
+                                ? width * panel.markPreview.height / panel.markPreview.width : 0
+                            clip: true
+                            Image {
+                                id: markImage
+                                objectName: "captureMarkImage"
+                                anchors.fill: parent
+                                source: panel.markPreview ? "data:image/png;base64," + panel.markPreview.png : ""
+                                cache: false
+                                fillMode: Image.Stretch
+                                sourceSize.width: 320
+                                sourceSize.height: 320
+                                Accessible.name: "선택한 캡처 미리보기"
+                            }
+                            Rectangle {
+                                visible: !!panel.markedRect && markImage.status === Image.Ready
+                                x: visible ? panel.markedRect.left / panel.markPreview.width * parent.width : 0
+                                y: visible ? panel.markedRect.top / panel.markPreview.height * parent.height : 0
+                                width: visible ? (panel.markedRect.right-panel.markedRect.left) / panel.markPreview.width * parent.width : 0
+                                height: visible ? (panel.markedRect.bottom-panel.markedRect.top) / panel.markPreview.height * parent.height : 0
+                                color: panel.markKind === "redact" ? "#000000" : "transparent"
+                                border.color: panel.markKind === "redact" ? "#ffffff" : "#ffd500"
+                                border.width: 2
+                                Accessible.ignored: true
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: markImage.status === Image.Ready
+                                preventStealing: true
+                                property real startX: 0
+                                property real startY: 0
+                                onPressed: mouse => {
+                                    startX=mouse.x; startY=mouse.y;
+                                    markLeft.text=""; markTop.text="";
+                                    markRight.text=""; markBottom.text="";
+                                }
+                                onPositionChanged: mouse => {
+                                    if (pressed) panel.updateMark(startX,startY,mouse.x,mouse.y);
+                                }
+                                onReleased: mouse => panel.updateMark(startX,startY,mouse.x,mouse.y)
+                                onCanceled: {
+                                    markLeft.text=""; markTop.text="";
+                                    markRight.text=""; markBottom.text="";
+                                }
+                            }
+                        }
+                        ToolLabel {
+                            theme: panel.theme
+                            text: panel.markPreview ? panel.markPreview.width + " × " + panel.markPreview.height + " px" : ""
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: recent.width >= 240 ? 2 : 1
+                            uniformCellWidths: true
+                            ToolField {
+                                id: markLeft
+                                theme: panel.theme
+                                objectName: "captureMarkLeft"
+                                label: "왼쪽 픽셀"
+                                placeholderText: label
+                                maximumLength: 8
+                                inputMethodHints: Qt.ImhDigitsOnly
+                            }
+                            ToolField {
+                                id: markTop
+                                theme: panel.theme
+                                objectName: "captureMarkTop"
+                                label: "위쪽 픽셀"
+                                placeholderText: label
+                                maximumLength: 8
+                                inputMethodHints: Qt.ImhDigitsOnly
+                            }
+                            ToolField {
+                                id: markRight
+                                theme: panel.theme
+                                objectName: "captureMarkRight"
+                                label: "오른쪽 끝 픽셀"
+                                placeholderText: label
+                                maximumLength: 8
+                                inputMethodHints: Qt.ImhDigitsOnly
+                            }
+                            ToolField {
+                                id: markBottom
+                                theme: panel.theme
+                                objectName: "captureMarkBottom"
+                                label: "아래쪽 끝 픽셀"
+                                placeholderText: label
+                                maximumLength: 8
+                                inputMethodHints: Qt.ImhDigitsOnly
+                            }
+                        }
+                        ToolLabel {
+                            theme: panel.theme
+                            text: panel.markKind === "redact"
+                                ? "가린 편집본만 공유하세요. 원본과 다른 영역은 그대로 남습니다."
+                                : "강조는 정보를 숨기지 않습니다."
+                        }
+                        TouchButton {
+                            objectName: "captureMarkSave"
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            enabled: !!panel.markedRect && markImage.status === Image.Ready
+                            text: "편집본 저장"
+                            onClicked: panel.saveMark()
                         }
                     }
                     TouchButton {

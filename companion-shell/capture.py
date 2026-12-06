@@ -320,16 +320,31 @@ def copy_image(filename):
 
 EDIT_MAX_PIXELS = 16_000_000
 EDIT_MAX_BYTES = 64 * 1024 * 1024
-EDIT_KINDS = ("rotate-left", "rotate-right", "crop-square")
+EDIT_KINDS = ("rotate-left", "rotate-right", "crop-square", "redact", "outline", "mark-preview")
 
 
 def edit_signature(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def edit_copy(filename, kind):
-    """Create a new private PNG; never replace or modify the selected capture."""
-    if kind not in EDIT_KINDS:
+def mark_token(info):
+    import hashlib
+    return hashlib.sha256(repr(edit_signature(info)).encode("ascii")).hexdigest()
+
+
+def mark_rectangle(value, size):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:,(?:0|[1-9][0-9]{0,7})){3}", value):
+        raise CaptureError("invalid-region", "가릴 영역을 다시 선택하세요.")
+    left, top, right, bottom = map(int, value.split(","))
+    if not (0 <= left < right <= size[0] and 0 <= top < bottom <= size[1]):
+        raise CaptureError("invalid-region", "이미지 안에서 영역을 선택하세요.")
+    return left, top, right, bottom
+
+
+def edit_copy(filename, kind, rectangle=None, expected=None):
+    """Preview or create a new private PNG; never replace the selected capture."""
+    if (kind not in EDIT_KINDS or (kind in ("redact", "outline")) != (rectangle is not None and expected is not None)
+            or (kind not in ("redact", "outline") and (rectangle is not None or expected is not None))):
         raise CaptureError("invalid-options", "편집 방법을 다시 선택하세요.")
     target = Path(filename)
     folder = screenshot_folder()
@@ -338,7 +353,7 @@ def edit_copy(filename, kind):
     if CANCEL_REQUESTED:
         raise CaptureCancelled()
     try:
-        from PIL import Image
+        from PIL import Image, ImageDraw
     except ImportError as error:
         raise CaptureError("edit-unavailable", "이미지 편집에는 Pillow가 필요합니다.") from error
     try:
@@ -346,6 +361,7 @@ def edit_copy(filename, kind):
     except OSError as error:
         raise CaptureError("missing-folder", "캡처 저장 폴더를 확인하세요.") from error
     stage = None
+    preview = None
     try:
         try:
             fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
@@ -355,34 +371,61 @@ def edit_copy(filename, kind):
             before = validate_image(stream.fileno())
             if before.st_size > EDIT_MAX_BYTES:
                 raise CaptureError("edit-too-large", "이미지가 너무 큽니다. 외부 편집기를 이용하세요.")
+            if kind in ("redact", "outline") and expected != mark_token(before):
+                raise CaptureError("invalid-image", "캡처 파일이 변경되었습니다. 미리보기를 다시 열어 주세요.")
             try:
                 with Image.open(stream, formats=["PNG"]) as image:
                     if image.width * image.height > EDIT_MAX_PIXELS:
                         raise CaptureError("edit-too-large", "이미지가 너무 큽니다. 외부 편집기를 이용하세요.")
                     if getattr(image, "n_frames", 1) != 1:
                         raise CaptureError("invalid-image", "일반 PNG 캡처만 편집할 수 있습니다.")
-                    if kind == "crop-square":
-                        side = min(image.size)
-                        left, top = (image.width - side) // 2, (image.height - side) // 2
-                        edited = image.crop((left, top, left + side, top + side))
+                    if kind == "mark-preview":
+                        import base64
+                        import io
+                        width, height = image.size
+                        image.thumbnail((320, 320))
+                        clean = Image.new("RGBA", image.size)
+                        clean.paste(image.convert("RGBA"))
+                        data = io.BytesIO()
+                        clean.save(data, format="PNG")
+                        if data.tell() > 512 * 1024:
+                            raise CaptureError("edit-too-large", "미리보기가 너무 큽니다.")
+                        preview = {"width": width, "height": height, "png": base64.b64encode(data.getvalue()).decode("ascii"),
+                                   "token": mark_token(before)}
                     else:
-                        direction = Image.Transpose.ROTATE_90 if kind == "rotate-left" else Image.Transpose.ROTATE_270
-                        edited = image.transpose(direction)
-                    # Preserve pixels and alpha but not the source metadata.
-                    clean = Image.new("RGBA", edited.size)
-                    clean.paste(edited.convert("RGBA"))
-                    token = secrets.token_hex(16)
-                    name = datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-") + kind + "-" + token + ".png"
-                    temporary = ".marshmallow-edit-" + token + ".tmp"
-                    output_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                                        0o600, dir_fd=directory)
-                    stage = temporary
-                    with os.fdopen(output_fd, "wb") as output:
-                        clean.save(output, format="PNG")
-                        output.flush()
-                        os.fsync(output.fileno())
-                        if os.fstat(output.fileno()).st_size > EDIT_MAX_BYTES:
-                            raise CaptureError("edit-too-large", "편집 결과가 너무 큽니다.")
+                        if kind == "crop-square":
+                            side = min(image.size)
+                            left, top = (image.width - side) // 2, (image.height - side) // 2
+                            edited = image.crop((left, top, left + side, top + side))
+                        elif kind in ("redact", "outline"):
+                            edited = image
+                        else:
+                            direction = Image.Transpose.ROTATE_90 if kind == "rotate-left" else Image.Transpose.ROTATE_270
+                            edited = image.transpose(direction)
+                        # Preserve pixels and alpha but not the source metadata.
+                        clean = Image.new("RGBA", edited.size)
+                        clean.paste(edited.convert("RGBA"))
+                        if kind in ("redact", "outline"):
+                            box = mark_rectangle(rectangle, clean.size)
+                            if kind == "redact":
+                                # Replace RGB and alpha, not a translucent overlay.
+                                clean.paste((0, 0, 0, 255), box)
+                            else:
+                                left, top, right, bottom = box
+                                thickness = min(max(1, min(clean.size) // 200), max(1, min(right-left, bottom-top) // 2))
+                                ImageDraw.Draw(clean).rectangle((left, top, right-1, bottom-1), outline=(255, 213, 0, 255), width=thickness)
+                        token = secrets.token_hex(16)
+                        name = datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-") + kind + "-" + token + ".png"
+                        temporary = ".marshmallow-edit-" + token + ".tmp"
+                        output_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                            0o600, dir_fd=directory)
+                        stage = temporary
+                        with os.fdopen(output_fd, "wb") as output:
+                            clean.save(output, format="PNG")
+                            output.flush()
+                            os.fsync(output.fileno())
+                            if os.fstat(output.fileno()).st_size > EDIT_MAX_BYTES:
+                                raise CaptureError("edit-too-large", "편집 결과가 너무 큽니다.")
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
                 raise CaptureError("edit-failed", "이미지를 편집하지 못했습니다. 파일과 저장 공간을 확인하세요.") from error
             if CANCEL_REQUESTED:
@@ -394,6 +437,8 @@ def edit_copy(filename, kind):
             opened_folder, current_folder = os.fstat(directory), folder.stat()
             if (opened_folder.st_dev, opened_folder.st_ino) != (current_folder.st_dev, current_folder.st_ino):
                 raise CaptureError("folder-changed", "캡처 저장 폴더가 바뀌었습니다.")
+            if preview is not None:
+                return preview
             # Publish complete pixels without overwriting an existing name.
             os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
             result = folder / name
@@ -435,6 +480,8 @@ def main(args):
         return open_result_path(args[1], args[2])
     if len(args) == 3 and args[0] == "edit-copy":
         return edit_copy(args[1], args[2])
+    if len(args) == 5 and args[0] == "edit-copy" and args[2] in ("redact", "outline"):
+        return edit_copy(args[1], args[2], args[3], args[4])
     if len(args) == 2 and args[0] == "copy-image":
         return copy_image(args[1])
     raise CaptureError("invalid-options", "알 수 없는 캡처 요청입니다.")
