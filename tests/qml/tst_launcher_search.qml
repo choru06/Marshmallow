@@ -152,10 +152,28 @@ Item {
             verify(search !== null);
             verify(grid !== null);
         }
+        function chooseScope(id) {
+            const trigger = findChild(launcher, "searchScopeControl");
+            verify(trigger !== null);
+            verify(trigger.width >= 48 && trigger.height >= 48);
+            trigger.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(trigger.popup, "opened", true);
+            const list = trigger.popup.contentItem;
+            const index = trigger.model.findIndex(choice => choice.id === id);
+            verify(index >= 0, id + " is an available search scope");
+            list.positionViewAtIndex(index, ListView.Contain);
+            tryVerify(() => list.itemAtIndex(index) !== null);
+            const option = list.itemAtIndex(index);
+            verify(option.visible && option.height >= 48);
+            mouseClick(option);
+            tryVerify(() => search.activeFocus && launcher.activeScope === id);
+        }
         function init() {
+            colors.typeScale = {caption: 13, control: 15, body: 16};
             colors.favoriteFolders = [];
             launcher.category = "";
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             search.text = "";
             model.page = "apps";
             model.customization = "";
@@ -200,7 +218,7 @@ Item {
             fixture.height = 760;
         }
         function test_window_search_switches_exact_document_and_never_launches_app() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             model.standaloneMode = true;
             model.standaloneMonitor = true;
             model.taskMonitor = standalone;
@@ -209,17 +227,11 @@ Item {
                 {id:"two", appId:"blender", title:"Other.blend"}];
             fixture.width = 320;
             fixture.height = 420;
-            const chip = findChild(launcher, "findWindows");
-            verify(chip.visible);
-            verify(chip.height >= 48);
-            verify(waitForPolish(chip.Window.window));
-            const position = chip.mapToItem(launcher, chip.width / 2, chip.height / 2);
-            verify(position.x > 0 && position.x < launcher.width && position.y > 0 && position.y < launcher.height);
-            mouseClick(chip);
-            tryCompare(search, "text", "창:");
+            chooseScope("windows");
+            compare(search.text, "");
             tryCompare(grid, "count", 0);
             compare(launcher.actions.length, 2);
-            search.text = "창: other";
+            search.text = "other";
             tryCompare(launcher, "enterTarget", "action");
             compare(launcher.actions[0].label, "Other.blend");
             const row = findChild(launcher, "quickAction-0");
@@ -231,7 +243,7 @@ Item {
             compare(Quickshell.testLastLaunch, "");
         }
         function test_window_search_rejects_stale_busy_and_unsupported_results() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             model.standaloneMode = true;
             model.standaloneMonitor = true;
             model.taskMonitor = standalone;
@@ -336,14 +348,16 @@ Item {
             tryCompare(launcher,"actions",[]);
             verify(!removed.run());
             launcher.clearSearch();
-            compare(search.text,"즐겨찾기:");
+            compare(search.text, "");
+            verify(launcher.favoriteSearching);
             compare(launcher.actions[0].hint,"/mnt/Blender");
+            launcher.searchScope = "";
             search.text = "파일: 다운로드";
             verify(!launcher.favoriteSearching);
             verify(launcher.fileSearching);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             fixture.width = 320;
             fixture.height = 420;
             search.text = "파일:";
@@ -387,7 +401,7 @@ Item {
             tryVerify(() => !request.running);
         }
         function test_recent_file_search_is_explicit_and_opens_selected_file() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             model.standaloneMode = true;
             fixture.width = 320;
             fixture.height = 420;
@@ -402,7 +416,7 @@ Item {
             tryCompare(launcher, "recentSearching", true);
             compare(launcher.recentQuery, "");
             verify(!request.running);
-            search.text = "최근 파일: 한글";
+            search.text = "한글";
             tryVerify(() => request.running);
             compare(findChild(request, "bridgeWorker").command.slice(-2), ["search", "한글"]);
             const row = {id: "a".repeat(64), name: "한글.blend", folder: "/home/user/Documents", canOpen: true};
@@ -423,7 +437,7 @@ Item {
             compare(model.page, "");
         }
         function test_recent_file_search_discards_stale_search_and_open_replies() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             model.standaloneMode = true;
             let opened = "";
             launcher.openRecentUri = uri => { opened = uri; return true; };
@@ -453,7 +467,7 @@ Item {
             verify(!launcher.recentSearching);
         }
         function test_literal_folder_path_is_explicit_and_stale_rows_do_not_open() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             search.text = "폴더: ~/Work/Blender #1";
             tryCompare(launcher,"fileSearching",true);
             compare(grid.count,0);
@@ -496,7 +510,7 @@ Item {
             tryVerify(() => !request.running);
         }
         function test_trash_navigation_is_explicit_and_recovers_from_failure() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             search.text = "휴지통 비우기";
             verify(!launcher.actions.some(row => row.label === "휴지통 열기"));
             search.text = "휴지통";
@@ -537,7 +551,7 @@ Item {
             tryCompare(grid, "currentIndex", 0);
         }
         function test_search_recovers_wrong_layout_and_typo() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             for (const pair of [["vkdlf", "org.kde.dolphin"], ["friefox", "firefox"]]) {
                 model.page = "apps";
                 Quickshell.testLastLaunch = "";
@@ -656,7 +670,7 @@ Item {
             compare(model.page, "memo");
         }
         function test_exact_accessibility_search_uses_navigation_not_motion_studio() {
-            launcher.settingsMode = false;
+            launcher.searchScope = "";
             search.text = "움직임 줄이기";
             tryCompare(launcher, "enterTarget", "action");
             compare(launcher.actions[0].label, "움직임 줄이기");
@@ -986,15 +1000,12 @@ Item {
         function test_settings_entry_browses_all_and_keeps_namespace_when_cleared() {
             fixture.width = 400;
             fixture.height = 650;
-            const entry = findChild(launcher, "settingsSearchEntry");
-            verify(entry.visible && entry.height >= 48);
-            entry.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_Space);
+            chooseScope("settings");
             tryCompare(launcher, "settingsSearching", true);
             verify(launcher.actions.length > 20);
             verify(!findChild(launcher, "categoryStrip").visible);
             compare(findChild(launcher, "settingsResultCount").text, "설정 " + launcher.actions.length + "개");
-            search.text = "설정: 최근 파일";
+            search.text = "최근 파일";
             compare(launcher.actions[0].label, "최근 파일");
             model.focusSetting = target => { model.customizationTarget = target; };
             search.forceActiveFocus(Qt.TabFocusReason);
@@ -1100,9 +1111,9 @@ Item {
             mouseClick(findChild(launcher, "noResultsSettings"));
             compare(search.text, "", "no syntax is written into the field");
             verify(search.activeFocus);
-            compare(launcher.settingsMode, true);
+            compare(launcher.searchScope, "settings");
             compare(launcher.settingsSearching, true);
-            verify(findChild(launcher, "settingsModeHeader").visible);
+            verify(findChild(launcher, "settingsResultCount").visible);
             verify(launcher.actions.length > 20);
             compare(actions.visible, false);
             search.text = "글꼴";
@@ -1112,14 +1123,14 @@ Item {
             compare(findChild(launcher, "noResultsSettings").visible, false);
             keyClick(Qt.Key_Escape);
             compare(search.text, "");
-            compare(launcher.settingsMode, true, "the first Esc only clears");
+            compare(launcher.searchScope, "settings", "the first Esc only clears");
             keyClick(Qt.Key_Escape);
-            compare(launcher.settingsMode, false);
+            compare(launcher.searchScope, "");
             compare(model.page, "apps");
             launcher.findInSettings();
             waitForPolish(launcher);
-            mouseClick(findChild(launcher, "settingsModeChip"));
-            compare(launcher.settingsMode, false);
+            chooseScope("");
+            compare(launcher.searchScope, "");
             verify(search.activeFocus);
         }
         function test_each_destination_is_listed_once() {
@@ -1132,13 +1143,70 @@ Item {
                 compare(places.length, new Set(places).size, query + ": " + places.join(", "));
             }
         }
-        function test_placeholder_and_caption_guide_an_empty_field() {
-            search.text = "";
+        function test_inline_clear_keeps_the_search_field_width() {
+            const clear = findChild(launcher, "clearLauncherSearch");
             compare(search.placeholderText, "앱 이름을 입력하세요");
-            const caption = findChild(launcher, "searchCaption");
-            compare(caption.visible, true);
+            verify(!clear.visible);
+            verify(waitForPolish(launcher));
+            const width = search.width;
             search.text = "a";
-            compare(caption.visible, false);
+            tryCompare(clear, "visible", true);
+            compare(search.width, width);
+            verify(clear.width >= 48);
+            mouseClick(clear);
+            compare(search.text, "");
+            verify(search.activeFocus);
+        }
+        function test_search_scope_opens_recent_file_search_without_a_prefix() {
+            model.standaloneMode = true;
+            const trigger = findChild(launcher, "searchScopeControl");
+            trigger.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(trigger.popup, "opened", true);
+            const index = trigger.model.findIndex(choice => choice.id === "recent");
+            for (let i = 0; i < index; i++) keyClick(Qt.Key_Down);
+            compare(trigger.highlightedIndex, index);
+            keyClick(Qt.Key_Return);
+            tryCompare(trigger.popup, "opened", false);
+            tryVerify(() => search.activeFocus && launcher.activeScope === "recent");
+            compare(search.text, "");
+            compare(search.placeholderText, "파일 이름을 입력하세요");
+            search.text = "한글";
+            compare(launcher.recentQuery, "한글");
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            verify(launcher.recentSearching);
+            keyClick(Qt.Key_Escape);
+            verify(!launcher.recentSearching);
+            compare(model.page, "apps");
+        }
+
+        function test_empty_search_keeps_information_and_actions_in_order_on_a_short_sheet() {
+            fixture.width = 280;
+            fixture.height = 240;
+            colors.typeScale = {caption: 18, control: 22, body: 24};
+            search.text = "zzqqxx";
+            const message = findChild(launcher, "noResultsText");
+            const clear = findChild(launcher, "noResultsClear");
+            const settings = findChild(launcher, "noResultsSettings");
+            tryVerify(() => message.visible && clear.visible && settings.visible);
+            verify(waitForRendering(launcher));
+            verify(search.width - search.leftPadding - search.rightPadding >= 60,
+                   "the compact toolbar leaves room for the query and the clear target");
+            verify(!findChild(launcher, "categoryStrip").visible);
+            const messageEnd = message.mapToItem(launcher, 0, message.height).y;
+            compare(clear.mapToItem(launcher, 0, 0).y >= messageEnd, true);
+            verify(clear.height >= 48 && settings.height >= 48);
+            verify(settings.mapToItem(launcher, settings.width, 0).x <= launcher.width);
+            fixture.height = 204;
+            waitForPolish(launcher);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => clear.activeFocus);
+            keyClick(Qt.Key_Right);
+            tryVerify(() => settings.activeFocus
+                && settings.mapToItem(launcher, 0, settings.height).y <= launcher.height);
+            colors.typeScale = {caption: 13, control: 15, body: 16};
         }
         function test_escape_clears_then_closes() {
             search.text = "firefox";
