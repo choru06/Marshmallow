@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Minimal ordinary Wayland recovery window, independent of Quickshell and theme settings."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
 import os
@@ -12,6 +13,7 @@ import sys
 sys.dont_write_bytecode = True
 from recovery_ui_model import MAX_REPORT, RecoverySession, parse_report, retry_command
 from session_start_guard import DIR_FLAGS
+from snapshot_ui_model import Selection, config_path, execute
 
 HERE = Path(__file__).resolve().parent
 DIAGNOSTIC_MS = 15000
@@ -35,6 +37,23 @@ def installed_guard(root):
         os.close(fd)
 
 
+def optional_update_controller(parent):
+    # A separately released update backend may not be installed yet. Never
+    # make the basic recovery window depend on it.
+    root = HERE.parents[1]
+    required = (root / 'touch_session.py', root / 'touch_rollback.py',
+                HERE / 'update_recovery_model.py', HERE / 'update_recovery_ui.py',
+                HERE / 'RecoveryUpdateStatus.qml')
+    if not all(path.is_file() for path in required):
+        return None
+    try:
+        from update_recovery_ui import UpdateRecoveryController
+    except ImportError:
+        print('업데이트 복구 패널을 불러오지 못했습니다.', file=sys.stderr)
+        return None
+    return UpdateRecoveryController(parent, root=root)
+
+
 def qt_controller():
     from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
 
@@ -42,8 +61,9 @@ def qt_controller():
         changed = Signal()
         reportChanged = Signal()
         retryRequested = Signal()
+        snapshotChanged = Signal()
 
-        def __init__(self, session, doctor=HERE.parent / 'doctor.py'):
+        def __init__(self, session, doctor=HERE.parent / 'doctor.py', *, snapshot_config=None, snapshot_runtime=None):
             super().__init__()
             self.session = session
             self.doctor = doctor
@@ -53,6 +73,19 @@ def qt_controller():
             self.requested = False
             self._raw = bytearray()
             self._failed = False
+            self._selection = Selection()
+            self._snapshot_config = config_path() if snapshot_config is None else snapshot_config
+            self._snapshot_runtime = getattr(session, 'runtime', '') if snapshot_runtime is None else snapshot_runtime
+            self._snapshot_future = None
+            self._snapshot_job = None
+            self._snapshot_epoch = 0
+            self._snapshot_notice = '목록을 불러오거나 현재 설정을 보관할 수 있습니다.'
+            self._snapshot_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='recovery-snapshot')
+            self._snapshot_timer = QTimer(self)
+            self._snapshot_timer.timeout.connect(self._finish_snapshot)
+            self._update_recovery = optional_update_controller(self)
+            if self._update_recovery is not None:
+                self._update_recovery.changed.connect(self._update_changed)
             self.process = QProcess(self)
             self.process.setStandardErrorFile(QProcess.nullDevice())
             self.process.readyReadStandardOutput.connect(self._read)
@@ -80,11 +113,21 @@ def qt_controller():
 
         @Property(bool, notify=changed)
         def busy(self):
-            return self._busy
+            return self._busy or self.snapshotBusy or bool(self._update_recovery is not None and self._update_recovery.busy)
+
+        @Property(QObject, constant=True)
+        def updateRecovery(self):
+            return self._update_recovery
+
+        def _update_changed(self):
+            if self._update_recovery.busy:
+                self._selection.invalidate()
+            self.snapshotChanged.emit()
+            self.changed.emit()
 
         @Property(bool, notify=changed)
         def canRetry(self):
-            return not self._busy and not self.requested and self._state[0] in ('ready', 'blocked')
+            return not self.busy and not self.requested and self._state[0] in ('ready', 'blocked')
 
         @Property(str, notify=reportChanged)
         def report(self):
@@ -95,6 +138,9 @@ def qt_controller():
             state = self.session.snapshot()
             if state != self._state:
                 self._state = state
+                self._snapshot_epoch += 1
+                self._selection.invalidate()
+                self.snapshotChanged.emit()
                 self.changed.emit()
 
         def _set_report(self, text):
@@ -103,11 +149,13 @@ def qt_controller():
 
         @Slot()
         def diagnose(self):
-            if self._busy or self.requested:
+            if self.busy or self.requested:
                 return
             self._raw.clear()
             self._failed = False
             self._busy = True
+            self._selection.invalidate()
+            self.snapshotChanged.emit()
             self.changed.emit()
             self._set_report('환경을 점검하고 있습니다…')
             env = QProcessEnvironment.systemEnvironment()
@@ -147,6 +195,7 @@ def qt_controller():
             self.deadline.stop()
             self._raw.clear()
             self._busy = False
+            self.snapshotChanged.emit()
             self._set_report(text)
             self.refresh()
             self.changed.emit()
@@ -159,11 +208,146 @@ def qt_controller():
                 self.refresh()
                 return
             self.requested = True
+            self._selection.invalidate()
+            self.snapshotChanged.emit()
             self.changed.emit()
             self.retryRequested.emit()
 
+        @Property(bool, notify=snapshotChanged)
+        def snapshotBusy(self):
+            return self._snapshot_future is not None
+
+        @Property('QVariantList', notify=snapshotChanged)
+        def snapshotRows(self):
+            return self._selection.rows
+
+        @Property(int, notify=snapshotChanged)
+        def snapshotIndex(self):
+            return self._selection.index
+
+        @Property(int, notify=snapshotChanged)
+        def snapshotMask(self):
+            return self._selection.mask
+
+        @Property(str, notify=snapshotChanged)
+        def snapshotMessage(self):
+            return self._snapshot_notice
+
+        @Property(str, notify=snapshotChanged)
+        def snapshotPreview(self):
+            labels = self._selection.preview_labels
+            if labels is None:
+                return '복원할 항목을 선택한 후 미리보기를 실행하세요.'
+            if not labels:
+                return '변경할 설정이 없습니다.'
+            return '변경 대상: ' + ', '.join(labels)
+
+        @Property(bool, notify=changed)
+        def canEditSnapshots(self):
+            return self.canRetry
+
+        @Property(bool, notify=snapshotChanged)
+        def canPreviewSnapshot(self):
+            return self.canEditSnapshots and self._selection.request() is not None
+
+        @Property(bool, notify=snapshotChanged)
+        def canApplySnapshot(self):
+            return self.canEditSnapshots and self._selection.applicable
+
+        @Slot(int)
+        def selectSnapshot(self, index):
+            if self.busy or self.requested:
+                return
+            self._selection.select(index)
+            self.snapshotChanged.emit()
+
+        @Slot(int, bool)
+        def setSnapshotGroup(self, bit, checked):
+            if self.busy or self.requested:
+                return
+            self._selection.group(bit, checked)
+            self.snapshotChanged.emit()
+
+        def _start_snapshot(self, action, *args):
+            if self.busy or self.requested:
+                return
+            if action != 'list' and not self.canEditSnapshots:
+                return
+            self._selection.invalidate()
+            if action in ('list', 'create', 'restore'):
+                self._selection.set_rows([])
+            self._snapshot_notice = '설정 작업을 진행하고 있습니다…'
+            self._snapshot_job = (action, args, self._snapshot_epoch)
+            self._snapshot_future = self._snapshot_pool.submit(
+                execute, self._snapshot_config, self._snapshot_runtime, self.session, action, *args)
+            self._snapshot_timer.start(50)
+            self.snapshotChanged.emit()
+            self.changed.emit()
+
+        @Slot()
+        def refreshSnapshots(self):
+            self._start_snapshot('list')
+
+        @Slot()
+        def createSnapshot(self):
+            self.refresh()
+            self._start_snapshot('create')
+
+        @Slot()
+        def previewSnapshot(self):
+            self.refresh()
+            if self.canPreviewSnapshot:
+                self._start_snapshot('preview', *self._selection.request())
+
+        @Slot(bool)
+        def restoreSnapshot(self, confirmed):
+            self.refresh()
+            if not self.canApplySnapshot:
+                return
+            args = self._selection.take(confirmed)
+            if args is not None:
+                self._start_snapshot('restore', *args)
+
+        def _finish_snapshot(self):
+            future = self._snapshot_future
+            if future is None or not future.done():
+                return
+            self._snapshot_timer.stop()
+            self._snapshot_future = None
+            action, args, epoch = self._snapshot_job
+            self._snapshot_job = None
+            self.refresh()
+            try:
+                result = future.result()
+                if action == 'list':
+                    self._selection.set_rows(result)
+                    self._snapshot_notice = ('보관된 설정이 없습니다.' if not result else
+                                             f'스냅샷 {len(result)}개 · 복원할 시점을 선택하세요.')
+                elif action == 'create':
+                    self._snapshot_notice = '현재 설정을 보관했습니다. 목록을 다시 불러오세요.'
+                elif action == 'preview':
+                    if epoch != self._snapshot_epoch or not self.canEditSnapshots or not self._selection.accept(args, result):
+                        self._selection.invalidate()
+                        self._snapshot_notice = '세션 상태가 바뀌었습니다. 다시 미리보세요.'
+                    else:
+                        self._snapshot_notice = '변경 대상만 확인합니다. 아직 설정은 바뀌지 않았습니다.'
+                else:
+                    self._snapshot_notice = ('원본을 보관하고 선택한 설정을 복원했습니다. 목록을 다시 불러오세요.'
+                                             if result['changed'] else '변경할 설정이 없었습니다.')
+            except (OSError, ValueError, RecursionError):
+                self._selection.invalidate()
+                self._snapshot_notice = ('설정 작업 결과를 확인하지 못했습니다. 모든 셸을 닫고 목록을 다시 확인하세요. '
+                                         '설정 형식·권한·보관 한도 또는 변경된 원본이 원인일 수 있습니다.')
+            self.snapshotChanged.emit()
+            self.changed.emit()
+
         def close(self):
             self.poll.stop()
+            self._snapshot_timer.stop()
+            if self._update_recovery is not None:
+                self._update_recovery.close()
+            # Never terminate a worker while it is archiving or replacing settings.
+            self._snapshot_pool.shutdown(wait=True, cancel_futures=True)
             self.deadline.stop()
             if self.process.state() != QProcess.ProcessState.NotRunning:
                 self.process.kill()
@@ -172,10 +356,12 @@ def qt_controller():
     return Controller
 
 
-def make_engine(controller):
+def make_engine(controller, warning_handler=None):
     from PySide6.QtQml import QQmlApplicationEngine
     from PySide6.QtCore import QUrl
     engine = QQmlApplicationEngine()
+    if warning_handler is not None:
+        engine.warnings.connect(warning_handler)
     engine.setInitialProperties({'host': controller})
     engine.load(QUrl.fromLocalFile(str(HERE / 'RecoveryWindow.qml')))
     return engine

@@ -332,6 +332,38 @@ sh companion-shell/standalone/start.sh --recovery-ui
 
 Qt Wayland 또는 compositor 자체가 없으면 그래픽 복구 화면을 실행할 수 없습니다. TTY에서 기존 `--safe-mode`를 사용하세요. 오류 시 그래픽 셸이 자동으로 전환되는 기능은 아직 없으며, 재시도 결과는 실행 터미널에서 확인합니다.
 
+## 수동 설정 스냅샷 및 선택적 복원 (OS-08 3단계)
+
+기존 Config의 .last-good 전체 복구와 별개로 여러 시점의 설정을 수동 보관합니다. 모든 마시멜로/Quickshell 창과 셸을 닫은 후 동일한 로그인 사용자의 터미널 또는 TTY에서 실행하세요. sudo 금지. XDG_CONFIG_HOME과 XDG_RUNTIME_DIR는 셸에서 사용한 것과 동일해야 합니다.
+
+```sh
+python3 -B companion-shell/standalone/settings_snapshots.py create
+python3 -B companion-shell/standalone/settings_snapshots.py list
+python3 -B companion-shell/standalone/settings_snapshots.py preview SNAPSHOT_ID appearance
+python3 -B companion-shell/standalone/settings_snapshots.py restore SNAPSHOT_ID appearance --token PREVIEW_TOKEN --apply
+```
+
+SNAPSHOT_ID와 PREVIEW_TOKEN은 실제 create/list 및 preview JSON 결과로 대체합니다. 여러 그룹을 함께 선택할 수 있습니다.
+
+| 그룹 | 선택 복원 대상 |
+| --- | --- |
+| appearance | 팔레트, 밝기 모드와 야간 시작/종료 시간, 글꼴 |
+| accessibility | 글자 배율, 고대비, 투명도 줄이기 |
+| graphics | 애니메이션 활성화, 움직임 줄이기, 페이드, 그래픽 품질, 배터리 그래픽 정책 |
+
+현재 및 스냅샷의 schemaVersion이 모두 5인 유효 JSON일 때만 복원합니다. 저장된 그룹의 허용 필드만 복원하고, 없는 필드는 삭제하지 않습니다. 메모/할 일/잠금/전원/알림 정책 및 알 수 없는 필드는 복원 대상이 아닙니다. 선택하지 않은 JSON 값은 유지하며 파일 포맷/공백은 달라질 수 있습니다. 정밀도 손실 가능성이 있으면 거부합니다. 손상된 원본이나 미래 schema 전체 복원은 기존 .last-good 절차를 사용하세요.
+
+스냅샷은 XDG_CONFIG_HOME(기본 ~/.config)의 marshmallow-settings-snapshots/에 파일 0600, 디렉터리 0700으로 보관합니다. **스냅샷에는 메모 등 개인 데이터가 포함된 전체 설정 원본이 들어갈 수 있으므로 공유하지 마세요.** 최대 32개, 각 4MiB. 기존 스냅샷을 자동 삭제하지 않으며 한도 도달 시 수동 보관 후 재시도합니다. list의 fileEligible는 파일 형태/권한/크기 검사이며 JSON 유효성 보장은 아닙니다. 미리보기에는 변경 필드 이름과 원본/스냅샷/그룹에 묶인 토큰만 출력합니다. 적용 직전 바뀐 파일은 거부하고, 원본을 바이트 그대로 새 스냅샷에 먼저 보관한 뒤 원자 교체합니다. .last-good 파일은 직접 수정하지 않습니다.
+
+동일 XDG_RUNTIME_DIR의 보호된 독립 셸 시작은 공유 잠금, 스냅샷 생성/복원은 배타 잠금을 사용합니다. 직접 실행한 구형 qs/quickshell 프로세스는 같은 UID의 /proc comm으로 최선의 검사를 수행하지만 외부 실행/동일 UID 쓰기를 원자적으로 차단하지는 못합니다. 모든 셸을 종료한 오프라인 상황에서만 사용하세요. 이번 단계는 CLI이며 그래픽 복구 창의 스냅샷 조작 UI는 후속입니다.
+
+## 복구 창에서 설정 스냅샷 관리 (OS-08 3단계 후속)
+
+`standalone/start.sh --recovery-ui`의 설정 스냅샷을 펼쳐 현재 설정 보관 또는 목록 불러오기를 선택합니다. 보관 시점과 외형/접근성/그래픽 그룹을 직접 선택하고 복원 미리보기를 실행합니다. 미리보기에는 변경되는 필드 이름만 표시합니다. 확인 체크 후 복원 버튼을 눌렀을 때만 적용합니다. 그룹·목록·선택·세션 상태가 바뀌면 이전 미리보기와 확인은 무효화됩니다. 원본/스냅샷이 변경된 경우에도 기존 토큰 검증이 적용을 거절합니다.
+
+CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백업 상한 및 사전 원본 보존 규칙은 동일합니다. 현재 스냅샷 생성/복원은 모든 셸을 닫아야 합니다. 진단 또는 스냅샷 작업 진행 중에는 셸 재시작과 중복 작업을 금지합니다. 파일 작업은 단일 worker에서 실행하며 완료 전 창 닫기를 제한합니다. 외부 종료 시에도 worker 종료를 기다립니다. 커널 I/O 자체의 완료 기한은 보장하지 않습니다. 완료/실패 안내 후 명시적으로 목록을 다시 불러오세요. 개인 설정값이나 미리보기 토큰은 QML에 전달하지 않습니다. 현재 설정이나 스냅샷이 손상된 경우 기존 .last-good 복구 경로를 이용하세요. 일반 셸 재실행은 별도로 확인해야 합니다.
+
+
 
 ### 주변 Wi-Fi 이름·대역 필터
 

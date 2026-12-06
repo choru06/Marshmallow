@@ -1,5 +1,6 @@
 """Offscreen production recovery window, real Qt inputs, no compositor actions."""
 import os
+import json
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path
@@ -37,14 +38,20 @@ class RecoveryQmlTests(unittest.TestCase):
         doctor.write_text('import json; print(json.dumps({"schema_version":1,"ok":False,"checks":'
                           '[{"title":"qs","message":"missing","hint":"install","status":"fail"}]}));raise SystemExit(1)')
         self.session = Session()
-        self.host = recovery_ui.qt_controller()(self.session, doctor)
-        self.engine = recovery_ui.make_engine(self.host)
+        self.config = Path(temp.name) / 'config'
+        self.runtime = Path(temp.name) / 'runtime'
+        self.config.mkdir(mode=0o700)
+        self.runtime.mkdir(mode=0o700)
+        self.settings = self.config / 'marshmallow-touch.json'
+        self.settings.write_text(json.dumps({'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'}))
+        self.host = recovery_ui.qt_controller()(self.session, doctor, snapshot_config=self.config,
+                                                snapshot_runtime=self.runtime)
+        self.warnings = []
+        self.engine = recovery_ui.make_engine(self.host, lambda errors: self.warnings.extend(e.toString() for e in errors))
         self.assertTrue(self.engine.rootObjects())
         self.window = self.engine.rootObjects()[0]
         self.window.resize(320, 700)
         self.window.show()
-        self.warnings = []
-        self.engine.warnings.connect(lambda errors: self.warnings.extend(e.toString() for e in errors))
         QTest.qWait(60)
         self.addCleanup(self.close)
 
@@ -89,6 +96,88 @@ class RecoveryQmlTests(unittest.TestCase):
         self.host.requestRetry(True)
         self.host.requestRetry(True)
         self.assertEqual(spy.count(), 1)
+        self.assertEqual(self.warnings, [])
+
+    def wait_snapshot(self):
+        for _ in range(150):
+            if not self.host.snapshotBusy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.snapshotBusy)
+
+    def test_snapshot_preview_and_restore(self):
+        self.item('openSnapshots').forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        QTest.qWait(20)
+        self.assertTrue(self.item('createSnapshot').property('visible'))
+        self.host.createSnapshot()
+        self.assertTrue(self.host.snapshotBusy)
+        self.assertFalse(self.host.canRetry)
+        self.wait_snapshot()
+        self.assertIn('보관했습니다', self.host.snapshotMessage)
+        self.settings.write_text(json.dumps({'schemaVersion': 5, 'flavour': 'Cream', 'memo': 'private'}))
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        self.assertEqual(len(self.host.snapshotRows), 1)
+        self.host.selectSnapshot(0)
+        self.host.setSnapshotGroup(1, True)
+        self.host.previewSnapshot()
+        self.wait_snapshot()
+        self.assertIn('테마 팔레트', self.host.snapshotPreview)
+        self.assertFalse(self.item('restoreSnapshot').property('enabled'))
+        self.host.restoreSnapshot(False)
+        self.assertEqual(json.loads(self.settings.read_text())['flavour'], 'Cream')
+        confirm = self.item('confirmSnapshot')
+        confirm.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        QTest.qWait(20)
+        self.assertTrue(confirm.property('checked'))
+        self.assertTrue(self.item('restoreSnapshot').property('enabled'))
+        self.host.setSnapshotGroup(2, True)
+        self.assertFalse(confirm.property('checked'))
+        self.assertFalse(self.host.canApplySnapshot)
+        self.host.previewSnapshot()
+        self.wait_snapshot()
+        self.host.restoreSnapshot(True)
+        self.assertTrue(self.host.snapshotBusy)
+        self.wait_snapshot()
+        self.assertIn('복원했습니다', self.host.snapshotMessage)
+        self.assertEqual(json.loads(self.settings.read_text()), {'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'})
+        self.assertEqual(self.warnings, [])
+
+    def test_active_session_revokes_preview(self):
+        self.host.createSnapshot()
+        self.wait_snapshot()
+        self.settings.write_text(json.dumps({'schemaVersion': 5, 'flavour': 'Cream'}))
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        self.host.selectSnapshot(0)
+        self.host.setSnapshotGroup(1, True)
+        self.host.previewSnapshot()
+        self.wait_snapshot()
+        self.assertTrue(self.host.canApplySnapshot)
+        self.session.state = ('active', None)
+        self.host.restoreSnapshot(True)
+        self.assertFalse(self.host.snapshotBusy)
+        self.assertFalse(self.host.canApplySnapshot)
+        self.assertEqual(json.loads(self.settings.read_text())['flavour'], 'Cream')
+
+    def test_optional_update_panel_does_not_require_backend(self):
+        loader = self.item('updateRecoveryLoader')
+        available = all(path.is_file() for path in (
+            recovery_ui.HERE.parents[1] / 'touch_rollback.py',
+            recovery_ui.HERE.parents[1] / 'touch_session.py',
+            recovery_ui.HERE / 'RecoveryUpdateStatus.qml',
+            recovery_ui.HERE / 'update_recovery_model.py',
+            recovery_ui.HERE / 'update_recovery_ui.py'))
+        self.assertEqual(self.host.updateRecovery is not None, available)
+        if available:
+            self.assertTrue(loader.property('visible'))
+            self.assertIsNotNone(self.item('openUpdateRecovery'))
+            self.assertFalse(self.host.updateRecovery.busy)
+        else:
+            self.assertFalse(loader.property('visible'))
+            self.assertIsNone(loader.property('item'))
         self.assertEqual(self.warnings, [])
 
 
