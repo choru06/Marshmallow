@@ -213,6 +213,7 @@ function rows(cityIds, baseId, utcMs, includeYear = false) {
         result.push({
             id: c.id, name: c.name, time: formatTime(parts),
             date: (includeYear ? parts.year + "년 " : "") + formatDate(parts),
+            fullDate: parts.year + "년 " + formatDate(parts),
             offset: formatOffset(parts.offset), summer: isSummerTime(c.id, utcMs),
             difference: c.id === baseId ? "기준" : differenceLabel(parts.offset - baseParts.offset),
             day: dayRelation(parts, baseParts)
@@ -222,7 +223,10 @@ function rows(cityIds, baseId, utcMs, includeYear = false) {
 }
 
 function summary(rowList) {
-    return rowList.map(row => row.name + " " + row.date + " " + row.time
+    // Copy a self-contained local date and offset even when the screen uses
+    // compact dates or only a destination (not the base) repeats an hour.
+    return rowList.map(row => row.name + " " + row.fullDate + " " + row.time
         + (row.difference === "기준" ? " (기준)" : " · " + row.difference
-           + (row.day !== "같은 날" ? " · " + row.day : ""))).join("\n");
+           + (row.day !== "같은 날" ? " · " + row.day : ""))
+        + " · " + row.offset).join("\n");
 }

@@ -25,16 +25,22 @@ MAX_JSON_DEPTH = 64
 
 
 def too_deep(value, limit=MAX_JSON_DEPTH):
-    """Newer Python parses very deep JSON without RecursionError; bound it here."""
-    stack = [(value, 1)]
+    """Bound JSON depth without allocating a stack proportional to its width."""
+    # Keep one iterator per level, not a tuple for every pending child.
+    # An empty container at the depth limit is still valid.
+    stack = [iter((value,))]
     while stack:
-        item, depth = stack.pop()
-        if depth > limit:
-            return True
-        if isinstance(item, dict):
-            stack.extend((child, depth + 1) for child in item.values())
-        elif isinstance(item, list):
-            stack.extend((child, depth + 1) for child in item)
+        for item in stack[-1]:
+            if len(stack) > limit:
+                return True
+            if isinstance(item, dict):
+                stack.append(iter(item.values()))
+                break
+            if isinstance(item, list):
+                stack.append(iter(item))
+                break
+        else:
+            stack.pop()
     return False
 
 

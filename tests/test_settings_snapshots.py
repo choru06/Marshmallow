@@ -126,6 +126,51 @@ class SnapshotTests(unittest.TestCase):
                     self.assertEqual(guard.run(self.runtime, guard.session_key(display), ['fixture']), guard.BUSY)
                     child.assert_not_called()
 
+    def assert_noop_preserves(self, name, raw):
+        self.path.write_bytes(raw)
+        before = snapshots._stamp(self.path.stat())
+        with patch.object(snapshots, '_stage') as stage:
+            preview = self.store.preview(name, ['appearance'])
+            self.assertEqual(preview['changed'], [])
+            self.assertEqual(self.store.restore(name, ['appearance'], preview['token']),
+                             {'changed': [], 'before': None})
+            stage.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(snapshots._stamp(self.path.stat()), before)
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_noop_preserves_untouched_precision_and_identity(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","unknown":0.1234567890123456789}'
+        self.assert_noop_preserves(name, raw)
+
+    def test_noop_preserves_large_valid_unicode_settings(self):
+        name = self.store.create()
+        raw = json.dumps(dict(self.original, memo='한' * 700000), ensure_ascii=False).encode('utf-8')
+        self.assertLess(len(raw), snapshots.LIMIT)
+        self.assertGreater(len(json.dumps(json.loads(raw), ensure_ascii=True).encode('ascii')), snapshots.LIMIT)
+        self.assert_noop_preserves(name, raw)
+        changed = raw.replace(b'"Mint"', b'"Cream"', 1)
+        self.path.write_bytes(changed)
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.preview(name, ['appearance'])
+        self.assertEqual(self.path.read_bytes(), changed)
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_noop_still_rejects_stale_token_and_invalid_selected_values(self):
+        name = self.store.create()
+        preview = self.store.preview(name, ['appearance'])
+        self.write(dict(self.original, memo='unrelated edit'))
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(len(self.store.list()), 1)
+        self.write(dict(self.original, textScale=100))
+        invalid = self.store.create()
+        with self.assertRaisesRegex(ValueError, 'invalid selected field'):
+            self.store.preview(invalid, ['accessibility'])
+
     def test_untouched_precision_loss_refused(self):
         name = self.store.create()
         raw = b'{"schemaVersion":5,"flavour":"Cream","unknown":0.1234567890123456789}'

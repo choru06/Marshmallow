@@ -100,11 +100,7 @@ QtObject {
     function scheduleClearRetry() {
         if (clearPending && quietRetries < 3) quietRetry.restart();
     }
-    function retryClear() {
-        quietRetry.stop();
-        if (!clearPending || active || quietRetries >= 3) return;
-        quietRetries += 1;
-        const values = {};
+    function restorePendingQuiet(values) {
         // Only the still-persisted focus that owns quiet mode needs a restore.
         // If its session is already gone, a newer user quiet setting is theirs.
         const saved = desiredOption("timerSession");
@@ -112,6 +108,13 @@ QtObject {
         // ownership still exists. If manual choice succeeded, leave it alone.
         if (saved && saved.focus === true && saved.quietOwned === true
                 && desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
+    }
+    function retryClear() {
+        quietRetry.stop();
+        if (!clearPending || active || quietRetries >= 3) return;
+        quietRetries += 1;
+        const values = {};
+        restorePendingQuiet(values);
         persist(values, true);
     }
     property Connections quietWrites: Connections {
@@ -163,6 +166,10 @@ QtObject {
         if (!Format.validTimerSeconds(seconds)) return false;
         const continuingFocus = focus && asFocus === true;
         const values = continuingFocus ? {} : endFocus();
+        // Starting a new session supersedes the pending terminal write. Carry
+        // its still-owned quiet restore into the same atomic settings update,
+        // before persist() clears the retry. A new focus can acquire it again.
+        if (clearPending) restorePendingQuiet(values);
         total = seconds;
         remaining = total;
         focus = asFocus === true;

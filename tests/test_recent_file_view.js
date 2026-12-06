@@ -173,7 +173,8 @@ test('preview accepts only supported non-executable rows and bounded matching pa
     const row = {id: 'a'.repeat(64), name: '한글.MD', canOpen: true};
     assert.equal(previewKind(row), 'text');
     assert.equal(previewKind({...row, name:'Texture.PNG'}), 'image');
-    for (const name of ['script.sh', 'model.blend', '.txt', 'image.svg', 'file.pdf'])
+    assert.equal(previewKind({...row, name:'계약서.PDF'}), 'pdf');
+    for (const name of ['script.sh', 'model.blend', '.txt', 'image.svg'])
         assert.equal(previewKind({...row, name}), '');
     assert.equal(previewKind({...row, canOpen:false}), '');
     const value = {id:row.id, kind:'text', text:'<b>한글</b>\nplain', truncated:false};
@@ -189,4 +190,17 @@ test('preview accepts only supported non-executable rows and bounded matching pa
         {...png, png:'https://example.invalid'}, {...png, png:'iVBORw0KGgo\n'},
         {...png, png:'iVBORw0KGgo' + 'A'.repeat(699053)}])
         assert.equal(validPreview(invalid, image), false);
+});
+
+
+test('PDF preview is explicitly typed, bounded to a first-page thumbnail and bound to the selected row', () => {
+    const row = {id:'a'.repeat(64), name:'계약서.PDF', canOpen:true};
+    const value = {id:row.id, kind:'pdf', width:240, height:320, png:'iVBORw0KGgo='};
+    assert.equal(previewKind(row), 'pdf');
+    assert.equal(previewKind({...row, canOpen:false}), '');
+    assert.equal(validPreview(value,row), true);
+    for (const invalid of [{...value, kind:'image'}, {...value, width:321}, {...value, height:321},
+        {...value, id:'b'.repeat(64)}, {...value, png:'https://example.invalid'}])
+        assert.equal(validPreview(invalid,row), false);
+    assert.equal(validPreview(value,{...row,name:'texture.png'}), false);
 });

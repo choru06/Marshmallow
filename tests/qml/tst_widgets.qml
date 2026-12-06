@@ -10,14 +10,11 @@ Item {
     id: root
     width: 420
     height: 780
+    KoreanWrapFixture { id: koreanWrap }
     readonly property bool timerVisible: countdown.active || countdown.finished
     property var visibilityChanges: []
     onTimerVisibleChanged: visibilityChanges.push(timerVisible)
 
-    FontLoader {
-        id: koreanFixture
-        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
-    }
     QtObject {
         id: theme
         property color card: "#fff0f0"
@@ -930,34 +927,37 @@ Item {
             clock.date = new Date(2028, 2, 1, 0, 0, 0);
             compare(label.text, "D+1");
             compare(button.accent, false);
-            // Use the product's shipped Korean face at the board's compact
-            // column width; system fallback glyphs can have different widths.
-            tryCompare(koreanFixture, "status", FontLoader.Ready);
-            const oldFamily = theme.fontFamily;
+            // Use a realistic narrow card and the shipped Korean font, not
+            // the arbitrary system fallback. Keep the 40-character limit.
+            tryVerify(() => koreanWrap.ready, 5000, "bundled Korean font must load");
+            const oldFont = theme.fontFamily;
             const oldWidth = viewport.width;
-            const oldTitle = theme.ddayTitle;
             try {
-                theme.fontFamily = koreanFixture.name;
+                theme.fontFamily = koreanWrap.family;
                 viewport.width = 300;
-                tryVerify(() => title.font.family === koreanFixture.name);
-                tryCompare(title, "lineCount", 1);
+                tryVerify(() => title.width > 0 && title.font.family === koreanWrap.family);
                 wait(20);
+                compare(title.lineCount, 1);
                 const short = button.height;
-                theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
+                theme.ddayTitle = koreanWrap.twoLineSample(title.font, title.width);
                 tryCompare(title, "lineCount", 2);
+                verify(koreanWrap.advance(title.font, title.text) > title.width, "fixture requires wrapping");
                 compare(title.truncated, false);
-                theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
+                theme.ddayTitle = "대학수학능력시험과졸업여행준비가족모임".repeat(3).slice(0, 40);
                 tryCompare(title, "truncated", true);
+                verify(koreanWrap.advance(title.font, title.text) > 2 * title.width, "fixture requires elision");
                 compare(title.lineCount, 2);
                 tryVerify(() => button.height > short);
                 verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
                 compare(label.text, "D+1");
                 compare(label.truncated, false);
                 compare(title.font.family, theme.fontFamily);
+                verify(button.Accessible.name.includes(theme.ddayTitle));
+                verify(button.height >= 48);
             } finally {
-                theme.fontFamily = oldFamily;
+                theme.ddayTitle = "목표일";
                 viewport.width = oldWidth;
-                theme.ddayTitle = oldTitle;
+                theme.fontFamily = oldFont;
                 wait(20);
             }
         }

@@ -83,6 +83,7 @@ Item {
         id: historyComponent
         Shell.Notifications { x: 30; y: 30; width: 380; height: 380; stateModel: notificationState }
     }
+    Component { id: timedCenterComponent; Shell.NotifyCenter {} }
     SignalSpy { id: swiped; signalName: "swiped" }
     SignalSpy { id: expired; signalName: "expired" }
     SignalSpy { id: closeRequested; signalName: "closeRequested" }
@@ -135,6 +136,37 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_temporary_quiet_action_shared_state_and_keyboard() {
+            const liveCenter = createTemporaryObject(timedCenterComponent, root);
+            verify(liveCenter !== null);
+            notificationState.notify = liveCenter;
+            try {
+                notificationTheme.reducedMotion = true;
+                const history = createTemporaryObject(historyComponent, root, {width: 260, height: 480});
+                verify(history !== null);
+                waitForRendering(history);
+                const toggle = findChild(history, "notificationTimedQuiet");
+                tryVerify(() => toggle.visible && toggle.enabled && toggle.width >= 48 && toggle.height >= 48);
+                compare(toggle.text, "1시간 방해 금지");
+                toggle.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(liveCenter, "temporaryQuietRemaining", 60);
+                tryCompare(toggle, "text", "임시 해제 · 60분");
+                const other = createTemporaryObject(historyComponent, root, {width: 380, height: 480});
+                verify(other !== null);
+                const second = findChild(other, "notificationTimedQuiet");
+                tryCompare(second, "text", "임시 해제 · 60분");
+                second.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(liveCenter, "temporaryQuietRemaining", 0);
+                tryCompare(toggle, "text", "1시간 방해 금지");
+                liveCenter.quiet = true;
+                tryCompare(toggle, "enabled", false);
+                compare(toggle.text, "방해 금지 켜짐");
+            } finally {
+                notificationState.notify = notificationCenter;
+            }
+        }
         function test_app_popup_mute_is_reversible_after_history_is_cleared() {
             notificationCenter.setAppMuted = (app,muted) => {
                 notificationCenter.mutedApps = Policy.changeMutedApps(notificationCenter.mutedApps,app,muted);
