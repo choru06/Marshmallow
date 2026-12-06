@@ -17,6 +17,7 @@ Item {
         property color berry: "#934358"
         property color secondary: "#7b5d66"
         property color ink: "#493239"
+        property color stroke: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
         property bool isDark: false
         property bool motionEnabled: true
         property bool reducedMotion: false
