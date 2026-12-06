@@ -45,6 +45,8 @@ class QmlTests(unittest.TestCase):
         self.window.close()
         if hasattr(self.host, "wait_for_monitor"):
             self.host.wait_for_monitor()
+        if hasattr(self.host, "wait_for_scan"):
+            self.host.wait_for_scan()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -73,6 +75,62 @@ class QmlTests(unittest.TestCase):
         self.assertGreaterEqual(item.height(), 48)
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
+
+    def test_files_navigation_search_grid_and_failed_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "Folder" / "nested.txt").touch()
+            (path / "한글.txt").write_text("data")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+
+            def settled():
+                for _ in range(100):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.item("filesListing").property("count"), 2)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(path / "Folder"))
+            self.click("filesBack")
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.click("filesForward")
+            settled()
+            self.assertEqual(self.host.currentPath, str(path / "Folder"))
+            self.click("filesUp")
+            settled()
+            self.click("filesHidden")
+            self.assertEqual(self.item("filesListing").property("count"), 3)
+            self.click("filesViewMode")
+            self.assertTrue(self.window.property("gridMode"))
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText("한글")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.click("fileEntry0")
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), str(path / "한글.txt"))
+            self.shortcut(Qt.Key.Key_L)
+            self.app.clipboard().setText(str(path / "missing"))
+            self.shortcut(Qt.Key.Key_V)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            settled()
+            self.assertTrue(self.host.error)
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_process_manager(self):
         calls = []
