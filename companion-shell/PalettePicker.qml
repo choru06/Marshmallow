@@ -86,22 +86,41 @@ ColumnLayout {
         visible: text !== ""
         wrapMode: Text.Wrap
     }
+    // Moves the choice by one with the arrow keys and keeps focus on it, like a radio group.
+    function moveSelection(step) {
+        if (suggestions.length < 2) return false;
+        selectedIndex = Math.max(0, Math.min(suggestions.length - 1, selectedIndex + step));
+        const chip = suggestionChips.itemAt(selectedIndex);
+        if (chip) chip.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
     Flow {
+        objectName: "paletteSuggestions"
         Layout.fillWidth: true
         visible: picker.suggestions.length > 1
         spacing: 4
+        Accessible.role: Accessible.Grouping
+        Accessible.name: "추천 색 고르기"
         Repeater {
+            id: suggestionChips
             model: picker.suggestions
             TouchButton {
                 required property int index
                 required property var modelData
+                objectName: "paletteSuggestion" + index
                 theme: picker.theme
-                text: "추천 " + (index + 1)
-                label: text + " " + modelData.accent + " " + modelData.tint
+                // The check mark keeps the choice readable without telling colours apart.
+                text: (accent ? "✓ " : "") + "추천 " + (index + 1)
+                label: "추천 " + (index + 1) + ", 강조색 " + modelData.accent + ", 바탕색 " + modelData.tint
                 accent: picker.selectedIndex === index
+                Accessible.role: Accessible.RadioButton
                 Accessible.checkable: true
                 Accessible.checked: accent
                 onClicked: picker.selectedIndex = index
+                Keys.onLeftPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? 1 : -1); }
+                Keys.onRightPressed: event => { event.accepted = picker.moveSelection(LayoutMirroring.enabled ? -1 : 1); }
+                Keys.onUpPressed: event => { event.accepted = picker.moveSelection(-1); }
+                Keys.onDownPressed: event => { event.accepted = picker.moveSelection(1); }
             }
         }
     }
@@ -109,14 +128,20 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: !!picker.suggestion
         Rectangle {
+            objectName: "paletteAccentSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.accent : "transparent"
             border.color: picker.theme.stroke
+            Accessible.role: Accessible.Graphic
+            Accessible.name: picker.suggestion ? "강조색 " + picker.suggestion.accent : ""
         }
         Rectangle {
+            objectName: "paletteTintSwatch"
             width: 30; height: 30; radius: 10
             color: picker.suggestion ? picker.suggestion.tint : "transparent"
             border.color: picker.theme.stroke
+            Accessible.role: Accessible.Graphic
+            Accessible.name: picker.suggestion ? "바탕색 " + picker.suggestion.tint : ""
         }
         TouchButton {
             theme: picker.theme

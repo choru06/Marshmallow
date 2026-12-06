@@ -43,6 +43,15 @@ Item {
             compare(notices.signalArguments[1][0], "critical");
             verify(battery.critical);
         }
+        function test_spoken_summary_follows_the_reading() {
+            compare(battery.spokenSummary, "");
+            battery.daemonReading = Object.assign(row(42, true), {state: "charging"});
+            compare(battery.spokenSummary, "배터리 42%, 충전 중");
+            battery.daemonReading = row(19);
+            compare(battery.spokenSummary, "배터리 19%, 배터리 부족");
+            battery.daemonReading = null;
+            compare(battery.spokenSummary, "");
+        }
         function test_estimate_is_optional_and_never_crosses_power_sources() {
             battery.daemonReading = Object.assign(row(50), {state:"discharging",remainingSeconds:3601});
             compare(battery.reading.remainingSeconds,3601);

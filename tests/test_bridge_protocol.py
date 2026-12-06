@@ -358,6 +358,21 @@ class BridgeProtocolTests(unittest.TestCase):
                     bridge.main(["settings", "kcm_keys"])
                 launch.assert_not_called()
 
+    def test_plasma_session_actions_follow_xdg_data_dirs_rules(self):
+        # XDG: an empty XDG_DATA_DIRS means the default, and relative entries are
+        # ignored rather than resolved against the helper's working directory.
+        service = "dbus-1/services/org.kde.LogoutPrompt.service"
+        for value, present in (("", "/usr/share/" + service),
+                               ("share:/usr/share", "share/" + service)):
+            with self.subTest(xdg_data_dirs=value), \
+                    patch.dict(os.environ, {"XDG_DATA_DIRS": value}, clear=True), \
+                    patch.object(bridge.shutil, "which", return_value=None), \
+                    patch.object(bridge, "shortcut_names", return_value=[]), \
+                    patch.object(bridge, "pairing_available", return_value=False), \
+                    patch.object(bridge.os.path, "isfile", side_effect=lambda path: path == present):
+                expected = ["logout", "reboot", "shutdown"] if present.startswith("/") else []
+                self.assertEqual(bridge.capabilities()["session"], expected)
+
     def test_default_app_selection_revalidates_and_never_launches_an_app(self):
         class App:
             def __init__(self, key, label, show=True, uris=True):

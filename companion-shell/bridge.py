@@ -1408,7 +1408,9 @@ def capabilities():
         pending.append("shortcuts")
     except ValueError:
         shortcuts = []
-    roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
+    roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots = [root for root in roots if os.path.isabs(root)]
     modules = settings_modules()
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
