@@ -367,14 +367,20 @@ Item {
                 "/proc/stat": "cpu 10 0 0 90",
                 "/proc/meminfo": "MemTotal: 8192 kB\nMemAvailable: 4096 kB"
             });
-            reader.previousCpu = null;
-            button.resetHistory();
-            reader.sample();
-            const display = reader.value;
-            reader.sample();
-            verify(reader.value === display, "display value stays deduplicated");
-            compare(button.memoryHistory.join(","), "50,50");
-            TestFileStore.files = saved;
+            try {
+                reader.previousCpu = null;
+                button.resetHistory();
+                reader.sample();
+                const display = reader.value;
+                reader.sample();
+                verify(reader.value === display, "display value stays deduplicated");
+                compare(button.memoryHistory.join(","), "50,50");
+            } finally {
+                TestFileStore.files = saved;
+                reader.previousCpu = null;
+                reader.sample();
+                button.resetHistory();
+            }
         }
         function test_shortcuts_empty_state_and_single_tap_launch() {
             showCards(["shortcuts"]);
