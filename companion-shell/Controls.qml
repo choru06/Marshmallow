@@ -414,6 +414,8 @@ Item {
     }
     function runSession(kind) {
         if (!sessionActions.includes(kind) || sessionRequest.running) return;
+        if (standaloneVisible && idleInhibit && ["lock","suspend","logout","reboot","poweroff"].includes(kind))
+            idleInhibit.revoke();
         // The Marshmallow lock (standalone/LockRouter.qml) when it is the
         // provider; swaylock keeps the direct bridge request below.
         const router = standaloneVisible ? stateModel.lockRouter : null;
@@ -649,6 +651,7 @@ Item {
     // ONE "화면 켜 두기" row: the standalone session's idle inhibitor (screen
     // first, system idle as the fallback) or the Plasma keep-awake helper.
     readonly property bool keepAwakeAvailable: idleInhibit !== null || !!extras
+    readonly property bool keepAwakeAllowed: !idleInhibit || idleInhibit.sessionAllowed !== false
     readonly property bool keepAwakeActive: idleInhibit ? idleInhibit.busy === true
         : !!extras && extras.awakeRequested === true
     readonly property int keepAwakeMinutes: idleInhibit ? (idleInhibit.busy ? idleInhibit.minutes : 0)
@@ -665,6 +668,7 @@ Item {
                 return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
                     : "시스템 유휴 억제 · 해제 확인 중";
             }
+            if (!keepAwakeAllowed) return "활성 상태의 잠금 해제된 세션에서만 사용할 수 있습니다";
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -676,7 +680,7 @@ Item {
         return "";
     }
     function startKeepAwake(minutes) {
-        if (keepAwakeActive) return false;
+        if (keepAwakeActive || !keepAwakeAllowed) return false;
         if (idleInhibit) {
             if (stateModel.screenIdleReady === true && idleInhibit.startScreen(minutes)) return true;
             return idleInhibit.start(minutes);
@@ -3425,7 +3429,7 @@ Item {
                                     text: modelData[1]
                                     label: "화면 " + modelData[1] + " 켜 두기"
                                     selected: controls.keepAwakeActive && controls.keepAwakeMinutes === modelData[0]
-                                    enabled: !controls.keepAwakeActive || selected
+                                    enabled: controls.keepAwakeAllowed && (!controls.keepAwakeActive || selected)
                                     onClicked: if (!selected) controls.startKeepAwake(modelData[0])
                                 }
                             }

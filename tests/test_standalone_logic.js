@@ -877,3 +877,15 @@ test("backlight replies require a valid observation, not exact percentage equali
  assert.equal(context.backlightResult({...r,ok:false,error:"rejected",value:{brightness:42,brightnessControl:true}}).value.brightness,42);
  assert.deepEqual(Object.keys(context.backlightResult({...r,value:{...r.value,wifi:{enabled:false}}}).value).sort(),["brightness","brightnessControl"]);
 });
+
+
+test("idle lease eligibility rejects lock, sleep and inactive managed sessions",()=>{
+    const live={active:true,preparingForSleep:false,lockedHint:false};
+    assert.equal(context.idleSessionAllowed(live,true,"unlocked",""),true);
+    for (const data of [{...live,active:false},{...live,preparingForSleep:true},{...live,lockedHint:true},{}])
+        assert.equal(context.idleSessionAllowed(data,true,"unlocked",""),false);
+    assert.equal(context.idleSessionAllowed(null,true,"unavailable",""),false);
+    assert.equal(context.idleSessionAllowed(null,false,"unavailable",""),true);
+    assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
+    assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
+});

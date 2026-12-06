@@ -219,6 +219,7 @@ Item {
             scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
+            idleLease.sessionAllowed=true;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
             idleLease.finish(idleLease.ticket);
@@ -1554,6 +1555,32 @@ Item {
             verify(idleLease.startScreen(60));
             activate("keepAwakeOff");
             verify(!idleLease.screenRequested);
+        }
+        function test_keep_awake_revokes_on_session_change_and_never_replays() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            idleLease.screenAvailable=true;
+            scene.screenIdleReady=true;
+            verify(idleLease.startScreen(15));
+            idleLease.sessionAllowed=false;
+            verify(!idleLease.screenRequested);
+            compare(idleLease.phase,"idle");
+            verify(!controls.startKeepAwake(30));
+            verify(!findChild(controls,"keepAwake-30").enabled);
+            idleLease.sessionAllowed=true;
+            verify(!idleLease.screenRequested);
+            verify(idleLease.start(15));
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"stopping");
+            verify(worker.sentSignals.includes(15));
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            idleLease.sessionAllowed=true;
+            verify(!idleLease.busy);
+            verify(!worker.running);
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;

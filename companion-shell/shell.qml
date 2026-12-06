@@ -138,6 +138,13 @@ ShellRoot {
             value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
             when: idleChoice.item !== null
         }
+        Binding {
+            target: idleChoice.item
+            property: "sessionAllowed"
+            value: Standalone.idleSessionAllowed(root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+                Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
+            when: idleChoice.item !== null
+        }
     }
     // One idle policy per login, not one timer per screen.
     Loader {
@@ -214,7 +221,10 @@ ShellRoot {
     Connections {
         target: root.standaloneMode ? root.taskMonitor : null
         ignoreUnknownSignals: true
-        function onSessionRequested(request) { lockRouter.sessionRequest(request); }
+        function onSessionRequested(request) {
+            if (request === "lock" && idleChoice.item) idleChoice.item.revoke();
+            lockRouter.sessionRequest(request);
+        }
     }
     // "미리 보기": the lock design in an ordinary window. Nothing is locked
     // and nothing typed there is checked or kept.
@@ -436,6 +446,7 @@ ShellRoot {
         function toggleIsland(): void { root.toggleIsland(); }
         // Super+L: the same session lock the control center's 잠금 uses.
         function lockScreen(): void {
+            if (idleChoice.item) idleChoice.item.revoke();
             const scene = root.sceneFor("");
             if (scene) scene.runAction("session", "lock");
         }
@@ -443,7 +454,10 @@ ShellRoot {
         // only ever the compositor's confirmation of the Marshmallow lock.
         // There is deliberately no unlock request here.
         function lockState(): string { return lockRouter.lockState; }
-        function lockForSleep(): string { return lockRouter.lockForSleep(); }
+        function lockForSleep(): string {
+            if (idleChoice.item) idleChoice.item.revoke();
+            return lockRouter.lockForSleep();
+        }
         function toggleDock(): void {
             const scene = root.sceneFor("");
             if (scene) scene.toggleDock();
