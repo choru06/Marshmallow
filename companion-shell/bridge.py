@@ -765,6 +765,8 @@ def external_storage_rows(objects, username):
             # Never unmount a multi-mount filesystem or another user's path.
             if len(points) == 1 and url:
                 row["unmountToken"] = storage_digest([identity, url])
+            elif not points:
+                row["mountToken"] = storage_digest([identity, "mount"])
         rows.append(row)
     rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
     return {"rows": rows[:32], "truncated": len(rows) > 32}
@@ -831,6 +833,32 @@ def open_external_storage(device):
         raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
     return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
                                ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def mount_external_storage(device, token):
+    """Mount one observed external filesystem through UDisks defaults only."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    if not row or row.get("mountToken") != token or not row.get("storageIdentity") or row["mounted"]:
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    # No arbitrary mount path/options, privilege escalation, force or retry.
+    # UDisks chooses the location and enforces its own authorization policy.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "--allow-interactive-authorization=no",
+                "call", UDISKS, STORAGE_PREFIX + device, UDISKS + ".Filesystem",
+                "Mount", "a{sv}", "1", "auth.no_user_interaction", "b", "true"], timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-mount-failed", "장치를 연결하지 못했습니다. 파일 관리자에서 다시 확인하세요.") from error
+    try:
+        listing = external_storage()
+    except BridgeError as error:
+        raise BridgeError("storage-mount-unconfirmed", "장치 연결 상태를 확인하지 못했습니다. 다시 확인하세요.") from error
+    observed = next((item for item in listing["rows"] if item["device"] == device), None)
+    if (not observed or observed.get("storageIdentity") != row["storageIdentity"]
+            or not observed["mounted"] or not observed.get("unmountToken") or not observed["url"]):
+        raise BridgeError("storage-mount-unconfirmed", "장치 연결 상태를 확인하지 못했습니다. 다시 확인하세요.")
+    return listing
 
 
 def unmount_external_storage(device, token):
@@ -2099,6 +2127,8 @@ def main(args):
         return open_trash()
     if len(args) == 2 and args[0] == "open-external-storage":
         return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "mount-external-storage":
+        return mount_external_storage(args[1], args[2])
     if len(args) == 3 and args[0] == "unmount-external-storage":
         return unmount_external_storage(args[1], args[2])
     if args == ["open-file-manager"]:

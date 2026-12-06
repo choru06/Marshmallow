@@ -1412,6 +1412,45 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_external_storage_mount_is_explicit_and_verified() {
+            scene.standaloneMode = true;
+            controls.width = 240;
+            controls.height = 320;
+            activate("deviceInfoToggle");
+            const request = findChild(controls,"externalStorageRequest");
+            const worker = findChild(request,"bridgeWorker");
+            const token = "b".repeat(64);
+            const row = {device:"sdb1",label:"USB",mounted:false,url:"",mountToken:token};
+            const listing = {rows:[row],truncated:false};
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            const mount = findChild(controls,"externalStorageMount-0");
+            verify(mount.visible && mount.width>=48 && mount.height>=48);
+            verify(!request.running);
+            controls.mountExternalStorage(Object.assign({}, row, {mountToken: "a".repeat(64)}));
+            verify(!request.running);
+            activate("externalStorageMount-0");
+            compare(worker.command.slice(-3),["mount-external-storage","sdb1",token]);
+            verify(request.running && !mount.enabled);
+            const mounted = {rows:[{device:"sdb1",label:"USB",mounted:true,
+                url:"file:///run/media/test/USB",unmountToken:"c".repeat(64)}],truncated:false};
+            finishRequest(request,mounted);
+            verify(controls.externalStorageMessage.includes("연결을 확인"));
+            verify(findChild(controls,"externalStorageOpen-0").visible);
+            verify(!findChild(controls,"externalStorageMount-0").visible);
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageMount-0");
+            finishRequest(request,listing);
+            compare(controls.externalStorage,null);
+            verify(controls.externalStorageMessage.includes("확인하지 못했습니다"));
+            activate("externalStorageRefresh");
+            finishRequest(request,listing);
+            activate("externalStorageMount-0");
+            controls.infoExpanded=false;
+            finishRequest(request,mounted);
+            compare(controls.externalStorage,null);
+        }
         function test_external_storage_unmount_requires_explicit_confirmation() {
             scene.standaloneMode = true;
             controls.width = 240;

@@ -717,3 +717,15 @@ test("shareable diagnostics excludes user supplied IDs and unrecognized fields",
     assert.equal(context.diagnosticReport(null),"");
     assert.ok(context.diagnosticReport({...value,ownership:null}).includes("시스템 트레이: 확인할 수 없음"));
 });
+
+
+test("external storage mount capability is explicit and limited to unmounted filesystems", () => {
+    const token = "b".repeat(64);
+    const base = {device:"sdb1",label:"USB",mounted:false,url:""};
+    const decode = row => context.externalStorageRows({rows:[row],truncated:false}).rows[0];
+    assert.equal(decode({...base,mountToken:token}).mountToken,token);
+    for (const patch of [{}, {mountToken:"bad"}, {mountToken:null},
+        {mountToken:token,mounted:true,url:"file:///run/media/test/USB"}, {mountToken:token,mounted:true}])
+        assert.equal("mountToken" in decode({...base,...patch}),false);
+    assert.equal("unmountToken" in decode({...base,unmountToken:token}),false);
+});
