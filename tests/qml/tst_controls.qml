@@ -1981,7 +1981,7 @@ Item {
             tryCompare(bar, "visible", true);
             compare(bar.value, 30);
             verify(bar.stackedLabel);
-            verify(bar.height >= 48 + bar.headerHeight);
+            tryVerify(() => bar.height >= 48 + bar.headerHeight, 1000, "stacked slider settles after its row becomes visible");
             const fill = findChild(bar, "levelFill");
             verify(fill.height >= 48);
             mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
