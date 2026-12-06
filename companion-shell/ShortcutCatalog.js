@@ -129,3 +129,33 @@ function visibleGroups(context) {
     }
     return shown;
 }
+
+// Search the effective session catalog, not the unfiltered default bindings.
+// Names and spoken keys use the same normalization as the beginner guide.
+// A '+' query describes one complete chord, never a mix of its alternatives.
+function searchNormalized(value) {
+    return String(value || "").normalize("NFKC").toLowerCase().trim();
+}
+function filterGroups(visible, text) {
+    const query = searchNormalized(text);
+    if (!query) return visible;
+    const exactChord = query.includes("+");
+    const words = query.split(exactChord ? /\s*\+\s*/ : /\s+/);
+    if (words.some(word => !word)) return [];
+    const result = [];
+    for (const group of visible) {
+        const entries = group.entries.filter(entry => {
+            const names = searchNormalized(group.title + " " + entry.label);
+            return entry.keys.some(chord => {
+                const keys = chord.map(searchNormalized);
+                if (exactChord) return words.length === keys.length
+                    && words.every((word, index) => word === keys[index]);
+                const spoken = searchNormalized(spokenChord(chord));
+                return words.every(word => /^[a-z0-9]$/.test(word) ? keys.includes(word)
+                    : names.includes(word) || keys.includes(word) || spoken.includes(word));
+            });
+        });
+        if (entries.length) result.push({id:group.id,title:group.title,entries});
+    }
+    return result;
+}
