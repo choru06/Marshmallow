@@ -26,3 +26,26 @@ function changeLoop(player, expectedPlayer, observed, modes) {
     player.loopState = modes[next];
     return true;
 }
+
+// The command belongs to the player, track and visible action at press time.
+// Position ticks are intentionally not part of this snapshot.
+function transportSnapshot(media, action, offset) {
+    if (!media || !media.player || typeof media.trackKey !== "string" || !media.trackKey) return null;
+    const capability = action === "toggle" ? "canToggle" : action === "previous" ? "canPrevious"
+        : action === "next" ? "canNext" : action === "seekBy" ? "canSeek" : "";
+    if (!capability || media[capability] !== true || typeof media[action] !== "function") return null;
+    if (action === "seekBy" && (!Number.isFinite(offset) || offset === 0)) return null;
+    return {media, player: media.player, trackKey: media.trackKey, action,
+        playing: action === "toggle" ? media.playing : null, offset: action === "seekBy" ? offset : 0};
+}
+function sameTransport(pressed, current) {
+    return !!pressed && !!current && pressed.media === current.media && pressed.player === current.player
+        && pressed.trackKey === current.trackKey && pressed.action === current.action
+        && pressed.playing === current.playing && pressed.offset === current.offset;
+}
+function applyTransport(pressed, current) {
+    if (!sameTransport(pressed, current)) return false;
+    if (current.action === "seekBy") return current.media.seekBy(current.offset, current.trackKey) === true;
+    current.media[current.action]();
+    return true;
+}
