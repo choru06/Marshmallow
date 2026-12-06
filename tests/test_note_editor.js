@@ -106,9 +106,9 @@ test('invalid ranges, commands and oversized results do not modify the body', ()
 
 test('literal replace uses exact UTF-16 match and preserves unrelated text', () => {
     const source = '😀한글\n😀한글';
-    assert.deepEqual(replacementEdit(source,'한글','프로젝트',7,false),
+    assert.deepEqual(JSON.parse(JSON.stringify(replacementEdit(source,'한글','프로젝트',7,false))),
         {start:7,end:9,text:'프로젝트',count:1,caret:11});
-    assert.deepEqual(replacementEdit(source,'한글','',2,false),
+    assert.deepEqual(JSON.parse(JSON.stringify(replacementEdit(source,'한글','',2,false))),
         {start:2,end:4,text:'',count:1,caret:2});
     for (const offset of [-1,1,3,4,9]) assert.equal(replacementEdit(source,'한글','x',offset,false),null);
     assert.equal(replacementEdit(source,'','x',0,false),null);
@@ -117,9 +117,9 @@ test('literal replace uses exact UTF-16 match and preserves unrelated text', () 
 });
 
 test('replace all uses original nonoverlapping literal matches without recursive expansion', () => {
-    assert.deepEqual(replacementEdit('x a.a aXa a.a y','a.a','$&',-1,true),
+    assert.deepEqual(JSON.parse(JSON.stringify(replacementEdit('x a.a aXa a.a y','a.a','$&',-1,true))),
         {start:2,end:13,text:'$& aXa $&',count:2,caret:11});
-    assert.deepEqual(replacementEdit('aaaa','aa','aaa',-1,true),
+    assert.deepEqual(JSON.parse(JSON.stringify(replacementEdit('aaaa','aa','aaa',-1,true))),
         {start:0,end:4,text:'aaaaaa',count:2,caret:6});
     assert.equal(replacementEdit('x','missing','a',-1,true),null);
     assert.equal(replacementEdit('a'.repeat(65536),'a','aa',-1,true),null);

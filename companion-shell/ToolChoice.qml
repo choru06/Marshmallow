@@ -17,6 +17,11 @@ ComboBox {
     textRole: "label"
     valueRole: "id"
     Accessible.name: label
+    MotionStyle {
+        id: motion
+        theme: choice.theme
+        channel: "controls"
+    }
     contentItem: Text {
         text: choice.displayText
         textFormat: Text.PlainText
@@ -41,6 +46,15 @@ ComboBox {
         color: choice.down ? choice.theme.pressed : choice.theme.card
         border.color: choice.activeFocus ? choice.theme.berry : choice.theme.stroke
         border.width: choice.activeFocus ? 2 : 1
+        // Effects only: monotonic colour interpolation, no overshoot.
+        Behavior on color {
+            enabled: motion.enabled
+            ColorAnimation { duration: motion.duration(choice.down ? "press" : "fade") }
+        }
+        Behavior on border.color {
+            enabled: motion.enabled
+            ColorAnimation { duration: motion.duration("fade") }
+        }
     }
     delegate: ItemDelegate {
         id: option
@@ -61,7 +75,13 @@ ComboBox {
             font.variableAxes: choice.theme.fontAxes(Font.Normal)
             font.pixelSize: choice.theme.typeScale.control
         }
-        background: Rectangle { color: option.highlighted ? choice.theme.tint : choice.theme.paper }
+        background: Rectangle {
+            color: option.highlighted ? choice.theme.tint : choice.theme.paper
+            Behavior on color {
+                enabled: motion.enabled
+                ColorAnimation { duration: motion.duration("fade") }
+            }
+        }
     }
     popup: Popup {
         y: choice.height + Design.spacing[0]

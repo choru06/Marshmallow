@@ -95,6 +95,22 @@ def search_terms(query):
     return terms
 
 
+def search_rank(target, terms, phrase):
+    """Prefer file names over containing folders, without changing file identity."""
+    name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
+    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
+    if name == phrase:
+        return 0
+    if stem == phrase:
+        return 1
+    if name.startswith(phrase):
+        return 2
+    if all(term in name for term in terms):
+        return 3
+    text = unicodedata.normalize('NFKC', str(target)).casefold()
+    return 4 if all(term in text for term in terms) else None
+
+
 def entries(path, query=None, *, properties_key=None, include_properties=False):
     terms = search_terms(query) if query is not None else []
     records = {}
@@ -107,14 +123,18 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
             private.add(target)
             continue
         records[target] = max(records.get(target, float('-inf')), date_of(item))
-    rows = []
-    for target, _ in sorted(records.items(), key=lambda pair: (-pair[1], str(pair[0]))):
+    # Rank only explicit searches, before applying the result limit. The
+    # normal recent list (including metadata) retains its existing ordering.
+    phrase = ' '.join(terms)
+    candidates = []
+    for target, visited in records.items():
         if target in private:
             continue
-        if terms:
-            text = unicodedata.normalize('NFKC', str(target)).casefold()
-            if not all(term in text for term in terms):
-                continue
+        rank = search_rank(target, terms, phrase) if terms else 0
+        if rank is not None:
+            candidates.append((rank, -visited, str(target), target))
+    rows = []
+    for _, _, _, target in sorted(candidates):
         try:
             info = target.lstat()
             mode = info.st_mode

@@ -132,6 +132,34 @@ function streamLabel(node) {
     return name || "알 수 없는 앱";
 }
 
+// Media titles are untrusted local metadata. They are display text only and
+// never identify the node to adjust. Avoid control/bidi characters and huge
+// labels; an absent or ambiguous title gets a short stream-ID label instead.
+function streamMediaLabel(node) {
+    const raw = props(node)["media.name"];
+    if (typeof raw !== "string" || raw.length > 160
+            || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return "";
+    const label = raw.trim().replace(/\s+/g, " ");
+    return label && labelKey(label) !== labelKey(streamLabel(node)) ? label : "";
+}
+function labelKey(text) {
+    return text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// Keep the familiar app name for a lone stream. When the displayed names
+// collide, put the distinguishing part first so narrow layouts retain it.
+// The ID is a display fallback, never an action key (PipeWire can recycle it).
+function streamDisplayLabel(node, streams) {
+    const name = streamLabel(node);
+    const peers = (streams || []).filter(other => other !== node
+        && labelKey(streamLabel(other)) === labelKey(name));
+    if (!peers.length) return name;
+    const media = streamMediaLabel(node);
+    if (media && !peers.some(other => labelKey(streamMediaLabel(other)) === labelKey(media)))
+        return media + " · " + name;
+    return "스트림 " + node.id + " · " + name;
+}
+
 // Candidate desktop-entry identities for the shared app-icon lookup, most
 // specific first. Lowercased, since AppIcons.entries is keyed that way.
 function streamIconKeys(node) {

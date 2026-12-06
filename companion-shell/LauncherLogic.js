@@ -253,7 +253,25 @@ function ranked(index, text, category, recover = true) {
     groups[3] = directNames.concat(groups[3]);
     groups[9] = keyboardNames.concat(groups[9]);
     const found = [].concat.apply([], groups);
-    if (found.length || !recover) return found;
+    if (!recover) return found;
+    if (found.length) {
+        // A keyword or desktop ID can coincidentally match a name without
+        // separators. Do not let metadata-only hits suppress an exact compact
+        // displayed name. Direct name matches and weaker guesses keep their
+        // existing precedence; settings and command search never use recovery.
+        const compact = query.replace(/[\s\-_.·]+/g, "");
+        if (!directNames.length && found.every(result => result.tier === 3)
+                && /^[a-z0-9가-힣]+$/.test(compact)) {
+            const exact = recoverNameForms(index, query, category)
+                .filter(result => result.tier === 15)
+                .map(result => ({entry: result.entry, tier: 3}));
+            if (exact.length) {
+                const seen = new Set(exact.map(result => result.entry.id));
+                return exact.concat(found.filter(result => !seen.has(result.entry.id)));
+            }
+        }
+        return found;
+    }
     const forms = recoverNameForms(index, query, category);
     if (forms.length) return forms;
     const korean = recoverKoreanApps(index, query, category);

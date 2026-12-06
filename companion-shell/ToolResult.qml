@@ -17,6 +17,7 @@ Rectangle {
     implicitHeight: content.implicitHeight + 2 * Design.spacing[3]
     color: theme.card
     radius: Math.max(0, Math.min(theme.surfaceRoundness ?? theme.radius ?? Design.radius, width / 2, height / 2))
+    MotionStyle { id: inkMotion; theme: result.theme; channel: "controls" }
     ColumnLayout {
         id: content
         anchors.fill: parent
@@ -30,6 +31,10 @@ Rectangle {
             wrapMode: Text.WrapAnywhere
             // An input problem reads and is announced as one, like other pages' errors.
             color: result.valid ? result.theme.ink : result.theme.berry
+            Behavior on color {
+                enabled: inkMotion.fade && !result.theme.highContrast
+                ColorAnimation { duration: inkMotion.duration("fade") }
+            }
             Accessible.role: result.valid ? Accessible.StaticText : Accessible.AlertMessage
             font.family: result.theme.fontFamily
             font.variableAxes: result.theme.fontAxes(result.valid ? Font.Bold : Font.Normal)
