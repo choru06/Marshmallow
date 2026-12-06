@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+
+Item {
+    id: root
+    width: 480
+    height: 640
+
+    // Only the palette and session flags are supplied; the guide is read-only.
+    QtObject {
+        id: palette
+        property color card: "#fff0f0"
+        property color paper: "#fff8f8"
+        property color tint: "#f5d1d8"
+        property color pressed: "#eec4cc"
+        property color hover: "#fbe9ec"
+        property color berry: "#934358"
+        property color secondary: "#7b5d66"
+        property color ink: "#493239"
+        property color stroke: "#cba4af"
+        property bool isDark: false
+        property bool motionEnabled: false
+        property bool animationsEnabled: false
+        property bool reducedMotion: true
+        property bool fades: false
+        property real motionStrength: 0
+        property real travel: 0
+        property int radius: 16
+        property int surfaceRoundness: 16
+        property string fontFamily: "sans"
+        property var typeScale: ({caption: 13, control: 15, body: 16})
+        property string material: "milk"
+        property string decoration: "none"
+        property string pressResponse: "classic"
+        property var surfaceMaterials: ({})
+        property var effectLayers: []
+        property int effectStrength: 0
+        property int glossStrength: 0
+        property int textureStrength: 0
+        property int decorationStrength: 0
+        function fontAxes(weight) { return {}; }
+        function duration(ms) { return 0; }
+    }
+    QtObject {
+        id: model
+        readonly property var theme: palette
+        property bool standaloneMode: true
+        property bool profileShortcuts: true
+    }
+    Shell.ShortcutGuide {
+        id: guide
+        width: 440
+        height: 420
+        stateModel: model
+    }
+
+    TestCase {
+        name: "ShortcutGuide"
+        when: windowShown
+
+        function init() {
+            guide.width = 440;
+            guide.height = 420;
+            model.standaloneMode = true;
+            model.profileShortcuts = true;
+            findChild(guide, "shortcutGuideScroll").flickable.contentY = 0;
+            wait(20);
+        }
+        function row(group, id) {
+            return findChild(guide, "shortcut_" + group + "_" + id);
+        }
+
+        function test_rows_name_the_action_then_the_keys() {
+            const apps = row("global", "apps");
+            verify(apps !== null);
+            compare(apps.Accessible.name, "앱 보관함 열기, Super 또는 Super + A 키");
+            compare(row("tools", "tab").Accessible.name, "도구 탭 이동, 왼쪽 화살표 또는 오른쪽 화살표 키");
+            for (const id of ["global", "sheet", "switcher", "apps", "windows", "dock", "island", "tools", "calendar"])
+                verify(findChild(guide, "shortcutGroup_" + id) !== null, id + " group is listed");
+            verify(apps.height >= 48, "rows keep the 48 px rhythm");
+            const caps = findChild(apps, "shortcutKeys");
+            verify(caps.width > 0 && caps.height > 0, "key caps are drawn");
+        }
+
+        function test_tab_walks_rows_with_a_visible_focus_ring_and_scrolls() {
+            const first = row("global", "apps");
+            first.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(first, "activeFocus", true);
+            verify(findChild(first, "shortcutFocusRing").visible);
+            keyClick(Qt.Key_Tab);
+            const second = row("global", "windows");
+            tryCompare(second, "activeFocus", true);
+            verify(!findChild(first, "shortcutFocusRing").visible);
+            verify(findChild(second, "shortcutFocusRing").visible);
+
+            const flick = findChild(guide, "shortcutGuideScroll").flickable;
+            const last = row("calendar", "year");
+            last.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => flick.contentY > 0, 2000, "focusing a row below the fold scrolls to it");
+            tryVerify(() => {
+                const y = last.mapToItem(guide, 0, 0).y;
+                return y >= 0 && y + last.height <= guide.height + 1;
+            }, 2000, "the focused row is inside the view");
+        }
+
+        function test_profile_and_plasma_list_only_what_they_bind() {
+            verify(row("global", "files") !== null);
+            model.profileShortcuts = false;
+            wait(20);
+            compare(row("global", "files"), null, "older profiles do not bind Super+E");
+            verify(row("global", "controls") !== null);
+
+            model.standaloneMode = false;
+            wait(20);
+            compare(row("global", "controls"), null);
+            compare(findChild(guide, "shortcutGroup_switcher"), null, "the shell's switcher is standalone only");
+            const next = row("global", "switch-next");
+            compare(next.Accessible.name, "다음 창으로 전환, Alt + Tab 키");
+            verify(row("global", "lock") !== null);
+            verify(row("sheet", "back") !== null, "the shell's own keys stay");
+        }
+
+        function test_narrow_width_stacks_keys_under_the_action() {
+            guide.width = 300;
+            wait(20);
+            const wide = row("global", "switch-back");
+            const keys = findChild(wide, "shortcutKeys");
+            tryVerify(() => wide.stacked, 2000, "long chords wrap below the label");
+            verify(keys.y >= 16, "keys sit under the action");
+            verify(keys.x + keys.width <= wide.width - 16 + 0.5, "keys stay inside the row");
+            verify(wide.height >= keys.y + keys.height, "the row grows to hold the keys");
+
+            guide.width = 440;
+            wait(20);
+            const short = row("global", "controls");
+            verify(!short.stacked, "short chords stay beside the action");
+        }
+    }
+}

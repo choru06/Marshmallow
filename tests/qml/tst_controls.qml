@@ -2359,6 +2359,19 @@ Item {
             compare(tile.z, 0);
             compare(wrapper.z, 0);
         }
+        function test_keyboard_shortcut_guide_opens_from_device_info() {
+            controls.infoExpanded = false;
+            wait(20);
+            controls.infoExpanded = true;
+            const row = button("openShortcutGuide");
+            tryVerify(() => row.visible);
+            compare(row.Accessible.name, "키보드 단축키");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "shortcuts");
+            controls.infoExpanded = false;
+        }
         function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));
             scene.device = {wifi: {enabled: true, name: "연결됨"}};
