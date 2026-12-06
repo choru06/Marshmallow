@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("speaker_test", Path(__file__).resolve().parents[1] / "companion-shell/speaker_test.py")
 speaker = importlib.util.module_from_spec(spec)
@@ -54,6 +55,35 @@ class SpeakerTest(unittest.TestCase):
         finally:
             os.close(r)
             os.close(w)
+
+    def test_timeout_and_cancel_do_not_wait_indefinitely_for_child(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                child = Mock()
+                child.poll.return_value = None
+
+                def wait(timeout=None):
+                    self.assertIsNotNone(timeout, "child reap must be bounded")
+                    self.assertLessEqual(timeout, 0.2)
+                    raise speaker.subprocess.TimeoutExpired("pw-play", timeout)
+
+                child.wait.side_effect = wait
+                clock = [0.0, 0.0 if cancel else 2.0]
+                with patch.object(speaker.subprocess, "Popen", return_value=child), \
+                     patch.object(speaker.time, "monotonic", side_effect=clock), \
+                     patch.object(speaker.select, "select", side_effect=[([], [], []), ([0], [], [])]):
+                    self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
+                child.kill.assert_called_once_with()
+                child.wait.assert_called_once()
+
+    def test_exit_observed_after_deadline_is_not_success(self):
+        child = Mock()
+        child.poll.return_value = 0
+        with patch.object(speaker.subprocess, "Popen", return_value=child), \
+             patch.object(speaker.time, "monotonic", side_effect=[0.0, 0.0, 2.0]), \
+             patch.object(speaker.select, "select", return_value=([], [], [])):
+            self.assertFalse(speaker.play(["pw-play"], b"pcm", 0, timeout=1))
+        child.kill.assert_not_called()
 
     def test_real_child_reads_finite_pcm_and_success_requires_exit_zero(self):
         self.assertTrue(self.run_child("import sys; data=sys.stdin.buffer.read(); sys.exit(0 if len(data)==115200 else 1)"))
