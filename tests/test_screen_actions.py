@@ -93,7 +93,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -105,7 +105,7 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
@@ -556,6 +556,84 @@ QtObject {
         self.assertEqual(len(value(self.daemon,"writes")),2)
         self.assertEqual(self.worker_a.property("starts"),0)
         self.assertEqual(self.worker_b.property("starts"),0)
+
+    def advertise_parallel_actions(self):
+        self.enable_native_radios()
+        for service, fields in (
+            ("network", {"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}),
+            ("bluetooth", {"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True}),
+            ("backlight", {"brightness":42,"brightnessControl":True}),
+            ("power-profiles", {"powerProfile":"balanced","powerProfiles":["balanced","power-saver"],"profileControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":service,
+                "ok":True,"parallelActions":True,"value":fields}))
+
+    def test_parallel_radio_slots_complete_out_of_order(self):
+        self.advertise_parallel_actions()
+        self.assertTrue(call(self.a,"joinSecureWifi",{"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"},"correct horse 7"))
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.a,"runAction","brightness","70"))
+        brightness=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.b,"runAction","bluetooth","off"))
+        bt=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.a,"runAction","power-profile","power-saver"))
+        profile=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(len({r["requestId"] for r in (wifi,brightness,bt,profile)}),4)
+        self.assertEqual(len(value(self.monitor,"radioSlots")),4)
+        self.assertFalse(call(self.monitor,"sendRadio","wifi","off",self.b))
+        self.assertNotIn("correct horse 7", str(value(self.monitor,"radioSlots")))
+        for service,request,fields in (
+            ("backlight",brightness,{"brightness":70,"brightnessControl":True}),
+            ("power-profiles",profile,{"powerProfile":"power-saver","powerProfiles":["balanced","power-saver"],"profileControl":True}),
+            ("bluetooth",bt,{"bluetooth":{"enabled":False},"btDevices":[],"radioControl":True}),
+            ("network",wifi,{"wifi":{"enabled":True,"name":"Home"},"radioControl":True,"radioSetting":True,"joinControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":service,
+                "requestId":request["requestId"],"ok":True,"error":"","value":fields}))
+            self.assertNotIn(service,value(self.monitor,"radioSlots"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        display=value(self.state,"displayValue")
+        self.assertEqual(display["brightness"],70)
+        self.assertEqual(display["powerProfile"],"power-saver")
+        self.assertFalse(display["bluetooth"]["enabled"])
+        self.assertEqual(display["wifi"]["name"],"Home")
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_older_daemon_keeps_single_radio_slot(self):
+        self.enable_native_radios()
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"backlight",
+            "ok":True,"value":{"brightness":42,"brightnessControl":True}}))
+        self.assertFalse(self.monitor.property("parallelRadioActions"))
+        call(self.a,"runAction","wifi","off")
+        self.assertFalse(call(self.monitor,"sendRadio","brightness","70",self.b))
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        self.reply_radio(True)
+        self.assertTrue(call(self.b,"runAction","brightness","70"))
+
+    def test_radio_timeout_defers_restart_until_other_radio_reply(self):
+        self.advertise_parallel_actions()
+        call(self.a,"runAction","wifi","off")
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.b,"runAction","brightness","70"))
+        brightness=json.loads(value(self.daemon,"writes")[-1])
+        call(self.monitor,"radioTimedOut","backlight")
+        self.assertTrue(self.monitor.property("windowRecoveryPending"))
+        self.assertTrue(self.daemon.property("running"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertNotIn("backlight",value(self.monitor,"radioSlots"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"backlight",
+            "requestId":brightness["requestId"],"ok":True,"error":"","value":{"brightness":70,"brightnessControl":True}}))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":wifi["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False}}))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("parallelRadioActions"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.daemon.property("running"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
 
     def test_native_audio_during_wifi_on_same_and_other_output(self):
         self.enable_native_radios()

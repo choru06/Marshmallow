@@ -103,20 +103,43 @@ QtObject {
     }
     property var pendingOwner: null
     property string pendingVerb: ""
-    // Device writes and compositor commands use independent reply slots and
-    // deadlines. DeviceState still serializes device writes across outputs.
-    property int pendingRadio: 0
-    property var pendingRadioOwner: null
-    property string pendingRadioVerb: ""
-    property string pendingService: ""
-    // A setting string, or {name, bssid} for a secured Wi-Fi join. Never a password.
-    property var pendingSetting: ""
-    readonly property bool radioBusy: pendingRadio !== 0
+    // One reply slot per service, but only a daemon advertising the
+    // concurrent action contract can receive multiple device writes.
+    property bool parallelRadioActions: false
+    property var radioSlots: ({})
+    readonly property bool radioBusy: Object.keys(radioSlots).length > 0
+    property string recoveryMessage: ""
+    function radioService(verb) {
+        return verb === "brightness" ? "backlight" : Logic.radioService(verb);
+    }
+    function radioBusyFor(verb) {
+        if (terminating || windowRecoveryPending) return true;
+        const service = radioService(verb);
+        return !service || !parallelRadioActions ? radioBusy : !!radioSlots[service];
+    }
     function nextRequestId() {
         do {
             serial = serial >= 2147483646 ? 1 : serial + 1;
-        } while (serial === pending || serial === pendingRadio);
+        } while (serial === pending || Object.keys(radioSlots).some(key => radioSlots[key].id === serial));
         return serial;
+    }
+    function radioTimer(service) {
+        if (service === "network") return networkDeadline;
+        if (service === "bluetooth") return bluetoothDeadline;
+        if (service === "backlight") return backlightDeadline;
+        if (service === "power-profiles") return profileDeadline;
+        return null;
+    }
+    function registerRadio(service, verb, setting, owner) {
+        const timer = radioTimer(service);
+        if (!timer || radioBusyFor(verb)) return 0;
+        const id = nextRequestId();
+        const slots = Object.assign({}, radioSlots);
+        // A secured Wi-Fi setting contains only name and BSSID.
+        slots[service] = {id:id, verb:verb, setting:setting, owner:owner || null};
+        radioSlots = slots;
+        timer.restart();
+        return id;
     }
     signal actionFinished(var owner, string verb, bool ok, string message)
     signal deviceActionFinished(var owner, string verb, var result)
@@ -167,22 +190,42 @@ QtObject {
         pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
         deadline.stop();
     }
-    function completeRadio(result) {
-        if (!radioBusy) return;
-        const owner = pendingRadioOwner, verb = pendingRadioVerb;
-        pendingRadio = 0; pendingRadioOwner = null; pendingRadioVerb = "";
-        pendingService = ""; pendingSetting = "";
-        radioDeadline.stop();
-        deviceActionFinished(owner, verb, result);
-        // A window timeout must not interrupt a secure Wi-Fi join's cleanup.
-        if (windowRecoveryPending) stopUnresponsive("창 작업 응답이 없습니다. 자동 재실행하지 않습니다.");
+    function completeRadio(service, result) {
+        const slot = radioSlots[service];
+        if (!slot) return;
+        const slots = Object.assign({}, radioSlots);
+        delete slots[service];
+        radioTimer(service).stop();
+        radioSlots = slots;
+        deviceActionFinished(slot.owner, slot.verb, result);
+        if (windowRecoveryPending && !radioBusy) stopUnresponsive(recoveryMessage);
+    }
+    function failRadios(message) {
+        const slots = radioSlots;
+        for (const service of Object.keys(slots)) radioTimer(service).stop();
+        radioSlots = ({});
+        for (const service of Object.keys(slots)) {
+            const slot = slots[service];
+            deviceActionFinished(slot.owner, slot.verb, {ok:false,message:message});
+        }
+    }
+    function deferRecovery(message) {
+        windowRecoveryPending = true;
+        recoveryMessage = message;
+        invalidate(message);
     }
     function windowTimedOut() {
         const message = "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.";
-        if (radioBusy) {
-            windowRecoveryPending = true;
-            invalidate(message);
-        } else stopUnresponsive(message);
+        if (radioBusy) deferRecovery(message);
+        else stopUnresponsive(message);
+    }
+    function radioTimedOut(service) {
+        if (!radioSlots[service]) return;
+        const message = "무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다.";
+        // Retire only this request. A different active Wi-Fi join may still
+        // need its bounded verification/cleanup before restarting the daemon.
+        deferRecovery(message);
+        completeRadio(service, {ok:false,message:message});
     }
     function invalidate(message) {
         snapshot = null;
@@ -240,14 +283,9 @@ QtObject {
     // request line and nowhere else: not the pending setting, not a result.
     function sendWifiJoin(network, password, owner) {
         const setting = Logic.wifiJoinSetting(network);
-        if (!setting || !Logic.validWifiPassword(password) || !canRadio("wifi-join-secure") || radioBusy) return false;
-        const requestId = nextRequestId();
-        pendingService = "network";
-        pendingSetting = setting;
-        pendingRadioOwner = owner || null;
-        pendingRadioVerb = "wifi-join-secure";
-        pendingRadio = requestId;
-        radioDeadline.restart();
+        if (!setting || !Logic.validWifiPassword(password) || !canRadio("wifi-join-secure")) return false;
+        const requestId = registerRadio("network", "wifi-join-secure", setting, owner);
+        if (!requestId) return false;
         try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:"wifi-join-secure",
                                            setting:{name:setting.name,bssid:setting.bssid,password:password}}) + "\n"); }
         catch (_) { stopUnresponsive("Wi-Fi 연결 요청을 전달하지 못했습니다."); }
@@ -259,14 +297,9 @@ QtObject {
             if (!/^(?:100|[0-9]{1,2})$/.test(String(setting))) return false;
             setting = Math.max(5, Number(setting));
         }
-        if (!canRadio(verb) || radioBusy || (verb === "brightness" ? !Number.isInteger(setting) || setting < 0 || setting > 100 : !Logic.validDeviceSetting(verb, setting))) return false;
-        const requestId = nextRequestId();
-        pendingService = verb === "brightness" ? "backlight" : Logic.radioService(verb);
-        pendingSetting = setting;
-        pendingRadioOwner = owner || null;
-        pendingRadioVerb = verb;
-        pendingRadio = requestId;
-        radioDeadline.restart();
+        if (!canRadio(verb) || (verb === "brightness" ? !Number.isInteger(setting) || setting < 0 || setting > 100 : !Logic.validDeviceSetting(verb, setting))) return false;
+        const requestId = registerRadio(radioService(verb), verb, setting, owner);
+        if (!requestId) return false;
         try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:verb,setting:setting}) + "\n"); }
         catch (_) { stopUnresponsive("무선 제어 요청을 전달하지 못했습니다."); }
         // A failed write might have reached the service. Never fall back/replay.
@@ -276,6 +309,8 @@ QtObject {
         if (terminating) return;
         terminating = true;
         windowRecoveryPending = false;
+        recoveryMessage = "";
+        parallelRadioActions = false;
         connectionState = "restarting";
         connectionDetail = message;
         displayRecords = null;
@@ -286,7 +321,7 @@ QtObject {
         radioControls = ({});
         resetBtPairing(message);
         invalidate(message);
-        completeRadio({ok:false,message:message});
+        failRadios(message);
         initialDeadline.stop();
         stableTimer.stop();
         if (helper.running) helper.signal(9);
@@ -304,6 +339,8 @@ QtObject {
     }
     function helperStopped() {
         windowRecoveryPending = false;
+        recoveryMessage = "";
+        parallelRadioActions = false;
         initialDeadline.stop();
         stableTimer.stop();
         launchCheck.stop();
@@ -317,7 +354,7 @@ QtObject {
         connectionState = "restarting";
         if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
         invalidate("창 데몬이 종료되었습니다.");
-        completeRadio({ok:false,message:"시스템 데몬이 종료되었습니다."});
+        failRadios("시스템 데몬이 종료되었습니다.");
         terminating = false;
         if (!started || restartTimer.running) return;
         restartTimer.interval = restartDelay;
@@ -361,7 +398,15 @@ QtObject {
                 sessionRequested(value.request);
             return;
         }
-        if (value && value.kind === "device") { updateDevice(value); return; }
+        if (value && value.kind === "device") {
+            // An additive record field is ignored by older shells. Do not
+            // infer capability from the presence of a radio-control field.
+            if (value.version === 1 && value.parallelActions === true &&
+                    ["network","bluetooth","power-profiles","backlight"].includes(value.service))
+                parallelRadioActions = true;
+            updateDevice(value);
+            return;
+        }
         if (value && value.kind === "bt-pairing") {
             const state = Logic.decodeBtPairing(value);
             if (!state) stopUnresponsive("블루투스 페어링 상태 형식이 올바르지 않습니다.");
@@ -380,12 +425,17 @@ QtObject {
             return;
         }
         if (value && value.kind === "device-action") {
-            if (radioBusy && value.requestId === pendingRadio && value.service === pendingService) {
-                const result = pendingRadioVerb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, pendingRadioVerb, pendingSetting);
-                if (!result) stopUnresponsive("무선 제어 응답 형식이 올바르지 않습니다.");
-                else {
-                    updateDevice({version:1,kind:"device",service:pendingService,ok:value.value !== null,value:value.value});
-                    completeRadio(result);
+            const service = value.service;
+            const slot = Object.prototype.hasOwnProperty.call(radioSlots, service) ? radioSlots[service] : null;
+            if (slot && value.requestId === slot.id) {
+                const result = slot.verb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, slot.verb, slot.setting);
+                if (!result) {
+                    const message = "무선 제어 응답 형식이 올바르지 않습니다.";
+                    deferRecovery(message);
+                    completeRadio(service, {ok:false,message:message});
+                } else {
+                    updateDevice({version:1,kind:"device",service:service,ok:value.value !== null,value:value.value});
+                    completeRadio(service,result);
                 }
             }
             return;
@@ -525,9 +575,21 @@ QtObject {
         interval: monitor.actionTimeoutMs
         onTriggered: monitor.windowTimedOut()
     }
-    readonly property Timer radioDeadline: Timer {
+    readonly property Timer networkDeadline: Timer {
         interval: monitor.actionTimeoutMs
-        onTriggered: monitor.stopUnresponsive("무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다.")
+        onTriggered: monitor.radioTimedOut("network")
+    }
+    readonly property Timer bluetoothDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("bluetooth")
+    }
+    readonly property Timer backlightDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("backlight")
+    }
+    readonly property Timer profileDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("power-profiles")
     }
     readonly property Timer restartTimer: Timer { onTriggered: monitor.startHelper() }
     readonly property Timer launchCheck: Timer {
