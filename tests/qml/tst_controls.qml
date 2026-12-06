@@ -1086,6 +1086,50 @@ Item {
             activate(name);
             compare(scene.actions[scene.actions.length - 1], {action: "bt-connect", value: address});
         }
+        function test_paired_bluetooth_overview_filters_by_live_state_and_guards_actions() {
+            controls.width=260;
+            const a={address:"00:11:22:33:44:55",name:"Headset",connected:false,kind:"audio"};
+            const b={address:"00:11:22:33:44:66",name:"Headset",connected:true,kind:"audio",batteryPercent:64};
+            const c={address:"00:11:22:33:44:77",name:"Keyboard",connected:true,kind:"keyboard"};
+            scene.standaloneMode=true;
+            scene.device={bluetooth:{enabled:true},btDevices:[a,b,c]};
+            compare(button("bluetoothToggle").status,"2개 연결됨");
+            activate("bluetoothSettings");
+            const choice=findChild(controls,"btPairedStateFilter");
+            tryVerify(()=>choice.visible && choice.height>=48 && choice.width>=48);
+            compare(button("btDevice_"+b.address).detail,"오디오 · 배터리 64% · "+b.address);
+            verify(button("btDevice_"+a.address).label.includes(a.address));
+            verify(button("btDevice_"+a.address).wrapDetail);
+            compare(button("btDevice_"+c.address).detail,"키보드");
+            const before=scene.actions.length;
+            choice.activated(1);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)===null);
+            verify(!controls.changePairedBt(a));
+            compare(scene.actions.length,before);
+            verify(!controls.changePairedBt(Object.assign({},b,{connected:false})));
+            scene.deviceState.mutationBusy=true;
+            verify(!button("btDevice_"+b.address).enabled);
+            verify(!controls.changePairedBt(b));
+            scene.deviceState.mutationBusy=false;
+            scene.deviceState.stale=true;
+            compare(button("bluetoothToggle").status,"켜짐");
+            compare(button("btDevice_"+b.address).status,"확인 중");
+            compare(choice.currentText,"연결됨");
+            verify(!controls.changePairedBt(b));
+            scene.deviceState.stale=false;
+            activate("btDevice_"+b.address);
+            compare(scene.actions[scene.actions.length-1],{action:"bt-disconnect",value:b.address});
+            scene.device={bluetooth:{enabled:true},btDevices:[a,Object.assign({},b,{connected:false}),Object.assign({},c,{connected:false})]};
+            tryVerify(()=>findChild(controls,"btPairedFilterEmpty").visible);
+            compare(choice.currentValue,"connected");
+            compare(button("bluetoothToggle").status,"켜짐 · 연결 안 됨");
+            choice.activated(0);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)!==null);
+            activate("bluetoothSettings");
+            activate("bluetoothSettings");
+            compare(choice.currentValue,"");
+            verify(button("btDevice_"+a.address).visible);
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
