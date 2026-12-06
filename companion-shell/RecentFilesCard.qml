@@ -3,28 +3,34 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "RecentFileView.js" as FileView
 
 Group {
     id: card
     property bool requested: false
     property var recentRows: []
-    readonly property bool searching: search.text.trim().length > 0
-    readonly property var shownRows: matchingRows(recentRows, search.text)
+    property string selectedFolder: ""
+    property string selectedExtension: ""
+    property string sortMode: "recent"
+    property bool compact: false
+    property string expandedId: ""
+    readonly property var sortChoices: [
+        {id: "recent", label: "최근 사용순"},
+        {id: "name", label: "파일명순"},
+        {id: "folder", label: "폴더순"}
+    ]
+    readonly property var folderChoices: FileView.folderChoices(recentRows, selectedFolder)
+    readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
+    readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
+    readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode, selectedExtension)
+    onShownRowsChanged: expandedId = FileView.retainedExpandedId(shownRows, expandedId)
+    onCompactChanged: expandedId = ""
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
-
-    function matchingRows(rows, query) {
-        const normalize = value => String(value).normalize("NFKC").toLowerCase();
-        const words = normalize(query).trim().split(/\s+/).filter(Boolean);
-        if (!words.length) return rows;
-        return rows.filter(row => {
-            const searchable = normalize(row.name + " " + row.folder);
-            return words.every(word => searchable.includes(word));
-        });
-    }
+    property var copyText: text => { Quickshell.clipboardText = text; }
 
     function validRows(value) {
         return Array.isArray(value) && value.length <= 20
@@ -48,17 +54,36 @@ Group {
         recentRows = [];
         start("list", ["list"]);
     }
+    function toggleDetails(id) {
+        if (!requested || busy || !compact) return;
+        expandedId = FileView.toggleExpandedId(shownRows, expandedId, id);
+    }
     function select(id, kind) {
         if (!requested || busy || !["file", "folder"].includes(kind)) return;
         const row = shownRows.find(item => item.id === id);
         if (!row || (kind === "file" && !row.canOpen)) return;
         start("resolve", ["resolve", id, kind]);
     }
+    function copyRecord(id, kind) {
+        if (!requested || busy) return;
+        const row = shownRows.find(item => item.id === id);
+        const value = FileView.copyValue(row, kind);
+        if (value === null) return;
+        copyText(value);
+        message = kind === "name" ? "파일명을 복사했습니다." : "파일 경로를 복사했습니다.";
+    }
     onRequestedChanged: {
         generation++;
         recentRows = [];
         message = "";
-        if (!requested && search) search.clear();
+        if (!requested) {
+            selectedFolder = "";
+            selectedExtension = "";
+            sortMode = "recent";
+            compact = false;
+            expandedId = "";
+            if (search) search.clear();
+        }
         if (requested && !busy) refresh();
     }
     BridgeProcess {
@@ -139,7 +164,8 @@ Group {
                     if (inputMethodComposing || card.busy) { event.accepted = false; return; }
                     const row = fileRepeater.itemAt(0);
                     if (!row) { event.accepted = false; return; }
-                    const target = row.fileControl.visible && row.fileControl.enabled ? row.fileControl : row.folderControl;
+                    const target = card.compact ? row.disclosureControl
+                        : row.fileControl.visible && row.fileControl.enabled ? row.fileControl : row.folderControl;
                     if (!target.enabled) { event.accepted = false; return; }
                     target.forceActiveFocus(Qt.TabFocusReason);
                     event.accepted = true;
@@ -160,10 +186,68 @@ Group {
                 }
             }
         }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: card.width < 540 || card.theme.typeScale.control > 18 ? 1 : 3
+            columnSpacing: 6
+            rowSpacing: 6
+            visible: card.requested
+            ToolChoice {
+                id: folderChoice
+                objectName: "recentFilesFolderFilter"
+                theme: card.theme
+                label: "최근 파일 폴더 필터"
+                Layout.preferredWidth: 1
+                model: card.folderChoices
+                currentIndex: card.folderChoices.findIndex(item => item.id === card.selectedFolder)
+                onModelChanged: currentIndex = Qt.binding(() => card.folderChoices.findIndex(item => item.id === card.selectedFolder))
+                onActivated: index => {
+                    if (index >= 0 && index < card.folderChoices.length)
+                        card.selectedFolder = card.folderChoices[index].id;
+                    currentIndex = Qt.binding(() => card.folderChoices.findIndex(item => item.id === card.selectedFolder));
+                }
+            }
+            ToolChoice {
+                objectName: "recentFilesExtensionFilter"
+                theme: card.theme
+                label: "최근 파일 확장자 필터"
+                Layout.preferredWidth: 1
+                model: card.extensionChoices
+                currentIndex: card.extensionChoices.findIndex(item => item.id === card.selectedExtension)
+                onModelChanged: currentIndex = Qt.binding(() => card.extensionChoices.findIndex(item => item.id === card.selectedExtension))
+                onActivated: index => {
+                    if (index >= 0 && index < card.extensionChoices.length)
+                        card.selectedExtension = card.extensionChoices[index].id;
+                    currentIndex = Qt.binding(() => card.extensionChoices.findIndex(item => item.id === card.selectedExtension));
+                }
+            }
+            ToolChoice {
+                objectName: "recentFilesSort"
+                theme: card.theme
+                label: "최근 파일 정렬"
+                Layout.preferredWidth: 1
+                model: card.sortChoices
+                currentIndex: card.sortChoices.findIndex(item => item.id === card.sortMode)
+                onActivated: index => {
+                    if (index >= 0 && index < card.sortChoices.length)
+                        card.sortMode = card.sortChoices[index].id;
+                    currentIndex = Qt.binding(() => card.sortChoices.findIndex(item => item.id === card.sortMode));
+                }
+            }
+        }
+        TouchButton {
+            objectName: "recentFilesViewToggle"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.requested
+            text: card.compact ? "상세 보기" : "간결하게 보기"
+            label: card.compact ? "모든 최근 파일 상세 보기" : "최근 파일 간결하게 보기"
+            onClicked: card.compact = !card.compact
+        }
         ToolLabel {
             objectName: "recentFilesSearchResult"
             theme: card.theme
-            visible: card.requested && card.searching && card.recentRows.length > 0
+            visible: card.requested && card.searching && !card.busy && card.recentRows.length > 0
             text: card.shownRows.length
                 ? "검색 결과 " + card.shownRows.length + "개"
                 : "일치하는 파일이 없습니다."
@@ -176,15 +260,33 @@ Group {
                 required property var modelData
                 readonly property alias fileControl: openFile
                 readonly property alias folderControl: openFolder
+                readonly property alias disclosureControl: disclosure
+                readonly property bool detailsVisible: !card.compact || card.expandedId === modelData.id
                 Layout.fillWidth: true
                 spacing: 4
+                TouchButton {
+                    id: disclosure
+                    objectName: "recentDetails_" + entry.modelData.id
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    visible: card.compact
+                    enabled: !card.busy
+                    accent: entry.detailsVisible
+                    text: (entry.detailsVisible ? "▾ " : "▸ ") + entry.modelData.name
+                    label: entry.modelData.name + (entry.detailsVisible ? " 상세 접기" : " 상세 펼치기")
+                    Accessible.description: entry.modelData.folder
+                    onClicked: card.toggleDetails(entry.modelData.id)
+                }
                 ToolLabel {
                     theme: card.theme
                     heading: true
+                    visible: !card.compact
                     text: entry.modelData.name
                 }
                 ToolLabel {
                     theme: card.theme
+                    visible: entry.detailsVisible
                     text: entry.modelData.folder
                     maximumLineCount: 2
                     elide: Text.ElideRight
@@ -192,6 +294,7 @@ Group {
                 }
                 GridLayout {
                     Layout.fillWidth: true
+                    visible: entry.detailsVisible
                     columns: card.width < 320 || card.theme.typeScale.control > 18 ? 1 : 2
                     columnSpacing: 4
                     rowSpacing: 4
@@ -215,6 +318,24 @@ Group {
                         text: "폴더 열기"
                         label: entry.modelData.name + "의 폴더 열기"
                         onClicked: card.select(entry.modelData.id, "folder")
+                    }
+                    TouchButton {
+                        objectName: "recentCopyName_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy && FileView.copyValue(entry.modelData, "name") !== null
+                        text: "파일명 복사"
+                        label: entry.modelData.name + " 파일명 복사"
+                        onClicked: card.copyRecord(entry.modelData.id, "name")
+                    }
+                    TouchButton {
+                        objectName: "recentCopyPath_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy && FileView.copyValue(entry.modelData, "path") !== null
+                        text: "경로 복사"
+                        label: entry.modelData.name + " 전체 경로 복사"
+                        onClicked: card.copyRecord(entry.modelData.id, "path")
                     }
                 }
             }

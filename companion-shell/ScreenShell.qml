@@ -211,7 +211,8 @@ Scope {
     }
     function pastePrevious(value) {
         if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
-        sessionExtras.copy(value);
+        // Expiry can clear the history while handling this very input.
+        if (sessionExtras.copy(value) === false) return;
         if (!pasteGate.arm(focusReturnKey, value)) {
             showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
             return;

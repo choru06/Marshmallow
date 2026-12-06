@@ -196,7 +196,9 @@ struct FakeJoinActive(Arc<JoinState>);
 impl FakeJoinActive {
     #[zbus(property)] fn connection(&self) -> OwnedObjectPath { path(NEW_PROFILE) }
     #[zbus(property)] fn id(&self) -> String { "Home".into() }
-    #[zbus(property)] fn state(&self) -> zbus::fdo::Result<u32> {
+    #[zbus(property)] async fn state(&self) -> zbus::fdo::Result<u32> {
+        // A NetworkManager that accepted the call but never answers this read.
+        if self.0.mode() == "stall" { std::future::pending::<()>().await; }
         if self.0.active.load(Ordering::SeqCst) { return Ok(2); }
         match self.0.mode() {
             // The activation object disappears after a failure.
@@ -321,4 +323,26 @@ async fn private_bus_wifi_join_refuses_unsupported_and_times_out_cleanly() {
     expired.expires = Instant::now() - Duration::from_secs(1);
     assert_eq!(join_action(&client, &expired).await.1, "expired");
     assert_eq!(state.adds.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_unanswered_state_read_still_expires_and_removes_the_profile() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    *state.mode.lock().unwrap() = "stall";
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    let mut req = join("Home", HOME);
+    req.expires = Instant::now() + CLEANUP_RESERVE + Duration::from_millis(800);
+    let started = Instant::now();
+    // The request owns a deadline; one unanswered D-Bus read must not outlive
+    // it and leave a profile holding the passphrase behind.
+    let outcome = tokio::time::timeout(CLEANUP_RESERVE + Duration::from_secs(5), join_action(&client, &req)).await;
+    let (_, error) = outcome.expect("join must end at its own deadline");
+    assert_eq!(error, "timeout");
+    assert!(started.elapsed() < CLEANUP_RESERVE + Duration::from_millis(800) + Duration::from_secs(1));
+    assert_eq!(state.adds.load(Ordering::SeqCst), 1);
+    assert_eq!(state.deletes.load(Ordering::SeqCst), 1, "the unfinished profile is removed");
+    assert!(!state.created.load(Ordering::SeqCst));
 }

@@ -636,6 +636,35 @@ Item {
             verify(!card.pickerOpen);
             verify(!opener.visible);
         }
+        function test_direct_picker_rotation_keeps_focus_and_visual_order() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const a = findChild(card, "mediaPicker_" + first.dbusName);
+            const b = findChild(card, "mediaPicker_" + second.dbusName);
+            const c = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(a && b && c);
+            const y = item => item.mapToItem(card, 0, 0).y;
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            a.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [second, third, first];
+            tryVerify(() => y(b) < y(c) && y(c) < y(a));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            Mpris.players.values = [first, second, third];
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(media.player, first);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");
