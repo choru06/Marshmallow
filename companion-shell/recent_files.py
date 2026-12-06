@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 import unicodedata
 from urllib.parse import unquote, urlsplit
@@ -305,6 +306,29 @@ def preview(path, key):
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
 
 
+def reveal(path, key):
+    """Ask the session file manager to select a recent item, never open it."""
+    if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
+        raise RecentError('최근 파일을 다시 선택하세요.')
+    for row, target in entries(path):
+        if row['id'] != key:
+            continue
+        # ShowItems selects the URI in its parent folder, including executables;
+        # unlike the default opener it does not launch the file itself.
+        try:
+            subprocess.run(
+                ['busctl', '--user', '--timeout=3s', '--allow-interactive-authorization=no',
+                 'call', 'org.freedesktop.FileManager1', '/org/freedesktop/FileManager1',
+                 'org.freedesktop.FileManager1', 'ShowItems', 'ass', '1', target.as_uri(), ''],
+                check=True, timeout=4, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as error:
+            # A timeout does not prove that the request was not delivered.
+            # Never retry automatically or substitute the file's default opener.
+            raise RecentError('파일 선택 요청을 확인하지 못했습니다. 폴더 열기를 이용하세요.') from error
+        return {'id': key, 'requested': True}
+    raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
+
+
 def main(args):
     path = database(os.environ)
     if args == ['list']:
@@ -313,6 +337,8 @@ def main(args):
         return {'rows': list_recent(path, include_properties=True)}
     if len(args) == 2 and args[0] == 'preview':
         return preview(path, args[1])
+    if len(args) == 2 and args[0] == 'reveal':
+        return reveal(path, args[1])
     if len(args) == 2 and args[0] == 'properties':
         return properties(path, args[1])
     if len(args) == 3 and args[0] == 'resolve':

@@ -609,6 +609,70 @@ Item {
             tryCompare(card,"busy",false);
             compare(opened,"");
         }
+        function test_reveal_in_file_manager_is_explicit_and_never_uses_file_opener() {
+            card.requested = true;
+            const first = row(true);
+            const script = {id:"b".repeat(64), name:"script.sh", folder:"/home/user/Work", canOpen:false};
+            reply({ok:true,value:{rows:[first,script]}});
+            tryCompare(card,"busy",false);
+            const button = findChild(card,"recentReveal_" + key);
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            const serial = request.serial;
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-2),["reveal",key]);
+            compare(request.serial,serial + 1);
+            verify(!button.enabled);
+            reply({ok:true,value:{id:key,requested:true}});
+            tryCompare(card,"busy",false);
+            verify(card.message.includes("선택 요청을 전달"));
+            compare(opened,"");
+            card.revealRecord(script.id);
+            compare(worker.command.slice(-2),["reveal",script.id]);
+            reply({ok:true,value:{id:key,requested:true,uri:"file:///tmp/script.sh"}});
+            tryCompare(card,"busy",false);
+            verify(card.message.includes("폴더 열기"));
+            compare(opened,"");
+            card.revealRecord(script.id);
+            reply({ok:false,message:"파일 선택 요청 실패"});
+            tryCompare(card,"busy",false);
+            compare(card.message,"파일 선택 요청 실패");
+            compare(opened,"");
+            compare(copied,"");
+        }
+        function test_reveal_ignores_hidden_and_late_targets() {
+            card.requested = true;
+            const first = row(true);
+            reply({ok:true,value:{rows:[first]}});
+            tryCompare(card,"busy",false);
+            const search = findChild(card,"recentFilesSearch");
+            const serial = request.serial;
+            search.text = "missing";
+            card.revealRecord(key);
+            compare(request.serial,serial);
+            search.text = "";
+            card.compact = true;
+            card.revealRecord(key);
+            compare(request.serial,serial);
+            card.toggleDetails(key);
+            card.revealRecord(key);
+            compare(request.serial,serial + 1);
+            search.text = "missing";
+            search.text = "";
+            reply({ok:true,value:{id:key,requested:true}});
+            tryCompare(card,"busy",false);
+            compare(card.revealId,"");
+            compare(card.message,"");
+            card.toggleDetails(key);
+            card.revealRecord(key);
+            compare(request.serial,serial + 2);
+            card.requested = false;
+            reply({ok:true,value:{id:key,requested:true}});
+            tryCompare(card,"busy",false);
+            compare(card.revealId,"");
+            compare(card.message,"");
+            compare(opened,"");
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});
