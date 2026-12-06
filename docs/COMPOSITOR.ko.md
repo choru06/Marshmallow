@@ -85,7 +85,7 @@ $B --backend headless --exit-after 5 \
 
 옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
 
-설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환입니다. 중첩 실행에서는 호스트 컴포지터가 Super 조합을 먼저 가져갈 수 있습니다. 설정이 잘못되면 경고를 남기고 기본값으로 시작합니다.
+설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환입니다. 창 전환은 0단계에서 별도 미리보기 없이 즉시 보이는 창의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. 중첩 실행에서는 호스트 컴포지터가 Super 또는 Alt+Tab 조합을 먼저 가져갈 수 있습니다. 설정이 잘못되면 경고를 남기고 기본값으로 시작합니다.
 
 ### 중첩 컴포지터에서 마시멜로 셸 띄우기
 
