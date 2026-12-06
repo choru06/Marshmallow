@@ -126,6 +126,35 @@ test("every pair in a category converts back to the original value", () => {
         assert.equal(back.ok, true); near(back.value, initial);
     }
 });
+test("reverse conversion reuses the displayed copy value, including temperature and scientific notation", () => {
+    for (const [input, kind, from, to, expected] of [
+        ["25.4","length","mm","cm","2.54"],
+        ["100","temperature","C","F","212"],
+        ["32","temperature","F","C","0"],
+        ["180","angle","deg","rad","3.14159265359"],
+        ["1e-300","length","mm","km","1e-306"],
+        ["5e-324","length","mm","cm",null]
+    ]) {
+        const reverse = math.reverseConversion(input,kind,from,to);
+        if (expected === null) { assert.equal(reverse.ok,false); continue; }
+        assert.equal(reverse.ok,true);
+        assert.equal(reverse.input,expected);
+        assert.equal(math.convert(reverse.input,kind,to,from).ok,true);
+    }
+});
+test("reverse conversion never accepts identical units, invalid inputs or a result outside the input range", () => {
+    for (const [input,kind,from,to] of [
+        ["oops","length","mm","cm"], ["1","length","mm","mm"],
+        ["1e12","length","km","mm"], ["-1","temperature","K","C"],
+        ["1","unknown","mm","cm"], ["1","length","mm","kg"]
+    ]) {
+        const reverse = math.reverseConversion(input,kind,from,to);
+        assert.equal(reverse.ok,false);
+        assert.ok(reverse.error.length>0);
+    }
+    assert.equal(math.reverseConversion("1","data","TB","B").input,"1000000000000");
+});
+
 test("unknown or mismatched dimensions fail explicitly", () => {
     assert.equal(math.convert(1, "length", "m", "kg").ok, false);
     assert.equal(math.convert(1, "unknown", "m", "cm").ok, false);
