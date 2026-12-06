@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, "../companion-shell/CaptureS
 // boundaries replaced. Qt binding and input tests live in test_capture_qml.py.
 function fixture() {
     const timer = () => ({running:false, interval:0, start(){this.running=true;}, stop(){this.running=false;}, restart(){this.running=true;}});
-    const worker = {running:false}, opener = {running:false};
+    const worker = {running:false}, opener = {running:false, editSource:null};
     const state = {available:true, standaloneMode:true, portalMode:false,
         mode:"full", delaySeconds:0, includePointer:false, outputName:"DP-1", captureOutput:"",
         phase:"idle", opening:false, serial:0, remainingSeconds:0, statusText:"", errorMessage:"",
@@ -23,7 +23,8 @@ function fixture() {
     };
     Object.defineProperties(state, {busy:{get:()=>state.phase!=="idle"},
         supportedModes:{get:()=>state.portalMode?["portal"]:state.standaloneMode?["full","current","region"]:["full","current","region","window"]},
-        copyingImage:{get:()=>state.opening&&opener.copyImage}});
+        copyingImage:{get:()=>state.opening&&opener.copyImage},
+        editingImage:{get:()=>state.opening&&opener.editSource!==null}});
     const starts = [...source.matchAll(/^    function (\w+)\(/gm)];
     const bodies = starts.map(m=>{const i=m.index,e=source.indexOf("\n",i);return source.slice(i,source.slice(i,e).trimEnd().endsWith("}")?e:source.indexOf("\n    }",i)+6);});
     Object.assign(state,new Function("state","with(state){\n"+bodies.join("\n")+"\nreturn {"+starts.map(m=>m[1]).join(",")+"};}")(state));
