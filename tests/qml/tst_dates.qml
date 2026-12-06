@@ -140,6 +140,21 @@ Item {
             compare(widget.difference, 0);
             verify(child("dateCopyDifference").enabled);
         }
+        function test_date_invalid_fields_are_marked_and_announced() {
+            create(dateComponent);
+            replaceText(child("dateStart"), "2025-02-29");
+            verify(child("dateStart").invalid, "an impossible date marks its own field");
+            compare(child("dateStart").background.border.width, 2);
+            compare(child("dateStart").background.border.color, widget.theme.berry);
+            compare(child("dateStartError").Accessible.role, Accessible.AlertMessage);
+            verify(!child("dateEnd").invalid);
+            replaceText(child("dateStart"), "2024-02-29");
+            verify(!child("dateStart").invalid);
+            replaceText(child("dateOffset"), "1.5");
+            verify(child("dateOffset").invalid);
+            compare(child("dateOffsetError").Accessible.role, Accessible.AlertMessage);
+            compare(child("dateEndError").Accessible.role, Accessible.AlertMessage);
+        }
         function test_date_add_subtract_and_range_error() {
             create(dateComponent);
             replaceText(child("dateStart"), "2024-02-28");

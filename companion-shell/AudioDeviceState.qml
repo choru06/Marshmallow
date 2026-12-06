@@ -23,61 +23,86 @@ QtObject {
     // How long PipeWire may take to report the new default before the choice
     // is reported as failed. Bluetooth profile switches can take a moment.
     property int verifyTimeout: 4000
-    // {sink: bool, id: int, label: string} while a choice waits for PipeWire.
-    property var pending: null
-    readonly property bool pendingOutput: !!pending && pending.sink === true
-    readonly property bool pendingInput: !!pending && pending.sink === false
-    // The last failure, in Korean; cleared by the next choice.
-    property string message: ""
-    property bool messageForOutput: true
+    // A headset can change both defaults concurrently. Each direction owns
+    // its own observation deadline and error, never the other direction's.
+    property var outputRequest: null
+    property var inputRequest: null
+    property string outputMessage: ""
+    property string inputMessage: ""
+    function pendingFor(sink) { return sink ? outputRequest : inputRequest; }
+    function setPending(sink, value) {
+        if (sink) outputRequest = value;
+        else inputRequest = value;
+    }
+    function setMessage(sink, value) {
+        if (sink) outputMessage = value;
+        else inputMessage = value;
+    }
+    function timerFor(sink) { return sink ? outputVerify : inputVerify; }
 
-    // Choose a device. Returns false when nothing was asked of PipeWire.
+    // A no-op click on the observed current device must not abandon an
+    // in-flight request. New non-current choices replace only their direction.
     function select(sink, node) {
         if (!ready || !node || !Number.isInteger(node.id)) return false;
         const list = sink ? outputs : inputs;
         if (!list.some(device => device.id === node.id)) return false;
         const current = sink ? defaultSinkId : defaultSourceId;
-        message = "";
-        if (current === node.id) { pending = null; verify.stop(); return false; }
-        pending = {sink: sink, id: node.id, label: Logic.deviceLabel(node)};
-        verify.restart();
+        const pending = pendingFor(sink);
+        if (current === node.id || (pending && pending.id === node.id)) return false;
+        setMessage(sink, "");
+        const request = {id: node.id, label: Logic.deviceLabel(node)};
+        setPending(sink, request);
+        timerFor(sink).restart();
         try {
             if (sink) Pipewire.preferredDefaultAudioSink = node;
             else Pipewire.preferredDefaultAudioSource = node;
         } catch (error) {
-            fail("기본 장치를 바꾸지 못했습니다: " + pending.label);
+            fail(sink, "기본 장치를 바꾸지 못했습니다: " + request.label);
             return true;
         }
-        check();
+        check(sink);
         return true;
     }
-    function fail(text) {
-        messageForOutput = !pending || pending.sink === true;
-        message = text;
-        pending = null;
-        verify.stop();
+    function clear(sink) {
+        setPending(sink, null);
+        timerFor(sink).stop();
     }
-    function check() {
+    function fail(sink, text) {
+        setMessage(sink, text);
+        clear(sink);
+    }
+    function check(sink) {
+        const pending = pendingFor(sink);
         if (!pending) return;
-        const current = pending.sink ? defaultSinkId : defaultSourceId;
-        if (current === pending.id) { pending = null; verify.stop(); return; }
-        const list = pending.sink ? outputs : inputs;
-        if (!list.some(device => device.id === pending.id))
-            fail("장치가 분리되어 바꾸지 못했습니다: " + pending.label);
-    }
-    onDefaultSinkIdChanged: check()
-    onDefaultSourceIdChanged: check()
-    onOutputsChanged: check()
-    onInputsChanged: check()
-    onReadyChanged: if (!ready && pending) fail("PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.")
-
-    property Timer verify: Timer {
-        interval: state.verifyTimeout
-        onTriggered: {
-            if (!state.pending) return;
-            state.fail((state.pending.sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
-                       + state.pending.label + ". 장치가 응답하지 않습니다.");
+        if (!ready) {
+            fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
+            return;
         }
+        const current = sink ? defaultSinkId : defaultSourceId;
+        if (current === pending.id) { clear(sink); return; }
+        const list = sink ? outputs : inputs;
+        if (!list.some(device => device.id === pending.id))
+            fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
+    }
+    function expired(sink) {
+        const pending = pendingFor(sink);
+        if (!pending) return;
+        fail(sink, (sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
+             + pending.label + ". 장치가 응답하지 않습니다.");
+    }
+    onDefaultSinkIdChanged: check(true)
+    onDefaultSourceIdChanged: check(false)
+    onOutputsChanged: check(true)
+    onInputsChanged: check(false)
+    onReadyChanged: if (!ready) { check(true); check(false); }
+
+    property Timer outputVerify: Timer {
+        interval: state.verifyTimeout
+        onTriggered: state.expired(true)
+    }
+    property Timer inputVerify: Timer {
+        interval: state.verifyTimeout
+        onTriggered: state.expired(false)
     }
 
     // App streams and the chosen microphone. A node must be bound before its

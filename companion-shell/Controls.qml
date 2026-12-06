@@ -170,6 +170,13 @@ Item {
         const list = device && Array.isArray(device.wifiList) ? device.wifiList : [];
         return list.some(row => row && row.name === name);
     }
+    // Saved profiles are addressed by name, not by the scanned BSSID or
+    // security kind. A same-name security collision cannot safely identify
+    // which saved profile the user intended from a nearby row.
+    function ambiguousSavedWifi(row) {
+        return savedWifi(row.name) && radioDrawer.nearbyRows.some(item =>
+            item.name === row.name && nearbySecurity(item) !== nearbySecurity(row));
+    }
     function openSecureJoin(row, opener) {
         const kind = nearbySecurity(row);
         if (kind === "enterprise" || kind === "other") {
@@ -266,11 +273,14 @@ Item {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
                 || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
-                    && item.open === row.open && !item.active)) return;
+                    && item.open === row.open && nearbySecurity(item) === nearbySecurity(row) && !item.active)) return;
         if (!row.open) {
             if (secureJoinReady) {
                 // A saved profile is joined by name, never added a second time.
-                if (savedWifi(row.name)) connectWifi(row.name);
+                if (ambiguousSavedWifi(row)) {
+                    closeSecureJoin(false);
+                    radioDrawer.nearbyMessage = "같은 이름에 다른 보안 방식이 있습니다. 저장된 네트워크 목록에서 직접 선택하세요.";
+                } else if (savedWifi(row.name)) connectWifi(row.name);
                 else openSecureJoin(row, opener);
             } else if (radioDrawer.moduleReady) openModule(radioDrawer.module);
             return;
@@ -564,7 +574,13 @@ Item {
         if (idleInhibit) {
             if (idleInhibit.phase === "starting") return "준비 중…";
             if (idleInhibit.phase === "stopping") return "끄는 중…";
-            if (idleInhibit.phase === "active") return idleInhibit.minutes + "분 동안 화면을 켜 둡니다";
+            if (idleInhibit.phase === "active") {
+                const remaining = idleInhibit.remainingMinutes;
+                if (idleInhibit.mode === "screen")
+                    return "화면 유휴 억제 · 약 " + remaining + "분 남음";
+                return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
+                    : "시스템 유휴 억제 · 해제 확인 중";
+            }
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -1859,14 +1875,17 @@ Item {
                                     readonly property string security: controls.nearbySecurity(modelData)
                                     readonly property bool inlineJoin: !modelData.open && controls.secureJoinReady
                                     readonly property bool unsupported: inlineJoin && (security === "enterprise" || security === "other")
+                                    readonly property bool ambiguousSaved: inlineJoin && controls.ambiguousSavedWifi(modelData)
                                     readonly property string kindText: modelData.open ? "암호 없음"
                                         : !inlineJoin ? "보안 설정"
+                                        : ambiguousSaved ? "보안 방식 확인 필요"
                                         : unsupported ? "지원하지 않는 보안"
                                         : controls.savedWifi(modelData.name) ? "저장됨" : "암호 필요"
                                     objectName: "wifiNearby_" + modelData.bssid
                                     text: modelData.name
                                     label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결"
-                                        : !inlineJoin ? " 보안 설정 열기" : unsupported ? " 지원하지 않는 보안 방식"
+                                        : !inlineJoin ? " 보안 설정 열기" : ambiguousSaved ? " 저장된 네트워크 목록에서 선택 필요"
+                                        : unsupported ? " 지원하지 않는 보안 방식"
                                         : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
                                     current: modelData.active
                                     enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
@@ -2691,6 +2710,22 @@ Item {
                             onClicked: timerCard.timer.cancel()
                         }
                         TimerChip {
+                            id: repeatTimer
+                            objectName: "timerRepeat"
+                            visible: timerCard.finished && timerCard.timer.canRepeat === true
+                            strong: true
+                            text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
+                            label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
+                            onClicked: {
+                                const restoreFocus = activeFocus;
+                                if (timerCard.timer.repeatCompleted() && restoreFocus)
+                                    Qt.callLater(() => {
+                                        if (timerCard.counting && timerPause.visible && timerPause.enabled)
+                                            timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                    });
+                            }
+                        }
+                        TimerChip {
                             objectName: "breakNext"
                             visible: timerCard.finished
                             plain: true
@@ -2741,10 +2776,11 @@ Item {
                         visible: controls.keepAwakeAvailable
                         Layout.fillWidth: true
                         spacing: 6
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 3
                             Text {
+                                Layout.fillWidth: true
                                 text: "화면 켜 두기"
                                 textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
@@ -2759,8 +2795,8 @@ Item {
                                 Layout.fillWidth: true
                                 text: controls.keepAwakeStatus
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.Wrap
+                                Accessible.name: text
                                 font.family: controls.theme.fontFamily
                                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                                 font.pixelSize: controls.theme.typeScale.caption

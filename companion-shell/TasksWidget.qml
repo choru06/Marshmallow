@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "templates" as Templates
+import "TasksLogic.js" as Logic
 
 ColumnLayout {
     id: widget
@@ -99,14 +100,25 @@ ColumnLayout {
     // Recently deleted tasks (newest last, up to five), offered back for a few
     // seconds after the last deletion. undoItem is the one the button restores next.
     property var undoStack: []
+    property string pendingUndo: ""
+    property bool pendingUndoFocus: false
+    readonly property bool canUndo: tasks.writable && !tasks.saving && !pendingUndo && undoStack.length > 0
     readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
     // 0 lists every task; a desktop card shows the first few and links to the page.
     property int rowLimit: 0
     readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit) : tasks.visibleItems
     readonly property int moreCount: tasks.visibleItems.length - shownItems.length
+    readonly property var progress: Logic.progress(tasks.items)
     signal showAllRequested()
     spacing: 10
-    Timer { id: undoWindow; interval: 6000; onTriggered: widget.undoStack = [] }
+    Timer {
+        id: undoWindow
+        interval: 6000
+        onTriggered: {
+            if (tasks.saving || widget.pendingUndo) restart();
+            else widget.undoStack = [];
+        }
+    }
     TasksState { id: tasks; theme: widget.theme }
 
     // The draft as shown: committed text plus a syllable still being composed.
@@ -210,13 +222,48 @@ ColumnLayout {
         }
     }
     function undoRemove() {
-        if (!undoStack.length) return;
+        if (!canUndo) return;
         const last = undoStack[undoStack.length - 1];
-        undoStack = undoStack.slice(0, -1);
-        // Keep offering the older deletions for a fresh few seconds.
-        if (undoStack.length) undoWindow.restart();
-        else undoWindow.stop();
-        if (tasks.restore(last.item, last.index)) Qt.callLater(() => widget.focusTask(last.item.id));
+        // The task may already have returned through another screen.
+        if (tasks.savedItems.some(item => item.id === last.item.id)) {
+            resolveUndo();
+            return;
+        }
+        submissionMessage = "";
+        pendingUndoFocus = undoButton.activeFocus;
+        if (pendingUndoFocus) entry.forceActiveFocus(Qt.TabFocusReason);
+        pendingUndo = last.item.id;
+        if (!tasks.restore(last.item, last.index)) {
+            pendingUndo = "";
+            if (pendingUndoFocus && entry.activeFocus && undoButton.enabled)
+                undoButton.forceActiveFocus(Qt.TabFocusReason);
+            pendingUndoFocus = false;
+            undoWindow.restart();
+            return;
+        }
+        Qt.callLater(widget.resolveUndo);
+    }
+    function resolveUndo() {
+        if (tasks.saving) return;
+        const id = pendingUndo;
+        const restoreFocus = pendingUndoFocus && entry.activeFocus;
+        pendingUndo = "";
+        pendingUndoFocus = false;
+        // Remove only records whose task is actually present in the durable
+        // list: a failed deletion or a successful restoration needs no undo.
+        const remaining = undoStack.filter(record => !tasks.savedItems.some(item => item.id === record.item.id));
+        if (remaining.length !== undoStack.length) undoStack = remaining;
+        if (id) {
+            const restored = tasks.savedItems.some(item => item.id === id);
+            submissionMessage = restored ? "삭제한 할 일을 되살렸습니다."
+                : "할 일을 되살리지 못했습니다. 다시 시도하세요.";
+            if (restoreFocus) {
+                if (restored) focusTask(id);
+                else if (undoButton.enabled) undoButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+            if (undoStack.length) undoWindow.restart();
+            else undoWindow.stop();
+        } else if (!undoStack.length) undoWindow.stop();
     }
     function focusTask(id) {
         for (let index = 0; index < rows.count; index++) {
@@ -224,6 +271,19 @@ ColumnLayout {
             if (row && row.taskId === id) { row.focusAction(); return; }
         }
         entry.forceActiveFocus(Qt.TabFocusReason);
+    }
+    // Arrow keys, Home and End move between rows; F2 or Enter edits and
+    // Delete removes through the row's own buttons, so their rules apply.
+    function rowKey(index, event) {
+        const action = Logic.rowKeyAction(event.key, event.modifiers);
+        if (!action) return;
+        event.accepted = true;
+        const row = rows.itemAt(index);
+        if (!row) return;
+        if (action === "edit") { row.requestEdit(); return; }
+        if (action === "remove") { row.requestRemove(); return; }
+        const target = rows.itemAt(Logic.focusIndex(action, index, rows.count));
+        if (target) target.focusAction();
     }
     function changeTask(id, remove) {
         const visible = tasks.visibleItems;
@@ -236,14 +296,15 @@ ColumnLayout {
         if (accepted && removed) {
             undoStack = undoStack.concat([{item: removed, index: removedIndex}]).slice(-5);
             undoWindow.restart();
+            Qt.callLater(widget.resolveUndo);
         }
         if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
     }
     Connections {
         target: widget.theme
         ignoreUnknownSignals: true
-        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); }
-        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); }
+        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
+        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -304,16 +365,39 @@ ColumnLayout {
             onClicked: widget.finishEdit(true, "")
         }
     }
-    Text {
-        objectName: "tasksCount"
+    RowLayout {
+        objectName: "tasksProgressRow"
         Layout.fillWidth: true
-        visible: tasks.items.length > 0
-        text: "남은 " + tasks.remainingCount + "개" + (tasks.completedCount > 0 ? " · 완료 " + tasks.completedCount + "개" : "")
-        textFormat: Text.PlainText
-        color: widget.theme.secondary
-        font.family: widget.theme.fontFamily
-        font.pixelSize: widget.theme.typeScale.caption + 1
-        Accessible.role: Accessible.StaticText
+        visible: widget.progress.total > 0
+        spacing: 10
+        Rectangle {
+            objectName: "tasksProgress"
+            Layout.fillWidth: true
+            Layout.minimumWidth: 48
+            Layout.alignment: Qt.AlignVCenter
+            implicitHeight: 6
+            radius: height / 2
+            color: widget.theme.tint
+            Accessible.role: Accessible.ProgressBar
+            Accessible.name: "할 일 진행 " + widget.progress.done + "/" + widget.progress.total + " 완료"
+            Rectangle {
+                width: parent.width * widget.progress.ratio
+                height: parent.height
+                radius: Math.min(width, height) / 2
+                color: widget.theme.berry
+            }
+        }
+        Text {
+            objectName: "tasksCount"
+            text: Logic.progressLabel(widget.progress)
+            textFormat: Text.PlainText
+            color: widget.theme.secondary
+            font.family: widget.theme.fontFamily
+            font.pixelSize: widget.theme.typeScale.caption + 1
+            font.features: ({"tnum": 1})
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+        }
     }
     Segmented {
         objectName: "tasksFilter"
@@ -354,6 +438,7 @@ ColumnLayout {
         RowLayout {
             id: taskRow
             required property var modelData
+            required property int index
             readonly property string taskId: modelData.id
             objectName: "taskRow_" + taskId
             Layout.fillWidth: true
@@ -364,6 +449,8 @@ ColumnLayout {
                 editButton.forceActiveFocus(Qt.TabFocusReason);
                 return true;
             }
+            function requestEdit() { if (editButton.enabled) widget.beginEdit(taskId); }
+            function requestRemove() { if (removeButton.enabled) widget.changeTask(taskId, true); }
             Button {
                 id: complete
                 objectName: "taskToggle_" + taskRow.taskId
@@ -377,7 +464,10 @@ ColumnLayout {
                 Accessible.name: taskRow.modelData.text
                 Accessible.checkable: true
                 Accessible.checked: taskRow.modelData.done
+                Accessible.description: (taskRow.modelData.done ? "완료함" : "진행 중")
+                    + ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제"
                 Accessible.onToggleAction: complete.click()
+                Keys.onPressed: event => widget.rowKey(taskRow.index, event)
                 onClicked: widget.changeTask(taskRow.taskId, false)
                 background: PressSurface {
                     theme: widget.theme
@@ -415,7 +505,11 @@ ColumnLayout {
                         font.family: widget.theme.fontFamily
                         font.pixelSize: widget.theme.typeScale.control
                         font.strikeout: taskRow.modelData.done
+                        // Two lines at most; the full text stays the accessible name.
                         wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
                     }
                 }
             }
@@ -433,6 +527,7 @@ ColumnLayout {
                 onClicked: widget.beginEdit(taskRow.taskId)
             }
             TouchButton {
+                id: removeButton
                 objectName: "taskDelete_" + taskRow.taskId
                 theme: widget.theme
                 Layout.preferredWidth: 48
@@ -457,10 +552,14 @@ ColumnLayout {
         onClicked: widget.showAllRequested()
     }
     Text {
-        visible: tasks.visibleItems.length === 0
+        objectName: "tasksEmpty"
+        visible: text !== ""
         Layout.fillWidth: true
-        text: tasks.items.length === 0 ? "할 일이 없습니다." : "남은 할 일이 없습니다."
+        text: Logic.emptyMessage(tasks.items.length, tasks.visibleItems.length)
+        textFormat: Text.PlainText
         wrapMode: Text.Wrap
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
         color: widget.theme.secondary
         font.family: widget.theme.fontFamily
         font.pixelSize: widget.theme.typeScale.control
@@ -480,6 +579,7 @@ ColumnLayout {
             font.pixelSize: widget.theme.typeScale.caption + 1
         }
         TouchButton {
+            id: undoButton
             objectName: "taskUndo"
             theme: widget.theme
             baseHeight: 48
@@ -487,7 +587,7 @@ ColumnLayout {
             symbol: "edit-undo"
             text: "되돌리기"
             label: "삭제한 할 일 되돌리기"
-            enabled: tasks.writable
+            enabled: widget.canUndo
             onClicked: widget.undoRemove()
         }
     }
@@ -496,7 +596,7 @@ ColumnLayout {
         visible: text !== ""
         objectName: "tasksStatus"
         // Only this list's own results: a theme or preset message from another sheet never shows here.
-        text: widget.submitting || widget.pendingClear.length > 0 ? "저장 중…" : widget.submissionMessage || tasks.message || ""
+        text: widget.submitting || widget.pendingClear.length > 0 || widget.pendingUndo !== "" ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry

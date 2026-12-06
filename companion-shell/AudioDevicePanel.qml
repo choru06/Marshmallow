@@ -99,7 +99,8 @@ ColumnLayout {
         required property Repeater list
         readonly property string kind: Logic.deviceKind(modelData, sink)
         readonly property bool current: modelData.id === (sink ? audio.defaultSinkId : audio.defaultSourceId)
-        readonly property bool waiting: !!audio.pending && audio.pending.id === modelData.id
+        readonly property var pending: audio.pendingFor(sink)
+        readonly property bool waiting: !!pending && pending.id === modelData.id
         readonly property string status: current ? "사용 중" : waiting ? "바꾸는 중…" : ""
         objectName: (sink ? "audioDeviceOutput_" : "audioDeviceInput_") + modelData.id
         theme: panel.theme
@@ -213,9 +214,9 @@ ColumnLayout {
     }
     Note {
         objectName: "audioOutputMessage"
-        visible: audio.message !== "" && audio.messageForOutput
+        visible: audio.outputMessage !== ""
         alert: true
-        text: audio.message
+        text: audio.outputMessage
     }
 
     // ── 마이크 ──
@@ -236,9 +237,9 @@ ColumnLayout {
     }
     Note {
         objectName: "audioInputMessage"
-        visible: audio.message !== "" && !audio.messageForOutput
+        visible: audio.inputMessage !== ""
         alert: true
-        text: audio.message
+        text: audio.inputMessage
     }
     RowLayout {
         objectName: "selectedMicrophone"

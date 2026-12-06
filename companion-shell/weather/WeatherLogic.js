@@ -90,8 +90,16 @@ function restoreReading(value, now) {
         wind: optionalNumber(value.wind, 0, 500), updatedAt: value.updatedAt, fetchedAt: value.fetchedAt,
         sourceUnits: "celsius", windUnits: "kmh", snowfallUnits: "cm"};
 }
+// Lone surrogates make encodeURIComponent throw, and a cut by UTF-16 length
+// can split an emoji, so drop broken halves after the cut and trim again.
+function dropLoneSurrogates(text) {
+    return text.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g,
+        function(match) { return match.length === 2 ? match : ""; });
+}
 function safeText(value, length) {
-    return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, length) : "";
+    if (typeof value !== "string") return "";
+    var text = dropLoneSurrogates(value.replace(/[\u0000-\u001f\u007f]/g, "")).trim();
+    return dropLoneSurrogates(text.slice(0, length)).trim();
 }
 function parseLocations(body) {
     var payload = parseBody(body);
