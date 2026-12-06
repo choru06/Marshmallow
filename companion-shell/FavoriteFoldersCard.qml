@@ -10,6 +10,64 @@ Group {
     property bool requested: false
     property var settings: theme
     property var openUri: uri => Qt.openUrlExternally(uri)
+    property var copyText: text => { Quickshell.clipboardText = text; }
+    property string searchFolder: ""
+    property int searchGeneration: 0
+    property var searchRows: []
+    property string searchMessage: ""
+    onSearchFolderChanged: invalidateSearch()
+    onFoldersChanged: if (searchFolder && !folders.includes(searchFolder)) closeSearch()
+
+    function invalidateSearch() {
+        searchGeneration++;
+        searchRows = [];
+        searchMessage = "";
+    }
+    function closeSearch(restoreFocus = false) {
+        const previous = searchFolder;
+        searchFolder = "";
+        if (searchField) searchField.clear();
+        invalidateSearch();
+        if (restoreFocus) Qt.callLater(() => {
+            if (!requested || searchFolder) return;
+            const index = folders.indexOf(previous);
+            const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
+            if (entry) entry.searchControl.forceActiveFocus(Qt.TabFocusReason);
+        });
+    }
+    function chooseSearch(path) {
+        if (!requested || busy || !folders.includes(path)) return;
+        if (searchFolder !== path) {
+            closeSearch();
+            searchFolder = path;
+        }
+        Qt.callLater(() => {
+            if (requested && searchFolder === path)
+                searchField.forceActiveFocus(Qt.TabFocusReason);
+        });
+    }
+    function submitSearch() {
+        const query = searchField.text.trim();
+        if (!requested || busy || !folders.includes(searchFolder) || !query
+                || searchField.inputMethodComposing) return false;
+        invalidateSearch();
+        return start("search", searchFolder, query, [query]);
+    }
+    function currentResult(path, kind) {
+        if (!requested || !folders.includes(searchFolder)) return null;
+        const row = searchRows.find(item => item.path === path && item.kind === kind);
+        return Folders.validSearchResult(row, searchFolder) ? row : null;
+    }
+    function openSearchResult(path, kind) {
+        if (busy || !currentResult(path, kind)) return false;
+        request.resultKind = kind;
+        return start("resolve-result", searchFolder, path, [path, kind]);
+    }
+    function copySearchResult(path, kind) {
+        if (busy || !currentResult(path, kind)) return;
+        copyText(path);
+        searchMessage = qsTr("검색 결과 경로를 복사했습니다.");
+    }
     property string message: ""
     property int generation: 0
     property var pendingFolders: null
@@ -21,14 +79,15 @@ Group {
         && settings.settingsWritable === true && !busy
     readonly property bool canEdit: requested && canAccept
 
-    function start(kind, path, inputText = null) {
+    function start(kind, path, inputText = null, extra = []) {
         if (!requested || busy || !path) return false;
         request.generation = generation;
         request.kind = kind;
         request.path = path;
         request.inputText = inputText;
+        request.searchGeneration = searchGeneration;
         message = "";
-        if (request.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"), kind, path])) return true;
+        if (request.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"), kind, path].concat(extra))) return true;
         message = qsTr("폴더 확인을 시작하지 못했습니다.");
         return false;
     }
@@ -83,7 +142,10 @@ Group {
         pendingFolders = null;
         pendingAdd = false;
         pendingInput = null;
-        if (!requested && pathField) pathField.clear();
+        if (!requested) {
+            if (pathField) pathField.clear();
+            closeSearch();
+        }
     }
     Connections {
         target: card.settings
@@ -114,8 +176,38 @@ Group {
         property string kind: ""
         property string path: ""
         property var inputText: null
+        property int searchGeneration: -1
+        property string resultKind: ""
         onFinished: result => {
             if (!card.requested || generation !== card.generation) return;
+            if (kind === "search" || kind === "resolve-result") {
+                if (searchGeneration !== card.searchGeneration || card.searchFolder !== path
+                        || !card.folders.includes(path) || searchField.inputMethodComposing) return;
+                if (!result.ok || !result.value) {
+                    card.searchMessage = result.message || qsTr("검색 결과를 확인하지 못했습니다. 다시 시도하세요.");
+                    return;
+                }
+                if (kind === "search") {
+                    if (searchField.text.trim() !== inputText || !Folders.validSearchReply(result.value, path)) {
+                        card.searchMessage = qsTr("검색 결과를 확인하지 못했습니다.");
+                        return;
+                    }
+                    card.searchRows = result.value.rows;
+                    card.searchMessage = card.searchRows.length ? qsTr("검색 결과 %1개").arg(card.searchRows.length)
+                        : qsTr("일치하는 파일이나 폴더가 없습니다.");
+                    if (result.value.limited) card.searchMessage += qsTr(" · 검색 범위 또는 표시 한도 도달");
+                    if (result.value.skipped) card.searchMessage += qsTr(" · 확인하지 못한 항목 %1개").arg(result.value.skipped);
+                } else {
+                    const row = card.currentResult(inputText, resultKind);
+                    if (!row || !Folders.acceptedUri(result.value.uri, Folders.resultFolder(row))
+                            || !card.openUri(result.value.uri)) {
+                        card.searchMessage = qsTr("폴더를 열지 못했습니다. 다시 검색하세요.");
+                        return;
+                    }
+                    card.searchMessage = qsTr("폴더 열기 요청을 전달했습니다.");
+                }
+                return;
+            }
             if (!result.ok || !result.value) {
                 card.message = result.message || qsTr("폴더를 확인하지 못했습니다.");
                 return;
@@ -175,12 +267,115 @@ Group {
             visible: card.folders.length === 0
             text: qsTr("등록한 폴더가 없습니다.")
         }
+        ColumnLayout {
+            Layout.fillWidth: true
+            visible: card.requested && card.searchFolder !== ""
+            spacing: 6
+            ToolLabel {
+                theme: card.theme
+                heading: true
+                text: qsTr("즐겨찾기 폴더 검색")
+            }
+            ToolLabel {
+                theme: card.theme
+                text: card.searchFolder
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            ToolField {
+                id: searchField
+                objectName: "favoriteSearchField"
+                theme: card.theme
+                label: qsTr("선택한 폴더 안의 파일 및 폴더 이름")
+                placeholderText: qsTr("파일명 또는 폴더명")
+                maximumLength: 120
+                onTextChanged: card.invalidateSearch()
+                onInputMethodComposingChanged: if (inputMethodComposing) card.invalidateSearch()
+                onAccepted: card.submitSearch()
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                TouchButton {
+                    objectName: "favoriteSearchSubmit"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    text: qsTr("검색")
+                    enabled: card.requested && !card.busy && searchField.text.trim().length > 0
+                        && !searchField.inputMethodComposing
+                    onClicked: card.submitSearch()
+                }
+                TouchButton {
+                    objectName: "favoriteSearchClose"
+                    theme: card.theme
+                    Layout.fillWidth: true
+                    text: qsTr("닫기")
+                    onClicked: card.closeSearch(true)
+                }
+            }
+            ToolLabel {
+                theme: card.theme
+                text: qsTr("숨김 항목과 링크는 제외합니다. 최대 4,096개 항목을 확인하고 40개까지 표시합니다.")
+            }
+            ToolLabel {
+                objectName: "favoriteSearchMessage"
+                theme: card.theme
+                visible: text.length > 0
+                text: request.running && request.kind === "search" ? qsTr("검색 중…") : card.searchMessage
+                Accessible.role: Accessible.AlertMessage
+            }
+            Repeater {
+                model: card.searchRows
+                ColumnLayout {
+                    id: hit
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    spacing: 4
+                    ToolLabel {
+                        theme: card.theme
+                        heading: true
+                        text: (hit.modelData.kind === "folder" ? qsTr("폴더 · ") : qsTr("파일 · "))
+                            + hit.modelData.path.split("/").pop()
+                    }
+                    ToolLabel {
+                        theme: card.theme
+                        text: hit.modelData.path
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: card.width < 320 || card.theme.typeScale.control > 18 ? 1 : 2
+                        TouchButton {
+                            objectName: "favoriteSearchOpen_" + hit.index
+                            theme: card.theme
+                            Layout.fillWidth: true
+                            enabled: !card.busy
+                            text: hit.modelData.kind === "folder" ? qsTr("폴더 열기") : qsTr("포함 폴더 열기")
+                            label: hit.modelData.path + " " + text
+                            onClicked: card.openSearchResult(hit.modelData.path, hit.modelData.kind)
+                        }
+                        TouchButton {
+                            objectName: "favoriteSearchCopy_" + hit.index
+                            theme: card.theme
+                            Layout.fillWidth: true
+                            enabled: !card.busy
+                            text: qsTr("경로 복사")
+                            label: hit.modelData.path + " " + text
+                            onClicked: card.copySearchResult(hit.modelData.path, hit.modelData.kind)
+                        }
+                    }
+                }
+            }
+        }
         Repeater {
+            id: favoriteRepeater
             model: card.requested ? card.folders : []
             ColumnLayout {
                 id: entry
                 required property string modelData
                 required property int index
+                readonly property alias searchControl: folderSearch
                 Layout.fillWidth: true
                 spacing: 4
                 ToolLabel {
@@ -208,6 +403,17 @@ Group {
                         text: qsTr("폴더 열기")
                         label: qsTr("%1 열기").arg(entry.modelData)
                         onClicked: card.select(entry.modelData)
+                    }
+                    TouchButton {
+                        id: folderSearch
+                        objectName: "favoriteFolderSearch_" + entry.index
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy
+                        accent: card.searchFolder === entry.modelData
+                        text: qsTr("폴더 검색")
+                        label: qsTr("%1 내부 검색").arg(entry.modelData)
+                        onClicked: card.chooseSearch(entry.modelData)
                     }
                     TouchButton {
                         objectName: "favoriteFolderRemove_" + entry.index
