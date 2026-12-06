@@ -7,6 +7,7 @@
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_shm,
+    input::pointer::CursorImageStatus,
     reexports::{
         calloop::Interest,
         wayland_server::{
@@ -96,6 +97,26 @@ impl CompositorHandler for State {
         self.handle_xdg_commit(surface);
         self.handle_layer_commit(surface);
         self.handle_resize_commit(surface);
+        self.needs_redraw = true;
+    }
+
+    fn destroyed(&mut self, surface: &WlSurface) {
+        // Destroying a role's underlying surface is not an unlock request.
+        // Release stale surface handles and repaint the protected black scene.
+        if self.lock_surface.as_ref().is_some_and(|lock| lock.wl_surface() == surface) {
+            self.lock_surface = None;
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        if matches!(&self.cursor_status, CursorImageStatus::Surface(cursor) if cursor == surface) {
+            self.cursor_status = CursorImageStatus::default_named();
+            self.backend.update_cursor(&self.cursor_status);
+        }
+        if self.dnd_icon.as_ref() == Some(surface) {
+            self.dnd_icon = None;
+        }
+        // Includes destroyed subsurfaces: their previous pixels must be
+        // invalidated even when the surviving parent commits no new buffer.
         self.needs_redraw = true;
     }
 }
