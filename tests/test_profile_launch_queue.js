@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
+const {transportFixture} = require("./app_lab_transport_fixture");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/app-launch/AppLauncher.qml"), "utf8");
 
 // Exercise the exact QML functions with a deterministic clock and the
@@ -277,4 +278,85 @@ test("a backwards clock jump cannot leave a window reservation stuck", () => {
     assert.equal(f.hasPendingProfile("a"), false);
     f.click("a");
     assert.deepEqual(f.state.started, ["p-a", "p-a"]);
+});
+
+// Connect the real transport and queue functions. Qt's availableChanged and
+// callLater delivery are driven explicitly; the Qt suite checks that wiring.
+function connectedFixture() {
+    const root = fixture(), transport = transportFixture();
+    const deferred = [];
+    root.state.profileTransport.item = transport.state;
+    root.state.Qt.callLater = callback => deferred.push(callback);
+    const complete = transport.state.completed;
+    transport.state.completed = (token, result) => {
+        assert.equal(transport.state.available, false, "completion precedes availability");
+        complete(token, result);
+        root.completeProfile(token, result);
+    };
+    const run = transport.state.run;
+    transport.state.run = (token, payload) => {
+        const accepted = run(token, payload);
+        if (accepted) root.state.started.push(payload.appId);
+        return accepted;
+    };
+    function resume() {
+        root.transportAvailable();
+        while (deferred.length) deferred.shift()();
+    }
+    return {root, transport, resume};
+}
+
+test("missing EOF recovery resumes a different output without replaying the lost launch", () => {
+    const {root, transport, resume} = connectedFixture();
+    const left = endpoint(root), right = endpoint(root);
+    left.click("a"); right.click("b");
+    const retired = transport.state.process;
+    transport.started(); transport.running(false); transport.exit();
+    assert.equal(transport.state.available, false);
+    assert.deepEqual(root.state.started, ["p-a"]);
+    right.click("a");
+    assert.deepEqual(root.state.queuedProfiles.map(r => r.appId), ["b"]);
+    assert.ok(transport.recover());
+    assert.deepEqual(left.state.uncertain, ["a"]);
+    assert.deepEqual(right.state.uncertain, []);
+    assert.deepEqual(root.state.started, ["p-a"], "no dispatch inside the completion handler");
+    assert.equal(right.hasPendingProfile("a"), true, "reserved until availability is delivered");
+    resume();
+    assert.notEqual(transport.state.process, retired);
+    assert.equal(right.hasPendingProfile("a"), false);
+    assert.deepEqual(root.state.started, ["p-a", "p-b"]);
+    transport.state.acceptOutput(retired, '{"ok":true}');
+    transport.state.acceptExit(retired, 0, 0);
+    assert.equal(root.state.activeProfile.appId, "b");
+    transport.output('{"ok":true}'); transport.running(false); transport.exit();
+    resume();
+    assert.deepEqual(right.state.handedOff, ["b"]);
+    assert.deepEqual(left.state.handedOff, []);
+    assert.deepEqual(root.state.started, ["p-a", "p-b"]);
+});
+
+test("timeout and recovery expire old queued requests but preserve fresh requests", () => {
+    const {root, transport, resume} = connectedFixture();
+    const left = endpoint(root), right = endpoint(root);
+    left.click("a"); transport.started();
+    root.state.setNow(30000); right.click("b");
+    transport.deadline(); transport.running(true);
+    assert.deepEqual(left.state.uncertain, ["a"]);
+    assert.equal(transport.recover(), false);
+    right.click("a");
+    assert.deepEqual(root.state.queuedProfiles.map(r => r.appId), ["b"]);
+    root.state.setNow(37000); right.click("c");
+    root.state.setNow(38000);
+    transport.exit(9, 1);
+    assert.equal(transport.recover(), false);
+    transport.running(false);
+    assert.ok(transport.recover());
+    resume();
+    assert.deepEqual(right.state.failed, ["b"]);
+    assert.deepEqual(root.state.started, ["p-a", "p-c"]);
+    transport.output('{"ok":true}'); transport.running(false); transport.exit();
+    resume();
+    assert.deepEqual(right.state.handedOff, ["c"]);
+    assert.deepEqual(left.state.uncertain, ["a"]);
+    assert.equal(transport.state.results.length, 2);
 });

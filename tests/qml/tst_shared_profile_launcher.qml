@@ -81,6 +81,45 @@ Item {
             shared.visibleAppIds = [];
             verify(!right.hasPendingProfile("a"), "closing the window cannot restore an old reservation");
         }
+        function test_transport_recovery_resumes_other_output_without_replaying() {
+            const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            const unknownLeft = spy(left, "launchOutcomeUnknown");
+            const unknownRight = spy(right, "launchOutcomeUnknown");
+            const acceptedLeft = spy(left, "profileLaunchAccepted");
+            const acceptedRight = spy(right, "profileLaunchAccepted");
+            tryVerify(() => findChild(shared, "appLabProcess") !== null);
+            const retired = findChild(shared, "appLabProcess");
+            click(left, "a"); click(right, "b");
+            retired.started();
+            retired.running = false;
+            retired.exited(0, 0);
+            verify(right.hasPendingProfile("a"));
+            click(right, "a");
+            compare(shared.queuedProfiles.length, 1);
+            compare(shared.queuedProfiles[0].appId, "b");
+            compare(unknownLeft.count, 0);
+            const drain = findChild(shared, "appLabDrainDeadline");
+            verify(drain.running);
+            drain.stop();
+            drain.triggered();
+            compare(unknownLeft.count, 1);
+            compare(unknownLeft.signalArguments[0][0], "a");
+            compare(unknownRight.count, 0);
+            // The production availableChanged connection and deferred flush,
+            // rather than an explicit test call, must dispatch the next app.
+            tryVerify(() => {
+                const worker = findChild(shared, "appLabProcess");
+                return !!worker && worker !== retired && worker.running
+                    && JSON.parse(worker.command[3]).appId === "profile-b";
+            });
+            verify(!right.hasPendingProfile("a"));
+            compare(shared.queuedProfiles.length, 0);
+            reply(findChild(shared, "appLabProcess"), {ok:true});
+            compare(acceptedRight.count, 1);
+            compare(acceptedRight.signalArguments[0][0], "b");
+            compare(acceptedLeft.count, 0);
+            compare(unknownLeft.count, 1);
+        }
         function test_removed_output_does_not_cancel_shared_request() {
             const shared = launcher(null), removed = launcher(shared), other = launcher(shared);
             const otherAccepted = spy(other, "profileLaunchAccepted");
