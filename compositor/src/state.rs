@@ -5,7 +5,7 @@
 // Structure adapted from Smithay's anvil `state.rs` and smallvil `state.rs`
 // (MIT); see PROVENANCE.md.
 
-use std::{collections::HashSet, ffi::OsString, sync::Arc};
+use std::{collections::HashMap, ffi::OsString, sync::Arc};
 
 use smithay::{
     desktop::{layer_map_for_output, PopupManager, Space, Window},
@@ -141,7 +141,7 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
-    pub idle_inhibitors: HashSet<WlSurface>,
+    pub idle_inhibitors: HashMap<WlSurface, usize>,
 
     // Rendering
     pub needs_redraw: bool,
@@ -331,7 +331,7 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
-            idle_inhibitors: HashSet::new(),
+            idle_inhibitors: HashMap::new(),
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
@@ -361,6 +361,7 @@ impl State {
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();
+        self.refresh_idle_inhibition();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
         if let Err(err) = self.display_handle.flush_clients() {

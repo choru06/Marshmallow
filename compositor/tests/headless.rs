@@ -33,6 +33,10 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::{
+        idle_notify::v1::client::{
+            ext_idle_notifier_v1::ExtIdleNotifierV1,
+            ext_idle_notification_v1::{self, ExtIdleNotificationV1},
+        },
         foreign_toplevel_list::v1::client::{
             ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
             ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
@@ -47,6 +51,10 @@ use wayland_protocols::{
             ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
+    },
+    wp::idle_inhibit::zv1::client::{
+        zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
+        zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
@@ -181,6 +189,10 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    idle_notifier: Option<ExtIdleNotifierV1>,
+    idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
+    idle_events: usize,
+    resume_events: usize,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -237,6 +249,8 @@ impl Dispatch<WlRegistry, ()> for Client {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "ext_idle_notifier_v1" => state.idle_notifier = Some(registry.bind(name, 1, qh, ())),
+            "zwp_idle_inhibit_manager_v1" => state.idle_inhibit = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
@@ -400,6 +414,19 @@ impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
              _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
+impl Dispatch<ExtIdleNotificationV1, ()> for Client {
+    fn event(state: &mut Self, _: &ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            ext_idle_notification_v1::Event::Idled => state.idle_events += 1,
+            ext_idle_notification_v1::Event::Resumed => state.resume_events += 1,
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Client: ignore ExtIdleNotifierV1);
+delegate_noop!(Client: ignore ZwpIdleInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpIdleInhibitorV1);
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
@@ -763,4 +790,31 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn idle_inhibition_tracks_visible_surface_and_multiple_requests() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let notifier = Client::global(&client.idle_notifier, "ext_idle_notifier_v1");
+    let manager = Client::global(&client.idle_inhibit, "zwp_idle_inhibit_manager_v1");
+    let seat = Client::global(&client.seat, "wl_seat");
+    let _notification = notifier.get_idle_notification(200, &seat, &qh, ());
+    wait_until(&mut queue, &mut client, "initial idle", |c| c.idle_events == 1);
+
+    let window = create_toplevel(&client, &qh, "idle inhibitor");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+    let first = manager.create_inhibitor(&window.surface, &qh, ());
+    let second = manager.create_inhibitor(&window.surface, &qh, ());
+    wait_until(&mut queue, &mut client, "visible inhibitor resumes", |c| c.resume_events == 1);
+    first.destroy();
+    queue.roundtrip(&mut client).expect("destroy first inhibitor");
+    thread::sleep(Duration::from_millis(350));
+    queue.roundtrip(&mut client).expect("remaining inhibitor");
+    assert_eq!(client.idle_events, 1, "second inhibitor must remain active");
+
+    window.toplevel.set_minimized();
+    wait_until(&mut queue, &mut client, "minimized window no longer inhibits", |c| c.idle_events == 2);
+    second.destroy();
 }
