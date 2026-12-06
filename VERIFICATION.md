@@ -1,6 +1,36 @@
 # 마시멜로 검증 기록
 
-## 실패 경로 코드 리뷰 — 2026-12-03
+## 최신 검증 및 CI 기준 — 2026-12-06 (`main df8ca143`)
+
+현재 개발·검증 기준은 Quickshell QML 셸과 Rust 데몬(`companion-shell/standalone/`)을 사용하는 **독립 Wayland 세션**이며, 차기 주력 컴포지터를 목표로 **전용 컴포지터 [`compositor/`](compositor/) (`marshmallow-compositor`)** 0단계도 함께 검증합니다. KDE Plasma 6 경로는 제거 예정 호환 레이어로만 유지됩니다. 자세한 반영 범위는 [README.md](README.md) 및 [HANDOFF.ko.md](HANDOFF.ko.md)를 참고하세요.
+
+### 로컬 직접 실행 결과 (`2026-12-06`, Linux `df8ca143`)
+
+| 영역 | 실행 명령 | 직접 확인한 결과 |
+| --- | --- | --- |
+| QML 컴포넌트·대역 | `python3 -B tests/shell_components.py --require-runtime` (`qmltestrunner`) | **79 suites passed / 0 failed** (79 discovered, 경고 실패 0) |
+| 빠른 도구 UI | `python3 -B tests/test_everyday_ui.py` · `tests/test_date_ui.py` (`qmltestrunner`) | 도구 **49 passed** (2 suites) · 날짜 **17 passed** (1 suite) |
+| 전용 컴포지터 (0단계) | `cargo test --locked --manifest-path compositor/Cargo.toml` | 단위 **107 passed** + `headless` 프로토콜 **9 passed** (총 **116 passed**, 0 failed) |
+| 독립 세션 Rust 데몬 | `cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml` | 기본 **73 passed** (`lib` 35 + `main` 37 + `session_epoch` 1) + `private_bus_ -- --ignored` **22 passed** (총 **95 passed**, 0 failed) |
+| JavaScript 로직 | `node --test tests/test_*.js` · `node --test tests/test_note_editor.js` | 전체 `test_*.js` **519 passed / 0 failed / 0 skipped** (`test_note_editor.js` 0 failed) |
+| 네이티브 앱 · Compat | `unittest discover` (`apps/native/tests` 오프라인 · `apps/compat/tests`) | 네이티브 오프라인 **158 passed** (노트 46 + 프로세스 67 + 코어/인텐트/패키지/런처 45) · `apps/compat` **46 passed** |
+| Mallow AI (mock/CU0) | `test_mallow_agent.py` · `test_mallow_openai.py` · `test_mallow_computer_use.py` | **13 + 6 + 8 passed** (총 **27 passed**, 0 failed) |
+| 설치·복구·보안·점검 | `verify.py` · `test_standalone_install.py` · `test_touch_update.py` · `test_doctor.py` · `test_security.py` · `test_system_surfaces.py` · `test_start_here.py` · `test_favorite_folders.py` · `test_bridge_protocol.py` · `test_recent_files.py` · `test_wifi_nearby.py` · `test_native_lock.py` · `test_session_start_guard.py` · `test_start_guard_launcher.py` · `test_recovery_ui_model.py` · `test_sleep_guard.py` · `test_settings_rescue.py` · `test_pairing_state.py` · `test_window_state_feed.py` · `test_capture.py` | 각각 **23, 14, 52, 27, 20, 12, 29, 4, 59, 27(skipped 1), 20, 9, 8, 3, 8, 13, 10, 20, 7, 35 passed** (`0 failed`) |
+| 문서·스킬·생성물·링크 | `.agents/verify_skills.py` · `source/build_design.py --check` · `test_ci_coverage.py` · 상대 링크·공백 점검 | 스킬 8개(43파일·16별칭) 통과, 디자인 일치, CI 커버리지 2 passed, 마크다운 121개 상대 링크 끊김 0 · `git diff --check` 통과 |
+
+### 로컬 미실행 / 환경 제약 및 CI 범위
+
+- **PySide6 Python 바인딩 부재 범위**: 현재 로컬 시스템 Python에 `PySide6` 패키지가 설치되어 있지 않아 `test_start_here_ui.py` (**13 skipped**) 및 PySide6 전용 UI/QML 검사(`test_capture_qml.py --require-runtime`, `test_mallow_panel.py`, `test_recovery_ui_qml.py`, `apps/native/tests/test_qml.py`)는 로컬에서 실행하지 못했습니다. 해당 검사는 GitHub Actions에서 `PySide6-Essentials==6.12.1`을 설치해 실행합니다.
+- **실기기·세션 미검증 범위**: 물리 태블릿 터치·화면 회전·한글 가상 키보드, 다중 물리 출력 핫플러그, GPU 프레임/전력 프로파일링, 실제 하드웨어 DRM/NVIDIA/Intel/BlueZ/Wi-Fi/PAM/Polkit 동작, `compositor/` 1~6단계(DRM/libseat·XWayland·ScreenCast 포털)는 offscreen/headless 단위 검사로 대체하지 않는 별도 실기 검증 범위입니다.
+- **GitHub Actions CI 워크플로우 (8개)**: [`check.yml`](.github/workflows/check.yml), [`compositor.yml`](.github/workflows/compositor.yml), [`everyday-tools.yml`](.github/workflows/everyday-tools.yml), [`mallow-ai-foundation.yml`](.github/workflows/mallow-ai-foundation.yml), [`mallow-compat.yml`](.github/workflows/mallow-compat.yml), [`native-apps.yml`](.github/workflows/native-apps.yml), [`runtime-recovery.yml`](.github/workflows/runtime-recovery.yml), [`standalone-rust.yml`](.github/workflows/standalone-rust.yml).
+
+---
+
+## 과거 검증 기록 (2026-12-01 ~ 2026-12-03, 역사적 스냅샷)
+
+아래 기록은 `df8ca143` 이전 시점(`095f32a`~초기 통합)의 기록이며 현재 통합본의 통과 수와 합산하지 않습니다.
+
+### 실패 경로 코드 리뷰 — 2026-12-03
 
 설정 원본 보존, 알림 위젯 소유권, 실행 실패 복구, SVG 입력 검사와 최신 main 통합의 재현·수정·검증 범위는 **[코드 리뷰 기록](docs/CODE-REVIEW-2026-12-03.ko.md)**에 있습니다. 이전 기록의 통과 수와 합산하지 않습니다.
 

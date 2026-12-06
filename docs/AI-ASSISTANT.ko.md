@@ -1,7 +1,7 @@
 # Marshmallow AI — 말로(Mallow) 제품·개발 기획
 
-상태: 제안 및 Phase 0 참조 구현 + Phase 1 실험용 API/패널 일부. 기준 main 4c5c224 (2026-12-04).
-기존 셸은 AI 연결 없이도 그대로 동작해야 한다. 이 PR은 기존 셸 QML, 설치/자동 시작/시스템 설정을 변경하지 않는다. 별도 선택형 QML 창을 추가한다.
+상태: Phase 0 참조 구현 및 Phase 1 실험용 API/패널(`mallow_agent/`)이 **main(`df8ca143`, 2026-12-06)에 통합됨** (`.github/workflows/mallow-ai-foundation.yml`). 아래 본문의 `4c5c224`·열린 PR #9–#15 표기는 초기 통합 전 기획 문맥으로 유지합니다.
+기존 셸은 AI 연결 없이도 그대로 동작해야 하며, 별도 선택형 QML 창(`python3 -B -m mallow_agent.panel`)은 MallowKit·로컬 테마 설정을 읽되 실제 셸 설정은 수정하지 않습니다.
 
 ## 제품 방향
 

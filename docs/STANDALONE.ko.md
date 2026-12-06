@@ -119,9 +119,9 @@ Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 
 
 Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 Spectacle이 설치돼 있으면 기존 Spectacle 경로를 사용한다. 독립 세션에서의 실제 캡처는 검증이 필요하다.
 
-## 전용 컴포지터 (개발 중)
+## 전용 컴포지터 (`compositor/`, 차기 주력 예정)
 
-어댑터 방식과 별도로 마시멜로 전용 Smithay 컴포지터 `compositor/`를 만들고 있습니다. 0단계는 중첩(winit)·headless로만 실행하며, 셸은 기존 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(표준 `ext-foreign-toplevel-list`, 창 목록 읽기 전용)로 그 위에서 동작합니다. 컴포지터만 GPL-3.0-or-later입니다. 구조·프로토콜·실행 방법·단계별 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
+외부 컴포지터 5종 어댑터와 별도로, **차기적으로 마시멜로의 주력 컴포지터로 사용할 전용 Smithay 0.7 컴포지터 [`compositor/`](../compositor/) (`marshmallow-compositor`)를 개발하고 있습니다.** 현재 0단계는 중첩(`winit`)·`headless` 모드로 동작하며 9개 번호 작업 공간, 좌우·4분할 스냅, 드래그 미리보기, `ext-session-lock-v1`을 지원합니다. 셸은 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(`ext-foreign-toplevel-list-v1` + `ext-workspace-v1` + `marshmallow-window-workspace-v1`)로 그 위에서 연결됩니다. 컴포지터만 GPL-3.0-or-later이고 셸·데몬은 MIT입니다. 구조·프로토콜·실행 방법·1~6단계 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
 
 ## 후보 선택 정책
 

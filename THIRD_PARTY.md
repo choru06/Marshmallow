@@ -16,7 +16,7 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 ## Microsoft Fluent UI System Icons
 
-선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 14개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
+선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 16개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
 
 ## 디자인 검토 · Design credit
 
@@ -48,6 +48,10 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 날씨 자료는 사용자가 지역을 선택하고 기능을 켰을 때 Open-Meteo에서 가져옵니다. Open-Meteo 자료의 CC BY 4.0 출처 표기와 API 사용 조건은 서비스 정책을 따릅니다. 지역 검색은 GeoNames 자료를 사용하는 Open-Meteo Geocoding API입니다. 무료 공개 API는 비상업 용도에 제공되며 상업적 배포·운영은 별도 서비스 조건을 확인해야 합니다. 앱 화면과 사용 안내에 제공자를 표시합니다. [Open-Meteo 라이선스](https://open-meteo.com/en/licence) · [API 조건](https://open-meteo.com/en/terms) · [지역 검색](https://open-meteo.com/en/docs/geocoding-api)
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
+
+## 독립 세션 Rust 데몬 의존성 (`companion-shell/standalone/rust/`)
+
+MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Cargo.toml`과 `Cargo.lock`에 고정된 다음 Rust 크레이트를 직접 의존성으로 사용합니다(세부 전이 의존성·원문 라이선스는 `Cargo.lock` 기준): `serde_json`, `zbus`, `tokio`, `futures-util`, `wayland-client`, `wayland-scanner`, `wayland-backend`, `wayland-protocols`, `wayland-protocols-plasma`, `wayland-protocols-wlr`.
 
 ## 마시멜로 컴포지터 · Marshmallow compositor (GPL-3.0-or-later)
 

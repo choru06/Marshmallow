@@ -55,6 +55,13 @@ Claude의 `feat/compositor-stage0` 체크포인트는 `1c8c375c`의 Smithay 기�
 
 [독립 데스크톱 필수 기능 확장 기획](docs/MODERN-OS-FOUNDATION.ko.md), [모션 로드맵](docs/MOTION-ROADMAP.ko.md)에 남은 설계는 기능별 구현 상태를 문서에서 확인할 수 있습니다. 시스템 패키지·업데이트·계정, 범용 파일 검색과 ScreenCast, 실제 터치·GPU 프레임 측정에는 제품 및 장비 검증 범위가 남아 있습니다.
 
+## 이후 main 병합 이력 (#274–#297, ~ `df8ca143`)
+
+위 `144e32fd` 검토 이후 원격 `main`에는 `#274`~`#297`까지의 후속 작업이 추가로 병합되었습니다.
+
+- **전용 컴포지터 전환 목표**: 저장소 내 [`compositor/`](compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)는 현재 0단계로 개발 중이며, 차기적으로 마시멜로의 주력 전용 컴포지터로 사용할 예정입니다. 독립 셸과는 `ext-foreign-toplevel-list-v1`·`ext-workspace-v1`·`marshmallow-window-workspace-v1`(`companion-shell/standalone/`의 `ext-toplevel` 경로)으로 연결됩니다([컴포지터 문서](docs/COMPOSITOR.ko.md)).
+- **주요 반영 PR 요약 (`#274`–`#297`)**: 타이머 `-1분` 단축([`#297`](https://github.com/choru06/Marshmallow/pull/297)), 단위 결과 역변환([`#295`](https://github.com/choru06/Marshmallow/pull/295)), 작업 관리자 `pid:` 정확 검색 및 이름·PID 정렬([`#294`](https://github.com/choru06/Marshmallow/pull/294)), 투명 로컬 배경 뒤 테마 보존([`#293`](https://github.com/choru06/Marshmallow/pull/293)), 최근 파일 이미지·텍스트 빠른 미리보기 및 초성 검색([`#291`](https://github.com/choru06/Marshmallow/pull/291)·[`#285`](https://github.com/choru06/Marshmallow/pull/285)), 세계 시계 지정 날짜·시각 변환([`#290`](https://github.com/choru06/Marshmallow/pull/290)), 단축키 검색([`#289`](https://github.com/choru06/Marshmallow/pull/289)), 새 알림 개별·검색 결과 읽음 처리([`#288`](https://github.com/choru06/Marshmallow/pull/288)·[`#284`](https://github.com/choru06/Marshmallow/pull/284)), 그래픽 복구 창(`--recovery-ui`, [`#287`](https://github.com/choru06/Marshmallow/pull/287)), 메모 리터럴 찾기·바꾸기([`#286`](https://github.com/choru06/Marshmallow/pull/286)), 9개 작업 공간 셸 연동([`#277`](https://github.com/choru06/Marshmallow/pull/277)), 즐겨찾는 폴더 런처 검색([`#276`](https://github.com/choru06/Marshmallow/pull/276)), 작업 관리자 키보드 탐색·정렬 유지([`#275`](https://github.com/choru06/Marshmallow/pull/275)), 캡처 기록 선택 제외([`#274`](https://github.com/choru06/Marshmallow/pull/274)), 앱별 재생 스트림 구분([`#283`](https://github.com/choru06/Marshmallow/pull/283)), 클립보드 간결 보기([`#281`](https://github.com/choru06/Marshmallow/pull/281)).
+
 ## 검증 환경
 
 - Qt 6.12.1 offscreen 및 Quickshell 대역으로 기존 main, 접근성 수정, 복구 PR 여섯 건의 합본에서 각각 전체 QML 79개 스위트를 통과했습니다. 합본에서 JavaScript 490개, 네이티브 Python/PySide6 198개, 설치·생성 23개, 첫 실행 29개, 시스템 표면 12개, 보안 20개, 메모 입력 4개, 스킬·CI 등록 및 셸 실행 준비 검사를 통과했습니다. PySide6 엔진 종료 시 객체 정리 경고는 기준 main에서도 발생했습니다.
