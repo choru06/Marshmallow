@@ -1,7 +1,9 @@
 # 독립 Wayland 셸 전환 — Rust 창 제어 및 시스템 서비스
 
-기준: main @ 4c5c224 (2026-12-03). 기존 Plasma 세션은 계속 기본 경로로 유지한다.
-Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가한다. 기본 Plasma 실행 경로와 설치를 유지한다. opt-in 모드에서만 Plasma 알림 인계를 생략한다. 독립 로그인 세션은 아직 아니다.
+기준: main @ 4c5c224 (2026-12-03)에서 시작한 기록이다. 당시에는 Plasma 세션을 기본 경로로 두고
+Rust 데몬과 opt-in QML 창 상태/제어 연동을 추가했다. 현재 개발·검증 기준은 이 독립 세션이며([AGENTS.md](../AGENTS.md)),
+Plasma 실행 경로와 설치는 제거 전까지 동작을 유지한다. 독립 모드에서는 Plasma 알림 인계를 생략하고 셸이 알림 서버를 맡는다.
+TTY에서 시작하는 독립 로그인 세션은 [세션 프로필](SESSION-PROFILES.ko.md)의 실험 프로필(`login.sh`)로 시험한다.
 
 ## 결정
 
@@ -113,6 +115,10 @@ Wayfire 0.9 이상에서 ipc 및 ipc-rules 플러그인이 필요하다. 기존 
 
 Plasma taskmanager 또는 plasmashell 대신 KWin의 org_kde_plasma_window_management Wayland 프로토콜로 창 목록, 상태, 활성화, 닫기를 제공하는 실험 어댑터를 추가했다. UUID는 문자열이며, 창 geometry를 Quickshell 출력 영역과 비교한다. KWin이 restricted global을 제공하지 않으면 fail-closed 상태로 유지한다. 실제 버전별 권한 등록과 세션 검증이 필요하다. 권한 검사를 끄지 않는다. KWin 캡처는 grim 호환을 전제로 하지 않으며 Spectacle이 설치돼 있으면 기존 Spectacle 경로를 사용한다. 독립 세션에서의 실제 캡처는 검증이 필요하다.
 
+## 전용 컴포지터 (개발 중)
+
+어댑터 방식과 별도로 마시멜로 전용 Smithay 컴포지터 `compositor/`를 만들고 있습니다. 0단계는 중첩(winit)·headless로만 실행하며, 셸은 기존 `MARSHMALLOW_COMPOSITOR=ext-toplevel` 모드(표준 `ext-foreign-toplevel-list`, 창 목록 읽기 전용)로 그 위에서 동작합니다. 컴포지터만 GPL-3.0-or-later입니다. 구조·프로토콜·실행 방법·단계별 계획은 [COMPOSITOR.ko.md](COMPOSITOR.ko.md)에 있습니다.
+
 ## 후보 선택 정책
 
 Rust를 강제하지 않는다. 공통 JSON Lines 계약과 capability를 지키면 Qt/C++ 보조 프로세스, KWin 스크립트 또는 compositor 플러그인도 가능하다. 기존 Hyprland/Niri 지원을 유지하며 KWin/Wayfire/Labwc를 비교한다. 기능 및 실측 기준은 docs/COMPOSITOR-EVALUATION.ko.md에 정의한다. 최종 후보는 실제 기기 검증 후 결정한다.
@@ -176,7 +182,7 @@ The resident system-bus thread accepts bounded, typed device-action requests for
 
 저장된 Wi-Fi 프로필 활성화 및 페어링된 BlueZ 장치 연결/해제를 native D-Bus로 수행한다. 중복 이름/주소는 거절하며, GetSecrets를 수행하지 않는다. 새 블루투스 기기 페어링은 아래 별도 작업자가 맡는다. 신규 연결 저장은 아래의 암호 Wi-Fi 연결 한 경우뿐이다. UI는 connectionControl capability를 확인한다. 실제 활성화 상태를 확인하고 실패 시 CLI로 자동 재시도하지 않는다. Wi-Fi 프로필 목록은 현재 기존 bridge를 유지한다. 다중 Wi-Fi 환경에서 다른 연결이 대표 상태가 되면 보수적으로 미확인 처리한다.
 
-독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
+독립 모드의 밝기 조회는 sysfs의 backlight metadata를 직접 읽고 firmware/platform/raw 우선순위를 적용한다. logind Session.SetBrightness는 호출 프로세스의 세션에만 요청하며 5% 하한과 실제 커널 값 확인을 유지한다. 권한 거절/미확인 후 다른 도구로 재실행하지 않는다. sysfs가 없을 때 기존 brightnessctl 경로를 유지한다. 데몬의 백라이트 요청도 같은 logind 경로를 쓰며, 0보다 큰 밝기 요청은 반올림 결과가 0이어도 원시값 1 이상으로 보내 단계가 적은 패널(max_brightness 7~15 등)에서 작은 값이 화면을 끄지 않게 한다. 명시적인 0은 그대로 전달한다. Plasma의 DND 조회는 독립 모드에서 제거했다.
 
 최신 power-profiles-daemon의 org.freedesktop.UPower.PowerProfiles를 이벤트 기반으로 조회하고 실제 제공된 전원 모드(절전/균형/성능)만 제어 센터에 표시한다. 설정 요청 후 ActiveProfile을 확인한다. 이전 net.hadess 전용 버전에서는 전원 모드 UI를 표시하지 않는다. 시스템의 권한 정책을 유지한다.
 
