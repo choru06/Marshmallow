@@ -93,8 +93,12 @@ function retainedTimes(notes, times) {
 // many apps send numeric references such as &#39; next to the named ones.
 function cleanText(text) {
     const named = {lt: "<", gt: ">", quot: "\"", apos: "'", amp: "&", nbsp: " "};
-    return String(text || "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "")
-        .replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
+    const withBreaks = String(text || "").replace(/<br\s*\/?>/gi, "\n");
+    // A tag cannot end after the last '>'. Keep that literal suffix out of
+    // the regex: repeated unmatched '<' otherwise retry the same scan.
+    const end = withBreaks.lastIndexOf(">") + 1;
+    const plain = end ? withBreaks.slice(0, end).replace(/<[^>]*>/g, "") + withBreaks.slice(end) : withBreaks;
+    return plain.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]+));/g, (whole, decimal, hex, name) => {
             if (name !== undefined)
                 return Object.prototype.hasOwnProperty.call(named, name) ? named[name] : whole;
             const code = decimal !== undefined ? parseInt(decimal, 10) : parseInt(hex, 16);
