@@ -13,6 +13,7 @@ MallowWindow {
     property string selectedToken: ""
     property string selectedName: ""
     property bool selectedStopAllowed: false
+    property bool selectedGpuAllowed: false
     property bool liveRefresh: false
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
@@ -38,6 +39,7 @@ MallowWindow {
             root.selectedToken = ""
             root.selectedName = ""
             root.selectedStopAllowed = false
+            root.selectedGpuAllowed = false
             if (root.host.failed)
                 root.liveRefresh = false
         }
@@ -282,6 +284,7 @@ MallowWindow {
                         root.selectedToken = ""
                         root.selectedName = ""
                         root.selectedStopAllowed = false
+            root.selectedGpuAllowed = false
                         processes.forceActiveFocus()
                         return
                     }
@@ -289,7 +292,21 @@ MallowWindow {
                     root.selectedToken = modelData.selectionToken
                     root.selectedName = modelData.name
                     root.selectedStopAllowed = modelData.stopAllowed
+                    root.selectedGpuAllowed = modelData.gpuDetailAllowed
                     processes.forceActiveFocus()
+                }
+            }
+        }
+        MallowButton {
+            objectName: "selectedGpuDetail"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("선택한 프로세스 GPU 상세…")
+            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+            onClicked: {
+                if (root.host.refreshProcessGpu(root.selectedPid, root.selectedToken)) {
+                    root.liveRefresh = false
+                    resourceDialog.open()
                 }
             }
         }

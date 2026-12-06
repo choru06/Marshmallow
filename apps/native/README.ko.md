@@ -109,3 +109,7 @@ python -m apps.native.task_launcher remove
 등록은 XDG_DATA_HOME/applications/org.marshmallow.processes.desktop(기본 ~/.local/share/applications)에만 적용합니다. 마시멜로 앱 보관함 및 일반 데스크톱 앱 메뉴의 표준 desktop entry 검색 대상입니다. 원본/가상환경 이동 시 기존 등록을 먼저 제거하세요. 사용자 수정 및 다른 등록은 덮어쓰거나 삭제하지 않습니다. 등록 여부는 파일 일치만 확인하며 실제 Qt 실행/런처 인덱싱 성공을 보장하지 않습니다. 설치 시 자동 등록, MIME 변경, 앱 고정, root 사용 없음. 동일 사용자 외부 프로그램과의 모든 삭제 경합을 원자적으로 차단하지는 않습니다.
 
 새 독립 프로필 생성 시 --task-manager-python /absolute/venv/bin/python 옵션을 지정하면 Ctrl+Shift+Esc를 Wayfire, Labwc, Hyprland Lua/conf, Niri에 연결합니다. KWin 미지원, 기존 프로필 변경 없음. #159의 Super 기반 사용자 지정 단축키와 별도 고정 조합이며 실제 컴포지터 키 충돌 검증은 별도입니다.
+
+### 선택한 프로세스 GPU 상세 (Intel i915/Xe·AMDGPU)
+
+목록의 내 계정 프로세스를 선택하고 '선택한 프로세스 GPU 상세…'를 누릅니다. 자동 갱신을 끄고 별도 1회 조회를 기존 worker에서 실행합니다. Linux DRM fdinfo 표준의 PCI BDF와 client ID가 있는 i915/xe/amdgpu 클라이언트만 조회합니다. i915/AMDGPU 시간 카운터, Xe busy/total cycles의 차이를 엔진 capacity로 정규화하며 0%와 미확인을 구분합니다. resident region은 bytes/KiB/MiB를 변환하고 AMD 레거시 alias는 중복 합산하지 않습니다. 같은 클라이언트의 중복 FD를 합치되 여러 클라이언트 또는 다른 프로세스의 공유 버퍼는 합산하지 않습니다. 표시 수치는 선택한 프로세스가 보유한 클라이언트 관측이며 독점 사용량·장치 전체 사용률이 아닙니다. 일반 갱신 시 상세 결과가 초기화됩니다. 동일 UID/PID/start tick/device/inode/name 및 UID 4개를 검증, 최대 FD 256개/클라이언트 32개/파일 16KiB, 외부 명령·권한 상승·FD 대상 파일 열기 없음. 권한 거부/대상 변경/구형 커널은 미확인 또는 일부만 조회. Intel 장치 전체 사용률 및 VRAM 총량은 아직 제공하지 않습니다.

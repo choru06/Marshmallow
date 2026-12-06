@@ -210,6 +210,47 @@ class QmlTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in self.host.rows], [43])
         self.assertEqual(self.warnings, [])
 
+    def test_process_gpu_detail_selection_guard(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        token = self.host.rows[0]["selectionToken"]
+        detail = {"pid": 42, "name": "worker", "status": "ok", "clients": [
+            {"driver": "xe", "pci": "0000:01:00.0", "engines": [{"name": "rcs", "percent": 25.0}],
+             "memory": [{"region": "vram0", "bytes": 1048576}]}]}
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", return_value=detail) as read_gpu:
+            self.assertFalse(self.host.refreshProcessGpu(42, "stale"))
+            self.assertFalse(self.host.refreshProcessGpu(43, token))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertEqual(self.host.resources["processGpu"], detail)
+            read_gpu.assert_called_once_with(identity)
+            self.assertFalse(self.host.refreshProcessGpu(42, token))
+        self.click("openResources")
+        QTest.qWait(50)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertNotIn("processGpu", self.host.resources)
+        self.assertEqual(self.warnings, [])
+
     def test_process_stop_requires_fresh_selection(self):
         from unittest.mock import Mock, patch
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,

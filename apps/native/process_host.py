@@ -10,6 +10,7 @@ from .processes import sample_processes, select_processes, MAX_ROWS
 from .process_stop import StopRequest, supported, eligible, LEASE_SECONDS
 from .process_resources import read_cpu, read_resources, append_history
 from .process_tree import tree_rows, identity_key, current_collapses
+from .process_drm import sample_client_gpu
 
 
 def _sample_with_resources(*, nvidia=False):
@@ -115,6 +116,7 @@ class ProcessHost(AppHost):
         rows = self._view_rows()
         uid = os.getuid() if os.getuid() == os.geteuid() else -1
         return [dict(row, selectionToken=str(self._generation),
+                     gpuDetailAllowed=uid > 0 and not row.get("contextOnly", False) and row["pid"] in self._identities and self._identities[row["pid"]]["uid"] == uid,
                      stopAllowed=not row.get("contextOnly", False) and supported() and row["pid"] in self._identities
                      and eligible(self._identities[row["pid"]], uid, {os.getpid()}))
                 for row in rows]
@@ -225,6 +227,23 @@ class ProcessHost(AppHost):
         if self._closed or self._future is not None or self._stop is not None:
             return
         self._start_refresh(self._reader)
+
+    @Slot(int, str, result=bool)
+    def refreshProcessGpu(self, pid, token):
+        if self._closed or self.busy or self._stop is not None or token != str(self._generation):
+            return False
+        if not any(row["pid"] == pid and not row.get("contextOnly", False) for row in self._view_rows()):
+            return False
+        identity = self._identities.get(pid)
+        if identity is None or os.getuid() == 0 or identity["uid"] != os.getuid() or os.getuid() != os.geteuid():
+            return False
+        target = dict(identity)
+        def query():
+            result = self._reader()
+            result["resources"] = dict(result.get("resources", {}), processGpu=sample_client_gpu(target))
+            return result
+        self._start_refresh(query)
+        return True
 
     @Slot()
     def refreshNvidia(self):

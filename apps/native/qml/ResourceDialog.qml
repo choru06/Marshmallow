@@ -10,6 +10,7 @@ Dialog {
     readonly property var dataSnapshot: host.resources
     readonly property var memory: dataSnapshot.memory || ({})
     readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
+    readonly property var processGpu: dataSnapshot.processGpu || ({})
     objectName: "resourceDialog"
     anchors.centerIn: parent
     modal: true
@@ -148,6 +149,62 @@ Dialog {
                         }
                     }
                 }
+            }
+            MallowLabel {
+                theme: panel.theme
+                heading: true
+                Layout.fillWidth: true
+                visible: panel.processGpu.pid !== undefined
+                text: qsTr("선택한 프로세스 GPU · PID %1").arg(panel.processGpu.pid || "")
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: panel.processGpu.pid !== undefined
+                text: (panel.processGpu.name || "") + " · " + (panel.processGpu.status === "ok"
+                    ? qsTr("DRM 클라이언트 조회 완료")
+                    : panel.processGpu.status === "limited" ? qsTr("일부만 조회")
+                    : panel.processGpu.status === "empty" ? qsTr("지원되는 클라이언트 없음") : qsTr("조회 불가 또는 대상 변경"))
+            }
+            Repeater {
+                model: panel.processGpu.clients || []
+                delegate: MallowCard {
+                    id: clientCard
+                    required property var modelData
+                    required property int index
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    implicitHeight: clientContent.implicitHeight + 24
+                    ColumnLayout {
+                        id: clientContent
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: qsTr("클라이언트 %1 · %2 · %3").arg(clientCard.index + 1)
+                                .arg(clientCard.modelData.driver).arg(clientCard.modelData.pci)
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: (clientCard.modelData.engines || []).map(e => e.name + ": " + panel.percent(e.percent)).join("\n")
+                                || qsTr("엔진 사용률 미확인")
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            text: (clientCard.modelData.memory || []).map(m => m.region + ": " + panel.memorySize(m.bytes)).join("\n")
+                                || qsTr("상주 메모리 미확인")
+                        }
+                    }
+                }
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: panel.processGpu.pid !== undefined
+                text: qsTr("선택한 프로세스가 보유한 DRM 클라이언트의 1회 관측입니다. 공유 클라이언트·버퍼는 다른 프로세스와 겹칠 수 있습니다. 장치 전체나 독점 VRAM 사용량이 아니며 일반 갱신 시 초기화됩니다.")
             }
             MallowLabel {
                 theme: panel.theme

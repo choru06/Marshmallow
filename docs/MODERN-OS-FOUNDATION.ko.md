@@ -164,3 +164,12 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 소유권: 사용자 소유 applications 디렉터리, no-follow, dirfd, flock, 원자적 no-replace hardlink 게시, 내용·파일 identity 검증. 수정 파일/다른 체크아웃/심볼릭 링크는 보존. 동일 UID 외부 수정과의 완전한 원자적 unlink는 보장하지 않음. root CLI 거절. 제거 후 사용자 데이터는 그대로.
 - 단축키: 신규 프로필에만 --task-manager-python 명시 시 고정 Ctrl+Shift+Escape. 기존 SAFE_PATH 검증 및 task-manager.sh 생성, 5개 설정 형식(4개 backend) 및 KWin 거절. #159의 Super/Super+Ctrl 사용자 키맵과 별개이며 병합 시 재검토. 기존 프로필 변경, 런타임 키 입력 감청, 자동 실행 없음.
 - 검증: 일반 사용자 launcher 테스트 7/7, 기존 프로세스 suite 41/41 통과. desktop entry 및 파일 lifecycle/충돌/symlink/XDG 테스트. 프로필 생성 5개 형식·기본 미등록·KWin/실행 파일 누락 사전 거절 테스트 추가, 전체 저장소 및 실제 런처 인덱싱/Qt/컴포지터 검증은 미완료. 현재 배포 번들에는 native 앱이 없어 소스+venv 필요. 별도의 패키징/실기 검증 후 출시.
+
+## 13. OS-09/OS-35 후속: 선택 프로세스 DRM GPU 상세
+
+- 목적: Intel i915/Xe 및 AMDGPU의 선택한 프로세스가 보유한 DRM 클라이언트 엔진과 상주 메모리 region을 진단한다. 장치 전체나 프로세스 독점값으로 표현하지 않는다. NVIDIA per-process 및 Intel 장치 전체 사용률/VRAM 총량은 별도 후속.
+- 입력: 명시적 선택 generation과 표시 대상 확인, 검색 문맥 제외. worker에서 동일 사용자 UID/PID/start tick/device/inode/name 검증을 스캔 전후 실시; 실제·유효·저장·파일시스템 UID 일치. 일반 사용자만. /proc/PID/fdinfo를 dirfd/no-follow로 읽고 실제 FD 대상 파일·명령줄·환경은 열지 않는다. 256 FD, 32 client, 16KiB/file, 스캔 0.75초 확인 경계, 350ms 간격. 커널 I/O 자체 hard deadline 보장 없음.
+- DRM driver/PCI BDF/client-id 기준 중복 FD 제거, 두 관측 사이 FD 번호 교집합도 확인. i915/AMD busy ns/(elapsed ns×capacity), Xe delta busy cycles/(delta total cycles×capacity). 음수·역행·누락·0 분모·100% 초과는 미확인. client ID/FD 재사용 가능성이 있어 절대적 수명 증명은 아님. resident bytes/KiB/MiB, AMD legacy alias는 명시 resident 우선. 공유 클라이언트/버퍼는 합산하지 않고 관측값만 표시. 내부 client ID/FD 번호/raw counters를 QML로 전달하지 않는다.
+- UI: 선택 프로세스 GPU 상세 버튼, 성능 화면에 클라이언트별 PCI/driver/엔진/region. 명시적 조회 시 자동 갱신 끔, 일반 갱신에서 결과 제거. 일부/빈/불가 구분, root 및 stale token 차단. 영구 기록 없음.
+- 검증: 신규 7개 fixture 테스트 및 기존 48개(프로세스 41+런처 7), 일반 사용자 총 55/55 통과. Qt host token/표시/갱신 초기화 회귀 추가, 로컬 PySide6 부재로 미실행. 실제 GPU 및 전체 CI 별도.
+- 참고: https://docs.kernel.org/gpu/drm-usage-stats.html 및 https://docs.kernel.org/gpu/xe/xe-drm-usage-stats.html .
