@@ -18,30 +18,31 @@ function isTailJamo(cp) { return (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB
 function isSyllable(cp) { return cp >= 0xAC00 && cp <= 0xD7A3; }
 function isLvSyllable(cp) { return isSyllable(cp) && (cp - 0xAC00) % 28 === 0; }
 
-function codePoints(text) {
-    const out = [];
-    for (const ch of String(text)) out.push(ch.codePointAt(0));
-    return out;
+// Control boundaries take precedence over combining marks and ZWJ. CRLF
+// is the one paired control sequence; other controls are separate clusters.
+function isControl(cp) {
+    return (cp >= 0 && cp <= 0x1F) || (cp >= 0x7F && cp <= 0x9F)
+        || cp === 0x2028 || cp === 0x2029;
 }
 
 // Simplified UAX #29 extended grapheme clusters, enough for Korean, emoji
 // and combining marks without depending on Intl.Segmenter in QML's engine.
 function graphemes(text) {
-    const cps = codePoints(text);
     let count = 0, base = -1, last = -1, regionalRun = 0;
-    for (let i = 0; i < cps.length; i++) {
-        const cp = cps[i];
+    // Iterate directly: live counting need not allocate a code-point array.
+    for (const ch of String(text)) {
+        const cp = ch.codePointAt(0);
         let joins = false;
         if (last < 0) joins = false;
         else if (last === 0x0D && cp === 0x0A) joins = true;
-        else if (last === 0x0D || last === 0x0A) joins = false;
+        else if (isControl(last) || isControl(cp)) joins = false;
         else if (isExtend(cp) || cp === 0x200D) joins = true;
         else if (last === 0x200D) joins = true;
         else if (isRegional(cp) && isRegional(base) && regionalRun % 2 === 1) joins = true;
         else if (isLeadJamo(base) && (isLeadJamo(cp) || isVowelJamo(cp) || isSyllable(cp))) joins = true;
         else if ((isVowelJamo(base) || isLvSyllable(base)) && (isVowelJamo(cp) || isTailJamo(cp))) joins = true;
         else if ((isTailJamo(base) || isSyllable(base)) && isTailJamo(cp)) joins = true;
-        if (!joins) { count++; regionalRun = 0; }
+        if (!joins) { count++; regionalRun = 0; base = -1; }
         if (!isExtend(cp) && cp !== 0x200D) {
             base = cp;
             if (isRegional(cp)) regionalRun++;
@@ -53,8 +54,10 @@ function graphemes(text) {
 
 function utf8Bytes(text) {
     let bytes = 0;
-    for (const cp of codePoints(text))
+    for (const ch of String(text)) {
+        const cp = ch.codePointAt(0);
         bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    }
     return bytes;
 }
 
