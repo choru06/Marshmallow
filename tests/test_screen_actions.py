@@ -191,7 +191,8 @@ QtObject {
 """)
         for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
-        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
+        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
+                     "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
         for folder in (work, work.parent):
             shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
