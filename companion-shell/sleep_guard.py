@@ -148,7 +148,8 @@ def native_lock_before_deadline(deadline):
         if time.monotonic() >= deadline:
             break
         try:
-            state = shell_ipc('lockState', deadline)
+            # An empty reply also means the observation was unavailable.
+            state = shell_ipc('lockState', deadline) or 'pending'
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
     return state == 'secure' and time.monotonic() < deadline
