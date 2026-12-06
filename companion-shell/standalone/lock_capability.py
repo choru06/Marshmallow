@@ -12,10 +12,12 @@ import socket
 import stat
 import struct
 import sys
+import time
 
 UINT = struct.Struct("=I")
 HEADER = struct.Struct("=II")
 PROTOCOL = b"ext_session_lock_manager_v1"
+PROBE_TIMEOUT = 2
 PAM_DIRECTORY = "/etc/pam.d"
 # Same order as StandaloneLogic.lockPamServices.
 PAM_SERVICES = ("swaylock", "login")
@@ -25,11 +27,23 @@ def request(connection, object_id, opcode, payload):
     connection.sendall(HEADER.pack(object_id, ((8 + len(payload)) << 16) | opcode) + payload)
 
 
-def messages(connection):
+def remaining_time(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Wayland registry probe timed out")
+    return remaining
+
+
+def messages(connection, deadline):
     buffer = bytearray()
-    while chunk := connection.recv(65536):
+    while True:
+        connection.settimeout(remaining_time(deadline))
+        chunk = connection.recv(65536)
+        if not chunk:
+            break
         buffer.extend(chunk)
         while len(buffer) >= HEADER.size:
+            remaining_time(deadline)
             sender, header = HEADER.unpack_from(buffer)
             length, opcode = header >> 16, header & 0xffff
             if not sender or length < HEADER.size or length % 4:
@@ -42,26 +56,42 @@ def messages(connection):
     raise ValueError("Wayland connection closed before the registry was complete")
 
 
-def interface_name(payload):
-    _name, length = HEADER.unpack_from(payload)
-    if not length or len(payload) < 8 + length or payload[8 + length - 1] != 0:
+def registry_global(payload):
+    if len(payload) < HEADER.size:
         raise ValueError("Malformed registry global")
-    return bytes(payload[8:8 + length - 1])
+    name, length = HEADER.unpack_from(payload)
+    version_offset = 8 + ((length + 3) & ~3)
+    if (length < 2 or len(payload) != version_offset + UINT.size
+            or payload[8 + length - 1] != 0 or UINT.unpack_from(payload, version_offset)[0] == 0):
+        raise ValueError("Malformed registry global")
+    return name, bytes(payload[8:8 + length - 1])
 
 
-def session_lock_advertised(connection):
-    """True when the registry lists ext_session_lock_manager_v1 before sync completes."""
+def session_lock_advertised(connection, *, deadline=None):
+    """True only if a lock manager is still advertised when sync completes."""
+    if deadline is None:
+        deadline = time.monotonic() + PROBE_TIMEOUT
+    connection.settimeout(remaining_time(deadline))
     request(connection, 1, 1, UINT.pack(2))  # wl_display.get_registry -> 2
+    connection.settimeout(remaining_time(deadline))
     request(connection, 1, 0, UINT.pack(3))  # wl_display.sync -> callback 3
-    found = False
-    for sender, opcode, payload in messages(connection):
+    found = set()
+    for sender, opcode, payload in messages(connection, deadline):
         if sender == 1 and opcode == 0:  # wl_display.error
             raise ValueError("Wayland protocol error")
-        if sender == 2 and opcode == 0 and interface_name(payload) == PROTOCOL:
-            found = True
+        if sender == 2 and opcode == 0:  # wl_registry.global
+            name, interface = registry_global(payload)
+            if interface == PROTOCOL:
+                found.add(name)
+        elif sender == 2 and opcode == 1:  # wl_registry.global_remove
+            if len(payload) != UINT.size:
+                raise ValueError("Malformed registry removal")
+            found.discard(UINT.unpack(payload)[0])
         elif sender == 3 and opcode == 0:  # wl_callback.done: every global was sent
-            return found
-    return found
+            if len(payload) != UINT.size:
+                raise ValueError("Malformed sync callback")
+            return bool(found)
+    return False
 
 
 def wayland_session_lock():
@@ -74,9 +104,10 @@ def wayland_session_lock():
         return False
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(2)
+            deadline = time.monotonic() + PROBE_TIMEOUT
+            connection.settimeout(remaining_time(deadline))
             connection.connect(path)
-            return session_lock_advertised(connection)
+            return session_lock_advertised(connection, deadline=deadline)
     except (OSError, ValueError, struct.error):
         return False
 
