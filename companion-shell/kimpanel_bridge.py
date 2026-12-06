@@ -89,6 +89,73 @@ def consume_lookup_action(payload, state):
     return action
 
 
+class InputOwners:
+    """Pin both service owners; poll only until the input method appears."""
+    def __init__(self, lookup, ready, stop, clock=time.monotonic):
+        self.lookup = lookup
+        self.ready = ready
+        self.stop = stop
+        self.clock = clock
+        self.started = clock()
+        self.fcitx_owner = None
+        self.input_owner = None
+        self.closed = False
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.stop()
+
+    def refresh(self):
+        if self.closed:
+            return
+        fcitx = self.lookup(FCITX)
+        if not fcitx or (self.fcitx_owner and fcitx != self.fcitx_owner):
+            self.close()
+            return
+        self.fcitx_owner = fcitx
+        owner = self.lookup(INPUT)
+        if self.input_owner and owner != self.input_owner:
+            self.close()
+        elif owner and not self.input_owner:
+            self.input_owner = owner
+            self.ready()
+
+    def changed(self, name, old, new):
+        pinned = self.fcitx_owner if name == FCITX else self.input_owner if name == INPUT else None
+        if name not in (FCITX, INPUT) or self.closed:
+            return
+        # Even a release/reacquire by the same connection invalidates the
+        # displayed candidate revision. Do not wait for another round trip.
+        if pinned and old == pinned and new != old:
+            self.close()
+        else:
+            self.refresh()
+
+    def tick(self, stopping=False):
+        if stopping:
+            self.close()
+        if not self.closed and not self.input_owner:
+            self.refresh()
+            if not self.input_owner and self.clock() - self.started > 5:
+                self.close()
+        return not self.closed
+
+    def matches_input(self, sender):
+        return (not self.closed and bool(self.input_owner)
+                and sender == self.input_owner and self.lookup(INPUT) == sender)
+
+    def subscribe(self, bus):
+        # Subscribe before the first snapshot to avoid losing an owner change
+        # between querying the service and entering the main loop.
+        for name in (FCITX, INPUT):
+            bus.add_signal_receiver(self.changed, signal_name="NameOwnerChanged",
+                                    dbus_interface="org.freedesktop.DBus",
+                                    bus_name="org.freedesktop.DBus",
+                                    path="/org/freedesktop/DBus", arg0=name)
+        bus.call_on_disconnection(lambda _connection: self.close())
+
+
 def run():
     lifecycle.parent_guard()
     import dbus
@@ -110,11 +177,12 @@ def run():
              "auxVisible": False, "preeditVisible": False,
              "rect": [0, 0, 0, 0], "label": "", "labelRevision": 0}
     queued = False
+    owners = None
 
     def flush():
         nonlocal queued
         queued = False
-        if not lifecycle.stopping:
+        if not lifecycle.stopping and owners is not None and not owners.closed:
             lifecycle.emit({"state": state})
         return False
 
@@ -125,10 +193,7 @@ def run():
             GLib.idle_add(flush)
 
     def from_input(sender):
-        try:
-            return sender == bus.get_name_owner(INPUT)
-        except dbus.DBusException:
-            return False
+        return owners is not None and owners.matches_input(sender)
 
     class Panel(dbus.service.Object):
         @dbus.service.method(PANEL2, in_signature="iiii", out_signature="", sender_keyword="sender")
@@ -220,9 +285,16 @@ def run():
                  "UpdatePreeditText": lambda value, attrs: update_text("preedit", value, attrs),
                  "UpdateProperty": update_property, "RegisterProperties": register_properties,
                  "Enable": enabled}
+    def pinned_receiver(callback):
+        def receive(*args, sender=None):
+            if (owners is not None and not owners.closed and owners.input_owner
+                    and sender == owners.input_owner):
+                callback(*args)
+        return receive
+
     for name, callback in receivers.items():
-        bus.add_signal_receiver(callback, signal_name=name, dbus_interface=INPUT,
-                                bus_name=INPUT, path=INPUT_PATH)
+        bus.add_signal_receiver(pinned_receiver(callback), signal_name=name, dbus_interface=INPUT,
+                                bus_name=INPUT, path=INPUT_PATH, sender_keyword="sender")
 
     # Atomic name acquisition: a race with another panel never queues or
     # replaces it. The private connection owns the name for its lifetime.
@@ -231,34 +303,22 @@ def run():
         lifecycle.emit({"error": "busy-or-unavailable"})
         bus.close()
         return 1
-    started = time.monotonic()
-    announced = False
-    input_owner = None
+    def lookup(name):
+        try:
+            return bus.get_name_owner(name)
+        except dbus.DBusException:
+            return None
+
+    def ready():
+        panel.PanelCreated2()
+        lifecycle.emit({"ready": True})
+        publish()
+
+    owners = InputOwners(lookup, ready, loop.quit)
 
     def check():
-        nonlocal announced, input_owner
-        if lifecycle.stopping or not bus.name_has_owner(FCITX):
-            loop.quit()
-            return False
-        if bus.name_has_owner(INPUT):
-            try:
-                owner = bus.get_name_owner(INPUT)
-            except dbus.DBusException:
-                loop.quit()
-                return False
-            if announced and owner != input_owner:
-                loop.quit()
-                return False
-            if not announced:
-                input_owner = owner
-                announced = True
-                panel.PanelCreated2()
-                lifecycle.emit({"ready": True})
-                publish()
-        elif announced or time.monotonic() - started > 5:
-            loop.quit()
-            return False
-        return True
+        # After startup this checks only the local parent/signal stop flag.
+        return owners.tick(lifecycle.stopping)
 
     # Commands come only from our parent over stdin. They are bounded,
     # revision-checked and mapped to exactly three allowed signals.
@@ -289,8 +349,9 @@ def run():
             except (ValueError, UnicodeError):
                 continue
             # A restarted input method must never receive an old selection.
-            if not announced or not from_input(input_owner):
-                loop.quit()
+            if (not from_input(owners.input_owner)
+                    or lookup(FCITX) != owners.fcitx_owner):
+                owners.close()
                 return False
             action = consume_lookup_action(payload, state)
             if action is None:
@@ -304,17 +365,18 @@ def run():
                 panel.LookupTablePageDown()
         return True
 
-    GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_input)
-    GLib.timeout_add(200, check)
     try:
-        if not lifecycle.stopping:
+        owners.subscribe(bus)
+        GLib.io_add_watch(fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, read_input)
+        GLib.timeout_add(200, check)
+        if check():
             loop.run()
     finally:
         try:
             bus.release_name(PANEL)
         finally:
             bus.close()
-    return 0 if announced else 1
+    return 0 if owners.input_owner else 1
 
 
 if __name__ == "__main__":
