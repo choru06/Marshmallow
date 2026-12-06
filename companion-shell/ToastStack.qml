@@ -13,20 +13,29 @@ PanelWindow {
     required property var shell
     readonly property bool hostsPopups: typeof shell.toastOutput === "boolean" ? shell.toastOutput : shell.firstScreen === true
     readonly property var notes: hostsPopups && shell.notify ? shell.notify.popups : []
-    // Cards are keyed by notification. A new popup or a dismissal only adds or
-    // removes its own card, so the others keep their entrance, swipe and reading time.
-    readonly property var noteByKey: ({})
+    // Like the tray collection, key the delegates by live object identity.
+    // A recycled service ID must not inherit a previous object's dismissal,
+    // gesture or expiry timer. In-place replacements keep their own card.
+    property double nextCardKey: 0
+    readonly property var noteByKey: Object.create(null)
     function noteFor(key) { return noteByKey[key] || null; }
     function syncCards() {
         const keys = [];
+        const seen = new Set();
+        const previous = new Map(Object.keys(noteByKey).map(key => [noteByKey[key], key]));
         for (const note of notes) {
-            const key = Policy.noteKey(note);
-            if (!key || keys.includes(key)) continue;
+            if (!Policy.noteKey(note) || seen.has(note)) continue;
+            seen.add(note);
+            const key = previous.get(note) || String(++nextCardKey);
             noteByKey[key] = note;
             keys.push(key);
         }
+        // Keep the old lookup alive until the old delegates are removed.
         ListSync.syncKeyed(cards, "noteKey", keys);
         for (const key of Object.keys(noteByKey)) if (!keys.includes(key)) delete noteByKey[key];
+    }
+    function dismissLivePopup(note) {
+        if (note && notes.includes(note)) shell.notify.dismissPopup(note);
     }
     onNotesChanged: syncCards()
     Component.onCompleted: syncCards()
@@ -117,11 +126,11 @@ PanelWindow {
                     Timer { id: layoutSettle; interval: 0; onTriggered: toast.shownWhole = !toast.clipped }
                     expiryPaused: !toasts.visible || viewport.Window.visibility === Window.Hidden
                         || viewport.Window.visibility === Window.Minimized || viewport.moving || !shownWhole
-                    onCloseRequested: shell.notify.dismissPopup(toast.note)
-                    onActivated: shell.notify.dismissPopup(toast.note)
+                    onCloseRequested: toasts.dismissLivePopup(toast.note)
+                    onActivated: toasts.dismissLivePopup(toast.note)
                     // A swipe or timeout only hides the popup; its history entry remains.
-                    onSwiped: shell.notify.dismissPopup(toast.note)
-                    onExpired: shell.notify.dismissPopup(toast.note)
+                    onSwiped: toasts.dismissLivePopup(toast.note)
+                    onExpired: toasts.dismissLivePopup(toast.note)
                     Connections {
                         target: toast.note
                         // The service emits closed before removing the model entry.

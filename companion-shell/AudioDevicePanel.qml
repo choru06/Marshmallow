@@ -246,6 +246,14 @@ ColumnLayout {
         text: audio.outputMessage
     }
 
+    SpeakerTestCard {
+        objectName: "speakerTestCard"
+        theme: panel.theme
+        audio: audio
+        requested: panel.visible && panel.enabled
+        visible: audio.ready && !!audio.defaultSink
+    }
+
     // ── 마이크 ──
     Heading { visible: audio.ready; title: "마이크" }
     Note {

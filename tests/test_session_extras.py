@@ -63,6 +63,54 @@ class SessionExtrasTests(unittest.TestCase):
                 extras.set_power("performance")
             command.assert_not_called()
 
+    def test_power_status_uses_one_marked_listing(self):
+        listing = "Available power profiles (* = active):\n  performance:\n* balanced:\n  power-saver:\n"
+        with patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                patch.object(extras, "command", side_effect=[listing, "balanced\n"]) as run:
+            self.assertEqual(extras.power_status(), {"profiles": list(extras.PROFILES), "active": "balanced"})
+            run.assert_called_once_with(["powerprofilesctl", "list"])
+
+    def test_power_status_falls_back_only_for_unmarked_listing(self):
+        with patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                patch.object(extras, "command", side_effect=["balanced:\n power-saver:\n", "power-saver\n"]) as run:
+            self.assertEqual(extras.power_status(), {"profiles": ["power-saver", "balanced"], "active": "power-saver"})
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["list", "get"])
+        for listing in ("* balanced:\n* performance:\n", "* unknown:\n balanced:\n", "* balanced:\n* unknown:\n", ""):
+            with self.subTest(listing=listing), \
+                    patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                    patch.object(extras, "command", return_value=listing) as run:
+                with self.assertRaises(ValueError):
+                    extras.power_status()
+                run.assert_called_once_with(["powerprofilesctl", "list"])
+        with patch.object(extras.shutil, "which", return_value=None), patch.object(extras, "command") as run:
+            self.assertEqual(extras.power_status(), {"profiles": [], "active": ""})
+            run.assert_not_called()
+
+    def test_power_set_rechecks_active_profile_with_three_commands(self):
+        before = "* balanced:\n power-saver:\n"
+        for after, success in (("balanced:\n* power-saver:\n", True), (before, False)):
+            def response(args):
+                if args[1] == "list":
+                    return after if written else before
+                if args[1] == "get":
+                    return "power-saver" if written and success else "balanced"
+                self.assertEqual(args, ["powerprofilesctl", "set", "power-saver"])
+                written.append(True)
+                return ""
+
+            written = []
+            with self.subTest(success=success), \
+                    patch.object(extras.shutil, "which", return_value="/bin/powerprofilesctl"), \
+                    patch.object(extras, "command", side_effect=response) as run:
+                if success:
+                    self.assertEqual(extras.set_power("power-saver")["active"], "power-saver")
+                else:
+                    with self.assertRaises(ValueError):
+                        extras.set_power("power-saver")
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [["powerprofilesctl", "list"], ["powerprofilesctl", "set", "power-saver"],
+                                  ["powerprofilesctl", "list"]])
+
     def test_paste_refuses_wrong_focus_and_invalid_wayland_id(self):
         with patch.dict(extras.os.environ, {"XDG_SESSION_TYPE": "x11"}, clear=True), \
                 patch.object(extras, "command", return_value="999\n") as command:
