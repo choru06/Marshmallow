@@ -35,6 +35,7 @@ Item {
     // Set once the sheet starts closing; the text then stops following the
     // saved memo so a hand-merged syllable is never shown or saved twice.
     property bool closing: false
+    MotionStyle { id: motion; theme: page.theme; channel: "controls" }
     Connections {
         target: page.theme
         ignoreUnknownSignals: true
@@ -201,6 +202,7 @@ Item {
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: alert ? page.theme.berry : page.theme.secondary
+                Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
                 Accessible.role: alert ? Accessible.AlertMessage : Accessible.StaticText
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
@@ -211,6 +213,7 @@ Item {
                 visible: note.text.length >= note.limit - 200
                 text: note.text.length + " / " + note.limit
                 color: note.text.length >= note.limit ? page.theme.berry : page.theme.secondary
+                Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                 font.pixelSize: page.theme.typeScale.caption

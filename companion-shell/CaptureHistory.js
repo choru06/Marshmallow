@@ -13,6 +13,17 @@ function find(history, key) {
     return history.find(row => row.path === key) || null;
 }
 
+// Forgetting is a projection of the in-memory list; no filesystem operation.
+function forget(history, path) {
+    return find(history,path) ? history.filter(row=>row.path !== path) : history;
+}
+
+// The same path may be replaced, and the implicit latest selection can move.
+// Never retarget a press to a new record.
+function sameTarget(history, selected, target) {
+    return !!target && selected === target && find(history,target.path) === target;
+}
+
 // capture.py names files with the local time of the capture.
 function capturedAt(file) {
     const match = typeof file === "string" && /^marshmallow-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-/.exec(file);

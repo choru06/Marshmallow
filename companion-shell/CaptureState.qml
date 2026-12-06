@@ -277,6 +277,16 @@ Scope {
     function openLast(kind) {
         return !!lastCapture && openCapture(kind, lastCapture.path);
     }
+    function forgetRecent(path) {
+        if (busy || opening || opener.running) return false;
+        const next = History.forget(recentCaptures,path);
+        if (next === recentCaptures) return false;
+        recentCaptures = next;
+        failedRequest = null;
+        errorMessage = "";
+        statusText = "캡처 기록에서 제외했습니다. 저장한 파일은 남습니다.";
+        return true;
+    }
     function clearRecent() {
         if (busy || opening || opener.running) return false;
         recentCaptures = [];

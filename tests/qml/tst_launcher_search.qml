@@ -40,6 +40,7 @@ Item {
         property bool settingsWritable: true
         property bool settingsLoaded: true
         property var pinnedApps: []
+        property var favoriteFolders: []
         property var editingOptions: null
         property bool styleApps: false
         property string flavour: "Strawberry"
@@ -102,6 +103,7 @@ Item {
         property bool filePlaceBusy: false
         property string filePlaceMessage: ""
         function openFilePlace(id) { openedPlaces = openedPlaces.concat([id]); return true; }
+        function openFavoriteFolder(path) { openedPlaces = openedPlaces.concat([path]); return true; }
         function cancelFilePlace() { filePlaceMessage = ""; }
         function showNotice(message) { notice = message; }
         property var trackLaunch: null
@@ -151,6 +153,7 @@ Item {
             verify(grid !== null);
         }
         function init() {
+            colors.favoriteFolders = [];
             launcher.category = "";
             launcher.settingsMode = false;
             search.text = "";
@@ -309,6 +312,35 @@ Item {
             colors.editingOptions = {recentAppsRecording:true,recentApps:[],pinnedApps:[]};
             launcher.launch(app("org.kde.kate"));
             compare(colors.editingOptions.recentApps.length,0);
+        }
+        function test_favorite_folder_namespace_search_and_stale_action() {
+            colors.favoriteFolders = ["/home/user/Blender/Assets","/mnt/Blender","/home/user/작업 #"];
+            search.text = "즐겨찾기: blender";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(launcher,"favoriteSearching",true);
+            compare(launcher.actions.map(row=>row.hint),["/mnt/Blender","/home/user/Blender/Assets"]);
+            compare(launcher.entries.length,0);
+            const stale = launcher.actions[0];
+            model.filePlaceBusy = true;
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces,[]);
+            model.filePlaceBusy = false;
+            keyClick(Qt.Key_Return);
+            compare(model.openedPlaces,["/mnt/Blender"]);
+            search.text = "favorites: 작업";
+            tryCompare(launcher,"favoriteQuery","작업");
+            verify(!stale.run());
+            compare(model.openedPlaces,["/mnt/Blender"]);
+            const removed = launcher.actions[0];
+            colors.favoriteFolders = ["/mnt/Blender"];
+            tryCompare(launcher,"actions",[]);
+            verify(!removed.run());
+            launcher.clearSearch();
+            compare(search.text,"즐겨찾기:");
+            compare(launcher.actions[0].hint,"/mnt/Blender");
+            search.text = "파일: 다운로드";
+            verify(!launcher.favoriteSearching);
+            verify(launcher.fileSearching);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {
             launcher.settingsMode = false;
