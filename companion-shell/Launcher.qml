@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "FavoriteFolderLogic.js" as Folders
 import "templates" as Templates
 
 ColumnLayout {
@@ -144,7 +145,18 @@ ColumnLayout {
         ? Logic.fileQuery(search.text) : null
     readonly property var folderQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
         ? Logic.folderQuery(search.text) : null
-    readonly property bool fileSearching: fileQuery !== null || folderQuery !== null
+    readonly property var favoriteQuery: !settingsSearching && typeof stateModel.openFavoriteFolder === "function"
+        ? Folders.favoriteQuery(search.text) : null
+    readonly property bool favoriteSearching: favoriteQuery !== null
+    readonly property var favoritePaths: favoriteSearching && theme.settingsLoaded === true
+        ? Folders.favoriteMatches(theme.favoriteFolders, favoriteQuery) : []
+    readonly property bool fileSearching: fileQuery !== null || folderQuery !== null || favoriteSearching
+    function openFavoritePath(path, query) {
+        if (!favoriteSearching || favoriteQuery !== query || search.inputMethodComposing
+                || !favoritePaths.includes(path) || stateModel.filePlaceBusy === true
+                || stateModel.page !== "apps") return false;
+        return stateModel.openFavoriteFolder(path);
+    }
     function openFolderPath(path) {
         if (folderQuery !== path || search.length >= search.maximumLength || !Logic.validFolderPath(path)
                 || stateModel.filePlaceBusy === true) return false;
@@ -367,6 +379,14 @@ ColumnLayout {
             const path = folderQuery;
             return [{label: qsTr("폴더 열기"), hint: qsTr("기본 파일 관리자"), symbol: "home", exact: true,
                 run: () => library.openFolderPath(path)}];
+        }
+        if (favoriteSearching) {
+            const query = favoriteQuery;
+            return favoritePaths.map(path => ({
+                label: path === "/" ? "/" : path.split("/").pop(), hint: path,
+                symbol: "home", exact: true, folderResult: true,
+                run: () => library.openFavoritePath(path, query)
+            }));
         }
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
@@ -750,7 +770,7 @@ ColumnLayout {
     }
     function clearSearch() {
         if (settingsSearching) settingsMode = true;
-        replaceSearch(windowSearching ? "창:" : recentSearching ? "최근 파일: " : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
+        replaceSearch(windowSearching ? "창:" : recentSearching ? "최근 파일: " : favoriteSearching ? "즐겨찾기:" : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -889,7 +909,7 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true
-                visible: act.modelData.recentFile !== true && act.modelData.windowResult !== true
+                visible: act.modelData.recentFile !== true && act.modelData.windowResult !== true && act.modelData.folderResult !== true
                 text: act.modelData.label
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -900,7 +920,7 @@ ColumnLayout {
                 font.pixelSize: library.theme.typeScale.body
             }
             ColumnLayout {
-                visible: act.modelData.recentFile === true || act.modelData.windowResult === true
+                visible: act.modelData.recentFile === true || act.modelData.windowResult === true || act.modelData.folderResult === true
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 2
@@ -928,7 +948,7 @@ ColumnLayout {
             }
             EnterGlyph { visible: act.enterTarget }
             Text {
-                visible: text !== "" && act.modelData.recentFile !== true && act.modelData.windowResult !== true
+                visible: text !== "" && act.modelData.recentFile !== true && act.modelData.windowResult !== true && act.modelData.folderResult !== true
                 text: act.modelData.hint
                 textFormat: Text.PlainText
                 color: library.theme.secondary
@@ -1059,7 +1079,7 @@ ColumnLayout {
             rightPadding: 20
             placeholderText: library.settingsSearching ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
             maximumLength: 120
-            Accessible.name: library.windowSearching ? "열린 창 검색" : library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
+            Accessible.name: library.windowSearching ? "열린 창 검색" : library.recentSearching ? "최근 파일 검색" : library.favoriteSearching ? "즐겨찾는 폴더 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
                     ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "") + (library.windowSearchReady ? "창:을 입력하면 열린 창을 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
@@ -1882,6 +1902,9 @@ ColumnLayout {
                 visible: library.noResults
                 text: library.windowSearching ? (library.windowSearchReady ? "맞는 열린 창이 없습니다." : "창 전환을 사용할 수 없습니다.")
                 : library.recentSearching ? "일치하는 최근 파일이 없습니다."
+                    : library.favoriteSearching ? (library.theme.settingsLoaded !== true ? "즐겨찾기를 불러오는 중입니다."
+                        : !library.theme.favoriteFolders || library.theme.favoriteFolders.length === 0
+                            ? "제어 센터에서 즐겨찾는 폴더를 추가하세요." : "맞는 즐겨찾는 폴더가 없습니다.")
                     : library.folderQuery !== null ? (search.length >= search.maximumLength
                     ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
                     : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")

@@ -75,8 +75,7 @@ Group {
         }
     }
     function acceptedUri(uri, path) {
-        if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
-        try { return decodeURIComponent(uri.slice(7)) === path; } catch (_) { return false; }
+        return Folders.acceptedUri(uri, path);
     }
     onRequestedChanged: {
         generation++;
