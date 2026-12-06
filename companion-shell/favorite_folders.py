@@ -93,7 +93,9 @@ def scope_fd(value):
 
 @contextmanager
 def search_directory_fd(root_fd, chain):
-    """Reopen a queued directory without retaining one descriptor per entry."""
+    # A queued directory may have been replaced since it was discovered.
+    # Reopen relative to the pinned root, checking each ancestor's identity
+    # without keeping a descriptor for every pending directory.
     fd = os.dup(root_fd)
     try:
         for name, device, inode in chain:
@@ -114,9 +116,8 @@ def search_folder(value, query):
     matches = []
     scanned, skipped, limited = 0, 0, False
     with scope_fd(value) as (root, root_fd, device):
-        # Spend the existing entry budget on shallower paths first, rather
-        # than letting a deep cache tree hide its siblings. Each queued
-        # component retains its identity, not an open file descriptor.
+        # Spend the bounded scan budget on nearby names before descending
+        # into deep trees. Queue only directories already counted by the scan.
         pending = deque([(root, ())])
         while pending:
             if scanned >= SEARCH_SCAN:
@@ -155,7 +156,6 @@ def search_folder(value, query):
                             skipped += 1
             except (FolderError, OSError):
                 skipped += 1
-
     matches.sort()
     return {'rows': [{'path': path, 'kind': kind} for _, _, path, kind in matches[:SEARCH_RESULTS]],
             'limited': limited or len(matches) > SEARCH_RESULTS, 'skipped': skipped}

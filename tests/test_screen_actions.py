@@ -86,11 +86,14 @@ def block(source, pattern):
 
 
 def screen_fixture(source):
-    queue_import = re.findall(r'^import "ActionQueue\.js" as ActionQueue$', source, re.MULTILINE)
-    if len(queue_import) != 1:
-        raise AssertionError("Expected the production ActionQueue import")
+    imports = []
+    for module, alias in (("ActionQueue", "ActionQueue"), ("FavoriteFolderLogic", "Folders")):
+        matches = re.findall(r'^import "' + module + r'\.js" as ' + alias + '$', source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"Expected the production {module} import")
+        imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "openFilePlace")]
+             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -104,16 +107,26 @@ def screen_fixture(source):
     declarations = []
     for name in ("deviceVerbs", "actionQueue", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
-                 "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady"):
-        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
+                 "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
+                 "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
+        # Preserve continuation lines of the production binding (e.g. volumeTarget).
+        # Do not silently truncate a multiline expression to a different value.
+        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name
+                             + r": [^\n]+(?:\n {8,}[^\n]+)*", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected one production property: {name}")
         declarations.extend(matches)
-    signals = re.findall(r"^    signal wifiSecureJoinFinished\([^\n]+", source, re.MULTILINE)
-    if len(signals) != 1:
-        raise AssertionError("Expected the production secured Wi-Fi join signal")
-    declarations.extend(signals)
-    return "\n".join(queue_import) + "\n" + """import QtQuick
+    for name in ("wifiSecureJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
+        signals = re.findall(r"^    signal " + name + r"\([^\n]+", source, re.MULTILINE)
+        if len(signals) != 1:
+            raise AssertionError(f"Expected the production {name} signal")
+        declarations.extend(signals)
+    for name in ("onMicrophoneTargetChanged", "onMicrophoneSelectionBusyChanged"):
+        matches = re.findall(r"^    " + name + r": [^\n]+", source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"Expected the production {name} handler")
+        declarations.extend(matches)
+    return "\n".join(imports) + "\n" + """import QtQuick
 import Quickshell
 Scope {
     id: scene
@@ -122,7 +135,11 @@ Scope {
     property string page: ""
     property string displayedPage: ""
     // Unused UI dependencies referenced by the extracted lifecycle handlers.
-    property QtObject theme: QtObject { function dismissNotice() {} }
+    property QtObject theme: QtObject {
+        property bool settingsLoaded: true
+        property var favoriteFolders: []
+        function dismissNotice() {}
+    }
     property bool capabilitiesComplete: true
     property var sheetOwner: null
     property var progressMedia: null
@@ -171,6 +188,7 @@ class ScreenActionTests(unittest.TestCase):
         (io / "Process.qml").write_text("""import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool stdinEnabled: false
     property QtObject stdout
@@ -189,7 +207,7 @@ QtObject {
     function signal(number) { finish(128 + number, 1); }
 }
 """)
-        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
+        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js", "FavoriteFolderLogic.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
                      "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
@@ -206,6 +224,9 @@ QtObject {
         property bool ready: true
         property bool sinkReady: true
         property bool sourceReady: true
+        property var sink: null
+        property var source: null
+        property bool sourceSelectionBusy: false
         property int micPercent: 45
         property int percent: 30
         property int defaultSink: 1
@@ -248,7 +269,8 @@ QtObject {
         self.reader_transport = self.state.findChild(QObject, "deviceReader")
         reader = self.reader_transport.findChild(QObject, "bridgeWorker")
         QTest.qWait(10)
-        self.assertTrue(reader.property("running"))
+        self.assertTrue(reader.property("running"), "\n".join(self.warnings))
+        self.assertEqual(value(reader, "environment"), {})
         self.complete(reader, {"ok": True, "value": FULL})
         self.assertFalse(self.state.property("mutationBusy"))
 
@@ -458,6 +480,25 @@ QtObject {
         self.complete(self.worker_b, {"ok": True, "value": {**FULL, "brightness": 50}})
         call(self.b, "runAction", "volume", "25")
         self.assertEqual(self.audio.property("writes"), 1)
+
+    def test_replaced_sink_with_same_id_discards_only_old_volume_request(self):
+        self.enable_native_radios()
+        first_sink, second_sink = QObject(self.audio), QObject(self.audio)
+        first_sink.setProperty("id", 1)
+        second_sink.setProperty("id", 1)
+        self.audio.setProperty("sink", first_sink)
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "volume", "65")
+        call(self.b, "runAction", "brightness", "50")
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.audio.setProperty("sink", second_sink)
+        self.assertEqual(self.audio.property("defaultSink"), 1)
+        self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertEqual(self.audio.property("writes"), 0)
 
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()

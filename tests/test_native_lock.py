@@ -38,6 +38,9 @@ class FakeWayland:
         self.chunks = list(chunks)
         self.sent = []
 
+    def settimeout(self, timeout):
+        pass
+
     def sendall(self, data):
         self.sent.append(data)
 
@@ -66,6 +69,46 @@ class CapabilityProbeTests(unittest.TestCase):
             capability.session_lock_advertised(FakeWayland([global_event(7, b'ext_session_lock_manager_v1')]))
         with patch.dict(os.environ, {'WAYLAND_DISPLAY': ''}, clear=True):
             self.assertFalse(capability.wayland_session_lock())
+
+    def test_registry_removals_are_applied_before_sync(self):
+        done = message(3, 0, struct.pack('=I', 1))
+        first = global_event(7, b'ext_session_lock_manager_v1')
+        second = global_event(8, b'ext_session_lock_manager_v1')
+        remove = message(2, 1, struct.pack('=I', 7))
+        for events, expected in ((first + remove, False),
+                                 (first + second + remove, True),
+                                 (first + remove + second, True),
+                                 (first + message(2, 1, struct.pack('=I', 9)), True)):
+            with self.subTest(expected=expected, events=events):
+                data = events + done
+                self.assertEqual(capability.session_lock_advertised(
+                    FakeWayland([data[i:i + 7] for i in range(0, len(data), 7)])), expected)
+
+    def test_malformed_registry_or_sync_does_not_confirm_support(self):
+        first = global_event(7, b'ext_session_lock_manager_v1')
+        done = message(3, 0, struct.pack('=I', 1))
+        for data in (first + message(2, 1) + done,
+                     first + message(3, 0),
+                     global_event(7, b'ext_session_lock_manager_v1', version=0) + done):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                capability.session_lock_advertised(FakeWayland([data]))
+
+    def test_streaming_data_cannot_extend_total_probe_deadline(self):
+        stamp = 100.0
+        first = global_event(7, b'ext_session_lock_manager_v1')
+        done = message(3, 0, struct.pack('=I', 1))
+
+        class SlowWayland(FakeWayland):
+            def recv(self, size):
+                nonlocal stamp
+                stamp += 0.6
+                return super().recv(size)
+
+        connection = SlowWayland([first, global_event(1, b'wl_shm'),
+                                  global_event(2, b'wl_compositor'), done])
+        with patch('time.monotonic', side_effect=lambda: stamp), self.assertRaises(TimeoutError):
+            capability.session_lock_advertised(connection)
+        self.assertEqual(len(connection.sent), 2)
 
     def test_pam_service_only_from_fixed_names(self):
         with tempfile.TemporaryDirectory() as folder:

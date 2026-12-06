@@ -22,7 +22,18 @@ ToolPage {
     readonly property var shiftedDate: CivilDate.shiftDate(startDate, offset, offsetUnit)
     readonly property bool clampedDay: !!shiftedDate && !!startDate
         && (offsetUnit === "month" || offsetUnit === "year") && shiftedDate.day !== startDate.day
+    readonly property string shiftedIso: CivilDate.formatIso(shiftedDate)
+    readonly property bool canUseShifted: shiftedIso !== "" && visible && enabled
+        && !startField.inputMethodComposing && !endField.inputMethodComposing && !offsetField.inputMethodComposing
     signal copyRequested(string text)
+    function useShiftedAsComparison() {
+        if (!canUseShifted) return false;
+        endField.text = shiftedIso;
+        // The next relevant action is the period result, not another text
+        // edit. Reuse ToolPage's focus scrolling without opening an IME.
+        differenceCopy.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
     // The fields start at today and today + 7 once. They never follow the
     // clock afterwards: a minute tick must not overwrite a typed date.
     // "오늘" is the explicit way to move the start date to the current day.
@@ -185,6 +196,7 @@ ToolPage {
                           : Math.abs(calculator.difference) + (calculator.difference > 0 ? "일 뒤" : "일 전")
                 }
                 TouchButton {
+                    id: differenceCopy
                     objectName: "dateCopyDifference"
                     theme: calculator.theme
                     Layout.fillWidth: true
@@ -265,7 +277,17 @@ ToolPage {
                     Layout.fillWidth: true
                     text: "날짜 복사"
                     enabled: calculator.shiftedDate !== null
-                    onClicked: calculator.copyRequested(CivilDate.formatIso(calculator.shiftedDate))
+                    onClicked: calculator.copyRequested(calculator.shiftedIso)
+                }
+                TouchButton {
+                    objectName: "dateUseShifted"
+                    theme: calculator.theme
+                    Layout.fillWidth: true
+                    plain: true
+                    text: "비교 날짜로 적용"
+                    label: calculator.shiftedIso ? calculator.shiftedIso + " 비교 날짜로 적용" : text
+                    enabled: calculator.canUseShifted
+                    onClicked: calculator.useShiftedAsComparison()
                 }
             }
         }

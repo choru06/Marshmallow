@@ -2,13 +2,15 @@
 """Sleep guard tests without a compositor, real logind or a system sleep."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import threading
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
 # The guard needs just the existing same-UID supervisor probe.
@@ -144,6 +146,81 @@ class GuardTests(unittest.TestCase):
                 self.fail('symlink acquired')
         self.assertEqual(target.read_text(), 'untouched')
 
+    def test_ready_descriptor_lives_until_confirmation_and_closes_afterward(self):
+        child = Mock()
+        child.poll.return_value = None
+        observed = []
+
+        def spawn(args, **kwargs):
+            fd, = kwargs['pass_fds']
+            observed.append(fd)
+            return child
+
+        def read(fd, size, offset):
+            self.assertEqual(fd, observed[0])
+            os.fstat(fd)
+            return b'\n'
+
+        with patch.object(guard.subprocess, 'Popen', side_effect=spawn), \
+             patch.object(guard.os, 'pread', side_effect=read):
+            self.assertTrue(guard.lock_before_deadline('/fixture/swaylock', time.monotonic() + 3))
+        with self.assertRaises(OSError):
+            os.fstat(observed[0])
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_late_ready_read_never_confirms_lock(self):
+        child = Mock()
+        child.poll.return_value = None
+        clock = [0.0]
+
+        def read(*args):
+            clock[0] = 2.0
+            return b'\n'
+
+        with patch.object(guard.subprocess, 'Popen', return_value=child), \
+             patch.object(guard.os, 'pread', side_effect=read), \
+             patch.object(guard.time, 'monotonic', side_effect=lambda: clock[0]):
+            self.assertFalse(guard.lock_before_deadline('/fixture/swaylock', 1.0))
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_initial_ipc_timeout_recovers_confirmation_without_second_request(self):
+        error = subprocess.TimeoutExpired('qs', 0.1)
+        with patch.object(guard, 'shell_ipc', side_effect=[error, 'pending', 'secure']) as ipc:
+            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), True)
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState', 'lockState'])
+
+    def test_initial_ipc_timeout_without_confirmation_never_requests_fallback(self):
+        error = subprocess.TimeoutExpired('qs', 0.1)
+        for answer in ('pending', '', 'unlocked'):
+            with self.subTest(answer=answer):
+                calls = []
+                def ipc(method, deadline):
+                    calls.append(method)
+                    if method == 'lockForSleep':
+                        raise error
+                    return answer
+                with patch.object(guard, 'shell_ipc', side_effect=ipc):
+                    self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 0.2), False)
+                self.assertEqual(calls.count('lockForSleep'), 1)
+                self.assertIn('lockState', calls)
+
+    def test_initial_ipc_timeout_then_pending_never_falls_back(self):
+        with patch.object(guard, 'shell_ipc', side_effect=[
+                subprocess.TimeoutExpired('qs', 0.1), 'pending', 'unavailable']) as ipc:
+            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), False)
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState', 'lockState'])
+
+    def test_initial_ipc_timeout_explicit_unavailable_allows_fallback(self):
+        with patch.object(guard, 'shell_ipc', side_effect=[
+                subprocess.TimeoutExpired('qs', 0.1), 'unavailable']) as ipc:
+            self.assertIsNone(guard.native_lock_before_deadline(time.monotonic() + 1))
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState'])
+
     def test_real_child_ready_and_failure_paths_preserve_locker(self):
         script = self.root / 'locker'
         script.write_text('#!' + sys.executable + '\n' + '''import os,sys,time
@@ -173,6 +250,79 @@ time.sleep(20)
                 if child.poll() is None:
                     child.kill()
                 child.wait(timeout=2)
+
+    def require_pidfd(self):
+        try:
+            fd = os.pidfd_open(os.getpid())
+        except (AttributeError, OSError):
+            self.skipTest('pidfd unavailable on this kernel')
+        else:
+            os.close(fd)
+
+    def test_wait_watcher_child_exit_without_periodic_sleep(self):
+        self.require_pidfd()
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(.15); raise SystemExit(7)']) as child:
+            with patch.object(guard.time, 'sleep', side_effect=AssertionError('periodic polling')):
+                self.assertFalse(guard.wait_watcher(child, os.getppid(), lambda: False))
+            self.assertEqual(child.wait(timeout=2), 7)
+
+    def test_wait_watcher_parent_exit_does_not_kill_watcher(self):
+        self.require_pidfd()
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(.15)']) as parent, \
+             subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)']) as child:
+            try:
+                # Simulate the session parent with a real, short-lived PID.
+                with patch.object(guard.os, 'getppid', return_value=parent.pid), \
+                     patch.object(guard.time, 'sleep', side_effect=AssertionError('periodic polling')):
+                    self.assertTrue(guard.wait_watcher(child, parent.pid, lambda: False))
+                self.assertIsNone(child.poll(), 'the caller owns watcher cleanup')
+            finally:
+                guard.stop_watcher(child)
+
+    def test_wait_watcher_signal_wakes_and_restores_wakeup_fd(self):
+        self.require_pidfd()
+        stopped = False
+
+        def stop(*_):
+            nonlocal stopped
+            stopped = True
+
+        read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+        previous_fd = signal.set_wakeup_fd(write_fd)
+        previous_handler = signal.signal(signal.SIGUSR1, stop)
+        timer = threading.Timer(.15, lambda: os.kill(os.getpid(), signal.SIGUSR1))
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)']) as child:
+            try:
+                timer.start()
+                with patch.object(guard.time, 'sleep', side_effect=AssertionError('periodic polling')):
+                    self.assertTrue(guard.wait_watcher(child, os.getppid(), lambda: stopped))
+                self.assertTrue(stopped)
+                self.assertIsNone(child.poll())
+                self.assertEqual(signal.set_wakeup_fd(write_fd), write_fd)
+            finally:
+                timer.cancel()
+                timer.join()
+                signal.set_wakeup_fd(previous_fd)
+                signal.signal(signal.SIGUSR1, previous_handler)
+                os.close(read_fd)
+                os.close(write_fd)
+                guard.stop_watcher(child)
+
+    def test_wait_watcher_falls_back_and_closes_partial_pidfd_setup(self):
+        parent_fd = os.open('/dev/null', os.O_RDONLY)
+        child = types.SimpleNamespace(pid=123, poll=Mock(side_effect=[None, 7]))
+        try:
+            with patch.object(guard.os, 'pidfd_open', side_effect=[parent_fd, OSError('not supported')], create=True), \
+                 patch.object(guard.time, 'sleep') as sleep:
+                self.assertFalse(guard.wait_watcher(child, os.getppid(), lambda: False))
+            sleep.assert_called_once_with(.1)
+            with self.assertRaises(OSError):
+                os.fstat(parent_fd)
+        finally:
+            try:
+                os.close(parent_fd)
+            except OSError:
+                pass
 
     def test_watcher_stop_terminates_only_owned_watcher(self):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], start_new_session=True)

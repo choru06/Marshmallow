@@ -11,36 +11,53 @@ MallowWindow {
     readonly property string answer: host.calculator.answer
     readonly property string errorText: host.calculator.error
     property string copyStatus: ""
+    // Keep the same input and keypad objects when the window changes orientation.
+    readonly property bool wideLayout: scroll.availableWidth >= 680
     onClosing: {
         host.disableAssistant()
         host.clearCalculationHistory()
     }
-    CalculatorHistory {
-        id: historyDialog
-        parent: Overlay.overlay
-        theme: root.theme
-        entries: root.host.calculationHistory
-        copyText: text => root.host.copyText(text)
-        onReuseRequested: (entryId, useAnswer) => {
-            if (root.host.reuseCalculation(entryId, useAnswer)) {
-                historyDialog.restoreInputFocus = true
-                historyDialog.close()
+    Loader {
+        id: historyLoader
+        objectName: "calculatorHistoryLoader"
+        active: false
+        sourceComponent: Component {
+            CalculatorHistory {
+                id: historyDialog
+                parent: Overlay.overlay
+                theme: root.theme
+                entries: root.host.calculationHistory
+                copyText: text => root.host.copyText(text)
+                onReuseRequested: (entryId, useAnswer) => {
+                    if (root.host.reuseCalculation(entryId, useAnswer)) {
+                        historyDialog.restoreInputFocus = true
+                        historyDialog.close()
+                    }
+                }
+                onClearRequested: root.host.clearCalculationHistory()
+                onClosed: {
+                    const reuse = historyDialog.restoreInputFocus
+                    historyDialog.restoreInputFocus = false
+                    Qt.callLater(() => {
+                        if (historyDialog.visible) return
+                        // Destroy closed delegates; the session history remains in the host.
+                        historyLoader.active = false
+                        if (!root.visible) return
+                        if (reuse) {
+                            expression.forceActiveFocus()
+                            expression.cursorPosition = expression.text.length
+                        } else {
+                            historyButton.forceActiveFocus()
+                        }
+                    })
+                }
             }
         }
-        onClearRequested: root.host.clearCalculationHistory()
-        onClosed: {
-            const reuse = historyDialog.restoreInputFocus
-            historyDialog.restoreInputFocus = false
-            Qt.callLater(() => {
-                if (!root.visible || historyDialog.visible) return
-                if (reuse) {
-                    expression.forceActiveFocus()
-                    expression.cursorPosition = expression.text.length
-                } else {
-                    historyButton.forceActiveFocus()
-                }
-            })
-        }
+        onLoaded: item.open()
+    }
+    function openHistory() {
+        if (historyLoader.item) historyLoader.item.open()
+        else historyLoader.active = true
     }
     // Feedback describes the previous result only.
     onAnswerChanged: copyStatus = ""
@@ -132,113 +149,125 @@ MallowWindow {
                     text: qsTr("기록")
                     Accessible.name: qsTr("계산 기록 열기")
                     enabled: !expression.inputMethodComposing
-                    onClicked: historyDialog.open()
+                    onClicked: root.openHistory()
                 }
             }
-            MallowCard {
-                theme: root.theme
+            GridLayout {
+                columns: root.wideLayout ? 2 : 1
+                columnSpacing: 12
+                rowSpacing: 10
                 Layout.fillWidth: true
                 Layout.leftMargin: 12
                 Layout.rightMargin: 12
-                implicitHeight: display.implicitHeight + 24
-                ColumnLayout {
-                    id: display
-                    anchors.fill: parent
-                    anchors.margins: 12
-                    MallowField {
-                        id: expression
-                        objectName: "expression"
-                        theme: root.theme
-                        Layout.fillWidth: true
-                        maximumLength: 128
-                        placeholderText: qsTr("예: 1,920 × 1,080")
-                        Accessible.name: qsTr("계산할 식")
-                        Accessible.description: qsTr("천 단위 쉼표를 포함한 숫자를 입력할 수 있습니다. 계산 후 식 끝에서 사칙연산자를 누르면 결과로 이어 계산합니다. 식 중간에서는 원래 식을 수정합니다.")
-                        onAccepted: root.evaluate()
-                        onInputMethodComposingChanged: root.host.setCalculatorComposing(inputMethodComposing)
-                        text: root.host.calculator.expression
-                        onTextChanged: {
-                            if (text !== root.host.calculator.expression)
-                                root.host.editCalculator(text)
-                        }
-                        Keys.onEscapePressed: clear()
-                        Keys.onPressed: event => {
-                            if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-                                    && root.continueFromAnswer(event.text))
-                                event.accepted = true
-                        }
-                    }
-                    MallowLabel {
-                        theme: root.theme
-                        text: qsTr("10% = 0.1 · 할인: 200 × (1 − 10%)")
-                        Layout.fillWidth: true
-                        font.pixelSize: root.theme.caption
-                    }
-                    MallowLabel {
-                        objectName: "result"
-                        theme: root.theme
-                        heading: true
-                        text: root.answer || "—"
-                        horizontalAlignment: Text.AlignRight
-                        wrapMode: Text.WrapAnywhere
-                        Layout.fillWidth: true
-                        Accessible.name: qsTr("계산 결과: %1").arg(text)
-                    }
-                    MallowLabel {
-                        theme: root.theme
-                        objectName: "error"
-                        visible: root.errorText.length > 0
-                        text: root.errorText
-                        Layout.fillWidth: true
-                    }
-                    RowLayout {
-                        MallowButton {
+                MallowCard {
+                    objectName: "calculatorDisplay"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 320
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: display.implicitHeight + 24
+                    ColumnLayout {
+                        id: display
+                        anchors.fill: parent
+                        anchors.margins: 12
+                        MallowField {
+                            id: expression
+                            objectName: "expression"
                             theme: root.theme
-                            text: qsTr("복사")
-                            objectName: "copy"
-                            enabled: root.answer.length > 0
                             Layout.fillWidth: true
-                            onClicked: root.copyAnswer()
+                            maximumLength: 128
+                            placeholderText: qsTr("예: 1,920 × 1,080")
+                            Accessible.name: qsTr("계산할 식")
+                            Accessible.description: qsTr("천 단위 쉼표를 포함한 숫자를 입력할 수 있습니다. 계산 후 식 끝에서 사칙연산자를 누르면 결과로 이어 계산합니다. 식 중간에서는 원래 식을 수정합니다.")
+                            onAccepted: root.evaluate()
+                            onInputMethodComposingChanged: root.host.setCalculatorComposing(inputMethodComposing)
+                            text: root.host.calculator.expression
+                            onTextChanged: {
+                                if (text !== root.host.calculator.expression)
+                                    root.host.editCalculator(text)
+                            }
+                            Keys.onEscapePressed: clear()
+                            Keys.onPressed: event => {
+                                if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                                        && root.continueFromAnswer(event.text))
+                                    event.accepted = true
+                            }
                         }
-                        MallowButton {
+                        MallowLabel {
                             theme: root.theme
-                            objectName: "useCalculatorResult"
-                            text: qsTr("결과 사용")
-                            enabled: root.answer.length > 0
+                            text: qsTr("10% = 0.1 · 할인: 200 × (1 − 10%)")
                             Layout.fillWidth: true
-                            onClicked: {
-                                root.replaceExpression(root.answer)
-                                expression.forceActiveFocus()
+                            font.pixelSize: root.theme.caption
+                        }
+                        MallowLabel {
+                            objectName: "result"
+                            theme: root.theme
+                            heading: true
+                            // A result is the main content, not another section heading.
+                            font.pixelSize: Math.max(root.theme.section, Math.round(root.theme.body * 2))
+                            text: root.answer || "—"
+                            horizontalAlignment: Text.AlignRight
+                            wrapMode: Text.WrapAnywhere
+                            Layout.fillWidth: true
+                            Accessible.name: qsTr("계산 결과: %1").arg(text)
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            objectName: "error"
+                            visible: root.errorText.length > 0
+                            text: root.errorText
+                            Layout.fillWidth: true
+                        }
+                        RowLayout {
+                            MallowButton {
+                                theme: root.theme
+                                text: qsTr("복사")
+                                objectName: "copy"
+                                enabled: root.answer.length > 0
+                                Layout.fillWidth: true
+                                onClicked: root.copyAnswer()
+                            }
+                            MallowButton {
+                                theme: root.theme
+                                objectName: "useCalculatorResult"
+                                text: qsTr("결과 사용")
+                                enabled: root.answer.length > 0
+                                Layout.fillWidth: true
+                                onClicked: {
+                                    root.replaceExpression(root.answer)
+                                    expression.forceActiveFocus()
+                                }
                             }
                         }
                     }
                 }
-            }
-            GridLayout {
-                columns: 4
-                columnSpacing: 8
-                rowSpacing: 8
-                Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.rightMargin: 12
-                Repeater {
-                    model: ["AC", "(", ")", "⌫", "7", "8", "9", "÷",
-                            "4", "5", "6", "×", "1", "2", "3", "−",
-                            "0", ".", "%", "+", "="]
-                    MallowButton {
-                        required property string modelData
-                        objectName: "key" + modelData
-                        theme: root.theme
-                        text: modelData
-                        primary: modelData === "="
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 48
-                        Layout.columnSpan: modelData === "=" ? 4 : 1
-                        Accessible.name: modelData === "⌫" ? qsTr("한 글자 지우기")
-                                         : modelData === "AC" ? qsTr("모두 지우기")
-                                         : modelData === "%" ? qsTr("백분율, 100으로 나누기")
-                                         : modelData === "=" ? qsTr("계산") : text
-                        onClicked: root.key(modelData)
+                GridLayout {
+                    objectName: "calculatorKeypad"
+                    columns: 4
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 320
+                    Layout.alignment: Qt.AlignTop
+                    Repeater {
+                        model: ["AC", "(", ")", "⌫", "7", "8", "9", "÷",
+                                "4", "5", "6", "×", "1", "2", "3", "−",
+                                "0", ".", "%", "+", "="]
+                        MallowButton {
+                            required property string modelData
+                            objectName: "key" + modelData
+                            theme: root.theme
+                            text: modelData
+                            primary: modelData === "="
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 48
+                            Layout.columnSpan: modelData === "=" ? 4 : 1
+                            Accessible.name: modelData === "⌫" ? qsTr("한 글자 지우기")
+                                             : modelData === "AC" ? qsTr("모두 지우기")
+                                             : modelData === "%" ? qsTr("백분율, 100으로 나누기")
+                                             : modelData === "=" ? qsTr("계산") : text
+                            onClicked: root.key(modelData)
+                        }
                     }
                 }
             }

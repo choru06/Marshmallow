@@ -181,8 +181,15 @@ def wifi_profiles(run):
 def disable_new_autoconnect(run, known):
     """Switch autoconnect off on Wi-Fi profiles created since `known`; False if unsure."""
     try:
-        for uuid in sorted(wifi_profiles(run) - known):
-            run(["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", "no"], timeout=5)
+        pending = sorted(wifi_profiles(run) - known)
     except (OSError, subprocess.SubprocessError):
         return False
-    return True
+    complete = True
+    for uuid in pending:
+        try:
+            run(["nmcli", "connection", "modify", "uuid", uuid, "connection.autoconnect", "no"], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            # One failed profile must not prevent cleanup of the others.
+            # Never replay an ambiguous write or report partial success.
+            complete = False
+    return complete

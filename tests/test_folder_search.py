@@ -33,7 +33,6 @@ class FolderSearchTests(unittest.TestCase):
         self.assertEqual(favorites.resolve_result(str(self.scope), str(folder), 'folder'), {'uri': folder.as_uri()})
 
     def test_no_hidden_symlinks_special_files_or_escape(self):
-        import os
         outside = self.root / 'outside'
         outside.mkdir()
         (outside / 'match.txt').write_text('private')
@@ -112,6 +111,81 @@ class FolderSearchTests(unittest.TestCase):
             result = favorites.search_folder(str(self.scope), 'match')
         self.assertEqual(opens, 2)
         self.assertEqual(result, {'rows': [], 'limited': False, 'skipped': 1})
+
+
+    def test_scan_budget_checks_root_before_large_subtree(self):
+        cache = self.scope / '00-cache'
+        cache.mkdir()
+        for index in range(8):
+            (cache / f'frame-{index}.png').touch()
+        target = self.scope / 'zz-모델.blend'
+        target.touch()
+        # Fix iteration order in the fixture, not in production. The old
+        # depth-first scan uses the entire budget inside 00-cache.
+        scan = os.scandir
+
+        @contextmanager
+        def ordered(fd):
+            with scan(fd) as entries:
+                yield iter(sorted(entries, key=lambda entry: entry.name))
+
+        with patch.object(favorites.os, 'scandir', ordered), patch.object(favorites, 'SEARCH_SCAN', 5):
+            result = favorites.search_folder(str(self.scope), '모델')
+        self.assertEqual(result, {'rows': [{'path': str(target), 'kind': 'file'}], 'limited': True, 'skipped': 0})
+
+    def test_scan_budget_checks_sibling_before_deeper_subtree(self):
+        deep = self.scope / '00-cache' / 'nested'
+        deep.mkdir(parents=True)
+        for index in range(8):
+            (deep / f'frame-{index}.png').touch()
+        sibling = self.scope / 'zz-assets'
+        sibling.mkdir()
+        target = sibling / 'model.blend'
+        target.touch()
+        scan = os.scandir
+
+        @contextmanager
+        def ordered(fd):
+            with scan(fd) as entries:
+                yield iter(sorted(entries, key=lambda entry: entry.name))
+
+        with patch.object(favorites.os, 'scandir', ordered), patch.object(favorites, 'SEARCH_SCAN', 5):
+            result = favorites.search_folder(str(self.scope), 'model')
+        self.assertEqual(result, {'rows': [{'path': str(target), 'kind': 'file'}], 'limited': True, 'skipped': 0})
+
+    def test_queued_directory_replacement_is_not_traversed(self):
+        folder = self.scope / 'assets'
+        folder.mkdir()
+        (folder / 'original.txt').touch()
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'match.txt').touch()
+        root_inode = self.scope.stat().st_ino
+        scan = os.scandir
+
+        @contextmanager
+        def replace_after_root_scan(fd):
+            with scan(fd) as entries:
+                yield entries
+            if os.fstat(fd).st_ino == root_inode:
+                folder.rename(self.root / 'original')
+                outside.rename(folder)
+
+        with patch.object(favorites.os, 'scandir', replace_after_root_scan):
+            result = favorites.search_folder(str(self.scope), 'match')
+        self.assertEqual(result, {'rows': [], 'limited': False, 'skipped': 1})
+
+    def test_depth_and_exact_scan_budget(self):
+        folder = self.scope / 'assets'
+        folder.mkdir()
+        target = folder / 'model.blend'
+        target.touch()
+        with patch.object(favorites, 'SEARCH_DEPTH', 0):
+            result = favorites.search_folder(str(self.scope), 'model')
+        self.assertEqual(result, {'rows': [], 'limited': True, 'skipped': 0})
+        with patch.object(favorites, 'SEARCH_SCAN', 2):
+            result = favorites.search_folder(str(self.scope), 'model')
+        self.assertEqual(result, {'rows': [{'path': str(target), 'kind': 'file'}], 'limited': False, 'skipped': 0})
 
     def test_stale_directory_and_kind_revalidated(self):
         folder = self.scope / 'assets'

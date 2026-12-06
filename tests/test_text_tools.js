@@ -85,4 +85,25 @@ test("long mixed text retains exact character, byte and line totals", () => {
     assert.deepEqual(stats(value), [one.characters * repetitions, one.nonSpace * repetitions,
         one.words * repetitions, (one.lines - 1) * repetitions + 1, one.bytes * repetitions]);
 });
+test("every ASCII pair preserves the five statistics", () => {
+    for (let a = 0; a < 128; ++a) for (let b = 0; b < 128; ++b) {
+        const text = String.fromCharCode(a, b);
+        assert.deepEqual(stats(text), [text === "\r\n" ? 1 : 2, text.replace(/\s/g, "").length,
+            text.split(/\s+/).filter(Boolean).length, text.split(/\r\n|\r|\n/).length, 2], JSON.stringify(text));
+    }
+});
+test("ASCII text avoids Unicode grapheme classification", () => {
+    const original = tools.isExtend;
+    let calls = 0;
+    tools.isExtend = cp => { calls++; return original(cp); };
+    try {
+        const unit = "let value = 42;\r\n\t";
+        const repetitions = 10000;
+        assert.deepEqual(stats(unit.repeat(repetitions)), [17 * repetitions, 12 * repetitions,
+            4 * repetitions, repetitions + 1, 18 * repetitions]);
+        assert.equal(calls, 0);
+        assert.deepEqual(stats("e\u0301 한😀"), [4, 3, 2, 1, 11]);
+        assert.ok(calls > 0);
+    } finally { tools.isExtend = original; }
+});
 console.log(`${count} text tool tests passed`);

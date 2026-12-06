@@ -70,3 +70,37 @@ test("slot summary reports saved and changed window counts without altering chec
     assert.deepEqual(plain(logic.slotSummary(one,{...first,windows:[a]})),{saved:2,changed:null});
     assert.deepEqual(plain(logic.plan(one,first)),[]);
 });
+
+test("retaining three checkpoints reads each identity only once per snapshot",()=>{
+    const windows=Array.from({length:16},(_,i)=>({...a,id:"niri:"+i,workspaceRef:a.workspaceRef}));
+    const snapshot={...first,windows};
+    const p=logic.capture(snapshot);
+    const saved=[p,p,p];
+    let windowReads=0,workspaceReads=0;
+    const measured={...snapshot,windows:windows.map(row=>({...row,get id(){windowReads++;return row.id;}})),
+        workspaces:snapshot.workspaces.map(row=>({...row,get id(){workspaceReads++;return row.id;}}))};
+    assert.equal(logic.retainSlots(saved,measured),saved);
+    assert.equal(windowReads,windows.length);
+    assert.equal(workspaceReads,snapshot.workspaces.length);
+    windowReads=workspaceReads=0;
+    assert.equal(logic.retainSlots([null,null,null],measured).length,3);
+    assert.equal(windowReads+workspaceReads,0);
+});
+
+test("indexed validation never accepts duplicate identities or stale observations",()=>{
+    const p=logic.capture(first), onlyA=logic.capture({...first,windows:[a]});
+    const saved=[p,onlyA,p];
+    const duplicateB={...first,windows:[a,b,b]};
+    assert.deepEqual(plain(logic.retainSlots(saved,duplicateB)),plain([null,onlyA,null]));
+    const duplicateDestination={...first,workspaces:[...first.workspaces,first.workspaces[1]]};
+    assert.deepEqual(plain(logic.retainSlots(saved,duplicateDestination)),plain([null,onlyA,null]));
+    const duplicateSource={...first,windows:[{...a,workspaceRef:b.workspaceRef},b],workspaces:duplicateDestination.workspaces};
+    assert.equal(logic.plan(onlyA,duplicateSource),null);
+    const large={...p,entries:[...p.entries,...p.entries]};
+    assert.equal(logic.plan(large,duplicateSource),null);
+    assert.equal(logic.plan(large,duplicateDestination),null);
+    assert.deepEqual(plain(logic.plan(large,first)),[]);
+    assert.deepEqual(plain(logic.plan(onlyA,first)),[]);
+    assert.equal(logic.plan(onlyA,{...first,windows:[b]}),null);
+    assert.deepEqual(plain(logic.plan(onlyA,first)),[]);
+});
