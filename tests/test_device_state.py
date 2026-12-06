@@ -61,6 +61,7 @@ class DeviceStateTests(unittest.TestCase):
         (io / "Process.qml").write_text('''import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property QtObject stdout
     property int starts: 0
@@ -109,8 +110,9 @@ Shell.DeviceState {
         self.assertIsNotNone(self.reader)
         self.owners = [QObject(), QObject(), QObject()]
         QTest.qWait(10)
-        self.assertEqual(self.reader.property("starts"), 1)
+        self.assertEqual(self.reader.property("starts"), 1, "\n".join(self.warnings))
         self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
+        self.assertEqual(value(self.reader, "environment"), {})
 
     def tearDown(self):
         self.state.deleteLater()

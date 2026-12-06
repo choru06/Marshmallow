@@ -12,6 +12,7 @@ from .process_resources import ProcessResourceSampler, append_history
 from .process_tree import tree_rows, identity_key, current_collapses
 from .process_drm import sample_client_gpu
 from .process_nvidia import sample_nvidia_process
+from .process_gpu_refresh import refresh_with_gpu_detail
 
 
 class ProcessHost(AppHost):
@@ -290,14 +291,12 @@ class ProcessHost(AppHost):
         if identity is None or os.getuid() == 0 or identity["uid"] != os.getuid() or os.getuid() != os.geteuid():
             return False
         target = dict(identity)
-        def query():
-            result = self._reader()
+        def read_detail(target):
             detail = sample_client_gpu(target)
             if nvidia:
                 detail["nvidia"] = sample_nvidia_process(target)
-            result["resources"] = dict(result.get("resources", {}), processGpu=detail)
-            return result
-        self._start_refresh(query)
+            return detail
+        self._start_refresh(lambda: refresh_with_gpu_detail(self._reader, target, read_detail))
         return True
 
     @Slot()

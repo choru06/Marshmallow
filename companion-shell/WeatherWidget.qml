@@ -117,9 +117,13 @@ ColumnLayout {
             baseHeight: 48
             plain: true
             symbol: "restart"
-            label: "날씨 새로 고침"
-            enabled: !!widget.weather && widget.weather.enabled && widget.weather.locationValid && !widget.weather.loading
-            onClicked: widget.weather.refresh()
+            // Keep the Tab stop during a request, just like the retry action.
+            // The provider also rejects duplicate requests; the button never
+            // dispatches them while busy, including through keyboard activation.
+            readonly property bool busy: widget.configured && widget.weather.loading
+            label: busy ? "날씨를 새로 받는 중" : "날씨 새로 고침"
+            enabled: widget.configured
+            onClicked: { if (enabled && !busy) widget.weather.refresh(); }
         }
     }
     Text {

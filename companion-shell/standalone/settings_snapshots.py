@@ -221,6 +221,11 @@ class Store:
                     current[key] = saved[key]
         token = hashlib.sha256(json.dumps([name, sorted(groups), hashlib.sha256(raw).hexdigest(),
                                            hashlib.sha256(source).hexdigest()]).encode('ascii')).hexdigest()
+        plan = {'changed': sorted(changed), 'token': token}
+        if not changed:
+            # A no-op publishes nothing. Do not reject original bytes just
+            # because re-encoding would expand them or round a number.
+            return plan, raw, stamp, raw
         payload = json.dumps(current, ensure_ascii=True, allow_nan=False, indent=2).encode('ascii') + b'\n'
         parse(payload)
         # Do not silently round untouched JSON numbers through Python floats.
@@ -228,7 +233,7 @@ class Store:
         exact_after = json.loads(payload, parse_float=Decimal)
         if any(key not in changed and value != exact_after[key] for key, value in exact_before.items()):
             raise ValueError('untouched setting would lose numeric precision')
-        return {'changed': sorted(changed), 'token': token}, raw, stamp, payload
+        return plan, raw, stamp, payload
 
     def preview(self, name, groups):
         return self._plan(name, groups)[0]
