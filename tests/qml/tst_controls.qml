@@ -2713,13 +2713,18 @@ Item {
             verify(!row.enabled);
             fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
             fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
-            tryCompare(footer, "confirmEffect", 1, 500);
-            verify(!row.visible);
+            // A fuzzy real-valued comparison can succeed during the last
+            // fade frame. Wait for the actual animation to finish, not just
+            // a value close to one/zero, before asserting face visibility.
+            tryCompare(footer.transition, "running", false, 500);
+            compare(footer.confirmEffect, 1);
+            tryCompare(row, "visible", false, 500);
             activate("cancelStandaloneLogout");
             compare(footer.confirmReveal, 0);
-            tryCompare(footer, "confirmEffect", 0, 500);
+            tryCompare(footer.transition, "running", false, 500);
+            compare(footer.confirmEffect, 0);
+            tryCompare(bar, "visible", false, 500);
             verify(row.visible && row.enabled);
-            verify(!bar.visible);
         }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];
