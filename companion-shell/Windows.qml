@@ -400,7 +400,7 @@ Item {
             // GridView can temporarily move focus to its own item during an
             // index change. Restore the exact control from the surviving card.
             if (keyboardControl) Qt.callLater(() => {
-                if (page.visible && !filterField.activeFocus && list.currentIndex >= 0
+                if (page.visible && list.activeFocus && list.currentIndex >= 0
                         && cardAt(list.currentIndex) === selectedCard && !keyboardControl.activeFocus)
                     keyboardControl.forceActiveFocus(Qt.TabFocusReason);
             });
