@@ -806,6 +806,94 @@ esac"""
         self.assertEqual(reply, {"ok": False, "error": "ValueError"})
         self.assertEqual(calls, [])
 
+    def test_capabilities_reuses_one_session_and_pins_permission_queries(self):
+        spec = importlib.util.spec_from_file_location("bridge_capabilities", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        path = "/org/freedesktop/login1/session/_32"
+        for backend in ("hyprland", "kwin"):
+            with self.subTest(backend=backend):
+                calls = []
+                def scalar(command, signature):
+                    method = command[4]
+                    calls.append(method)
+                    if method == "GetNameOwner":
+                        return ":1.42"
+                    self.assertEqual(command[1], ":1.42")
+                    return {"GetSessionByPID": path, "Active": True, "Remote": False,
+                            "CanSuspend": "yes", "CanReboot": "challenge", "CanPowerOff": "yes"}[method]
+
+                def dbus(service, object_path, interface, method, *args):
+                    return {"GetNameOwner": ":1.77", "GetConnectionUnixProcessID": 123,
+                            "GetActive": False}[method]
+
+                env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": backend,
+                       "WAYLAND_DISPLAY": "fixture"}
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(bridge, "system_bus_scalar", side_effect=scalar), \
+                        patch.object(bridge, "dbus", side_effect=dbus), \
+                        patch.object(bridge, "managed_session_request", return_value=True), \
+                        patch.object(bridge, "pairing_available", return_value=None), \
+                        patch.object(bridge, "capture_available", return_value=True), \
+                        patch.object(bridge.shutil, "which", return_value="/fixture/swaylock"):
+                    result = bridge.capabilities()
+                self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+                self.assertEqual(result["nativeSuspend"], backend != "kwin")
+                self.assertEqual(result["pending"], ["pairing"] if backend == "kwin" else [])
+                self.assertEqual(calls.count("GetNameOwner"), 1)
+                self.assertEqual(calls.count("GetSessionByPID"), 2 if backend == "kwin" else 1)
+                self.assertEqual(calls.count("Active"), 1)
+                self.assertEqual(calls.count("Remote"), 1)
+                self.assertCountEqual([method for method in calls if method.startswith("Can")],
+                                      ["CanSuspend", "CanReboot", "CanPowerOff"])
+
+    def test_capabilities_fails_closed_and_never_checks_unmanaged_suspend(self):
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_denied", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin",
+               "WAYLAND_DISPLAY": "fixture"}
+        for context, managed in ((None, True), ((":1.42", "/org/freedesktop/login1/session/_32"), False)):
+            with self.subTest(context=context, managed=managed), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(bridge, "local_session", return_value=context) as session, \
+                    patch.object(bridge, "screensaver_binding", return_value=None) as locker, \
+                    patch.object(bridge, "managed_session_request", return_value=managed), \
+                    patch.object(bridge, "pairing_available", return_value=False), \
+                    patch.object(bridge, "capture_available", return_value=False), \
+                    patch.object(bridge, "system_bus_scalar", side_effect=subprocess.TimeoutExpired("busctl", 4)) as bus:
+                result = bridge.capabilities()
+                self.assertEqual(result["session"], ["logout"] if managed else [])
+                self.assertFalse(result["nativeSuspend"])
+                session.assert_called_once_with()
+                locker.assert_called_once_with(context)
+                self.assertCountEqual([call.args[0][4] for call in bus.call_args_list],
+                                      [] if context is None else ["CanReboot", "CanPowerOff"])
+
+    def test_capabilities_probes_independent_power_permissions_concurrently(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(3)
+        def scalar(command, signature):
+            self.assertEqual(command[1], context[0])
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return "no"
+            return "yes"
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "hyprland"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(bridge, "local_session", return_value=context), \
+                patch.object(bridge, "managed_session_request", return_value=True), \
+                patch.object(bridge, "capture_available", return_value=False), \
+                patch.object(bridge, "system_bus_scalar", side_effect=scalar):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
+        self.assertTrue(result["nativeSuspend"])
+
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):
             return f"""case "$*" in
