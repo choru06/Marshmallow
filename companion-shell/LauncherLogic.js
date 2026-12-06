@@ -546,6 +546,20 @@ function validRecentUri(uri) {
     } catch (_) { return false; }
 }
 
+// A recent-history deletion is bound to the exact list the user confirmed.
+function sameRecentApps(a, b) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+        && a.every((id,index) => id === b[index]);
+}
+// While a privacy change is in flight, stop recording if either snapshot says no.
+function recentRecordingAllowed(saved, pending) {
+    return saved !== false && pending !== false;
+}
+function recordRecentApp(ids, id) {
+    if (typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return ids;
+    return [id].concat(ids.filter(value => value !== id)).slice(0,7);
+}
+
 // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
 // does not match, every whitespace-separated term must match the same
 // window (title, app ID or icon), regardless of the order of the terms.

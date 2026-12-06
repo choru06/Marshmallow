@@ -49,6 +49,7 @@ Scope {
     property bool touchGesturesEnabled: true
     property var pinnedApps: defaultPinned
     property var recentApps: []
+    property bool recentAppsRecording: true
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false

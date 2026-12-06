@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "templates" as Templates
 
 ColumnLayout {
     id: library
@@ -238,10 +239,38 @@ ColumnLayout {
         }
     }
     // The last few apps opened from here, newest first.
+    readonly property bool recentRecording: Logic.recentRecordingAllowed(theme.recentAppsRecording,
+        theme.editingOptions ? theme.editingOptions.recentAppsRecording : undefined)
+    readonly property var recentIds: savedList("recentApps")
+    readonly property bool recentHistoryWritable: theme.settingsWritable !== false
+        && theme.settingsLoaded !== false && theme.savingSettings !== true
+    property var recentClearTarget: null
+    property bool recentDisableRequested: false
+    onRecentIdsChanged: if (recentClearTarget && !Logic.sameRecentApps(recentClearTarget,recentIds))
+        recentConfirm.cancelConfirmation()
+    onRecentRecordingChanged: if (recentClearTarget) recentConfirm.cancelConfirmation()
+    onRecentHistoryWritableChanged: if (!recentHistoryWritable && recentClearTarget) recentConfirm.cancelConfirmation()
+    onBrowsingChanged: if (!browsing && recentClearTarget) recentConfirm.cancelConfirmation()
+    function requestRecentClear(disable, source) {
+        if (!recentHistoryWritable || !recentRecording || (!disable && !recentIds.length)) return;
+        recentClearTarget = recentIds.slice();
+        recentDisableRequested = disable;
+        recentConfirm.ask(source);
+    }
+    function applyRecentClear() {
+        const target = recentClearTarget;
+        const disable = recentDisableRequested;
+        recentClearTarget = null;
+        if (!recentHistoryWritable || !recentRecording || !Logic.sameRecentApps(target,recentIds)) return false;
+        const accepted = disable ? theme.setOption("recentAppsRecording", false) : theme.setOption("recentApps", []);
+        search.forceActiveFocus(Qt.TabFocusReason);
+        return accepted !== false;
+    }
     readonly property var recents: {
+        if (!recentRecording) return [];
         const lookup = Object.create(null);
         for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return (library.savedList("recentApps")).map(id => lookup[id]).filter(Boolean);
+        return library.recentIds.map(id => lookup[id]).filter(Boolean);
     }
     // Recents and pins are edited from the newest requested list (Config's
     // editingOptions), so two quick launches or pins never drop the first one.
@@ -636,10 +665,10 @@ ColumnLayout {
         const shown = running === "" ? "gone" : activateRunning(entry, running);
         if (shown === "refused") return;
         if (shown === "gone") startApp(entry);
-        if (/^[\w.-]{1,120}$/.test(entry.id)) {
-            const recent = savedList("recentApps").filter(id => id !== entry.id);
-            recent.unshift(entry.id);
-            theme.setOption("recentApps", recent.slice(0, 7));
+        if (recentRecording) {
+            const ids = savedList("recentApps");
+            const next = Logic.recordRecentApp(ids, entry.id);
+            if (next !== ids && !Logic.sameRecentApps(ids,next)) theme.setOption("recentApps", next);
         }
         stateModel.page = "";
     }
@@ -1377,19 +1406,57 @@ ColumnLayout {
     }
     ColumnLayout {
         Layout.fillWidth: true
-        visible: library.browsing && library.recents.length > 0
+        visible: library.browsing
         spacing: 8
-        Text {
-            Layout.leftMargin: 4
-            text: "최근"
-            color: library.theme.secondary
-            font.family: library.theme.fontFamily
-            font.variableAxes: library.theme.fontAxes(Font.Normal)
-            font.pixelSize: library.theme.typeScale.caption + 1
-            Accessible.role: Accessible.Heading
+        Templates.InlineConfirmBar {
+            id: recentConfirm
+            objectName: "recentAppsConfirmation"
+            Layout.minimumHeight: implicitHeight
+            theme: library.theme
+            timeoutMs: 10000
+            message: library.recentDisableRequested
+                ? "최근 앱 기록을 끄고 기존 기록을 지웁니다."
+                : "최근 앱 기록 " + (library.recentClearTarget ? library.recentClearTarget.length : 0) + "개를 지웁니다."
+            confirmText: library.recentDisableRequested ? "기록 끄기" : "지우기"
+            onCanceled: library.recentClearTarget = null
+            onConfirmed: library.applyRecentClear()
+            Text {
+                Layout.fillWidth: true
+                Layout.leftMargin: 4
+                text: library.recentRecording ? "최근 앱" : "최근 앱 기록 꺼짐"
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.caption + 1
+                wrapMode: Text.Wrap
+                Accessible.role: Accessible.Heading
+            }
+            TouchButton {
+                objectName: "recentAppsClear"
+                theme: library.theme
+                plain: true
+                visible: library.recentRecording && library.recentIds.length > 0
+                enabled: library.recentHistoryWritable
+                text: "지우기"
+                label: "최근 앱 기록 모두 지우기"
+                onClicked: library.requestRecentClear(false,this)
+            }
+            TouchButton {
+                objectName: "recentAppsRecording"
+                theme: library.theme
+                plain: true
+                enabled: library.recentHistoryWritable
+                text: library.recentRecording ? "기록 끄기" : "기록 켜기"
+                label: library.recentRecording ? "최근 앱 기록 끄기" : "최근 앱 기록 켜기"
+                onClicked: {
+                    if (library.recentRecording) library.requestRecentClear(true,this);
+                    else library.theme.setOption("recentAppsRecording",true);
+                }
+            }
         }
         Rectangle {
             Layout.fillWidth: true
+            visible: library.recents.length > 0
             implicitHeight: 104
             radius: 24
             color: library.theme.card
