@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Controls
+import QtTest
+import "shell" as Shell
+
+// PointerPull keeps every scrolling ancestor still while a control is held,
+// releases each lock exactly once, and bounds the painted pull.
+Item {
+    id: root
+    width: 480
+    height: 480
+    TestTheme { id: sampleTheme }
+
+    Item {
+        id: outerView
+        objectName: "outerView"
+        width: 480
+        height: 480
+        property int acquired: 0
+        property int released: 0
+        property var modes: []
+        function acquireScrollLock(waitForHold) { acquired++; modes = modes.concat([waitForHold]); }
+        function releaseScrollLock() { released++; }
+        Item {
+            id: innerView
+            width: 480
+            height: 480
+            property int acquired: 0
+            property int released: 0
+            function acquireScrollLock(waitForHold) { acquired++; }
+            function releaseScrollLock() { released++; }
+            Item {
+                id: host
+                width: 480
+                height: 480
+            }
+        }
+    }
+
+    Component {
+        id: buttonComponent
+        Button {
+            id: button
+            x: 140
+            y: 140
+            width: 120
+            height: 60
+            text: "누르기"
+            focusPolicy: Qt.StrongFocus
+            property alias pull: pull
+            Shell.PointerPull {
+                id: pull
+                control: button
+                theme: sampleTheme
+                pressed: button.pressed
+            }
+        }
+    }
+
+    TestCase {
+        name: "PointerPull"
+        when: windowShown
+        property var button: null
+
+        function init() {
+            sampleTheme.animationsEnabled = true;
+            sampleTheme.reducedMotion = false;
+            sampleTheme.motionStrength = 1;
+            outerView.acquired = 0;
+            outerView.released = 0;
+            outerView.modes = [];
+            innerView.acquired = 0;
+            innerView.released = 0;
+            root.forceActiveFocus();
+            button = createTemporaryObject(buttonComponent, host);
+            verify(button !== null);
+            waitForRendering(button);
+        }
+        function cleanup() {
+            // Leave no pointer held for the next case.
+            mouseRelease(root, 470, 470);
+        }
+        function center() { return Qt.point(button.width / 2, button.height / 2); }
+
+        function test_hold_locks_each_ancestor_once_and_takes_focus() {
+            verify(!button.activeFocus);
+            mousePress(button);
+            verify(button.pull.holding);
+            compare(outerView.acquired, 1);
+            compare(innerView.acquired, 1);
+            compare(outerView.modes, [false], "a following control may wait to tell a hold from a scroll");
+            verify(button.activeFocus, "the held control takes focus");
+            mouseMove(button, center().x + 2, center().y + 1);
+            compare(outerView.acquired, 1, "moving does not stack locks");
+            mouseRelease(button);
+            verify(!button.pull.holding);
+            compare(outerView.released, 1);
+            compare(innerView.released, 1);
+        }
+
+        function test_pull_is_bounded_and_follows_the_direction() {
+            mousePress(button);
+            mouseMove(button, center().x + 400, center().y, -1);
+            const limit = button.pull.limit;
+            verify(limit > 0, "the test theme moves");
+            verify(button.pull.offset.x > 0, "pulled toward the finger");
+            verify(Math.hypot(button.pull.offset.x, button.pull.offset.y) <= limit + 0.001,
+                   "the pull stays within " + limit + " px");
+            compare(button.pull.contactPosition.x, 0.5);
+            mouseRelease(root, button.x + center().x + 400, button.y + center().y);
+            tryCompare(button.pull, "activeMotion", false);
+            compare(button.pull.offset, Qt.point(0, 0));
+            compare(outerView.released, 1);
+        }
+
+        function test_reduced_motion_still_holds_but_does_not_move() {
+            sampleTheme.reducedMotion = true;
+            mousePress(button);
+            verify(!button.pull.available);
+            verify(button.pull.holding, "scrolling still holds still without motion");
+            mouseMove(button, center().x + 40, center().y + 40);
+            compare(button.pull.offset, Qt.point(0, 0));
+            mouseRelease(button);
+            compare(outerView.acquired, 1);
+            compare(outerView.released, 1);
+        }
+
+        function test_disabling_while_held_releases_once() {
+            mousePress(button);
+            mouseMove(button, center().x + 20, center().y);
+            button.enabled = false;
+            verify(!button.pull.holding);
+            compare(button.pull.offset, Qt.point(0, 0));
+            compare(outerView.released, 1);
+            mouseRelease(button);
+            button.enabled = true;
+            compare(outerView.released, 1, "no second release");
+            compare(outerView.acquired, 1);
+        }
+
+        function test_hiding_while_held_releases_once() {
+            mousePress(button);
+            button.visible = false;
+            verify(!button.pull.holding);
+            mouseRelease(root, 470, 470);
+            button.visible = true;
+            compare(outerView.acquired, 1);
+            compare(outerView.released, 1);
+        }
+
+        function test_destroying_while_held_releases_the_lock() {
+            mousePress(button);
+            compare(outerView.acquired, 1);
+            button.destroy();
+            tryCompare(outerView, "released", 1);
+            compare(innerView.released, 1);
+            button = null;
+        }
+
+        function test_slider_mode_takes_the_finger_at_once() {
+            button.pull.follows = false;
+            mousePress(button);
+            compare(outerView.modes, [true]);
+            mouseMove(button, center().x + 30, center().y);
+            compare(button.pull.offset, Qt.point(0, 0), "a slider moves itself");
+            mouseRelease(button);
+            compare(outerView.released, 1);
+        }
+
+        function test_painted_press_without_contact_does_not_lock() {
+            // A preview may paint a button pressed without anyone holding it.
+            button.pull.pressed = true;
+            button.pull.pressed = Qt.binding(() => button.pressed);
+            compare(outerView.acquired, 0);
+            verify(!button.pull.holding);
+            verify(!button.activeFocus);
+        }
+
+        function test_repeated_presses_stay_balanced() {
+            for (let index = 0; index < 4; index++) {
+                mousePress(button);
+                mouseRelease(button);
+            }
+            compare(outerView.acquired, 4);
+            compare(outerView.released, 4);
+            compare(innerView.acquired, innerView.released);
+        }
+    }
+}

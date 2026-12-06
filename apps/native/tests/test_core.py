@@ -34,6 +34,30 @@ class CalculatorTests(unittest.TestCase):
             self.assertEqual(calculate(first["text"]), first)
 
 
+    def test_grouped_number_literals(self):
+        for expression, expected in [
+            ("1,920 × 1,080", "2073600"), ("1,234.5 + 0.5", "1235"),
+            ("−１，０００÷２", "-500"), ("(2,000+500)%", "25"),
+            ("1,234e-2", "12.34"), ("12,345,678", "12345678"),
+            ("1,000.", "1000"), (".5+1,000", "1000.5"),
+        ]:
+            with self.subTest(expression=expression):
+                result = calculate(expression)
+                self.assertEqual(result, dict(ok=True, text=expected, error=""))
+                self.assertEqual(calculate(result["text"]), result)
+
+    def test_invalid_grouping_is_never_silently_removed(self):
+        for expression in ["1,2", "12,34", "1,2345", "1234,567",
+                           "1,,000", ",123", "1,", "1, 000", "1 ,000",
+                           "1.2,345", "1e1,000", "1,000,00", "1,000 2",
+                           "1,000(2)", "1,000; import os", "1,000/0",
+                           "1,000e120", "1,000%%", "1,000" + " " * 124]:
+            with self.subTest(expression=expression):
+                result = calculate(expression)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["text"], "")
+                self.assertTrue(result["error"])
+
     def test_percent_postfix(self):
         for expression, expected in [
             ("10%", "0.1"), ("200×10%", "20"), ("200×(1-15%)", "170"),

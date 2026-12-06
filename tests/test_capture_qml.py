@@ -43,7 +43,7 @@ def variant(value):
 
 def call(obj, method, *args):
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
     return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
                    *[Q_ARG("QVariant", arg) for arg in args]))
 
@@ -475,7 +475,7 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
         self.timer("captureOpenLaunchCheck")
         self.assertTrue(self.state.property("opening"))
-        self.timer("captureOpenDeadline")
+        self.timer("captureOpenResultDrain")
         self.assertFalse(self.state.property("opening"))
         self.assertTrue(self.state.property("errorMessage"))
         self.assertEqual(variant(self.opener.property("kills")), [])
@@ -485,15 +485,48 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
         self.assertFalse(self.state.property("opening"))
 
+    def test_opener_timeout_does_not_accept_late_success(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "copyLastImage"))
+        self.timer("captureOpenDeadline")
+        call(self.opener, "output", '{"ok":true}')
+        self.assertTrue(self.state.property("opening"))
+        call(self.opener, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertIn("초과", self.state.property("errorMessage"))
+        self.assertEqual(self.state.property("statusText"), "")
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        self.start_capture()
+        self.complete()
+
+    def test_open_failure_replaces_previous_success_feedback(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertEqual(self.state.property("statusText"), "열기 요청을 보내고 있습니다.")
+        call(self.opener, "complete", '{"ok":false,"message":"파일이 없습니다."}', 1, 0)
+        QTest.qWait(5)
+        self.assertEqual(self.state.property("statusText"), "")
+        self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
     def test_opener_timeout_cannot_replace_still_running_job(self):
         self.start_capture()
         self.complete()
         call(self.state, "openLastFile")
         self.timer("captureOpenDeadline")
         self.assertEqual(variant(self.opener.property("kills")), [9])
+        self.assertTrue(self.state.property("opening"))
         self.assertFalse(call(self.state, "openLastFolder"))
+        self.assertFalse(call(self.state, "start", "full", 0, False))
+        self.assertFalse(call(self.state, "clearRecent"))
+        self.assertFalse(call(self.state, "copyLastPath"))
         call(self.opener, "finish", 137, 1)
         QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertIn("초과", self.state.property("errorMessage"))
         self.assertTrue(call(self.state, "openLastFolder"))
         call(self.opener, "complete", '{"ok":true}', 0, 0)
         QTest.qWait(5)
@@ -992,6 +1025,53 @@ QtObject {
         call(self.opener, "complete", '{"ok":true}', 0, 0)
         QTest.qWait(10)
         self.assertEqual(self.opener.property("starts"), 2)
+
+    def test_history_update_preserves_focused_capture_and_selection(self):
+        self.two_captures()
+        self.click("captureHistoryToggle")
+        self.click("captureHistory_1")
+        old = self.button("captureHistory_1")
+        old.forceActiveFocus(Qt.TabFocusReason)
+        file = "marshmallow-20261202-124000-third.png"
+        newest = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        # Simulate the shared state reporting a result from another output.
+        call(self.state, "presentResult", {"ok": True, "value": newest})
+        QTest.qWait(30)
+        self.assertEqual(self.button("captureHistory_2"), old)
+        self.assertEqual(self.window.activeFocusItem(), old)
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertTrue(self.button("captureLatest").isVisible())
+        QTest.keyClick(self.window, Qt.Key_Up)
+        QTest.qWait(10)
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistory_1")
+        self.click("captureLatest")
+        self.assertEqual(self.panel.property("selectedPath"), "")
+        self.assertEqual(self.button("captureSelectedName").property("text"), file)
+
+    def test_expired_capture_never_retargets_and_can_recover_when_collapsed(self):
+        self.two_captures()
+        self.click("captureHistoryToggle")
+        self.click("captureHistory_1")
+        self.button("captureHistory_1").forceActiveFocus(Qt.TabFocusReason)
+        for index in range(8):
+            file = f"marshmallow-20261202-124000-extra{index}.png"
+            newest = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+            call(self.state, "presentResult", {"ok": True, "value": newest})
+        QTest.qWait(30)
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistoryToggle")
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertFalse(self.button("captureResult_image").isEnabled())
+        self.assertIn("사라졌습니다", self.button("captureSelectedName").property("text"))
+        self.click("captureHistoryToggle")
+        self.assertFalse(self.panel.property("historyExpanded"))
+        latest = self.button("captureLatest")
+        self.assertTrue(latest.isVisible())
+        self.assertGreaterEqual(latest.width(), 48)
+        self.assertGreaterEqual(latest.height(), 48)
+        self.click("captureLatest")
+        self.assertEqual(self.panel.property("selectedPath"), "")
+        self.assertTrue(self.button("captureResult_image").isEnabled())
+        self.assertEqual(self.button("captureSelectedName").property("text"), newest["file"])
 
     def test_countdown_is_announced_at_milestones(self):
         call(self.state, "start", "full", 17, False)

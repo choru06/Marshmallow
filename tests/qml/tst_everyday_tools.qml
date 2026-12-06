@@ -250,6 +250,47 @@ Item {
             compare(input.text, "");
             compare(child("textCountResult").valid, false);
         }
+        function test_text_count_clear_undo_and_new_input_invalidates_restore() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const clear = child("textCountClear");
+            const restore = child("textCountRestore");
+            const result = child("textCountResult");
+            const original = "한글과 이모지 👨‍👩‍👧‍👦\n두 번째 줄";
+            input.text = original;
+            input.cursorPosition = 2;
+            const count = result.value;
+            const detail = result.detail;
+            verify(!restore.visible);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, "");
+            verify(!result.valid);
+            verify(input.activeFocus);
+            tryVerify(() => restore.visible && restore.width >= 48 && restore.height >= 48);
+            restore.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, original);
+            compare(input.cursorPosition, 2);
+            compare(result.value, count);
+            compare(result.detail, detail);
+            verify(input.activeFocus && !restore.visible);
+            click(clear);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_A);
+            compare(input.text, "a");
+            verify(!restore.visible);
+            input.clear();
+            verify(!restore.visible, "new input invalidates the previous clear");
+            input.text = "다른 글";
+            click(clear);
+            verify(restore.visible);
+            click(child("toolTab_units"));
+            click(child("toolTab_text"));
+            verify(!restore.visible, "leaving the tool discards its one-step restore");
+            compare(input.text, "");
+        }
         function test_choices_work_with_real_keyboard() {
             create(toolsComponent);
             const category = child("unitCategory");
@@ -361,6 +402,40 @@ Item {
             verify(copy.width >= 48 && copy.height >= 48);
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText, "2 × 3");
+        }
+        function test_copied_css_color_codes_round_trip_in_both_fields() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            const front = child("colorForeground");
+            const back = child("colorBackground");
+            front.text = "#123456";
+            click(child("copyColorHSL"));
+            const copiedHsl = Quickshell.clipboardText;
+            front.text = copiedHsl;
+            verify(child("colorPreview").visible);
+            verify(child("colorSourceCodes").text.startsWith("#123456"));
+            click(child("copyColorRGB"));
+            const copiedRgb = Quickshell.clipboardText;
+            back.text = copiedRgb;
+            compare(child("colorContrast").text, "대비 1.00:1");
+            front.text = "RGB(0 0 0)";
+            back.text = "hsl(0, 0%, 100%)";
+            compare(child("colorContrast").text, "대비 21.00:1");
+            selectColorMode(1);
+            compare(child("colorRed").text, "0");
+            selectColorMode(0);
+            compare(front.text, "#000000");
+            front.text = "rgba(0, 0, 0, 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(!child("copyColorHEX").enabled);
+            compare(child("colorOpacity").text, "100");
+            front.text = "rgb(0, 0, 0)";
+            back.text = "rgb(255 255 255 / 0.5)";
+            verify(!child("colorPreview").visible);
+            verify(child("copyColorHEX").enabled);
+            verify(!child("copyColorComposite").enabled);
+            back.text = "#fff";
+            compare(child("colorContrast").text, "대비 21.00:1");
         }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
@@ -647,7 +722,7 @@ Item {
             keyClick(Qt.Key_Right);
             compare(widget.currentTool, "ratio");
             keyClick(Qt.Key_End);
-            compare(widget.currentTool, "text");
+            compare(widget.currentTool, "split");
             keyClick(Qt.Key_Home);
             compare(widget.currentTool, "units");
             compare(child("unitAmount").text, "123");
@@ -694,7 +769,7 @@ Item {
         }
         function test_surface_small_tools_all_tabs_and_escape() {
             create(surfaceComponent, {width: 300, height: 240});
-            for (const tab of ["units", "ratio", "color", "date", "text"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "world", "split"]) {
                 click(child("toolTab_" + tab));
                 compare(sampleState.toolTab, tab);
             }
@@ -709,11 +784,174 @@ Item {
         function test_night_and_reduced_motion_all_tools() {
             sampleTheme.isDark = true;
             create(toolsComponent, {width: 300, height: 500});
-            for (const tab of ["units", "ratio", "color", "date", "text"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text", "world", "split"]) {
                 click(child("toolTab_" + tab));
                 waitForRendering(widget);
                 verify(child("toolTab_" + tab).width >= 48);
             }
+        }
+        function resultText(name) {
+            return findChild(child(name), "toolResultText");
+        }
+        function test_split_rounds_shares_up_and_copies_won() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("splitResult").text, "1인당 12,500원");
+            typeInto("splitTotal", "10,000");
+            typeInto("splitPeople", "3");
+            compare(resultText("splitResult").text, "1인당 3,334원");
+            child("splitUnit").currentIndex = 1;
+            compare(resultText("splitResult").text, "1인당 3,400원");
+            verify(findChild(child("splitResult"), "copyResult").visible);
+            const details = child("splitResult").children[0].children;
+            let detail = "";
+            for (const item of details) if (item.text !== undefined && item.text.indexOf("남음") >= 0) detail = item.text;
+            compare(detail, "3명 × 3,400원 = 10,200원 · 올림으로 200원 남음");
+            child("splitUnit").currentIndex = 2;
+            compare(resultText("splitResult").text, "1인당 4,000원");
+            const copy = findChild(child("splitResult"), "copyResult");
+            verify(copy.width >= 48 && copy.height >= 48);
+            click(copy);
+            compare(Quickshell.clipboardText, "4,000원");
+            // Grouping settles once editing ends.
+            typeInto("splitTotal", "1234567");
+            keyClick(Qt.Key_Tab);
+            compare(child("splitTotal").text, "1,234,567");
+        }
+        function test_split_input_errors_are_alerts() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            for (const [field, text, message] of [["splitPeople", "0", "인원은 1명 이상이어야 합니다."],
+                    ["splitPeople", "-3", "인원은 1명 이상이어야 합니다."],
+                    ["splitTotal", "", "총액을 입력하세요."],
+                    ["splitTotal", "1000000000000", "총액은 1,000억 원까지 입력할 수 있습니다."]]) {
+                if (text === "") {
+                    child(field).forceActiveFocus(Qt.TabFocusReason);
+                    keyClick(Qt.Key_A, Qt.ControlModifier);
+                    keyClick(Qt.Key_Delete);
+                } else {
+                    typeInto(field, text);
+                }
+                const result = resultText("splitResult");
+                compare(result.text, message);
+                compare(result.Accessible.role, Accessible.AlertMessage);
+                compare(result.color, sampleTheme.berry);
+                verify(!findChild(child("splitResult"), "copyResult").visible);
+                typeInto("splitPeople", "4");
+                typeInto("splitTotal", "50000");
+            }
+        }
+        function test_discount_both_directions() {
+            create(toolsComponent);
+            click(child("toolTab_split"));
+            compare(resultText("discountResult").text, "최종 33,915원");
+            typeInto("discountPrice", "1005");
+            typeInto("discountRate", "10");
+            compare(resultText("discountResult").text, "최종 904원");
+            typeInto("discountRate", "120");
+            compare(resultText("discountResult").text, "할인율은 0~100% 사이여야 합니다.");
+            compare(resultText("discountResult").Accessible.role, Accessible.AlertMessage);
+            child("discountMode").currentIndex = 1;
+            verify(!child("discountRate").visible);
+            verify(child("discountSale").visible);
+            typeInto("discountPrice", "30,000");
+            typeInto("discountSale", "20,000");
+            compare(resultText("discountResult").text, "33.33% 할인");
+            click(findChild(child("discountResult"), "copyResult"));
+            compare(Quickshell.clipboardText, "33.33%");
+            typeInto("discountSale", "40000");
+            compare(resultText("discountResult").text, "판매가가 정가보다 큽니다.");
+        }
+        function test_tool_tabs_scroll_sideways_to_the_chosen_tab() {
+            create(toolsComponent, {width: 240, height: 500});
+            const strip = child("toolTabStrip");
+            verify(strip.contentWidth > strip.width, "Six tabs do not fit 240 px without shrinking");
+            verify(strip.interactive);
+            for (const tab of widget.tabs) verify(child("toolTab_" + tab[0]).width >= 48);
+            child("toolTab_units").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_End);
+            compare(widget.currentTool, "split");
+            verify(child("toolTab_split").activeFocus);
+            tryVerify(() => fullyVisible(child("toolTab_split")), 1000, "End scrolls the last tab into view");
+            verify(strip.contentX > 0);
+            keyClick(Qt.Key_Home);
+            compare(widget.currentTool, "units");
+            tryVerify(() => fullyVisible(child("toolTab_units")), 1000, "Home scrolls back to the first tab");
+            compare(strip.contentX, 0);
+            // A selection made elsewhere (state restore, routing) is revealed too.
+            sampleState.toolTab = "world";
+            tryVerify(() => fullyVisible(child("toolTab_world")), 1000);
+            widget.width = 600;
+            settleLayout();
+            verify(!strip.interactive, "Tabs share a wide panel without scrolling");
+            tryCompare(strip, "contentX", 0);
+        }
+        function withClock(utcMs, run) {
+            const saved = sampleState.clock.date;
+            sampleState.clock.date = new Date(utcMs);
+            try { run(); } finally { sampleState.clock.date = saved; }
+        }
+        function test_world_clock_now_typed_time_and_copy() {
+            // 2026-12-06 09:30 in Seoul, 19:30 the day before in New York.
+            withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
+                create(toolsComponent);
+                click(child("toolTab_world"));
+                compare(child("worldTime_seoul").text, "09:30");
+                compare(child("worldTime_newyork").text, "19:30");
+                verify(child("worldRow_newyork").Accessible.name.indexOf("14시간 느림, 전날") >= 0);
+                compare(child("worldHeading").text, "지금");
+                verify(!child("worldUseNow").enabled);
+                // The bound minute clock moves the list without a timer of its own.
+                sampleState.clock.date = new Date(Date.UTC(2026, 11, 6, 0, 31));
+                compare(child("worldTime_seoul").text, "09:31");
+
+                typeInto("worldTime", "14:30");
+                compare(child("worldHeading").text, "서울 오늘 14:30 기준");
+                compare(child("worldTime_newyork").text, "00:30");
+                verify(child("worldRow_newyork").Accessible.name.indexOf("12월 6일") >= 0);
+                compare(child("worldTime_sydney").text, "16:30");
+                verify(child("worldRow_sydney").Accessible.name.indexOf("2시간 빠름") >= 0);
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.indexOf("서울 12월 6일 (일) 14:30 (기준)") === 0);
+                verify(Quickshell.clipboardText.indexOf("뉴욕 12월 6일 (일) 00:30 · 14시간 느림") > 0);
+
+                typeInto("worldTime", "25:00");
+                verify(child("worldTimeError").visible);
+                compare(child("worldTimeError").Accessible.role, Accessible.AlertMessage);
+                verify(!child("worldCopy").enabled);
+                verify(findChild(widget, "worldRow_seoul") === null);
+
+                click(child("worldUseNow"));
+                compare(child("worldTime").text, "");
+                verify(!child("worldTimeError").visible);
+                compare(child("worldTime_seoul").text, "09:31");
+                verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_cities_and_base_city_by_keyboard() {
+            withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
+                create(toolsComponent, {width: 300, height: 500});
+                click(child("toolTab_world"));
+                verify(findChild(widget, "worldRow_tokyo") === null);
+                const tokyo = child("worldCity_tokyo");
+                verify(tokyo.width >= 48 && tokyo.height >= 48);
+                click(tokyo);
+                tryVerify(() => findChild(widget, "worldRow_tokyo") !== null);
+                verify(tokyo.Accessible.checked);
+                keyClick(Qt.Key_Space);
+                tryVerify(() => findChild(widget, "worldRow_tokyo") === null);
+                verify(!child("worldCity_seoul").enabled, "The base city stays listed");
+
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(base.currentValue, "tokyo");
+                verify(child("worldCity_seoul").enabled);
+                verify(!child("worldCity_tokyo").enabled);
+                verify(child("worldRow_seoul").Accessible.name.indexOf("시차 없음") >= 0);
+                verify(child("worldRow_london").Accessible.name.indexOf("9시간 느림") >= 0);
+                compare(child("worldTime_tokyo").text, "09:30");
+            });
         }
     }
 }

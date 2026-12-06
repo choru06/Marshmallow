@@ -20,6 +20,27 @@ Item {
     }
     property bool divider: true
     signal settled(real amount)
+    // Shift+arrow and Page Up/Down move about a tenth of the range, never less
+    // than two increments, so long ranges are not walked one step at a time.
+    readonly property real largeStep: increment * Math.max(2, Math.round((maximum - minimum) / increment / 10))
+    // Where a key moves the slider, or NaN for keys the slider handles itself.
+    function keyTarget(key, modifiers, current) {
+        const shift = (modifiers & Qt.ShiftModifier) !== 0;
+        const others = modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier);
+        if (others !== Qt.NoModifier) return NaN;
+        const forward = slider.mirrored ? Qt.Key_Left : Qt.Key_Right;
+        const back = slider.mirrored ? Qt.Key_Right : Qt.Key_Left;
+        let target = NaN;
+        if (key === Qt.Key_Home && !shift) target = minimum;
+        else if (key === Qt.Key_End && !shift) target = maximum;
+        else if (key === Qt.Key_PageUp) target = current + largeStep;
+        else if (key === Qt.Key_PageDown) target = current - largeStep;
+        else if (shift && (key === forward || key === Qt.Key_Up)) target = current + largeStep;
+        else if (shift && (key === back || key === Qt.Key_Down)) target = current - largeStep;
+        if (isNaN(target)) return NaN;
+        target = minimum + Math.round((target - minimum) / increment) * increment;
+        return Math.max(minimum, Math.min(maximum, target));
+    }
 
     Layout.fillWidth: true
     readonly property bool stacked: width < 360 || titleText.implicitWidth > 78 || valueText.implicitWidth > 46
@@ -68,6 +89,10 @@ Item {
             Layout.preferredWidth: row.stacked ? -1 : 78
             text: row.title
             textFormat: Text.PlainText
+            // Stacked rows have the full width; a long Korean title wraps there
+            // instead of losing its end.
+            wrapMode: Text.Wrap
+            maximumLineCount: 2
             elide: Text.ElideRight
             font.family: row.theme.fontFamily
             font.variableAxes: row.theme.fontAxes(Font.Normal)
@@ -89,7 +114,17 @@ Item {
             snapMode: Slider.SnapAlways
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
-            Accessible.description: row.valueLabel(value)
+            Accessible.description: row.valueLabel(value) + ", " + row.valueLabel(row.minimum)
+                + "부터 " + row.valueLabel(row.maximum) + "까지"
+            Keys.onPressed: event => {
+                const target = row.keyTarget(event.key, event.modifiers, slider.value);
+                if (isNaN(target)) return;
+                event.accepted = true;
+                if (slider.pressed || slider.pointerArmed || slider.releasePending) return;
+                if (Math.abs(target - slider.value) <= 0.0001) return;
+                slider.value = target;
+                slider.commit();
+            }
             // A visibility or enabled change can cancel the press while its
             // binding is still evaluating. Defer pointer release processing;
             // keyboard moves remain synchronous.

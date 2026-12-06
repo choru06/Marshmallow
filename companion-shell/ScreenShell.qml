@@ -95,7 +95,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -211,7 +211,8 @@ Scope {
     }
     function pastePrevious(value) {
         if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
-        sessionExtras.copy(value);
+        // Expiry can clear the history while handling this very input.
+        if (sessionExtras.copy(value) === false) return;
         if (!pasteGate.arm(focusReturnKey, value)) {
             showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
             return;
@@ -1179,6 +1180,14 @@ Scope {
         // the gesture. Other queued actions must keep their order.
         if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
     }
+    readonly property bool microphoneSelectionBusy: audioState?.sourceSelectionBusy === true
+    readonly property var microphoneTarget: audioState?.sourceReady === true && !microphoneSelectionBusy
+        ? audioState.source ?? null : null
+    function discardPendingMicLevels() {
+        if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "mic-volume");
+    }
+    onMicrophoneTargetChanged: discardPendingMicLevels()
+    onMicrophoneSelectionBusyChanged: if (microphoneSelectionBusy) discardPendingMicLevels()
     function switchNotifier(toShell) {
         actionMessage = "";
         if (!notificationState) {
@@ -1262,6 +1271,7 @@ Scope {
         Qt.callLater(nextAction);
     }
     function runAction(verb, arg) {
+        if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
@@ -2176,9 +2186,11 @@ Scope {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
-                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
-                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
+                    // One sentence with the charging state ("배터리 42%, 충전 중").
+                    Accessible.name: !visible ? "" : scene.batteryState.spokenSummary
+                        || "배터리 " + scene.batteryState.percent + "%, "
+                            + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
+                                : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink

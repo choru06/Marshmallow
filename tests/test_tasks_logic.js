@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex})");
+const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks})");
 
 test("progress counts only tasks marked done and tolerates bad input", () => {
     const items = [{done: true}, {done: false}, {done: true}, {done: "yes"}, null, {done: false}, {}];
@@ -63,4 +63,24 @@ test("focus movement stays inside the list", () => {
     assert.equal(logic.focusIndex("next", 0, 0), -1);
     assert.equal(logic.focusIndex("next", 5, 3), -1);
     assert.equal(logic.focusIndex("next", -1, 3), -1);
+});
+
+
+test("task search matches all normalized terms without changing order or text", () => {
+    const items = [{id:"a",text:"Blender 캐릭터 리깅",done:false},
+        {id:"b",text:"ＢＬＥＮＤＥＲ 렌더링",done:true},
+        {id:"c",text:"캐릭터 텍스처",done:false},
+        {id:"d",text:"캐릭터 BLENDER 리깅",done:false}];
+    const ids = list => Array.from(list, item => item.id);
+    assert.deepEqual(ids(logic.searchTasks(items, "리깅 blender")), ["a","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "ＢＬＥＮＤＥＲ")), ["a","b","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "캐릭터".normalize("NFD"))), ["a","c","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items.filter(item => !item.done), "blender")), ["a","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "blender 없는 단어")), []);
+    assert.equal(logic.searchTasks(items, " \t "), items);
+    assert.equal(logic.searchTasks(items, "리깅")[0], items[0]);
+    assert.equal(items[1].text, "ＢＬＥＮＤＥＲ 렌더링");
+    assert.equal(items[1].done, true);
+    assert.deepEqual(ids(logic.searchTasks(null, "blender")), []);
+    assert.deepEqual(ids(logic.searchTasks([null,{id:"x",text:7}], "7")), []);
 });
