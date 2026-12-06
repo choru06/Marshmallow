@@ -82,6 +82,13 @@ function cleanText(text) {
         });
 }
 
+// Copy the same plain text the card displays, including the full body
+// rather than its visually elided lines. Never copy markup or action URLs.
+function copyText(note) {
+    if (!note) return "";
+    return [cleanText(note.summary), cleanText(note.body)].filter(text => text.trim().length > 0).join("\n");
+}
+
 function noteKey(note) {
     return note && note.id !== undefined && note.id !== null ? String(note.id) : "";
 }

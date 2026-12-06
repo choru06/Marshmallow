@@ -26,6 +26,7 @@ Item {
         property var targetScreen: null
         property bool standaloneWindowBusy: false
         property int standaloneWindowSessionEpoch: 0
+        property var standaloneWorkspacePreset: null
         property var taskMonitor: null
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
@@ -73,6 +74,7 @@ Item {
             windowState.standaloneWindowSessionEpoch = 0;
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
+            windowState.standaloneWorkspacePreset = null;
             windowState.taskMonitor = null;
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
@@ -172,6 +174,22 @@ Item {
             tryCompare(part("windowOutputMoveRow"),"visible",false);
             verify(!page.moveSelectedOutput());
             compare(windowState.calls.length,1);
+        }
+        function test_workspace_preset_is_capability_gated_and_keyboard_accessible() {
+            windowState.standaloneMode=true;
+            windowState.standaloneWorkspacePreset = {supported:true,canSave:true,canRestore:false,busy:false,
+                message:"",save:()=>{windowState.runAction("preset-save","");}};
+            root.height=640;
+            open([windowRow("a")],"");
+            const save=part("workspacePresetSave");
+            verify(part("windowWorkspacePreset").visible);
+            verify(save.width>=48 && save.height>=48);
+            verify(!part("workspacePresetRestore").enabled);
+            save.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().action,"preset-save");
+            windowState.standaloneMode=false;
+            tryCompare(part("windowWorkspacePreset"),"visible",false);
         }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;

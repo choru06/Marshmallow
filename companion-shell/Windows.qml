@@ -33,6 +33,8 @@ Item {
         return (stateModel.windows || []).find(row => String(row.id) === id) || null;
     }
     readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property var workspacePreset: stateModel.standaloneMode === true
+        && typeof stateModel.standaloneWorkspacePreset !== "undefined" ? stateModel.standaloneWorkspacePreset : null
     function captureLayoutTarget(verb) {
         if (stateModel.standaloneWindowBusy === true) return null;
         const target = Standalone.layoutTarget(selectedWindow, verb, layoutCapabilities);
@@ -171,6 +173,7 @@ Item {
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
+                    + (presetBar.visible ? presetBar.implicitHeight + 10 : 0)
                     + (outputStrip.visible ? outputStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
@@ -986,6 +989,45 @@ Item {
             Accessible.role: Accessible.StaticText
         }
 
+        ColumnLayout {
+            id: presetBar
+            objectName: "windowWorkspacePreset"
+            Layout.fillWidth: true
+            visible: !!page.workspacePreset && page.workspacePreset.supported
+            spacing: 4
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 240 ? 2 : 1
+                uniformCellWidths: true
+                TouchButton {
+                    objectName: "workspacePresetSave"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: qsTr("배치 기억")
+                    label: qsTr("현재 창의 작업 공간 배치 기억")
+                    enabled: !!page.workspacePreset && page.workspacePreset.canSave
+                    onClicked: page.workspacePreset.save()
+                }
+                TouchButton {
+                    objectName: "workspacePresetRestore"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: page.workspacePreset && page.workspacePreset.busy ? qsTr("복원 중단") : qsTr("배치 복원")
+                    label: page.workspacePreset && page.workspacePreset.busy ? text : qsTr("기억한 작업 공간 배치 복원")
+                    enabled: !!page.workspacePreset && (page.workspacePreset.busy || page.workspacePreset.canRestore)
+                    onClicked: {
+                        if (page.workspacePreset.busy) page.workspacePreset.stop();
+                        else page.workspacePreset.restore();
+                    }
+                }
+            }
+            ToolLabel {
+                theme: page.theme
+                text: page.workspacePreset ? page.workspacePreset.message : ""
+                visible: text !== ""
+                Accessible.role: Accessible.StaticText
+            }
+        }
         ColumnLayout {
             id: layoutBar
             Layout.fillWidth: true

@@ -10,6 +10,18 @@ ToolPage {
     required property var theme
     signal copyRequested(string text)
     readonly property var stats: TextTools.count(input.text)
+    // TextEdit's selectedText may represent paragraph breaks differently
+    // from its plain text. Count the same string and UTF-16 offsets as the
+    // whole-document result, without modifying the document.
+    readonly property string selectedRange: input.inputMethodComposing ? ""
+        : input.text.substring(input.selectionStart, input.selectionEnd)
+    readonly property bool hasSelection: selectedRange.length > 0
+    readonly property var selectionStats: TextTools.count(selectedRange)
+
+    function statsDetail(stats) {
+        return "공백 제외 " + stats.nonSpace + "자 · 단어 " + stats.words
+            + "개 · " + stats.lines + "줄 · " + stats.bytes + "바이트 (UTF-8)";
+    }
     // One explicit clear can be undone while this tool is open. No persistence,
     // clipboard reads or history of previous documents.
     property string clearedText: ""
@@ -48,7 +60,9 @@ ToolPage {
         Layout.preferredHeight: Math.max(120, implicitHeight)
         padding: 14
         wrapMode: TextEdit.Wrap
+        textFormat: TextEdit.PlainText
         selectByMouse: true
+        persistentSelection: true
         // Tab moves to the next control instead of inserting a tab.
         KeyNavigation.priority: KeyNavigation.BeforeItem
         Keys.onTabPressed: event => { nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason); event.accepted = true; }
@@ -96,6 +110,12 @@ ToolPage {
             onClicked: tool.restoreInput()
         }
     }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.hasSelection
+        text: "전체 글"
+        Accessible.role: Accessible.Heading
+    }
     ToolResult {
         objectName: "textCountResult"
         theme: tool.theme
@@ -103,8 +123,24 @@ ToolPage {
         value: valid ? tool.stats.characters.toLocaleString(Qt.locale("ko_KR"), "f", 0) + "자" : ""
         copyValue: valid ? String(tool.stats.characters) : ""
         error: "글을 입력하면 글자 수를 셉니다."
-        detail: valid ? "공백 제외 " + tool.stats.nonSpace + "자 · 단어 " + tool.stats.words
-            + "개 · " + tool.stats.lines + "줄 · " + tool.stats.bytes + "바이트 (UTF-8)" : ""
+        detail: valid ? tool.statsDetail(tool.stats) : ""
+        onCopyRequested: text => tool.copyRequested(text)
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.hasSelection
+        text: "선택한 글"
+        Accessible.role: Accessible.Heading
+    }
+    ToolResult {
+        objectName: "textSelectionResult"
+        theme: tool.theme
+        visible: tool.hasSelection
+        valid: tool.hasSelection
+        value: valid ? tool.selectionStats.characters.toLocaleString(Qt.locale("ko_KR"), "f", 0) + "자" : ""
+        copyValue: valid ? String(tool.selectionStats.characters) : ""
+        detail: valid ? tool.statsDetail(tool.selectionStats) : ""
+        Accessible.name: "선택한 글의 통계"
         onCopyRequested: text => tool.copyRequested(text)
     }
 }

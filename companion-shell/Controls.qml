@@ -53,6 +53,8 @@ Item {
     readonly property var privacyState: stateModel.privacyState || null
     readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    // Object identity matters: PipeWire can reuse a node's numeric id.
+    readonly property var microphoneTarget: liveMic && !sourceSelectionBusy ? microphoneState.source ?? null : null
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
     readonly property real micLevel: {
@@ -393,6 +395,29 @@ Item {
         if (displayOpen) refreshDisplay();
     }
     property var editableOutput: null
+    property var draftDisplayScale: null
+    property string draftDisplayRotation: ""
+    onEditableOutputChanged: resetDisplayDraft()
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation)
+    readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
+        && !displayPreview.running && !displayApply.running && displayRequest === null
+    function resetDisplayDraft() {
+        draftDisplayScale = editableOutput ? editableOutput.scale : null;
+        draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
+    }
+    function stageDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            draftDisplayScale = value;
+        else if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            draftDisplayRotation = value;
+        else return false;
+        return true;
+    }
+    function applyDisplayDraft() {
+        if (!displayDraftEditable || !displayDraftChange) return false;
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation);
+    }
     property string displayExpectedState: ""
     property int displayPreviewEpoch: 0
     property var displayRequest: null
@@ -437,20 +462,27 @@ Item {
             if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
         }
     }
-    function changeDisplay(option, value) {
-        if (!displayOpen || !editableOutput || !displayExpectedState || displayApply.running || displayRequest !== null) return false;
-        if (option === "--rotation" ? !["normal","90","180","270"].includes(value)
-                : option !== "--scale" || ![1,1.25,1.5,1.75,2,2.5,3].includes(value)) return false;
+    // Keep the single-attribute entry point for existing callers/tests.
+    function changeDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            return startDisplayChange(editableOutput.scale,value);
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            return startDisplayChange(value,editableOutput.rotation);
+        return false;
+    }
+    function startDisplayChange(scale,rotation) {
+        if (!displayDraftEditable) return false;
+        const change=Standalone.displayChange(editableOutput,scale,rotation);
+        if (!change) return false;
         displayMessage = "";
         displayStale = false;
         displayDecisionSent = false;
         confirmationEnd = 0;
         remainingSeconds = 0;
-        displayRequest = {output: editableOutput.name,
-            scale: option === "--scale" ? value : editableOutput.scale,
-            rotation: option === "--rotation" ? value : editableOutput.rotation};
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation};
         displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
-            "--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+            "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
         displayLaunchCheck.restart();
         return true;
@@ -542,11 +574,15 @@ Item {
     readonly property var powerOptions: powerState
         ? [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]].filter(option => powerState.profiles.includes(option[0]))
         : []
-    readonly property bool powerBusy: !devicePower && !!extras && extras.powerBusy === true
+    readonly property bool powerBusy: stateModel.powerProfileBusy === true || (!!extras && extras.powerBusy === true)
+    readonly property string powerMessage: devicePower
+        ? String(stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
+        : String(extras && extras.powerMessage || stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
     function choosePower(name) {
-        if (!powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
-        if (devicePower) stateModel.runAction("power-profile", name);
-        else if (extras) extras.choosePower(name);
+        if (powerBusy || !powerState || !powerState.profiles.includes(name) || powerState.active === name) return false;
+        if (devicePower) return stateModel.runAction("power-profile", name);
+        if (extras) return extras.choosePower(name);
+        return false;
     }
     // The helper reads profiles only while someone is looking at them.
     property var watchedExtras: null
@@ -612,7 +648,9 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
     property var storageSpace: null
@@ -690,13 +728,18 @@ Item {
     property var externalStorage: null
     property string externalStorageMessage: ""
     property bool externalStorageAccept: false
-    // "list", "open" or "manager": what the running bridge request was asked to do.
+    // The confirmation is a panel-local selection, never a queued command.
+    property string externalUnmountToken: ""
+    property string externalUnmountDevice: ""
+    // "list", "open", "unmount" or "manager".
     property string externalStorageMode: "list"
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
             controls.externalStorageAccept = false;
+            controls.externalUnmountToken = "";
+            controls.externalUnmountDevice = "";
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
@@ -704,12 +747,14 @@ Item {
     function startExternalStorage(mode, args, pending) {
         if (!infoExpanded || externalStorageRequest.running) return;
         externalStorageMode = mode;
+        externalUnmountToken = "";
         externalStorageAccept = true;
         externalStorageMessage = pending;
         if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            if (mode === "list") externalStorage = null;
+            if (mode === "list" || mode === "unmount") externalStorage = null;
             externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : mode === "unmount" ? qsTr("마운트 해제를 시작하지 못했습니다. 다시 확인하세요.")
                 : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
     }
@@ -721,16 +766,42 @@ Item {
     function openExternalStorage(row) {
         if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
     }
+    function chooseExternalUnmount(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+                || !row || !row.unmountToken) return;
+        externalUnmountToken = row.unmountToken;
+    }
+    function confirmExternalUnmount() {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+                || !externalStorage || !externalUnmountToken) return;
+        const row = externalStorage.rows.find(item => item.unmountToken === externalUnmountToken);
+        if (!row) { externalUnmountToken = ""; return; }
+        externalUnmountDevice = row.device;
+        startExternalStorage("unmount", ["unmount-external-storage", row.device, row.unmountToken], qsTr("마운트를 해제하는 중입니다."));
+        Qt.callLater(() => { if (infoExpanded) externalStorageRefresh.forceActiveFocus(Qt.OtherFocusReason); });
+    }
     function openStorageManager() {
         startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
     }
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: 8000
+        timeoutMs: controls.externalStorageMode === "unmount" ? 32000 : 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
+            if (controls.externalStorageMode === "unmount") {
+                const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+                const confirmed = checked && checked.rows.some(row => row.device === controls.externalUnmountDevice && !row.mounted);
+                controls.externalUnmountDevice = "";
+                controls.externalStorage = confirmed ? checked : null;
+                controls.externalStorageMessage = confirmed
+                    ? qsTr("마운트 해제를 확인했습니다. 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.")
+                    : result.error === "storage-changed" ? qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.")
+                    : result.error === "storage-unmount-failed" ? qsTr("마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 다시 확인하세요.")
+                    : qsTr("마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+                return;
+            }
             if (controls.externalStorageMode !== "list") {
                 if (result.ok) {
                     controls.externalStorageMessage = "";
@@ -801,7 +872,9 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        startupAppsExpanded = false;
         recentFilesExpanded = false;
+        favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
@@ -2311,6 +2384,7 @@ Item {
                 LevelBar {
                     objectName: "micVolumeSlider"
                     theme: controls.theme
+                    targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
@@ -2319,7 +2393,8 @@ Item {
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
                     onSettled: level => {
-                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                        if (visible && enabled && !controls.sourceSelectionBusy)
+                            controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
                 GridLayout {
@@ -2771,7 +2846,7 @@ Item {
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable
+                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
@@ -2800,6 +2875,13 @@ Item {
                             enabled: !controls.powerBusy
                             onChosen: value => controls.choosePower(value)
                         }
+                    }
+                    ToolLabel {
+                        objectName: "powerModeStatus"
+                        theme: controls.theme
+                        visible: (controls.powerOptions.length > 0 && controls.powerBusy) || controls.powerMessage !== ""
+                        text: controls.powerBusy ? qsTr("앞선 작업을 마치는 중…") : controls.powerMessage
+                        Accessible.role: Accessible.AlertMessage
                     }
                     ColumnLayout {
                         objectName: "keepAwakeRow"
@@ -3029,6 +3111,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: favoriteFoldersToggle
+                objectName: "favoriteFoldersToggle"
+                text: qsTr("즐겨찾는 폴더")
+                label: controls.favoriteFoldersExpanded ? qsTr("즐겨찾는 폴더 접기") : qsTr("즐겨찾는 폴더 보기")
+                symbol: "home"
+                expanded: controls.favoriteFoldersExpanded
+                onClicked: controls.favoriteFoldersExpanded = !controls.favoriteFoldersExpanded
+            }
+            Reveal {
+                expanded: controls.favoriteFoldersExpanded
+                opener: () => { controls.favoriteFoldersExpanded = true; }
+                FavoriteFoldersCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.favoriteFoldersExpanded
                 }
             }
 
@@ -3298,6 +3398,173 @@ Item {
                                         onClicked: controls.openModule(modelData[0])
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                DisclosureRow {
+                    id: startupToggle
+                    objectName: "startupAppsToggle"
+                    visible: controls.stateModel.startupAppsAvailable === true
+                    text: qsTr("자동 시작 앱")
+                    label: text
+                    symbol: "apps"
+                    expanded: controls.startupAppsExpanded
+                    onClicked: controls.startupAppsExpanded = !controls.startupAppsExpanded
+                }
+                Reveal {
+                    expanded: controls.startupAppsExpanded && startupToggle.visible && controls.infoExpanded
+                    opener: () => { controls.startupAppsExpanded = true; }
+                    Group {
+                        id: startupCard
+                        objectName: "startupAppsCard"
+                        theme: controls.theme
+                        readonly property bool requested: controls.visible && controls.infoExpanded && controls.startupAppsExpanded && startupToggle.visible
+                        property int generation: 0
+                        property var snapshot: null
+                        property string choice: ""
+                        property string message: ""
+                        function validRow(row) {
+                            return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                                && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                                && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
+                        }
+                        function valid(value) {
+                            if (!value || !Array.isArray(value.selected) || value.selected.length > 20
+                                    || !Array.isArray(value.apps) || value.apps.length > 300 || typeof value.truncated !== "boolean"
+                                    || !value.selected.every(row => validRow(row) && typeof row.available === "boolean")
+                                    || !value.apps.every(validRow)) return false;
+                            const ids = value.selected.concat(value.apps).map(row => row.id);
+                            return new Set(ids).size === ids.length;
+                        }
+                        function start(kind, key) {
+                            if (!requested || startupRequest.running) return false;
+                            const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps"];
+                            let expected = [];
+                            if (kind !== "list") {
+                                if (!snapshot || !["add", "remove"].includes(kind)) return false;
+                                expected = snapshot.selected.map(row => row.id);
+                                if (kind === "add" && (expected.length >= 20 || !snapshot.apps.some(row => row.id === key))) return false;
+                                if (kind === "remove" && !expected.includes(key)) return false;
+                                args.push(kind, key, JSON.stringify(expected));
+                            }
+                            startupRequest.generation = generation;
+                            startupRequest.kind = kind;
+                            startupRequest.expected = kind === "add" ? expected.concat([key])
+                                : kind === "remove" ? expected.filter(id => id !== key) : [];
+                            choice = "";
+                            message = qsTr("확인하는 중입니다.");
+                            if (startupRequest.start(args)) return true;
+                            snapshot = null;
+                            message = qsTr("요청을 시작하지 못했습니다. 다시 시도하세요.");
+                            return false;
+                        }
+                        onRequestedChanged: {
+                            generation++;
+                            snapshot = null;
+                            choice = "";
+                            message = "";
+                            if (requested && !startupRequest.running) start("list", "");
+                        }
+                        BridgeProcess {
+                            id: startupRequest
+                            objectName: "startupAppsRequest"
+                            timeoutMs: 10000
+                            property int generation: -1
+                            property string kind: ""
+                            property var expected: []
+                            onFinished: result => {
+                                if (!startupCard.requested) return;
+                                if (generation !== startupCard.generation) {
+                                    Qt.callLater(() => startupCard.start("list", ""));
+                                    return;
+                                }
+                                if (!result.ok || !startupCard.valid(result.value)
+                                        || (kind !== "list" && JSON.stringify(result.value.selected.map(row => row.id)) !== JSON.stringify(expected))) {
+                                    startupCard.snapshot = null;
+                                    startupCard.message = result.message || qsTr("자동 시작 목록을 확인하지 못했습니다. 새로 고침하세요.");
+                                    return;
+                                }
+                                startupCard.snapshot = result.value;
+                                startupCard.message = kind !== "list" ? qsTr("저장했습니다. 다음 로그인부터 적용됩니다.") : "";
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            spacing: 8
+                            ToolLabel {
+                                theme: controls.theme
+                                text: qsTr("이 프로필로 다음 로그인할 때 선택한 앱을 한 번 실행합니다. 지금 실행 중인 앱은 닫지 않습니다.")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                heading: true
+                                text: startupCard.snapshot ? qsTr("자동 시작 앱 %1/20").arg(startupCard.snapshot.selected.length) : qsTr("자동 시작 앱")
+                            }
+                            Repeater {
+                                model: startupCard.snapshot ? startupCard.snapshot.selected : []
+                                ColumnLayout {
+                                    id: startupRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        text: startupRow.modelData.label + " (" + startupRow.modelData.id + ")"
+                                    }
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        visible: !startupRow.modelData.available
+                                        text: qsTr("설치된 앱을 찾을 수 없습니다.")
+                                    }
+                                    TouchButton {
+                                        objectName: "startupRemove_" + startupRow.modelData.id
+                                        theme: controls.theme
+                                        Layout.fillWidth: true
+                                        text: qsTr("자동 시작에서 제외")
+                                        label: startupRow.modelData.label + " · " + text
+                                        enabled: startupCard.requested && !startupRequest.running
+                                        onClicked: startupCard.start("remove", startupRow.modelData.id)
+                                    }
+                                }
+                            }
+                            ToolChoice {
+                                objectName: "startupAppChoice"
+                                theme: controls.theme
+                                label: qsTr("자동 시작에 추가할 앱")
+                                model: [{id:"", label:qsTr("앱 선택")}].concat(startupCard.snapshot
+                                    ? startupCard.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                                currentIndex: Math.max(0, model.findIndex(row => row.id === startupCard.choice))
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && !startupRequest.running
+                                onActivated: startupCard.choice = currentValue
+                            }
+                            TouchButton {
+                                objectName: "startupAppAdd"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("자동 시작에 추가")
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && startupCard.choice !== "" && !startupRequest.running
+                                onClicked: startupCard.start("add", startupCard.choice)
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: !!startupCard.snapshot && startupCard.snapshot.truncated
+                                text: qsTr("설치된 앱 중 처음 300개를 표시합니다.")
+                            }
+                            TouchButton {
+                                objectName: "startupAppsRefresh"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("새로 고침")
+                                enabled: startupCard.requested && !startupRequest.running
+                                onClicked: startupCard.start("list", "")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: startupCard.message !== ""
+                                text: startupCard.message
+                                Accessible.role: Accessible.AlertMessage
                             }
                         }
                     }
@@ -3580,12 +3847,30 @@ Item {
                             }
                         }
                     }
+                    ActionButton {
+                        objectName: "displayRefresh"
+                        Layout.fillWidth: true
+                        text: displayPreview.running ? qsTr("화면 설정 확인 중…") : qsTr("화면 설정 다시 확인")
+                        plain: true
+                        enabled: !displayPreview.running && !displayApply.running && controls.displayRequest === null
+                        onClicked: { controls.displayMessage = ""; controls.refreshDisplay(); }
+                    }
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !!controls.editableOutput
-                        enabled: !displayApply.running && controls.displayRequest === null
-                        RowLayout {
+                        enabled: controls.displayDraftEditable
+                        Text {
                             Layout.fillWidth: true
+                            text: qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 440 ? 4 : 2
+                            uniformCellWidths: true
                             Repeater {
                                 model: ["normal","90","180","270"]
                                 ActionButton {
@@ -3593,8 +3878,11 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     text: modelData === "normal" ? "기본 0°" : modelData + "°"
-                                    accent: !!controls.editableOutput && controls.editableOutput.rotation === modelData
-                                    onClicked: if (!accent) controls.changeDisplay("--rotation", modelData)
+                                    objectName: "displayDraftRotation-" + modelData
+                                    accent: controls.draftDisplayRotation === modelData
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    onClicked: controls.stageDisplay("--rotation", modelData)
                                 }
                             }
                         }
@@ -3615,11 +3903,12 @@ Item {
                                     if (background) background.transform = [scaleShift];
                                     if (contentItem) contentItem.transform = [scaleShift];
                                 }
-                                Accessible.name: qsTr("화면 배율")
+                                objectName: "displayDraftScale"
+                                Accessible.name: qsTr("변경할 화면 배율")
                                 implicitHeight: 48
                                 model: [1,1.25,1.5,1.75,2,2.5,3]
-                                currentIndex: controls.editableOutput ? model.indexOf(controls.editableOutput.scale) : -1
-                                displayText: controls.editableOutput ? Math.round(controls.editableOutput.scale * 100) + "%" : ""
+                                currentIndex: model.indexOf(controls.draftDisplayScale)
+                                displayText: controls.draftDisplayScale !== null ? Math.round(controls.draftDisplayScale * 100) + "%" : ""
                                 delegate: ItemDelegate {
                                     id: scaleChoice
                                     readonly property bool visualPressed: pressed || down || choicePull.tracking
@@ -3638,7 +3927,43 @@ Item {
                                     height: 48
                                     text: Math.round(modelData * 100) + "%"
                                 }
-                                onActivated: index => controls.changeDisplay("--scale", model[index])
+                                onActivated: index => controls.stageDisplay("--scale", model[index])
+                            }
+                        }
+                        Text {
+                            objectName: "displayDraftSummary"
+                            Layout.fillWidth: true
+                            visible: !!controls.displayDraftChange && !!controls.editableOutput
+                            text: controls.displayDraftChange && controls.editableOutput ? qsTr("현재 %1% · %2 → 변경 %3% · %4")
+                                .arg(Math.round(controls.editableOutput.scale * 100))
+                                .arg(controls.editableOutput.rotation === "normal" ? "0°" : controls.editableOutput.rotation + "°")
+                                .arg(Math.round(controls.draftDisplayScale * 100))
+                                .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°") : ""
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 300 ? 2 : 1
+                            uniformCellWidths: true
+                            ActionButton {
+                                objectName: "displayDraftReset"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 취소")
+                                plain: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.resetDisplayDraft()
+                            }
+                            ActionButton {
+                                objectName: "displayDraftApply"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 미리보기")
+                                accent: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.applyDisplayDraft()
                             }
                         }
                     }
@@ -3730,9 +4055,59 @@ Item {
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
                                 }
+                                ActionButton {
+                                    id: unmountOpener
+                                    objectName: "externalStorageUnmount-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken && controls.stateModel.standaloneMode === true
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                    plain: true
+                                    text: qsTr("마운트 해제")
+                                    label: qsTr("%1 마운트 해제").arg(storageRow.modelData.label)
+                                    onClicked: {
+                                        controls.chooseExternalUnmount(storageRow.modelData);
+                                        Qt.callLater(() => { if (unmountCancel.visible) unmountCancel.forceActiveFocus(Qt.OtherFocusReason); });
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken
+                                        && controls.externalUnmountToken === storageRow.modelData.unmountToken
+                                    spacing: 4
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1의 열린 파일을 닫고 마운트를 해제할까요?").arg(storageRow.modelData.label)
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WrapAnywhere
+                                        color: controls.theme.ink
+                                        font.family: controls.theme.fontFamily
+                                        font.pixelSize: controls.theme.typeScale.caption
+                                    }
+                                    ActionButton {
+                                        id: unmountCancel
+                                        objectName: "externalStorageCancel-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("취소")
+                                        onClicked: {
+                                            controls.externalUnmountToken = "";
+                                            unmountOpener.forceActiveFocus(Qt.OtherFocusReason);
+                                        }
+                                        Keys.onEscapePressed: click()
+                                    }
+                                    ActionButton {
+                                        objectName: "externalStorageConfirm-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("해제 확인")
+                                        label: qsTr("%1 마운트 해제 확인").arg(storageRow.modelData.label)
+                                        enabled: !externalStorageRequest.running
+                                        onClicked: controls.confirmExternalUnmount()
+                                        Keys.onEscapePressed: unmountCancel.click()
+                                    }
+                                }
                             }
                         }
                         ActionButton {
+                            id: externalStorageRefresh
                             objectName: "externalStorageRefresh"
                             Layout.fillWidth: true
                             enabled: !externalStorageRequest.running

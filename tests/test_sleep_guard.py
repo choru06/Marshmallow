@@ -70,7 +70,10 @@ class GuardTests(unittest.TestCase):
         calls = []
         def ipc(method, deadline):
             calls.append(method)
-            return answers.pop(0) if answers else 'pending'
+            answer = answers.pop(0) if answers else 'pending'
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         with patch.dict(os.environ, self.env, clear=True), patch.object(guard, 'active_session', return_value=self.context), \
              patch.object(guard.bridge, 'managed_session_request', return_value=True), \
              patch.object(guard, 'shell_ipc', side_effect=ipc), \
@@ -94,8 +97,32 @@ class GuardTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(swaylock, 0)
 
+    def test_native_pending_retries_failed_observation_without_second_locker(self):
+        for error in (OSError('IPC unavailable'), ValueError('invalid IPC'),
+                      subprocess.TimeoutExpired('qs', 0.1), ''):
+            with self.subTest(error=error):
+                result, calls, swaylock = self.native_event(['pending', error, 'secure'])
+                self.assertTrue(result)
+                self.assertEqual(calls, ['lockForSleep', 'lockState', 'lockState'])
+                self.assertEqual(swaylock, 0)
+
+    def test_native_pending_persistent_ipc_error_never_falls_back(self):
+        for error in (subprocess.TimeoutExpired('qs', 0.1), ''):
+            with self.subTest(error=error):
+                result, calls, swaylock = self.native_event(['pending'] + [error] * 20)
+                self.assertFalse(result)
+                self.assertGreaterEqual(len(calls), 3)
+                self.assertEqual(calls.count('lockForSleep'), 1)
+                self.assertTrue(all(method == 'lockState' for method in calls[1:]))
+                self.assertEqual(swaylock, 0)
+
+    def test_late_secure_reply_is_not_confirmation_within_budget(self):
+        with patch.object(guard, 'shell_ipc', return_value='secure'), \
+             patch.object(guard.time, 'monotonic', return_value=2.0):
+            self.assertFalse(guard.native_lock_before_deadline(1.0))
+
     def test_swaylock_provider_or_missing_shell_keeps_swaylock_path(self):
-        for answer in ('unavailable', '', 'garbage'):
+        for answer in ('unavailable', '', 'garbage', OSError('qs unavailable')):
             with self.subTest(answer=answer):
                 result, calls, swaylock = self.native_event([answer])
                 self.assertTrue(result)

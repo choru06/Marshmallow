@@ -479,6 +479,12 @@ function radioResult(record, verb, setting) {
     if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;
+    if (verb === "power-profile") {
+        const messages = {"target-unavailable":"선택한 전원 모드를 사용할 수 없습니다.", rejected:"전원 모드 변경 권한 또는 시스템 상태를 확인하세요.",
+            unavailable:"전원 모드 서비스 연결을 확인하세요.", expired:"전원 모드 변경 요청이 만료되었습니다.", unconfirmed:"전원 모드 변경 결과를 확인하지 못했습니다."};
+        return {ok:record.ok,value:decoded.value,message:record.ok ? "" : Object.prototype.hasOwnProperty.call(messages,record.error)
+            ? messages[record.error] : "전원 모드를 변경하지 못했습니다. 다시 시도하세요."};
+    }
     const messages = {"target-unavailable":"저장된 연결 대상을 찾을 수 없습니다.","ambiguous-target":"동일한 이름 또는 주소의 연결이 여러 개입니다.",blocked:"무선 차단 스위치나 비행기 모드를 확인하세요.",rejected:"무선 제어 권한 또는 시스템 상태를 확인하세요.","ambiguous-adapter":"블루투스 어댑터를 하나로 특정할 수 없습니다.",unavailable:"무선 서비스 연결을 확인하세요.",expired:"무선 요청이 만료되었습니다.",unconfirmed:"무선 설정 결과를 확인하지 못했습니다."};
     if (verb === "wifi-join-secure") Object.assign(messages, wifiJoinMessages);
     const known = Object.prototype.hasOwnProperty.call(messages,record.error);
@@ -530,7 +536,10 @@ function externalStorageRows(value) {
             || typeof row.mounted !== "boolean" || typeof row.url !== "string" || row.url.length > 8192
             || (row.url !== "" && (!row.mounted || !row.url.startsWith("file:///")))) return null;
         seen.add(row.device);
-        rows.push({device:row.device,label:row.label,mounted:row.mounted,url:row.url});
+        const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
+        if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
+            normalized.unmountToken = row.unmountToken;
+        rows.push(normalized);
     }
     return {rows:rows,truncated:value.truncated};
 }
@@ -752,4 +761,18 @@ function lockClockFormat(choice) { return choice === "12h" ? "AP h:mm" : "HH:mm"
 function lockWeatherSummary(data, label, temperature) {
     if (!data || typeof label !== "string" || !label) return "";
     return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
+}
+
+// Staging never invents a setting. Omit unchanged options (including an
+// existing scale outside the GUI's selectable range) from the helper command.
+function displayChange(original,scale,rotation) {
+    const rotations=["normal","90","180","270"], scales=[1,1.25,1.5,1.75,2,2.5,3];
+    if (!original || typeof original.name!=="string" || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(original.name)
+            || !Number.isFinite(original.scale) || original.scale<0.5 || original.scale>4
+            || !rotations.includes(original.rotation) || !rotations.includes(rotation)
+            || !Number.isFinite(scale) || (scale!==original.scale && !scales.includes(scale))) return null;
+    const args=[];
+    if (scale!==original.scale) args.push("--scale",String(scale));
+    if (rotation!==original.rotation) args.push("--rotation",rotation);
+    return args.length ? {scale:scale,rotation:rotation,args:args} : null;
 }
