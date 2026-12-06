@@ -93,7 +93,7 @@ fn clean_name(name: Option<&str>, address: &str) -> Option<String> {
     if plain(name) == address { return None; }
     Some(name.chars().take(MAX_NAME).collect())
 }
-fn device_kind(icon: Option<&str>) -> &'static str {
+pub(crate) fn device_kind(icon: Option<&str>) -> &'static str {
     match icon.unwrap_or("") {
         icon if icon.starts_with("audio-") => "audio",
         "input-keyboard" => "keyboard",

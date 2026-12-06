@@ -106,6 +106,43 @@ function bluetoothBatteryPercent(row) {
     return row && row.connected === true && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
 }
 
+// Paired device identity is its validated address, not a mutable display name.
+function btPairedKind(row) {
+    return row && ["audio","keyboard","mouse","gamepad","phone","computer"].includes(row.kind) ? row.kind : "";
+}
+function btPairedSummary(rows) {
+    if (!Array.isArray(rows)) return null;
+    const seen = new Set();
+    let connected = 0;
+    for (const row of rows) {
+        if (!row || typeof row.address !== "string" || !btAddressPattern.test(row.address)
+                || typeof row.name !== "string" || typeof row.connected !== "boolean") return null;
+        const address = row.address.toUpperCase();
+        if (seen.has(address)) return null;
+        seen.add(address);
+        if (row.connected) connected++;
+    }
+    return {total:rows.length,connected:connected,disconnected:rows.length-connected};
+}
+function btPairedRows(rows, filter) {
+    if (!btPairedSummary(rows) || !["","connected","disconnected"].includes(filter)) return [];
+    const connected = rows.filter(row => row.connected);
+    const disconnected = rows.filter(row => !row.connected);
+    return filter === "connected" ? connected : filter === "disconnected" ? disconnected : connected.concat(disconnected);
+}
+function btPairedDuplicateName(rows, row) {
+    if (!row || typeof row.address !== "string" || typeof row.name !== "string" || !row.name || !Array.isArray(rows)) return false;
+    const name = row.name.normalize("NFKC").toLowerCase().trim();
+    return rows.some(other => other && typeof other.name === "string"
+        && typeof other.address === "string" && other.address.toUpperCase() !== row.address.toUpperCase()
+        && other.name.normalize("NFKC").toLowerCase().trim() === name);
+}
+function btPairedTarget(rows, candidate) {
+    if (!btPairedSummary(rows) || !candidate || typeof candidate.address !== "string") return null;
+    return rows.find(row => row.address.toUpperCase() === candidate.address.toUpperCase()
+        && row.name === candidate.name && row.connected === candidate.connected) || null;
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -129,6 +166,8 @@ function decodeDevice(record) {
             const result = {address: row.address, name: row.name, connected: row.connected};
             const battery = bluetoothBatteryPercent(row);
             if (battery !== null) result.batteryPercent = battery;
+            const kind = btPairedKind(row);
+            if (kind) result.kind = kind;
             return result;
         });
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: devices}};
