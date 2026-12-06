@@ -90,9 +90,13 @@ def probe_interface(connection, Gio, GLib, interface, minimum):
 
 
 def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
-                   prefix, options, parse, cancelled=None):
+                   prefix, options, parse, cancelled=None, *, pinned=None):
     call = dbus_call(connection, Gio, GLib)
     owner, sender = probe_interface(connection, Gio, GLib, interface, minimum)
+    # Multi-request sessions may only continue with their original portal and
+    # caller. Existing single-request consumers do not need to supply a pin.
+    if pinned is not None and (owner, sender) != pinned:
+        raise ValueError('Portal service changed')
     if cancelled is not None and cancelled():
         raise PortalCancelled()
     token = 'mm_' + secrets.token_hex(16)
