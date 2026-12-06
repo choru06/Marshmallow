@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import "StandaloneLogic.js" as Logic
+
+// The lock's decisions, without Wayland or PAM types, so tests can drive it
+// with doubles. LockScreen.qml supplies the real WlSessionLock and PamContext.
+//
+// Fail closed:
+//   - "secure" is reported only from the compositor's confirmation
+//     (WlSessionLock.secure), never from the request itself.
+//   - The only code that sets sessionLock.locked = false is finishUnlock(),
+//     reached from PAM success or logind's Unlock signal for this session.
+//     An exception, an unknown PAM result or a missing surface leaves it true.
+//   - The password lives only in the focused field until PAM asks for it; it
+//     is handed to respond() and the field is cleared in the same step. It is
+//     never copied into a property, logged or stored.
+QtObject {
+    id: control
+
+    // Duck-typed: {locked (writable), secure} and lockStateChanged /
+    // secureStateChanged signals, as WlSessionLock provides.
+    required property var sessionLock
+    // Duck-typed PamContext: active, responseRequired, message,
+    // messageIsError, start(), respond(text), abort().
+    required property var pam
+
+    readonly property bool locked: !!sessionLock && sessionLock.locked === true
+    readonly property bool secure: !!sessionLock && sessionLock.secure === true
+    readonly property string state: Logic.lockStateName(locked, secure)
+
+    // The field whose text answers PAM's next prompt. An item, not its text.
+    property var responder: null
+    property bool authenticating: false
+    // PAM asked for something other than the first password (an OTP, say).
+    property bool secondaryPrompt: false
+    property string message: ""
+    property bool messageIsError: false
+    property int failures: 0
+    property double retryAt: 0
+    property int retrySeconds: 0
+    readonly property bool waiting: retrySeconds > 0
+    readonly property bool canSubmit: locked && !authenticating && !waiting
+    // Bumped after every finished attempt: surfaces clear and refocus fields.
+    property int attempt: 0
+    property bool unlockRequested: false
+
+    signal lockFailed(string reason)   // compositor refused before confirming
+    signal lockEnded()                 // the lock went away without our unlock
+
+    function lock() {
+        if (locked) return true;
+        unlockRequested = false;
+        message = "";
+        messageIsError = false;
+        sessionLock.locked = true;
+        return sessionLock.locked === true;
+    }
+
+    function submit(field) {
+        if (!field || !canSubmit) return false;
+        if (pam.active === true && pam.responseRequired === true) {
+            return answer(field);
+        }
+        if (String(field.text).length === 0) {
+            showMessage("비밀번호를 입력하세요.", false);
+            return false;
+        }
+        responder = field;
+        authenticating = true;
+        secondaryPrompt = false;
+        showMessage("확인하는 중…", false);
+        deadline.restart();
+        let started = false;
+        try { started = pam.start() === true; } catch (_) { started = false; }
+        if (!started) finishAttempt(Logic.lockPamErrorMessage("startFailed"), true, false);
+        return started;
+    }
+    function answer(field) {
+        const target = field || responder;
+        responder = null;
+        secondaryPrompt = false;
+        if (!target) return false;
+        authenticating = true;
+        deadline.restart();
+        try { pam.respond(target.text); }
+        finally { target.text = ""; }
+        return true;
+    }
+    function clearField(field) {
+        if (field && !authenticating) field.text = "";
+        if (!authenticating && !waiting) message = "";
+    }
+
+    // ---- PamContext signals (forwarded by LockScreen.qml) --------------------
+    function pamMessage() {
+        if (pam.responseRequired === true) {
+            if (responder && String(responder.text).length > 0) {
+                answer(responder);
+                return;
+            }
+            // A further question: show PAM's prompt and let the user answer.
+            authenticating = false;
+            secondaryPrompt = true;
+            deadline.stop();
+            showMessage(String(pam.message || "추가 정보를 입력하세요."), false);
+            attempt += 1;
+            return;
+        }
+        if (pam.message) showMessage(String(pam.message), pam.messageIsError === true);
+    }
+    function pamCompleted(result) {
+        const outcome = Logic.lockAuthOutcome(result);
+        if (outcome.unlock) {
+            failures = 0;
+            finishAttempt("", false, false);
+            finishUnlock();
+            return;
+        }
+        if (outcome.failure) failures += 1;
+        finishAttempt(outcome.message, true, outcome.failure || result === "maxTries");
+    }
+    function pamError(error) {
+        finishAttempt(Logic.lockPamErrorMessage(error), true, false);
+    }
+
+    function finishAttempt(text, isError, delayed) {
+        deadline.stop();
+        if (responder) responder.text = "";
+        responder = null;
+        authenticating = false;
+        secondaryPrompt = false;
+        if (pam && pam.active === true) {
+            try { pam.abort(); } catch (_) {}
+        }
+        const delay = delayed ? Math.max(Logic.lockRetryDelayMs(failures), failures >= 3 ? 2000 : 0) : 0;
+        if (delay > 0) {
+            retryAt = Date.now() + delay;
+            retrySeconds = Math.ceil(delay / 1000);
+            retryTick.restart();
+        }
+        if (text) showMessage(text, isError);
+        else if (!waiting) message = "";
+        attempt += 1;
+    }
+    function showMessage(text, isError) {
+        message = text;
+        messageIsError = isError === true;
+    }
+    // Reached only from PAM success or logind's Unlock request.
+    function finishUnlock() {
+        if (!locked) return;
+        unlockRequested = true;
+        message = "";
+        failures = 0;
+        retrySeconds = 0;
+        retryTick.stop();
+        sessionLock.locked = false;
+    }
+    // logind's Unlock signal for this session (loginctl unlock-session).
+    function sessionUnlockRequested() {
+        if (!locked) return false;
+        if (pam.active === true) {
+            try { pam.abort(); } catch (_) {}
+        }
+        if (responder) responder.text = "";
+        responder = null;
+        authenticating = false;
+        finishUnlock();
+        return true;
+    }
+
+    property bool wasSecure: false
+    onSecureChanged: if (secure) wasSecure = true
+    onLockedChanged: {
+        if (locked) return;
+        const confirmed = wasSecure;
+        wasSecure = false;
+        if (unlockRequested) { unlockRequested = false; return; }
+        // The compositor ended or refused the lock: nothing was unlocked here.
+        if (confirmed) lockEnded();
+        else lockFailed("compositor");
+    }
+
+    readonly property Timer deadline: Timer {
+        // A PAM module that never answers must not leave the field disabled.
+        interval: 60000
+        onTriggered: control.finishAttempt("인증 응답이 없습니다. 다시 시도하세요.", true, false)
+    }
+    readonly property Timer retryTick: Timer {
+        interval: 250
+        repeat: true
+        onTriggered: {
+            const left = Math.max(0, Math.ceil((control.retryAt - Date.now()) / 1000));
+            control.retrySeconds = left;
+            if (left === 0) {
+                stop();
+                if (control.messageIsError) control.message = "";
+            }
+        }
+    }
+}

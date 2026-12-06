@@ -204,25 +204,35 @@ Item {
     property bool filterOpen: false
     readonly property bool filterShown: filtering || filterOpen
     property real heldListHeight: 0
-    // A caption or app name matches as typed, by its 초성 ("ㅋㅋㅇ"), or as the
-    // keys typed with the Korean input method left on (or off: "zkzk" → 카카).
+    // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
+    // does not match, every whitespace-separated term must match the same
+    // window (title, app ID or icon), regardless of the order of the terms.
     function matchesFilter(row) {
         const query = Logic.normalized(filterText);
         if (query === "") return true;
-        const caption = String(row.title || "");
+        const caption = Logic.normalized(row.title);
         const name = Logic.normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-        const compact = query.replace(/\s+/g, "");
-        if (name.includes(query)) return true;
-        if (Logic.isInitialsQuery(query) && Logic.initials(Logic.normalized(caption)).includes(compact)) return true;
-        const keys = Logic.keyboardText(query);
-        if (keys.length >= 2 && name.includes(keys)) return true;
-        // Latin keys for a Hangul caption: two keys must start a word, so "zk"
-        // finds 카카오톡 while "ka" does not match the end of 편지함.
-        if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
-        return caption.split(/\s+/).some(word => {
-            const wordKeys = Logic.keyboardText(word);
-            return wordKeys !== "" && (wordKeys.startsWith(compact) || (compact.length >= 3 && wordKeys.includes(compact)));
-        });
+        const compactCaption = caption.replace(/\s+/g, "");
+        const captionInitials = Logic.initials(caption);
+        // Do not redo the title's keyboard conversion for each search word.
+        const captionKeys = caption.split(/\s+/).map(word => Logic.keyboardText(word)).filter(Boolean);
+        function matchesTerm(term) {
+            if (name.includes(term)) return true;
+            const compact = term.replace(/\s+/g, "");
+            if (Logic.isInitialsQuery(term) && captionInitials.includes(compact)) return true;
+            // Allow omitted Hangul spacing without broadening one- or
+            // two-character guesses or joining words across punctuation.
+            if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
+            const keys = Logic.keyboardText(term);
+            if (keys.length >= 2 && name.includes(keys)) return true;
+            // Preserve the short-query guard for Latin keys typed for Hangul.
+            if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+            return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
+                || (compact.length >= 3 && wordKeys.includes(compact)));
+        }
+        if (matchesTerm(query)) return true;
+        const terms = query.split(/\s+/);
+        return terms.length > 1 && terms.every(matchesTerm);
     }
     onFilteringChanged: if (filtering) heldListHeight = list.contentHeight
     onFilterTextChanged: {

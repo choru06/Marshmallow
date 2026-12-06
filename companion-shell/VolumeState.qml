@@ -28,6 +28,67 @@ QtObject {
     })) : snapshot && Array.isArray(snapshot.sinks) ? snapshot.sinks : []
     readonly property var defaultSink: sink ? sink.id : snapshot && snapshot.defaultSink !== undefined
                                                          ? snapshot.defaultSink : null
+    // Only non-stream audio sources are candidates. Keep their live object
+    // identity: PipeWire may reuse a numeric id after a device is unplugged.
+    readonly property var sourceNodes: {
+        if (!Pipewire.ready) return [];
+        const nodes = (Pipewire.nodes && Pipewire.nodes.values) || [];
+        return Array.from(nodes).filter(node => node && node.isSink === false
+            && node.isStream === false && !!node.audio);
+    }
+    property bool sourceSelectionBusy: false
+    property var pendingSource: null
+    property string sourceSelectionMessage: ""
+    readonly property Timer sourceSelectionDeadline: Timer {
+        interval: 5000
+        onTriggered: {
+            state.observeSourceSelection();
+            if (state.sourceSelectionBusy)
+                state.finishSourceSelection("입력 전환을 확인하지 못했어요.");
+        }
+    }
+    onSourceChanged: observeSourceSelection()
+    onSourceNodesChanged: observeSourceSelection()
+
+    function finishSourceSelection(message) {
+        sourceSelectionDeadline.stop();
+        pendingSource = null;
+        sourceSelectionBusy = false;
+        sourceSelectionMessage = message;
+    }
+    function observeSourceSelection() {
+        if (!sourceSelectionBusy) return;
+        if (!pendingSource || !Pipewire.ready || !sourceNodes.includes(pendingSource)) {
+            finishSourceSelection("입력 장치가 사라졌어요. 다시 선택하세요.");
+        } else if (source === pendingSource) {
+            finishSourceSelection("");
+        }
+    }
+    function selectSource(node) {
+        if (sourceSelectionBusy) return false;
+        if (!node || !Pipewire.ready || !sourceNodes.includes(node)) {
+            sourceSelectionMessage = "입력 장치를 다시 선택하세요.";
+            return false;
+        }
+        if (source === node) {
+            sourceSelectionMessage = "";
+            return true;
+        }
+        pendingSource = node;
+        sourceSelectionBusy = true;
+        sourceSelectionMessage = "입력 전환 중…";
+        sourceSelectionDeadline.restart();
+        // This writes only a preference. The actual default is observed
+        // independently; it may remain unchanged or briefly become null.
+        try {
+            Pipewire.preferredDefaultAudioSource = node;
+        } catch (_) {
+            finishSourceSelection("입력 전환에 실패했어요. 다시 선택하세요.");
+            return false;
+        }
+        observeSourceSelection();
+        return true;
+    }
     readonly property bool micAvailable: sourceReady || !!(snapshot && snapshot.mic && snapshot.mic.available)
     readonly property bool micMuted: sourceReady ? source.audio.muted === true
         : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)

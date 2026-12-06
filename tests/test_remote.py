@@ -219,6 +219,30 @@ class RemoteHelperTests(unittest.TestCase):
                 child.kill()
                 child.wait(timeout=2)
 
+    def test_running_client_does_not_claim_authentication_success(self):
+        payload = {"profile": {"server": "pc.local", "username": "tester",
+                               "hdrCompensate": False}, "password": "pw"}
+        fake_proc = MagicMock()
+        fake_proc.stdin = io.StringIO()
+        fake_proc.stderr = io.StringIO("STATUS_LOGON_FAILURE")
+        fake_proc.poll.side_effect = [None, None, 1, 1, 1]
+        fake_proc.returncode = 1
+        out = io.StringIO()
+        with patch.dict(os.environ, {"MARSHMALLOW_RDP_PAYLOAD": json.dumps(payload)}), \
+             patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "require_reachable"), \
+             patch.object(remote, "detect_monitors", return_value=[]), \
+             patch.object(remote.subprocess, "Popen", return_value=fake_proc), \
+             patch.object(remote.time, "monotonic", side_effect=[0, 2]), \
+             patch.object(remote.time, "sleep"), \
+             patch.object(remote.sys, "stdout", out):
+            self.assertEqual(remote.cmd_connect(), 1)
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([event["event"] for event in events], ["connecting", "client-running", "finished"])
+        self.assertNotIn("connected", [event["event"] for event in events])
+        self.assertFalse(events[-1]["ok"])
+        self.assertEqual(events[-1]["code"], "auth-failed")
+
     def test_connect_applies_and_restores_hdr_brightness_and_strips_payload_env(self):
         monitors = remote.merge_monitors(
             remote.parse_kscreen_outputs(KSCREEN_SAMPLE),
@@ -402,6 +426,83 @@ class ReachabilityTests(unittest.TestCase):
             remote.require_reachable("pc.local")
         connect.assert_called_once_with(("pc.local", 3389), timeout=5)
         connect.return_value.close.assert_called_once_with()
+
+
+class RemoteCredentialTests(unittest.TestCase):
+    def setUp(self):
+        self.items = {}
+        self.calls = []
+
+        def run(command, **kwargs):
+            self.calls.append((command, kwargs))
+            start = command.index("app")
+            attrs = dict(zip(command[start::2], command[start + 1::2]))
+            key = attrs["app"], attrs["field"]
+            if command[1] == "lookup":
+                return subprocess.CompletedProcess(command, 0 if key in self.items else 1,
+                                                   self.items.get(key, ""), "")
+            if command[1] == "store":
+                self.items[key] = kwargs["input"]
+            if command[1] == "clear":
+                self.items.pop(key, None)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        for mock in (
+            patch.object(remote.shutil, "which", return_value="/fake/tool"),
+            patch.object(remote.subprocess, "run", side_effect=run),
+            patch.object(remote, "detect_monitors", return_value=[]),
+            patch.object(remote, "load_profiles", return_value=[{"server": "pc.local", "username": "bob"}]),
+            patch.object(remote, "require_reachable", side_effect=RuntimeError("network reached")),
+        ):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def connect(self, username, password=""):
+        body = {"profile": {"server": "pc.local", "username": username}, "password": password}
+        with patch.object(remote, "read_stdin_json", return_value=body):
+            return remote.cmd_connect()
+
+    def test_other_username_never_uses_saved_password(self):
+        self.items.update({("marshmallow-rdp", "user"): "alice", ("marshmallow-rdp", "pass"): "old"})
+        profile = remote.cmd_probe()["profiles"][0]
+        self.assertFalse(profile["hasSecret"])
+        self.assertTrue(profile["hasStoredSecret"])
+        with self.assertRaises(remote.RemoteError) as error:
+            self.connect("bob")
+        self.assertEqual(error.exception.code, "missing-credentials")
+
+    def test_mixed_namespace_never_creates_a_pair(self):
+        self.items.update({("marshmallow-rdp", "user"): "bob", ("win-rdp", "pass"): "old"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
+
+    def test_matching_legacy_and_explicit_password_still_work(self):
+        self.items.update({("win-rdp", "user"): "bob", ("win-rdp", "pass"): "pw"})
+        self.assertTrue(remote.cmd_probe()["profiles"][0]["hasSecret"])
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("bob")
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("alice", "explicit")
+
+    def test_new_pair_is_one_store_and_overrides_legacy(self):
+        self.items.update({("win-rdp", "user"): "bob", ("win-rdp", "pass"): "legacy"})
+        remote.secret_store("pc.local", "alice", "new")
+        stores = [command for command, _ in self.calls if command[1] == "store"]
+        self.assertEqual(len(stores), 1)
+        self.assertEqual(json.loads(self.items["marshmallow-rdp", "credentials-v2"]),
+                         {"username": "alice", "password": "new"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
+        with self.assertRaisesRegex(RuntimeError, "network reached"):
+            self.connect("alice")
+        remote.secret_clear("pc.local")
+        self.assertEqual(self.items, {})
+
+    def test_malformed_new_record_does_not_fall_back(self):
+        self.items.update({("marshmallow-rdp", "credentials-v2"): "{bad",
+                           ("win-rdp", "user"): "bob", ("win-rdp", "pass"): "legacy"})
+        with self.assertRaises(remote.RemoteError):
+            self.connect("bob")
 
 if __name__ == "__main__":
     unittest.main()

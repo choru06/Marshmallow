@@ -44,6 +44,10 @@ Item {
         visible: root.panel === "memo"
         stateModel: memoState
     }
+    Component {
+        id: selectionSpy
+        SignalSpy { target: calendar; signalName: "dateSelected" }
+    }
     TestCase {
         name: "PlannerWidgets"
         when: windowShown
@@ -53,6 +57,8 @@ Item {
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.taskEditorDrafts = {};
+            config.memoDraft = null;
+            memo.saveFailed = false;
             config.settingsWritable = true;
             config.applyOptions(config.normalized({animationsEnabled: false}));
             config.settingsMessage = "";
@@ -61,6 +67,9 @@ Item {
             tasks.pendingAdd = "";
             tasks.pendingEditText = "";
             tasks.pendingClear = [];
+            tasks.pendingUndo = "";
+            tasks.pendingUndoFocus = false;
+            tasks.undoStack = [];
             tasks.clearTarget = [];
             tasks.rowLimit = 0;
             if (tasks.editId) tasks.finishEdit(false, "");
@@ -253,6 +262,50 @@ Item {
             compare(findChild(calendar, "calendarSelectionRow").visible, true);
             compare(findChild(calendar, "calendarToday").visible, true);
             calendarScroll.width = 300;
+        }
+        function test_calendar_clock_ticks_do_not_reselect_or_scroll_same_day() {
+            const spy = createTemporaryObject(selectionSpy, root);
+            verify(spy.valid);
+            const oldWidth = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.showToday();
+                wait(20);
+                const dates = calendar.gridViewport;
+                const end = dates.contentWidth - dates.width;
+                verify(end > selectedDay().x);
+                dates.contentX = end;
+                spy.clear();
+                calendar.today = new Date(2024, 1, 28, 12, 1);
+                wait(20);
+                compare(spy.count, 0);
+                compareDate(calendar.selectedDate, 2024, 1, 28);
+                compare(dates.contentX, end);
+                verify(calendar.followingToday);
+                calendar.today = new Date(2024, 1, 29, 0);
+                tryCompare(spy, "count", 1);
+                compareDate(calendar.selectedDate, 2024, 1, 29);
+                calendar.today = new Date(2024, 1, 29, 0, 1);
+                wait(20);
+                compare(spy.count, 1);
+            } finally {
+                calendarScroll.width = oldWidth;
+            }
+        }
+        function test_calendar_today_button_restores_keyboard_to_selected_date() {
+            calendar.moveMonth(1, false);
+            wait(20);
+            const todayButton = findChild(calendar, "calendarToday");
+            verify(todayButton.visible);
+            todayButton.forceActiveFocus(Qt.TabFocusReason);
+            verify(todayButton.activeFocus);
+            keyClick(Qt.Key_Return);
+            compareDate(calendar.selectedDate, 2024, 1, 28);
+            verify(!todayButton.visible);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Right);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            tryVerify(() => selectedDay().activeFocus);
         }
         function test_calendar_midnight_only_follows_today_until_browsing() {
             calendar.showToday();
@@ -623,6 +676,55 @@ Item {
             compare(config.tasks.length, 1);
             compare(config.tasks[0].id, "second");
         }
+        function test_failed_task_undo_retains_record_and_retries() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("b", true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            tasks.undoRemove();
+            compare(tasks.pendingUndo, "b");
+            verify(!tasks.canUndo);
+            compare(tasks.undoStack.length, 1);
+            compare(config.tasks.length, 1);
+            store.failSave();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.length, 1);
+            compare(tasks.undoItem.id, "b");
+            verify(tasks.submissionMessage.includes("다시 시도"));
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks, "taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.map(item => item.id).join(","), "a,b");
+            verify(config.tasks[1].done);
+            compare(tasks.undoStack.length, 0);
+        }
+        function test_failed_task_deletion_does_not_leave_a_stale_undo() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("a", true);
+            finishWrites();
+            tryCompare(tasks, "canUndo", true);
+            tasks.changeTask("b", true);
+            verify(!tasks.canUndo);
+            store.failSave();
+            tryCompare(tasks, "canUndo", true);
+            tryVerify(() => tasks.undoStack.length === 1);
+            compare(tasks.undoItem.id, "a");
+            compare(config.tasks.map(item => item.id).join(","), "b");
+            tasks.undoRemove();
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.map(item => item.id).join(","), "a,b");
+            compare(tasks.undoStack.length, 0);
+        }
         function test_task_delete_can_be_undone_in_place_and_empty_list_is_quiet() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
                 tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}, {id: "c", text: "셋째", done: false}]}));
@@ -687,6 +789,59 @@ Item {
             finishWrites();
             compare(config.tasks.map(item => item.id).join(","), "a,b,c", "both come back in their places");
             compare(findChild(tasks, "taskUndoRow").visible, false);
+        }
+        function test_memo_retry_keeps_draft_until_acknowledgement() {
+            root.panel = "memo";
+            const note = findChild(memo, "memoText");
+            const status = findChild(memo, "memoStatus");
+            note.text = "보관할 메모";
+            tryVerify(() => config.optionsSaving, 2000);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memo, "");
+            compare(note.text, "보관할 메모");
+            compare(config.memoDraft, "보관할 메모");
+            const retry = findChild(memo, "memoRetrySave");
+            verify(retry.visible && retry.enabled);
+            verify(retry.width >= 48 && retry.height >= 48);
+            retry.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(memo.retryPending);
+            compare(status.text, "저장 중…");
+            verify(!retry.enabled);
+            verify(note.activeFocus);
+            verify(!memo.retrySave(false), "a pending retry cannot submit twice");
+            finishWrites();
+            compare(config.memo, "보관할 메모");
+            compare(note.text, config.memo);
+            compare(config.memoDraft, null);
+            compare(status.text, "저장됨");
+            tryVerify(() => findChild(memo, "memoRetrySave") === null);
+        }
+        function test_memo_retry_failure_and_empty_draft() {
+            root.panel = "memo";
+            const note = findChild(memo, "memoText");
+            note.text = "원래 메모";
+            tryVerify(() => config.optionsSaving, 2000);
+            finishWrites();
+            note.clear();
+            tryVerify(() => config.optionsSaving, 2000);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memo, "원래 메모");
+            compare(config.memoDraft, "");
+            compare(note.text, "");
+            verify(memo.retrySave(false));
+            tryVerify(() => config.pendingOptions !== null);
+            store.failSave();
+            tryVerify(() => memo.canRetry);
+            compare(config.memoDraft, "");
+            compare(config.memo, "원래 메모");
+            verify(memo.retrySave(false));
+            finishWrites();
+            compare(config.memo, "");
+            compare(config.memoDraft, null);
+            compare(memo.saveFailed, false);
         }
         function test_memo_footer_shows_its_own_save_state_only() {
             root.panel = "memo";
@@ -765,6 +920,100 @@ Item {
             config.saveProfile("내 달력");
             finishWrites();
             compare(Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings, "tasks"), false);
+        }
+        function test_task_progress_and_empty_guidance() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "하나", done: true}, {id: "b", text: "둘", done: true}, {id: "c", text: "셋", done: true},
+                    {id: "d", text: "넷", done: false}, {id: "e", text: "다섯", done: false}, {id: "f", text: "여섯", done: false},
+                    {id: "g", text: "일곱", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            compare(findChild(tasks, "tasksCount").text, "3/7 완료 · 남은 4개");
+            const bar = findChild(tasks, "tasksProgress");
+            verify(bar.visible);
+            compare(bar.Accessible.name, "할 일 진행 3/7 완료");
+            compare(bar.children[0].width, bar.width * 3 / 7);
+            compare(findChild(tasks, "tasksEmpty").visible, false);
+            config.setOption("tasksShowCompleted", false);
+            config.setOption("tasks", config.tasks.map(item => ({id: item.id, text: item.text, done: true})));
+            finishWrites();
+            compare(findChild(tasks, "tasksCount").text, "7/7 완료");
+            const empty = findChild(tasks, "tasksEmpty");
+            verify(empty.visible);
+            verify(empty.text.includes("전체"), "a filtered empty list says where the tasks went");
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: []}));
+            wait(20);
+            compare(findChild(tasks, "tasksProgressRow").visible, false);
+            verify(findChild(tasks, "tasksEmpty").text.includes("추가"), "an empty list says how to start");
+        }
+        function test_task_rows_keyboard_move_edit_and_delete() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}, {id: "c", text: "셋째", done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const first = findChild(tasks, "taskToggle_a");
+            compare(first.Accessible.checked, false);
+            compare(findChild(tasks, "taskToggle_b").Accessible.checked, true);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            verify(findChild(tasks, "taskToggle_b").activeFocus);
+            verify(findChild(tasks, "taskToggle_b").visualFocus, "the focused row shows its focus ring");
+            keyClick(Qt.Key_End);
+            verify(findChild(tasks, "taskToggle_c").activeFocus);
+            keyClick(Qt.Key_Down);
+            verify(findChild(tasks, "taskToggle_c").activeFocus, "the last row stays put");
+            keyClick(Qt.Key_Home);
+            verify(first.activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(first.activeFocus, "the first row stays put");
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Up);
+            verify(first.activeFocus);
+            compare(store.writeCount, 0, "moving never writes");
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks[0].done, true);
+            tryVerify(() => findChild(tasks, "taskToggle_a").activeFocus);
+            keyClick(Qt.Key_F2);
+            compare(tasks.editId, "a");
+            verify(entry.activeFocus);
+            compare(entry.text, "첫째");
+            tasks.finishEdit(true, "");
+            tryVerify(() => findChild(tasks, "taskEdit_a").activeFocus);
+            findChild(tasks, "taskToggle_c").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.editId, "c", "Enter edits instead of toggling");
+            compare(config.tasks[2].done, false);
+            tasks.finishEdit(false, "");
+            findChild(tasks, "taskToggle_b").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Delete);
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "a,c");
+            tryVerify(() => findChild(tasks, "taskToggle_c") && findChild(tasks, "taskToggle_c").activeFocus);
+            compare(tasks.undoItem.id, "b", "a keyboard delete can be undone like a tap");
+            keyClick(Qt.Key_Delete, Qt.ControlModifier);
+            compare(config.tasks.length, 2, "a modified Delete is not a delete");
+        }
+        function test_long_task_wraps_to_two_lines_and_keeps_full_name() {
+            const long = "주간 회의 자료를 정리하고 지난 분기 매출 보고서의 오류를 확인한 뒤 팀원에게 공유하고 다음 주 일정까지 미리 맞춰 두기";
+            config.applyOptions(config.normalized({animationsEnabled: false, tasks: [{id: "long", text: long, done: false}]}));
+            root.panel = "tasks";
+            wait(20);
+            const toggle = findChild(tasks, "taskToggle_long");
+            compare(toggle.Accessible.name, long);
+            let label = null;
+            const queue = [toggle.contentItem];
+            while (queue.length && !label) {
+                const item = queue.shift();
+                if (item.text === long) label = item;
+                else for (const child of item.children) queue.push(child);
+            }
+            verify(label);
+            compare(label.maximumLineCount, 2);
+            verify(label.truncated, "a long task is cut after two lines");
+            compare(label.lineCount, 2);
+            verify(toggle.height >= 48);
+            verify(findChild(tasks, "taskEdit_long").width >= 48 && findChild(tasks, "taskEdit_long").height >= 48);
         }
     }
 }

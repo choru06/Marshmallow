@@ -72,6 +72,58 @@ Rectangle {
     radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 20, height / 2)
     color: theme.card
 
+    // Capture the player revision and observed setting at press, so a
+    // player switch/restart or external change cannot redirect a tap.
+    component QueueButton: TouchButton {
+        required property var observed
+        required property bool queueAvailable
+        visible: queueAvailable
+        enabled: queueAvailable
+        property int pressedRevision: -1
+        property var pressedValue: null
+        property var pressedPlayback: null
+        property bool invalidatedPress: false
+        theme: card.theme
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        baseHeight: 48
+        onPressed: {
+            pressedRevision = card.playback.playerRevision;
+            pressedValue = observed;
+            pressedPlayback = card.playback;
+            invalidatedPress = false;
+        }
+        onObservedChanged: if (pressedRevision !== -1 && observed !== pressedValue) invalidatedPress = true
+        onCanceled: resetPress()
+        function resetPress() {
+            pressedRevision = -1;
+            pressedValue = null;
+            pressedPlayback = null;
+            invalidatedPress = false;
+        }
+        function applyChange(method) {
+            const hasPress = pressedRevision !== -1;
+            const revision = hasPress ? pressedRevision : card.playback.playerRevision;
+            const value = hasPress ? pressedValue : observed;
+            const same = !hasPress || (pressedPlayback === card.playback && !invalidatedPress);
+            resetPress();
+            if (same && typeof card.playback[method] === "function")
+                card.playback[method](revision, value);
+        }
+    }
+
+    component TransportButton: TouchButton {
+        id: transport
+        required property string transportCommand
+        property real seconds: 0
+        MediaActionGuard {
+            control: transport
+            media: card.playback
+            transportCommand: transport.transportCommand
+            seconds: transport.seconds
+        }
+    }
+
     // Only a card without a host's MediaState watches MPRIS itself.
     Loader {
         id: ownMedia
@@ -279,6 +331,43 @@ Rectangle {
                 ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
             onClicked: card.playback.togglePlayerSelection()
         }
+        GridLayout {
+            id: queueControls
+            Layout.fillWidth: true
+            visible: shuffleButton.queueAvailable || repeatButton.queueAvailable
+            columns: !shuffleButton.queueAvailable || !repeatButton.queueAvailable
+                || content.width < 300 || card.theme.typeScale.control > 18 ? 1 : 2
+            columnSpacing: 8
+            rowSpacing: 4
+            QueueButton {
+                id: shuffleButton
+                objectName: "mediaCardShuffle"
+                observed: card.playback.shuffleValue
+                queueAvailable: card.present && typeof observed === "boolean"
+                    && typeof card.playback.changeShuffle === "function"
+                accent: observed === true
+                text: observed === true ? "셔플 켜짐" : "셔플 꺼짐"
+                label: "셔플"
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: observed === true
+                Accessible.description: text
+                onClicked: applyChange("changeShuffle")
+            }
+            QueueButton {
+                id: repeatButton
+                objectName: "mediaCardRepeat"
+                observed: card.playback.loopMode
+                queueAvailable: card.present && ["none", "playlist", "track"].includes(observed)
+                    && typeof card.playback.changeLoop === "function"
+                accent: observed === "playlist" || observed === "track"
+                text: observed === "playlist" ? "전체 반복" : observed === "track" ? "한 곡 반복" : "반복 꺼짐"
+                label: "반복 재생: " + text
+                Accessible.description: observed === "none" ? "전체 반복으로 변경" : observed === "playlist"
+                    ? "한 곡 반복으로 변경" : "반복 끄기"
+                onClicked: applyChange("changeLoop")
+            }
+        }
         MediaSeekBar {
             objectName: "mediaCardSeek"
             theme: card.theme
@@ -292,7 +381,7 @@ Rectangle {
             columns: narrow ? 3 : 5
             columnSpacing: 8
             rowSpacing: 8
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardPrevious"
                 theme: card.theme
                 Layout.row: 0
@@ -304,9 +393,9 @@ Rectangle {
                 symbol: "skip-back"
                 label: "이전 곡"
                 enabled: card.playback.canPrevious === true
-                onClicked: card.playback.previous()
+                transportCommand: "previous"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardToggle"
                 theme: card.theme
                 Layout.row: 0
@@ -318,9 +407,9 @@ Rectangle {
                 symbol: card.playback.playing ? "pause" : "play"
                 label: card.playback.playing ? "일시 정지" : "재생"
                 enabled: card.playback.canToggle === true
-                onClicked: card.playback.toggle()
+                transportCommand: "toggle"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardNext"
                 theme: card.theme
                 Layout.row: 0
@@ -332,9 +421,9 @@ Rectangle {
                 symbol: "skip-next"
                 label: "다음 곡"
                 enabled: card.playback.canNext === true
-                onClicked: card.playback.next()
+                transportCommand: "next"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardSeekBack"
                 theme: card.theme
                 Layout.row: parent.narrow ? 1 : 0
@@ -348,9 +437,10 @@ Rectangle {
                 text: "−" + card.seekStep + "초"
                 label: card.seekStep + "초 뒤로 이동"
                 enabled: card.playback.canSeek === true
-                onClicked: card.playback.seekBy(-card.seekStep, card.playback.trackKey)
+                transportCommand: "seekBy"
+                seconds: -card.seekStep
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardSeekForward"
                 theme: card.theme
                 Layout.row: parent.narrow ? 1 : 0
@@ -364,7 +454,8 @@ Rectangle {
                 text: "+" + card.seekStep + "초"
                 label: card.seekStep + "초 앞으로 이동"
                 enabled: card.playback.canSeek === true
-                onClicked: card.playback.seekBy(card.seekStep, card.playback.trackKey)
+                transportCommand: "seekBy"
+                seconds: card.seekStep
             }
         }
     }

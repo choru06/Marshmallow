@@ -13,6 +13,11 @@ Item {
     required property real maximum
     required property real increment
     property string unit: ""
+    // Optional: shows the value another way (a time of day); the slider stays numeric.
+    property var formatValue: null
+    function valueLabel(amount) {
+        return typeof formatValue === "function" ? String(formatValue(amount)) : Number(amount.toFixed(2)) + unit;
+    }
     property bool divider: true
     signal settled(real amount)
 
@@ -84,7 +89,7 @@ Item {
             snapMode: Slider.SnapAlways
             focusPolicy: Qt.StrongFocus
             Accessible.name: row.title
-            Accessible.description: Number(value.toFixed(2)) + row.unit
+            Accessible.description: row.valueLabel(value)
             // A visibility or enabled change can cancel the press while its
             // binding is still evaluating. Defer pointer release processing;
             // keyboard moves remain synchronous.
@@ -164,7 +169,7 @@ Item {
             Layout.column: row.stacked ? 1 : 2
             Layout.preferredWidth: row.stacked ? implicitWidth : 46
             horizontalAlignment: Text.AlignRight
-            text: Number(slider.value.toFixed(2)) + row.unit
+            text: row.valueLabel(slider.value)
             textFormat: Text.PlainText
             font.family: row.theme.fontFamily
             font.variableAxes: row.theme.fontAxes(Font.Normal)

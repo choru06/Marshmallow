@@ -25,6 +25,10 @@ SCHEMA = """CREATE TABLE notes (
 
 PIN_COLUMN = "pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1))"
 SCHEMA_V2 = SCHEMA[:-1] + ", " + PIN_COLUMN + ")"
+MAX_TAGS = 8
+MAX_TAG_LENGTH = 24
+TAG_COLUMN = "tags TEXT NOT NULL DEFAULT '' CHECK(length(tags)<=206)"
+SCHEMA_V3 = SCHEMA_V2[:-1] + ", " + TAG_COLUMN + ")"
 SORT_MODES = ("recent", "oldest", "title")
 
 
@@ -67,6 +71,24 @@ def search_key(value):
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
 
 
+def normalize_tags(value):
+    """Canonical comma-separated labels, preserving the first spelling."""
+    if (type(value) is not str or len(value) > 1024
+            or any(unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") for ch in value)):
+        raise NotesError("invalid-tags")
+    labels = {}
+    for part in value.split(","):
+        label = unicodedata.normalize("NFC", part.strip())
+        if not label:
+            continue
+        if len(label) > MAX_TAG_LENGTH:
+            raise NotesError("invalid-tags")
+        labels.setdefault(search_key(label), label)
+        if len(labels) > MAX_TAGS:
+            raise NotesError("invalid-tags")
+    return ", ".join(labels.values())
+
+
 class NotesStore:
     def __init__(self, path):
         self.path = private_path(path)
@@ -87,17 +109,18 @@ class NotesStore:
                 # Never reinterpret an arbitrary existing database as our own.
                 if self.db.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone():
                     raise NotesError("unsupported-schema")
-                self.db.execute(SCHEMA_V2)
-                self.db.execute("PRAGMA user_version=2")
-            elif version == 1:
+                self.db.execute(SCHEMA_V3)
+            elif version in (1, 2):
                 # Verify the complete old schema before touching existing data.
-                self._verify_schema(SCHEMA)
-                self.db.execute("ALTER TABLE notes ADD COLUMN " + PIN_COLUMN)
-                self.db.execute("PRAGMA user_version=2")
-            elif version != 2:
+                self._verify_schema(SCHEMA if version == 1 else SCHEMA_V2)
+                if version == 1:
+                    self.db.execute("ALTER TABLE notes ADD COLUMN " + PIN_COLUMN)
+                self.db.execute("ALTER TABLE notes ADD COLUMN " + TAG_COLUMN)
+            elif version != 3:
                 raise NotesError("unsupported-schema")
-            self._verify_schema(SCHEMA_V2)
-            self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned FROM notes LIMIT 0")
+            self._verify_schema(SCHEMA_V3)
+            self.db.execute("PRAGMA user_version=3")
+            self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -137,15 +160,18 @@ class NotesStore:
         except UnicodeError:
             raise NotesError("invalid-content") from None
 
-    def list(self, query="", trashed=False, sort="recent"):
+    def list(self, query="", trashed=False, sort="recent", tag=""):
         if (type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool
                 or type(sort) is not str or sort not in SORT_MODES):
             raise NotesError("invalid-query")
+        if type(tag) is not str or "," in tag:
+            raise NotesError("invalid-tags")
+        tag_key = search_key(normalize_tags(tag))
         # Match every distinct word, in any order, across title and body.
         terms = tuple(dict.fromkeys(search_key(query).split()))
         # Browsing either list needs metadata only. In particular, do not
         # materialize potentially large private bodies in SQLite's sorter.
-        columns = "id,title,revision,updated,trashed,pinned" + (",body" if terms else "")
+        columns = "id,title,revision,updated,trashed,pinned,tags" + (",body" if terms else "")
         rows = self.db.execute(
             f"SELECT {columns} FROM notes WHERE trashed=? ORDER BY updated DESC,id LIMIT ?",
             (int(trashed), MAX_NOTES + 1))
@@ -154,6 +180,8 @@ class NotesStore:
             if count > MAX_NOTES:
                 raise NotesError("limit")
             note = dict(row)
+            if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
+                continue
             if not terms:
                 found.append(note)
                 continue
@@ -180,7 +208,7 @@ class NotesStore:
     def get(self, note_id):
         self._id(note_id)
         row = self.db.execute(
-            "SELECT id,title,body,revision,updated,trashed,pinned FROM notes WHERE id=?", (note_id,)).fetchone()
+            "SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes WHERE id=?", (note_id,)).fetchone()
         if row is None:
             raise NotesError("not-found")
         return dict(row)
@@ -256,6 +284,25 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
+            self.db.execute("COMMIT")
+            return snapshot
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def set_tags(self, note_id, revision, tags):
+        self._id(note_id)
+        self._revision(revision)
+        tags = normalize_tags(tags)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            snapshot = self.get(note_id)
+            if snapshot["revision"] != revision or snapshot["trashed"]:
+                raise NotesError("stale-revision")
+            # Metadata edits do not change the content's last modified time.
+            if snapshot["tags"] != tags:
+                self.db.execute("UPDATE notes SET tags=?,revision=revision+1 WHERE id=?", (tags, note_id))
+                snapshot = self.get(note_id)
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:

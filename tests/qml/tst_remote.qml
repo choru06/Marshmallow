@@ -21,7 +21,7 @@ Item {
         property bool probedOnce: true
         property string phase: "idle"
         readonly property bool active: phase !== "idle"
-        readonly property bool connected: phase === "connected"
+        readonly property bool clientRunning: phase === "client-running"
         property string activeServer: ""
         property string activeMonitor: ""
         property int activeDpi: 0
@@ -57,7 +57,7 @@ Item {
         function clearSecret(server) { calls.push({fn: "clearSecret", server: server}); }
         function connect(profile, password, savePassword) {
             calls.push({fn: "connect", profile: profile, password: password, savePassword: savePassword});
-            phase = "connected";
+            phase = "client-running";
             activeServer = profile.server;
             activeMonitor = "내장 화면";
             activeDpi = profile.dpiScale || 125;
@@ -160,7 +160,7 @@ Item {
 
             // Connect using saved secret
             child("remoteConnectButton").clicked();
-            verify(mockRemote.connected);
+            verify(mockRemote.clientRunning);
             const connectCall = mockRemote.calls.find(c => c.fn === "connect");
             verify(!!connectCall);
             compare(connectCall.profile.hdrBrightness, 50);
@@ -171,6 +171,27 @@ Item {
             // Disconnect from hero card
             child("remoteHeroDisconnect").clicked();
             verify(!mockRemote.active);
+        }
+
+        function test_changed_account_requires_a_password_but_keeps_clear_action() {
+            create(panelComponent);
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            verify(!widget.hasSavedSecret);
+            verify(child("remoteClearSecret").visible);
+            widget.submitConnect();
+            verify(!mockRemote.active);
+            compare(mockRemote.calls.length, 0);
+            verify(mockRemote.errorMessage.includes("비밀번호"));
+            widget.usernameText = "tester";
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            widget.passwordText = "new password";
+            widget.submitConnect();
+            verify(mockRemote.active);
+            const call = mockRemote.calls.find(c => c.fn === "connect");
+            compare(call.profile.username, "other-user");
+            compare(call.password, "new password");
         }
 
         function test_surface_opens_remote_page_with_title_and_dark_theme() {
@@ -273,6 +294,43 @@ Item {
             worker.running = false;
             worker.exited(0, 0);
             verify(state.connect(mockRemote.profiles[0], "", false));
+        }
+        function test_running_client_does_not_claim_connected_and_reports_late_failure() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            create(panelComponent, {remoteState: state, width: 360});
+            const notices = [];
+            state.notified.connect(message => notices.push(message));
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            state.handleSessionLine(JSON.stringify({event: "client-running", server: "pc.local", dpi: 125}));
+            compare(state.phase, "client-running");
+            verify(state.active && state.clientRunning);
+            verify(child("remoteReadinessNotice").visible);
+            verify(child("remoteHeroTitle").text.includes("클라이언트 실행 중"));
+            compare(child("remoteConnectButton").text, "클라이언트 종료");
+            compare(notices.length, 0);
+            state.handleSessionLine(JSON.stringify({event: "connected", server: "stale.local"}));
+            compare(state.activeServer, "pc.local");
+            compare(notices.length, 0);
+            verify(!state.connect(mockRemote.profiles[0], "", false));
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "로그인 실패"}));
+            compare(state.phase, "idle");
+            compare(state.errorMessage, "로그인 실패");
+            compare(notices.join(","), "로그인 실패");
+            verify(!child("remoteReadinessNotice").visible);
+        }
+        function test_legacy_running_event_and_cancel_remain_unverified() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            state.handleSessionLine(JSON.stringify({event: "connected", server: "pc.local"}));
+            compare(state.phase, "client-running");
+            verify(!state.statusText.includes("연결됨"));
+            verify(state.disconnect());
+            state.handleSessionLine(JSON.stringify({event: "client-running", server: "late.local"}));
+            compare(state.phase, "disconnecting");
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: true, message: "종료 완료"}));
+            compare(state.phase, "idle");
         }
         function test_session_failed_start_recovers_and_can_retry() {
             const state = createRemote();

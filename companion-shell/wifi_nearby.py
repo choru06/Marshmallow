@@ -37,6 +37,23 @@ def fields(line):
     return None if escaped else result + ["".join(part)]
 
 
+def security_kind(security):
+    """nmcli's SECURITY column as what the shell can offer for it.
+
+    "personal" (WPA/WPA2/WPA3 with a passphrase) can be joined with a password
+    in the standalone session; "enterprise" (802.1X) and "other" (WEP, OWE, …)
+    cannot, and the shell says so instead of offering a password field.
+    """
+    if security in ("", "--"):
+        return "open"
+    tokens = security.split()
+    if "802.1X" in tokens:
+        return "enterprise"
+    if tokens and all(token in ("WPA1", "WPA2", "WPA3") for token in tokens):
+        return "personal"
+    return "other"
+
+
 def parse_scan(raw):
     rows, conflicts = {}, set()
     for line in raw.split("\n"):
@@ -48,11 +65,12 @@ def parse_scan(raw):
                 or not re.fullmatch(r"[0-9]{1,3}", signal) or int(signal) > 100):
             continue
         address = address.upper()
+        kind = security_kind(security)
         item = {"name": name, "bssid": address, "signal": int(signal),
-                "open": security in ("", "--"), "active": active == "*"}
+                "open": kind == "open", "security": kind, "active": active == "*"}
         previous = rows.get(address)
         if previous:
-            if previous["name"] != name or previous["open"] != item["open"]:
+            if previous["name"] != name or previous["security"] != item["security"]:
                 conflicts.add(address)
                 continue
             item["signal"] = max(item["signal"], previous["signal"])
@@ -75,7 +93,7 @@ def scan(run):
     # One visible row per name/security class; keep the connected/strongest AP.
     unique = {}
     for item in rows:
-        unique.setdefault((item["name"], item["open"]), item)
+        unique.setdefault((item["name"], item["security"]), item)
     return list(unique.values())[:40]
 
 
