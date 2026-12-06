@@ -5,7 +5,7 @@
 //! GPU. There is no input device; clients still get a seat with keyboard,
 //! pointer and touch capabilities.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use smithay::{
     backend::{
@@ -28,24 +28,15 @@ use smithay::{
 
 use tracing::warn;
 
-use super::Backend;
+use super::{frame_clock::FrameClock, Backend};
 use crate::{render, state::State};
-
-const REFRESH_MILLIHERTZ: i32 = 60_000;
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
-
-/// Idle outputs can redraw immediately. Active outputs are paced from the
-/// previous frame start, rather than from when a client commits its next buffer.
-fn redraw_delay(elapsed: Option<Duration>) -> Duration {
-    elapsed.map_or(Duration::ZERO, |elapsed| FRAME_INTERVAL.saturating_sub(elapsed))
-}
 
 pub struct HeadlessBackend {
     renderer: PixmanRenderer,
     target: Image<'static, 'static>,
     damage_tracker: OutputDamageTracker,
     frame_pending: bool,
-    last_frame_start: Option<Instant>,
+    frame_clock: FrameClock,
 }
 
 impl HeadlessBackend {
@@ -54,7 +45,7 @@ impl HeadlessBackend {
         if self.frame_pending {
             return;
         }
-        let delay = redraw_delay(self.last_frame_start.map(|instant| instant.elapsed()));
+        let delay = self.frame_clock.delay_at(Instant::now());
         let timer = Timer::from_duration(delay);
         match handle.insert_source(timer, |_, _, state| {
             let Backend::Headless(backend) = &mut state.backend else {
@@ -62,7 +53,7 @@ impl HeadlessBackend {
             };
             backend.frame_pending = false;
             if state.needs_redraw {
-                backend.last_frame_start = Some(Instant::now());
+                backend.frame_clock.started_at(Instant::now());
                 state.render_frame();
             }
             TimeoutAction::Drop
@@ -90,7 +81,8 @@ impl HeadlessBackend {
     }
 }
 
-pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
+pub fn init(size: (i32, i32), refresh_millihertz: i32) -> Result<(HeadlessBackend, Output), String> {
+    let frame_clock = FrameClock::new(refresh_millihertz).ok_or("invalid headless refresh rate")?;
     let mut renderer = PixmanRenderer::new().map_err(|err| err.to_string())?;
     let size: Size<i32, smithay::utils::Physical> = size.into();
     let target = renderer
@@ -98,7 +90,7 @@ pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
         .map_err(|err| err.to_string())?;
     let mode = Mode {
         size,
-        refresh: REFRESH_MILLIHERTZ,
+        refresh: refresh_millihertz,
     };
     let output = Output::new(
         "HEADLESS-1".to_owned(),
@@ -118,7 +110,7 @@ pub fn init(size: (i32, i32)) -> Result<(HeadlessBackend, Output), String> {
             target,
             damage_tracker,
             frame_pending: false,
-            last_frame_start: None,
+            frame_clock,
         },
         output,
     ))
@@ -131,25 +123,4 @@ pub fn register(state: &mut State) -> Result<(), String> {
     };
     state.shm_state.update_formats(backend.renderer.shm_formats());
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_and_idle_frames_are_not_delayed() {
-        assert_eq!(redraw_delay(None), Duration::ZERO);
-        assert_eq!(redraw_delay(Some(FRAME_INTERVAL * 2)), Duration::ZERO);
-    }
-
-    #[test]
-    fn active_frames_respect_the_refresh_interval() {
-        assert_eq!(redraw_delay(Some(Duration::ZERO)), FRAME_INTERVAL);
-        assert_eq!(
-            redraw_delay(Some(Duration::from_micros(10_000))),
-            Duration::from_micros(6_667)
-        );
-        assert_eq!(redraw_delay(Some(FRAME_INTERVAL)), Duration::ZERO);
-    }
 }

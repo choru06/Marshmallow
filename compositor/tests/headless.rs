@@ -22,7 +22,7 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
-        wl_output::WlOutput,
+        wl_output::{self, WlOutput},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -161,6 +161,7 @@ struct Client {
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
+    output_refresh: Option<i32>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
     workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
@@ -405,7 +406,15 @@ delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
-delegate_noop!(Client: ignore WlOutput);
+impl Dispatch<WlOutput, ()> for Client {
+    fn event(state: &mut Self, _: &WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { flags: WEnum::Value(flags), refresh, .. } = event {
+            if flags.contains(wl_output::Mode::Current) {
+                state.output_refresh = Some(refresh);
+            }
+        }
+    }
+}
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 
@@ -763,4 +772,11 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn headless_output_advertises_requested_refresh() {
+    let compositor = Compositor::start(&["--refresh-mhz", "59940"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    wait_until(&mut queue, &mut client, "output mode", |c| c.output_refresh == Some(59_940));
 }
