@@ -201,7 +201,7 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
@@ -354,6 +354,17 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),true);
     for (const query of ['휴지','휴지통 비우기','trash empty','trash:/','/home/trash','설정: 휴지통',''])
         assert.equal(logic.isTrashQuery(query),false);
+});
+
+test('startup apps search only navigates to the opted-in profile setting', () => {
+    for (const word of ['자동 시작','시작 프로그램','로그인 앱','startup apps','autostart','login items']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'startup-apps'), false);
+        const row = logic.settingMatches(word, {startupApps:true}).find(entry => entry.id === 'startup-apps');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'startupAppsToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {startupApps:true}).some(entry => entry.id === 'startup-apps'), word);
+    }
 });
 
 

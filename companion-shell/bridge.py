@@ -1487,6 +1487,169 @@ def default_app_request(mime, choice=None, expected=None):
         raise BridgeError("association-write", "기본 앱 변경 결과를 확인하지 못했습니다. 새로 고침하세요.") from error
 
 
+# Profile-local startup selections. Never execute arbitrary commands or scan
+# the desktop's own XDG autostart directories (which may have another runner).
+STARTUP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop\Z")
+STARTUP_LIMIT = 20
+
+
+def startup_context():
+    if (os.environ.get("MARSHMALLOW_STANDALONE") != "1"
+            or os.environ.get("MARSHMALLOW_STARTUP_APPS") != "1"
+            or not managed_session_request("probe")):
+        raise BridgeError("startup-unavailable", "자동 시작을 지원하는 관리형 로그인 프로필이 필요합니다.")
+    config = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not config.is_absolute() or config.resolve() != config:
+        raise BridgeError("startup-config", "프로필 설정 경로를 확인할 수 없습니다.")
+    info = config.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise BridgeError("startup-config", "개인 프로필 설정 경로가 필요합니다.")
+    return config
+
+
+def startup_api():
+    try:
+        from gi.repository import Gio
+        return Gio
+    except (ImportError, ValueError) as error:
+        raise BridgeError("startup-unavailable", "자동 시작 앱에는 GIO와 Python GObject가 필요합니다.") from error
+
+
+def startup_valid_id(key):
+    return isinstance(key, str) and STARTUP_ID.fullmatch(key) is not None
+
+
+def startup_read(config):
+    try:
+        fd = os.open(config / "marshmallow-startup-apps.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise BridgeError("startup-config", "자동 시작 목록의 권한을 확인하세요.")
+        raw = stream.read(16385)
+    if len(raw) > 16384:
+        raise BridgeError("startup-config", "자동 시작 목록이 너무 큽니다.")
+    ids = json.loads(raw)
+    if (not isinstance(ids, list) or len(ids) > STARTUP_LIMIT
+            or not all(startup_valid_id(key) for key in ids) or len(set(ids)) != len(ids)):
+        raise BridgeError("startup-config", "자동 시작 목록 형식을 확인하세요.")
+    return ids
+
+
+def startup_catalog(api):
+    apps = {}
+    for app in api.AppInfo.get_all():
+        key = app.get_id()
+        if startup_valid_id(key) and app.should_show() and key not in apps:
+            desktop = api.DesktopAppInfo.new(key)
+            if desktop is not None and desktop.should_show() and desktop.get_executable():
+                apps[key] = desktop
+    return apps
+
+
+def startup_label(app, key):
+    if app is None:
+        return key
+    name = app.get_display_name() or key
+    return "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf", "Cs")).strip()[:160] or key
+
+
+def startup_snapshot(ids, apps):
+    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
+    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
+            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+
+
+def startup_save(config, ids):
+    # Atomic replacement in the same private profile, retaining unrelated files.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config, prefix=".startup-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(ids, stream, ensure_ascii=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, config / "marshmallow-startup-apps.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def startup_request(action, key="", expected=""):
+    try:
+        config = startup_context()
+        api = startup_api()
+        if action == "list":
+            return startup_snapshot(startup_read(config), startup_catalog(api))
+        if action not in ("add", "remove") or not startup_valid_id(key) or len(expected) > 16384:
+            raise BridgeError("startup-id", "자동 시작 앱을 다시 선택하세요.")
+        # Do not accept edits until the login's launch snapshot has been read.
+        # Even a fast edit just after the shell appears applies next login only.
+        ready = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"]).parent / "startup-apps.ready"
+        if not ready.is_file():
+            raise BridgeError("startup-not-ready", "로그인 준비 중입니다. 새로 고침한 뒤 다시 시도하세요.")
+        fd = os.open(config / "marshmallow-startup-apps.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise BridgeError("startup-config", "자동 시작 목록의 잠금을 확인하세요.")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ids = startup_read(config)
+            if json.loads(expected) != ids:
+                raise BridgeError("startup-changed", "자동 시작 목록이 바뀌었습니다. 새로 고침하세요.")
+            apps = startup_catalog(api)
+            if action == "add":
+                if key in ids or key not in apps or len(ids) >= STARTUP_LIMIT:
+                    raise BridgeError("startup-id", "앱을 추가할 수 없습니다. 목록을 확인하세요.")
+                ids = ids + [key]
+            else:
+                if key not in ids:
+                    raise BridgeError("startup-id", "앱이 목록에 없습니다.")
+                ids = [item for item in ids if item != key]
+            startup_save(config, ids)
+            return startup_snapshot(ids, apps)
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except Exception as error:
+        raise BridgeError("startup-error", "자동 시작 목록을 확인하거나 저장하지 못했습니다. 새로 고침하세요.") from error
+
+
+def startup_run():
+    # Supervisor owns a new private runtime directory per login.
+    # Claim before launching anything: a shell restart must not replay apps.
+    config = startup_context()
+    marker = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"]).parent / "startup-apps.started"
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except FileExistsError:
+        return {"alreadyStarted": True, "failed": []}
+    os.close(fd)
+    ids = startup_read(config)
+    # The snapshot above is immutable for this login even if the settings UI
+    # saves a different selection while applications are being launched.
+    ready = marker.with_name("startup-apps.ready")
+    fd = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    os.close(fd)
+    if not ids:
+        return {"alreadyStarted": False, "failed": []}
+    apps = startup_catalog(startup_api())
+    failed = []
+    for index, key in enumerate(ids):
+        if not managed_session_request("probe"):
+            failed.extend(ids[index:])
+            break
+        try:
+            if key not in apps or not apps[key].launch([], None):
+                failed.append(key)
+        except Exception:
+            failed.append(key)
+    return {"alreadyStarted": False, "failed": failed}
+
+
 def settings_modules():
     """Only advertise installed, allowlisted Plasma settings pages."""
     if not shutil.which("systemsettings"):
@@ -1607,6 +1770,12 @@ def main(args):
         return default_app_request(args[1])
     if len(args) == 4 and args[0] == "set-default-app":
         return default_app_request(args[1], args[2], args[3])
+    if args == ["startup-apps"]:
+        return startup_request("list")
+    if len(args) == 4 and args[0] == "startup-apps" and args[1] in ("add", "remove"):
+        return startup_request(args[1], args[2], args[3])
+    if args == ["startup-apps-run"]:
+        return startup_run()
     if args == ["storage"]:
         return home_storage()
     if args == ["storage-breakdown"]:
