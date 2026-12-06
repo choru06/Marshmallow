@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtTest
 import Quickshell
+import Quickshell.Io
 import "shell" as Shell
 
 Item {
@@ -325,20 +326,55 @@ Item {
             mouseClick(button);
             compare(scene.openedPage, "controls");
         }
-        function test_system_sparkline_follows_samples() {
+        function test_system_sparkline_follows_actual_samples_and_resets_on_pause() {
             showCards(["system"]);
             const button = findChild(board, "widgetSystemControls");
+            const reader = findChild(board, "widgetSystemMetrics");
+            verify(reader !== null && reader.active);
             const height = button.height;
+            button.resetHistory();
             scene.deviceState = {systemMetrics: {cpuPercent: 20, memPercent: 40}};
+            compare(button.cpuHistory.length, 0, "fallback is a display value, not a timed sample");
+            reader.sampled({cpuPercent: 20, memPercent: 40}, 1000);
             verify(!findChild(button, "systemSparkline_cpu").visible);
-            compare(button.Accessible.description, "");
-            scene.deviceState = {systemMetrics: {cpuPercent: 150, memPercent: 50}};
-            scene.deviceState = {systemMetrics: {cpuPercent: NaN, memPercent: 45}};
-            compare(button.cpuHistory.length, 2);
-            compare(button.memoryHistory.length, 3);
+            reader.sampled({cpuPercent: 20, memPercent: 40}, 4000);
+            compare(button.cpuHistory.join(","), "20,20", "unchanged samples still advance");
             tryVerify(() => findChild(button, "systemSparkline_cpu").visible);
-            compare(button.Accessible.description, "CPU 최근 1분 최저 20%, 최고 100%, RAM 최근 1분 최저 40%, 최고 50%");
+            reader.sampled({cpuPercent: null, memPercent: 45}, 7000);
+            compare(button.cpuHistory.length, 0, "unavailable CPU breaks only its own trend");
+            compare(button.memoryHistory.join(","), "40,40,45");
+            verify(!findChild(button, "systemSparkline_cpu").visible);
+            reader.sampled({cpuPercent: 80, memPercent: 50}, 20000);
+            compare(button.memoryHistory.join(","), "50", "long sampling gap breaks the trend");
+            reader.sampled({cpuPercent: 70, memPercent: 50}, 23000);
+            compare(button.cpuHistory.join(","), "80,70");
+            compare(button.Accessible.description, "CPU 최근 1분 최저 70%, 최고 80%, RAM 최근 1분 최저 50%, 최고 50%");
+            board.presentationActive = false;
+            verify(!reader.active);
+            compare(button.cpuHistory.length, 0);
+            compare(button.memoryHistory.length, 0);
+            compare(button.Accessible.description, "");
+            board.presentationActive = true;
+            verify(reader.active);
             compare(button.height, height);
+        }
+        function test_system_reader_emits_even_when_display_value_is_unchanged() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            const reader = findChild(board, "widgetSystemMetrics");
+            const saved = TestFileStore.files;
+            TestFileStore.files = Object.assign({}, saved, {
+                "/proc/stat": "cpu 10 0 0 90",
+                "/proc/meminfo": "MemTotal: 8192 kB\nMemAvailable: 4096 kB"
+            });
+            reader.previousCpu = null;
+            button.resetHistory();
+            reader.sample();
+            const display = reader.value;
+            reader.sample();
+            verify(reader.value === display, "display value stays deduplicated");
+            compare(button.memoryHistory.join(","), "50,50");
+            TestFileStore.files = saved;
         }
         function test_shortcuts_empty_state_and_single_tap_launch() {
             showCards(["shortcuts"]);

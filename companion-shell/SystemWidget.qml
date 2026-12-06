@@ -28,14 +28,27 @@ TouchButton {
     ].filter(value => value !== "")
     // About one minute of the existing 3 s samples; no timer of its own.
     readonly property int historyLimit: 20
+    property double lastSampleAt: -1
     property var cpuHistory: []
     property var memoryHistory: []
     readonly property string trendDescription: [Metrics.trendSummary(cpuHistory, "CPU"),
         Metrics.trendSummary(memoryHistory, "RAM")].filter(value => value).join(", ")
-    onMetricsChanged: {
-        if (!metrics) return;
-        cpuHistory = Metrics.pushSample(cpuHistory, metrics.cpuPercent, historyLimit);
-        memoryHistory = Metrics.pushSample(memoryHistory, metrics.memPercent, historyLimit);
+    function resetHistory() {
+        lastSampleAt = -1;
+        cpuHistory = [];
+        memoryHistory = [];
+    }
+    // Only actual local observations advance the graph, not changes to a
+    // fallback snapshot. Never join two segments across a pause or clock jump.
+    function recordSample(reading, timestamp) {
+        if (!Number.isFinite(timestamp)) return;
+        if (lastSampleAt >= 0 && (timestamp < lastSampleAt || timestamp - lastSampleAt > 4500))
+            resetHistory();
+        lastSampleAt = timestamp;
+        cpuHistory = reading && percent(reading.cpuPercent)
+            ? Metrics.pushSample(cpuHistory, reading.cpuPercent, historyLimit) : [];
+        memoryHistory = reading && percent(reading.memPercent)
+            ? Metrics.pushSample(memoryHistory, reading.memPercent, historyLimit) : [];
     }
     Accessible.description: trendDescription
     readonly property string usageMessage: !cpu && !memory ? "사용량 정보 없음" : ""
