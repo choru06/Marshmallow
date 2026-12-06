@@ -461,6 +461,49 @@ Item {
             tryCompare(toggle,"visible",false);
             tasks.rowLimit = 0;
         }
+        function test_task_rows_survive_changes_from_another_screen() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: false}]}));
+            root.panel = "tasks";
+            tryVerify(() => {
+                const row = findChild(tasks, "taskToggle_b");
+                return row && row.visible && row.width >= 48;
+            });
+            const first = findChild(tasks, "taskToggle_a");
+            const second = findChild(tasks, "taskToggle_b");
+            const edit = findChild(tasks, "taskEdit_b");
+            verify(first && second && edit);
+            second.forceActiveFocus(Qt.TabFocusReason);
+            verify(second.activeFocus);
+            verify(secondScreen.rename("a", "첫째", "수정한 첫째"));
+            compare(findChild(tasks, "taskToggle_a"), first);
+            compare(findChild(tasks, "taskToggle_b"), second);
+            compare(first.Accessible.name, "수정한 첫째");
+            verify(second.activeFocus);
+            verify(secondScreen.toggle("b"));
+            compare(second.Accessible.checked, true);
+            verify(second.activeFocus);
+            const added = secondScreen.add("새 할 일");
+            verify(added);
+            finishWrites();
+            compare(findChild(tasks, "taskToggle_b"), second);
+            compare(findChild(tasks, "taskEdit_b"), edit);
+            verify(second.activeFocus);
+            // Removing a different task must not recreate or refocus b.
+            verify(secondScreen.remove("a"));
+            finishWrites();
+            tryVerify(() => findChild(tasks, "taskToggle_a") === null);
+            compare(findChild(tasks, "taskToggle_b"), second);
+            verify(second.activeFocus);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => findChild(tasks, "taskToggle_" + added).activeFocus);
+            keyClick(Qt.Key_Up);
+            verify(second.activeFocus);
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(second.Accessible.checked, false);
+            verify(second.activeFocus);
+        }
         function test_task_operations_merge_two_screens_and_other_pending_settings() {
             const a = firstScreen.add("첫 화면의 할 일");
             const b = secondScreen.add("다른 화면의 할 일");
@@ -508,6 +551,8 @@ Item {
             verify(toggle && toggle.visible && toggle.height >= 48);
             mouseClick(toggle);
             tryCompare(tasks,"ordering",true);
+            const row = findChild(tasks,"taskToggle_c");
+            verify(!!row);
             const up = findChild(tasks,"taskMoveUp_c");
             verify(up && up.visible && up.enabled && up.width >= 48 && up.height >= 48);
             verify(!findChild(tasks,"taskMoveUp_a").enabled);
@@ -520,6 +565,7 @@ Item {
             tryCompare(findChild(tasks,"tasksStatus"),"text","할 일 순서를 저장했습니다.");
             compare(config.tasks.map(item=>item.id).join(","),"a,c,b");
             tryVerify(() => findChild(tasks,"taskToggle_c").activeFocus);
+            compare(findChild(tasks,"taskToggle_c"),row,"keyed row survives the move");
             keyClick(Qt.Key_Up,Qt.ControlModifier);
             compare(tasks.state.items.map(item=>item.id).join(","),"c,a,b");
             store.failSave();
@@ -977,7 +1023,7 @@ Item {
             wait(20);
             mouseClick(findChild(tasks, "taskDelete_a"));
             finishWrites();
-            // The remaining rows are rebuilt; click only once the new row is laid out.
+            // Wait until the surviving row has moved to its new position.
             tryVerify(() => {
                 const next = findChild(tasks, "taskDelete_b");
                 return next && next.mapToItem(null, 0, 0).y > 0;

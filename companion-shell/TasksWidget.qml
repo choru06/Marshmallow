@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "templates" as Templates
 import "TasksLogic.js" as Logic
+import "ListSync.js" as ListSync
 
 ColumnLayout {
     id: widget
@@ -40,6 +41,7 @@ ColumnLayout {
             theme.checkpointTaskEditor(claimedDraftKey, draftOwner, draftSnapshot);
     }
     Component.onCompleted: {
+        syncRows();
         if (!draftKey || typeof theme.claimTaskEditor !== "function") return;
         claimedDraftKey = draftKey;
         const record = theme.claimTaskEditor(claimedDraftKey);
@@ -147,6 +149,20 @@ ColumnLayout {
     readonly property var shownItems: rowLimit > 0 ? tasks.visibleItems.slice(0, rowLimit)
         : searchOpen ? Logic.searchTasks(tasks.visibleItems, taskSearch.text) : tasks.visibleItems
     readonly property int moreCount: rowLimit > 0 ? tasks.visibleItems.length - shownItems.length : 0
+    ListModel { id: taskRows }
+    // Shared settings updates and search change the view, not the identity
+    // of surviving task controls. Update just the changed roles and keys.
+    function syncRows() {
+        if (!taskRows || !Array.isArray(shownItems)) return;
+        const values = Object.create(null);
+        const keys = [];
+        for (const item of shownItems) {
+            keys.push(item.id);
+            values[item.id] = {taskLabel: item.text, taskDone: item.done === true};
+        }
+        ListSync.syncKeyed(taskRows, "taskId", keys, values);
+    }
+    onShownItemsChanged: syncRows()
     onRowLimitChanged: if (rowLimit > 0 && searchOpen) closeSearch(false)
     function openSearch() {
         if (rowLimit !== 0) return;
@@ -356,7 +372,7 @@ ColumnLayout {
         if (target) target.focusAction();
     }
     function changeTask(id, remove) {
-        const visible = searchOpen ? shownItems : tasks.visibleItems;
+        const visible = shownItems;
         const at = visible.findIndex(item => item.id === id);
         const next = visible[at + 1] || visible[at - 1];
         const all = tasks.items;
@@ -582,12 +598,13 @@ ColumnLayout {
     }
     Repeater {
         id: rows
-        model: widget.shownItems
+        model: taskRows
         RowLayout {
             id: taskRow
-            required property var modelData
+            required property string taskId
+            required property string taskLabel
+            required property bool taskDone
             required property int index
-            readonly property string taskId: modelData.id
             objectName: "taskRow_" + taskId
             Layout.fillWidth: true
             spacing: 6
@@ -599,9 +616,13 @@ ColumnLayout {
             }
             function requestEdit() { if (editButton.visible && editButton.enabled) widget.beginEdit(taskId); }
             function requestRemove() { if (removeButton.visible && removeButton.enabled) widget.changeTask(taskId, true); }
-            function requestMove(direction) {
+            function neighborId(direction) {
                 const neighbor = widget.shownItems[index + direction];
-                if (neighbor) widget.moveRow(taskId, direction, neighbor.id);
+                return neighbor ? neighbor.id : "";
+            }
+            function requestMove(direction, expectedNeighbor) {
+                const neighbor = expectedNeighbor === undefined ? neighborId(direction) : expectedNeighbor;
+                if (neighbor) widget.moveRow(taskId, direction, neighbor);
             }
             Button {
                 id: complete
@@ -613,10 +634,10 @@ ColumnLayout {
                 focusPolicy: Qt.StrongFocus
                 enabled: tasks.writable
                 Accessible.role: Accessible.CheckBox
-                Accessible.name: taskRow.modelData.text
+                Accessible.name: taskRow.taskLabel
                 Accessible.checkable: true
-                Accessible.checked: taskRow.modelData.done
-                Accessible.description: (taskRow.modelData.done ? "완료함" : "진행 중")
+                Accessible.checked: taskRow.taskDone
+                Accessible.description: (taskRow.taskDone ? "완료함" : "진행 중")
                     + (widget.ordering ? ". Ctrl+위 또는 아래 방향키로 순서 변경, Space 완료 전환"
                                        : ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제")
                 Accessible.onToggleAction: complete.click()
@@ -636,13 +657,13 @@ ColumnLayout {
                         Layout.preferredWidth: 24
                         Layout.preferredHeight: 24
                         radius: 7
-                        color: taskRow.modelData.done ? widget.theme.berry : "transparent"
-                        border.width: taskRow.modelData.done ? 0 : 2
+                        color: taskRow.taskDone ? widget.theme.berry : "transparent"
+                        border.width: taskRow.taskDone ? 0 : 2
                         border.color: widget.theme.secondary
                         Text {
                             anchors.centerIn: parent
                             text: "✓"
-                            visible: taskRow.modelData.done
+                            visible: taskRow.taskDone
                             color: widget.theme.paper
                             font.family: widget.theme.fontFamily
                             font.pixelSize: 16
@@ -652,12 +673,12 @@ ColumnLayout {
                     Text {
                         id: taskText
                         Layout.fillWidth: true
-                        text: taskRow.modelData.text
+                        text: taskRow.taskLabel
                         textFormat: Text.PlainText
-                        color: taskRow.modelData.done ? widget.theme.secondary : widget.theme.ink
+                        color: taskRow.taskDone ? widget.theme.secondary : widget.theme.ink
                         font.family: widget.theme.fontFamily
                         font.pixelSize: widget.theme.typeScale.control
-                        font.strikeout: taskRow.modelData.done
+                        font.strikeout: taskRow.taskDone
                         // Two lines at most; the full text stays the accessible name.
                         wrapMode: Text.Wrap
                         maximumLineCount: 2
@@ -677,7 +698,7 @@ ColumnLayout {
                 visible: !widget.ordering
                 enabled: tasks.writable && !widget.submitting && widget.editId === ""
                 symbol: "edit"
-                label: taskRow.modelData.text + " 수정"
+                label: taskRow.taskLabel + " 수정"
                 onClicked: widget.beginEdit(taskRow.taskId)
             }
             TouchButton {
@@ -691,7 +712,7 @@ ColumnLayout {
                 visible: !widget.ordering
                 enabled: tasks.writable && widget.editId !== taskRow.taskId
                 symbol: "window-close"
-                label: taskRow.modelData.text + " 삭제"
+                label: taskRow.taskLabel + " 삭제"
                 onClicked: widget.changeTask(taskRow.taskId, true)
             }
             TouchButton {
@@ -703,9 +724,18 @@ ColumnLayout {
                 baseHeight: 50
                 plain: true
                 text: "↑"
-                label: taskRow.modelData.text + " 위로 이동"
+                label: taskRow.taskLabel + " 위로 이동"
                 enabled: widget.canOrder && !widget.pendingMove && !tasks.saving && taskRow.index > 0
-                onClicked: taskRow.requestMove(-1)
+                // A keyed row can survive a change in neighbours during a
+                // pointer press. Do not reinterpret that press against them.
+                property var pressedNeighbor: null
+                onPressed: pressedNeighbor = taskRow.neighborId(-1)
+                onCanceled: pressedNeighbor = null
+                onClicked: {
+                    const expected = pressedNeighbor === null ? taskRow.neighborId(-1) : pressedNeighbor;
+                    pressedNeighbor = null;
+                    taskRow.requestMove(-1, expected);
+                }
             }
             TouchButton {
                 objectName: "taskMoveDown_" + taskRow.taskId
@@ -716,9 +746,18 @@ ColumnLayout {
                 baseHeight: 50
                 plain: true
                 text: "↓"
-                label: taskRow.modelData.text + " 아래로 이동"
+                label: taskRow.taskLabel + " 아래로 이동"
                 enabled: widget.canOrder && !widget.pendingMove && !tasks.saving && taskRow.index + 1 < rows.count
-                onClicked: taskRow.requestMove(1)
+                // A keyed row can survive a change in neighbours during a
+                // pointer press. Do not reinterpret that press against them.
+                property var pressedNeighbor: null
+                onPressed: pressedNeighbor = taskRow.neighborId(1)
+                onCanceled: pressedNeighbor = null
+                onClicked: {
+                    const expected = pressedNeighbor === null ? taskRow.neighborId(1) : pressedNeighbor;
+                    pressedNeighbor = null;
+                    taskRow.requestMove(1, expected);
+                }
             }
         }
     }
