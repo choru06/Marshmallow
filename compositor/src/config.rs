@@ -151,6 +151,8 @@ pub struct Config {
     pub drag_snap: bool,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
+    /// Explicit startup opt-in per numbered workspace.
+    pub auto_layout_workspaces: [bool; WORKSPACE_COUNT as usize],
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -162,6 +164,7 @@ impl Default for Config {
             bindings: default_bindings(),
             drag_snap: true,
             workspace_window_control: false,
+            auto_layout_workspaces: [false; WORKSPACE_COUNT as usize],
             autostart: Vec::new(),
         }
     }
@@ -197,6 +200,8 @@ struct RawConfig {
     drag_snap: bool,
     #[serde(default)]
     workspace_window_control: bool,
+    #[serde(default)]
+    auto_layout_workspaces: Vec<u8>,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -252,11 +257,23 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         .into_iter()
         .filter(|argv| !argv.is_empty())
         .collect();
+    let mut auto_layout_workspaces = [false; WORKSPACE_COUNT as usize];
+    for number in raw.auto_layout_workspaces {
+        if !(1..=WORKSPACE_COUNT).contains(&number) {
+            return Err(ConfigError::Toml(format!("auto_layout_workspaces: invalid workspace {number}")));
+        }
+        let enabled = &mut auto_layout_workspaces[usize::from(number - 1)];
+        if *enabled {
+            return Err(ConfigError::Toml(format!("auto_layout_workspaces: duplicate workspace {number}")));
+        }
+        *enabled = true;
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
         workspace_window_control: raw.workspace_window_control,
+        auto_layout_workspaces,
         autostart,
     })
 }
@@ -554,6 +571,23 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn initial_auto_layout_workspaces_are_explicit_and_validated() {
+        assert_eq!(parse("").unwrap().auto_layout_workspaces, [false; 9]);
+        let config = parse("auto_layout_workspaces = [1, 3, 9]").unwrap();
+        assert_eq!(config.auto_layout_workspaces, [true, false, true, false, false, false, false, false, true]);
+        for invalid in [
+            "auto_layout_workspaces = [0]",
+            "auto_layout_workspaces = [10]",
+            "auto_layout_workspaces = [-1]",
+            "auto_layout_workspaces = [2, 2]",
+            "auto_layout_workspaces = [\"1\"]",
+            "auto_layout_workspaces = true",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

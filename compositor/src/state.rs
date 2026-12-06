@@ -307,6 +307,7 @@ impl State {
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
+        let stack = Stack::with_auto_layout(config.auto_layout_workspaces);
         info!(socket = ?socket_name, "listening");
 
         Ok(Self {
@@ -319,7 +320,7 @@ impl State {
             config,
             output,
             space,
-            stack: Stack::default(),
+            stack,
             auto_layout_dirty: false,
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),

@@ -76,6 +76,10 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
+    pub fn with_auto_layout(auto_layout: [bool; WORKSPACE_COUNT as usize]) -> Self {
+        Self { auto_layout, ..Self::default() }
+    }
+
     pub fn auto_layout_enabled(&self) -> bool {
         self.auto_layout[usize::from(self.active_workspace - 1)]
     }

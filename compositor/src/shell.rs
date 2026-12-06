@@ -204,6 +204,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -218,18 +219,19 @@ impl State {
         if !self.unmapped.contains(window) {
             self.unmapped.push(window.clone());
         }
-        self.request_auto_layout();
+        if was_visible { self.request_auto_layout(); }
         self.needs_redraw = true;
         self.update_focus();
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
         self.unmapped.retain(|other| other != window);
         self.retract_toplevel(window);
-        self.request_auto_layout();
+        if was_visible { self.request_auto_layout(); }
         self.needs_redraw = true;
         self.update_focus();
     }
@@ -924,13 +926,14 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
             return;
         }
         self.hide_workspace_window(window);
         self.needs_redraw = true;
-        self.request_auto_layout();
+        if was_visible { self.request_auto_layout(); }
         self.update_focus();
     }
 
