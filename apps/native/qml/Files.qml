@@ -11,9 +11,19 @@ MallowWindow {
     property bool gridMode: false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    function activateCurrent() {
-        if (listing.currentItem && !host.busy)
+    readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
+        && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    function showPreview() {
+        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+            previewDialog.targetPath = selectedPath
+            previewDialog.open()
+        }
+    }
+    function activateCurrent(previewFile) {
+        if (!listing.currentItem || host.busy) return
+        if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
+        else if (previewFile) showPreview()
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -24,6 +34,74 @@ MallowWindow {
         id: copyTimer
         interval: 2000
         onTriggered: root.copyStatus = ""
+    }
+    MallowConfirmDialog {
+        id: previewDialog
+        objectName: "filesPreviewDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        property string targetPath: ""
+        width: Math.min(680, parent.width - 32)
+        height: Math.min(580, parent.height - 32)
+        title: qsTr("빠른 미리보기")
+        cancelText: qsTr("닫기")
+        confirmationText: qsTr("경로 복사")
+        onAccepted: root.host.copyEntryPath(targetPath)
+        onClosed: {
+            root.host.cancelPreview()
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.preview.name || ""
+                textFormat: Text.PlainText
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesPreviewStatus"
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
+                    : root.host.preview.kind === "error" ? root.host.preview.message
+                    : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
+                    : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
+            }
+            ScrollView {
+                visible: root.host.preview.kind === "text"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                MallowTextArea {
+                    objectName: "filesPreviewText"
+                    theme: root.theme
+                    readOnly: true
+                    textFormat: TextEdit.PlainText
+                    text: root.host.preview.text || ""
+                    Accessible.name: qsTr("읽기 전용 파일 미리보기")
+                }
+            }
+            Image {
+                objectName: "filesPreviewImage"
+                readonly property bool previewReady: status === Image.Ready
+                visible: root.host.preview.kind === "image"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                fillMode: Image.PreserveAspectFit
+                source: root.host.preview.source || ""
+                cache: false
+                Accessible.name: qsTr("이미지 미리보기")
+            }
+            Item {
+                Layout.fillHeight: true
+                visible: root.host.preview.kind !== "text" && root.host.preview.kind !== "image"
+            }
+        }
     }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
@@ -41,16 +119,18 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
+        enabled: !previewDialog.visible
         onActivated: { pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
+        enabled: !previewDialog.visible
         onActivated: { searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
-    Shortcut { sequence: "F5"; enabled: !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -87,7 +167,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -95,7 +175,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -103,7 +183,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -206,13 +286,13 @@ MallowWindow {
                     cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
                     cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
                     Accessible.name: qsTr("파일 및 폴더")
-                    Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 엽니다.")
+                    Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                     ScrollBar.vertical: ScrollBar {}
                     Keys.onPressed: event => {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                                 && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
                             event.accepted = true
-                            if (!event.isAutoRepeat) root.activateCurrent()
+                            if (!event.isAutoRepeat) root.activateCurrent(true)
                         }
                     }
                     delegate: MallowButton {
@@ -236,7 +316,7 @@ MallowWindow {
                         onClicked: {
                             listing.currentIndex = index
                             listing.forceActiveFocus()
-                            root.activateCurrent()
+                            root.activateCurrent(false)
                         }
                         contentItem: GridLayout {
                             columns: root.gridMode ? 1 : 2
@@ -307,6 +387,13 @@ MallowWindow {
                 Layout.fillWidth: true
                 text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
                 color: root.theme.muted
+            }
+            MallowButton {
+                objectName: "filesPreview"
+                theme: root.theme
+                text: qsTr("미리보기")
+                enabled: root.canPreview
+                onClicked: root.showPreview()
             }
             MallowButton {
                 objectName: "filesCopyPath"
