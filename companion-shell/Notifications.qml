@@ -15,6 +15,20 @@ Item {
     property string selectedApp: ""
     property bool searchOpen: false
     property bool historyReady: false
+    readonly property bool supportsAppMute: !!center && typeof center.setAppMuted === "function"
+        && Array.isArray(center.mutedApps)
+    readonly property var mutedApps: supportsAppMute ? center.mutedApps : []
+    readonly property bool selectedMuted: mutedApps.includes(selectedApp)
+    readonly property bool selectedMuteEligible: supportsAppMute && !!Policy.muteKey(selectedApp)
+        && (selectedMuted || history.entries.some(entry=>Policy.muteKey(entry.note.appName) === selectedApp))
+    onMutedAppsChanged: if (historyReady) syncHistory()
+    function toggleSelectedMute() {
+        if (searchOpen || !selectedMuteEligible) return;
+        if (!selectedMuted && mutedApps.length >= Policy.mutedAppLimit) return;
+        if (selectedMuted && !history.apps[selectedApp] && muteButton.activeFocus)
+            searchButton.forceActiveFocus(Qt.TabFocusReason);
+        center.setAppMuted(selectedApp,!selectedMuted);
+    }
     readonly property var history: {
         const byKey = Object.create(null);
         const apps = Object.create(null);
@@ -36,15 +50,16 @@ Item {
     readonly property var noteByKey: Object.create(null)
     function noteFor(key) { return noteByKey[key] || null; }
     function syncHistory() {
-        const apps = Object.keys(history.apps).sort((a, b) => a.localeCompare(b));
+        const apps = Array.from(new Set(Object.keys(history.apps).concat(mutedApps))).sort((a, b) => a.localeCompare(b));
         const values = Object.create(null);
         values[""] = {caption: "전체 (" + history.entries.length + ")"};
-        for (const app of apps) values[app] = {caption: app + " (" + history.apps[app] + ")"};
+        for (const app of apps) values[app] = {caption: app + " (" + (history.apps[app] || 0) + ")"
+            + (mutedApps.includes(app) ? " · 팝업 꺼짐" : "")};
         ListSync.syncKeyed(filters, "app", [""].concat(apps), values);
 
         // Keep removed notes available until their rows have been removed.
         Object.assign(noteByKey, history.byKey);
-        if (selectedApp && !history.apps[selectedApp]) selectedApp = "";
+        if (selectedApp && !history.apps[selectedApp] && !mutedApps.includes(selectedApp)) selectedApp = "";
         else syncRows();
         for (const key of Object.keys(noteByKey)) if (!history.byKey[key]) delete noteByKey[key];
     }
@@ -140,7 +155,8 @@ Item {
     }
     implicitHeight: Math.max(searchOpen ? 260 : 190, Math.min(520, list.contentHeight + 60
         + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
-        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0)))
+        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0)
+        + (muteButton.visible ? muteButton.implicitHeight + 12 : 0)))
 
     ColumnLayout {
         anchors.fill: parent
@@ -195,7 +211,7 @@ Item {
             readonly property int focusMargin: 3
             Layout.fillWidth: true
             Layout.preferredHeight: 48 + 2 * focusMargin
-            visible: filters.count > 2 || page.selectedApp !== ""
+            visible: filters.count > (page.supportsAppMute ? 1 : 2) || page.selectedApp !== ""
             contentWidth: chips.width + 2 * focusMargin
             contentHeight: height
             flickableDirection: Flickable.HorizontalFlick
@@ -317,13 +333,29 @@ Item {
                     objectName: "notificationEmptyMessage"
                     Accessible.ignored: !emptyPose.shown
                     text: page.searchOpen && Policy.searchTerms(searchField.text).length
-                        ? "검색 결과가 없습니다." : "새 알림이 없습니다."
+                        ? "검색 결과가 없습니다." : page.selectedMuted
+                        ? "팝업을 끈 앱입니다. 새 알림은 이력에 남습니다." : "새 알림이 없습니다."
                     color: page.theme.secondary
                     font.family: page.theme.fontFamily
                     font.variableAxes: page.theme.fontAxes(Font.Normal)
                     font.pixelSize: page.theme.typeScale.body
                 }
             }
+        }
+        TouchButton {
+            id: muteButton
+            objectName: "notificationAppMute"
+            theme: page.theme
+            Layout.fillWidth: true
+            visible: !page.searchOpen && page.selectedMuteEligible
+            enabled: page.selectedMuted || page.mutedApps.length < Policy.mutedAppLimit
+            disabledReason: "32개까지 팝업을 끌 수 있습니다. 다른 앱의 팝업을 먼저 켜세요."
+            text: page.selectedMuted ? "팝업 켜기" : "팝업 끄기"
+            label: page.selectedApp + " " + text
+            accent: page.selectedMuted
+            Accessible.checkable: true
+            Accessible.checked: page.selectedMuted
+            onClicked: page.toggleSelectedMute()
         }
         TouchButton {
             id: markReadButton

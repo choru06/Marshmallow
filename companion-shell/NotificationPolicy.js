@@ -39,21 +39,44 @@ function sameClearTargets(a, b) {
     return a.every(target => sameClearTarget(target, byKey[target.key]));
 }
 
-function quietPopups(popups, criticalUrgency) {
+// App names are display groups supplied by the notification sender, not
+// authenticated application identities. Never use a summary as a mute key.
+var mutedAppLimit = 32;
+function muteKey(value) {
+    if (typeof value !== "string") return "";
+    const name = value.replace(/\s+/g, " ").trim();
+    return name && name.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(name) ? name : "";
+}
+function changeMutedApps(apps, app, muted) {
+    const key = muteKey(app);
+    if (!key || typeof muted !== "boolean") return apps;
+    if (muted) return apps.includes(key) || apps.length >= mutedAppLimit ? apps : apps.concat([key]);
+    return apps.includes(key) ? apps.filter(value=>value !== key) : apps;
+}
+function popupAllowed(note, criticalUrgency, quiet, mutedApps) {
+    if (note.urgency === criticalUrgency) return true;
+    const key = muteKey(note.appName);
+    return !quiet && !(key && Array.isArray(mutedApps) && mutedApps.includes(key));
+}
+function suppressedPopups(popups, criticalUrgency, quiet, mutedApps) {
     const retained=[], transientNotes=[];
     for (const note of popups) {
-        if (note.urgency === criticalUrgency) retained.push(note);
+        if (popupAllowed(note,criticalUrgency,quiet,mutedApps)) retained.push(note);
         else if (note.transient) transientNotes.push(note);
     }
     return {retained:retained,expire:transientNotes};
 }
+function quietPopups(popups, criticalUrgency) {
+    return suppressedPopups(popups,criticalUrgency,true,[]);
+}
 // Keep critical alerts above ordinary arrivals, preserving the order within
 // each urgency group. A rejected or evicted ordinary note remains in history;
 // only transient notes, which have no history, need to expire.
-function popupPlan(popups, note, limit, criticalUrgency, quiet) {
+function popupPlan(popups, note, limit, criticalUrgency, quiet, mutedApps) {
     const candidates = popups.includes(note) ? popups : [note].concat(popups);
     const critical = candidates.filter(item => item.urgency === criticalUrgency);
-    const ordinary = quiet ? [] : candidates.filter(item => item.urgency !== criticalUrgency);
+    const ordinary = candidates.filter(item => item.urgency !== criticalUrgency
+        && popupAllowed(item,criticalUrgency,quiet,mutedApps));
     const retained = critical.concat(ordinary).slice(0, limit);
     return {retained: retained, expire: candidates.filter(item => item.transient && !retained.includes(item))};
 }

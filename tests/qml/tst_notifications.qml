@@ -46,6 +46,8 @@ Item {
         property var list: []
         property var arrivalOrder: ({})
         property var readOrder: null
+        property var mutedApps: []
+        property var setAppMuted: null
         function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
@@ -106,6 +108,8 @@ Item {
             notificationCenter.list = [];
             notificationCenter.arrivalOrder = ({});
             notificationCenter.readOrder = null;
+            notificationCenter.mutedApps = [];
+            notificationCenter.setAppMuted = null;
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -131,6 +135,37 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_app_popup_mute_is_reversible_after_history_is_cleared() {
+            notificationCenter.setAppMuted = (app,muted) => {
+                notificationCenter.mutedApps = Policy.changeMutedApps(notificationCenter.mutedApps,app,muted);
+            };
+            const mail=root.note(1);
+            mail.appName="메일";
+            notificationCenter.list=[mail];
+            const history=createTemporaryObject(historyComponent,root,{width:260,height:480});
+            verify(history!==null);
+            waitForRendering(history);
+            const chip=findChild(history,"notificationFilter_메일");
+            verify(chip.visible);
+            mouseClick(chip);
+            const mute=findChild(history,"notificationAppMute");
+            tryVerify(()=>mute.visible && mute.width>=48 && mute.height>=48);
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(mute,"text","팝업 켜기");
+            verify(chip.text.includes("팝업 꺼짐"));
+            compare(notificationCenter.list.length,1);
+            mail.dismiss();
+            tryCompare(history,"selectedApp","메일");
+            compare(findChild(history,"notificationHistory").count,0);
+            verify(mute.visible);
+            mute.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(history,"selectedApp","");
+            verify(!mute.visible);
+            verify(findChild(history,"notificationSearchToggle").activeFocus);
+            compare(notificationCenter.mutedApps.length,0);
+        }
         function test_mark_read_keeps_notifications_and_limits_app_scope() {
             const first = root.note(1), second = root.note(2);
             first.appName = "메일";
