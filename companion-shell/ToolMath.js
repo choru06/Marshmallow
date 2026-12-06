@@ -152,6 +152,19 @@ function convert(text, categoryId, fromId, toId) {
     return {ok: true, value: result, text: format(result), copy: copy(result), unit: to.id, symbol: to.symbol || to.id};
 }
 
+// Reuse the same value the user sees and copies, not extra invisible digits.
+// A valid output need not be a valid input (the input range is bounded).
+function reverseConversion(text, categoryId, fromId, toId) {
+    if (fromId === toId) return failure("서로 다른 단위를 선택하세요.");
+    const outward = convert(text, categoryId, fromId, toId);
+    if (!outward.ok) return outward;
+    if (number(outward.copy) === null)
+        return failure("결과가 입력 가능한 숫자 범위를 벗어났습니다.");
+    const backward = convert(outward.copy, categoryId, toId, fromId);
+    if (!backward.ok) return backward;
+    return {ok: true, input: outward.copy};
+}
+
 function gcd(a, b) { while (b) { var rest = a % b; a = b; b = rest; } return a; }
 
 function resize(widthText, heightText, targetText, axis) {

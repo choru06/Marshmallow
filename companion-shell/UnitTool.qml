@@ -27,7 +27,23 @@ ToolPage {
     function conversionFor(unit) {
         return MathTools.convert(amount.text, category.id, sourceUnit, unit);
     }
-    readonly property var result: conversionFor((category.units[toIndex] || category.units[1]).id)
+    readonly property string targetUnit: (category.units[toIndex] || category.units[1]).id
+    readonly property var result: conversionFor(targetUnit)
+    readonly property var reverse: MathTools.reverseConversion(amount.text, category.id, sourceUnit, targetUnit)
+    function swapIndices() {
+        const from = fromIndex;
+        fromIndex = toIndex;
+        toIndex = from;
+        // Activation in ComboBox can remove the original index binding.
+        fromChoice.currentIndex = Qt.binding(() => tool.fromIndex);
+        toChoice.currentIndex = Qt.binding(() => tool.toIndex);
+    }
+    function reverseResult() {
+        const next = reverse;
+        if (!next.ok || amount.inputMethodComposing) return;
+        swapIndices();
+        amount.text = next.input;
+    }
     // A selected target can overflow even when the source and other targets
     // are valid. Only hide the list when the source itself is invalid.
     readonly property bool validSource: comparisonOpen && conversionFor(sourceUnit).ok
@@ -78,11 +94,7 @@ ToolPage {
             baseHeight: 52
             symbol: "swap"
             label: "입력 단위와 결과 단위 맞바꾸기"
-            onClicked: {
-                const from = tool.fromIndex;
-                tool.fromIndex = tool.toIndex;
-                tool.toIndex = from;
-            }
+            onClicked: tool.swapIndices()
         }
         ToolChoice {
             id: toChoice
@@ -103,6 +115,22 @@ ToolPage {
         copyValue: valid ? tool.result.copy : ""
         error: tool.result.error || ""
         onCopyRequested: text => tool.copyRequested(text)
+    }
+    TouchButton {
+        objectName: "unitReverseResult"
+        theme: tool.theme
+        Layout.fillWidth: true
+        plain: true
+        text: "결과로 역변환"
+        label: "표시된 결과를 입력값으로 사용하고 단위 맞바꾸기"
+        enabled: tool.reverse.ok && !amount.inputMethodComposing
+        disabledReason: amount.inputMethodComposing ? "입력을 완료하세요." : tool.reverse.error || ""
+        onClicked: tool.reverseResult()
+    }
+    ToolLabel {
+        theme: tool.theme
+        visible: tool.result.ok && !tool.reverse.ok && tool.sourceUnit !== tool.targetUnit
+        text: tool.reverse.error || ""
     }
     TouchButton {
         id: comparisonButton

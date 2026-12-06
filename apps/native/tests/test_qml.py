@@ -295,6 +295,59 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_name_pid_sort_and_exact_search(self):
+        rows = [
+            {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 1.0, "parentPid": 1, "threads": 4},
+            {"pid": 142, "name": "Alpha Render", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+            {"pid": 7, "name": "Worker", "state": "S", "rssBytes": 1024,
+             "cpuPercent": None, "parentPid": 1, "threads": 1},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "identities": identities, "skipped": 0, "limited": False})
+        self.window.resize(320, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(30)
+        grid = self.item("processSortGrid")
+        self.assertEqual(grid.property("columns"), 2)
+        for name in ("sortMemory", "sortCpu", "sortName", "sortPid"):
+            item = self.item(name)
+            self.assertGreaterEqual(item.width(), 48)
+            self.assertGreaterEqual(item.height(), 48)
+            self.assertLessEqual(item.x() + item.width(), grid.width() + 1)
+        self.click("sortName")
+        self.assertEqual([row["pid"] for row in self.host.rows], [142, 7, 42])
+        self.assertEqual(self.host.order, "name")
+        self.click("processRow142")
+        self.assertEqual(self.window.property("selectedPid"), 142)
+        old_token = self.window.property("selectedToken")
+        self.item("sortPid").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual([row["pid"] for row in self.host.rows], [7, 42, 142])
+        self.assertEqual(self.host.order, "pid")
+        self.assertEqual(self.window.property("selectedPid"), 142)
+        self.assertNotEqual(old_token, self.window.property("selectedToken"))
+        self.assertEqual(self.window.property("selectedToken"), self.host.rows[2]["selectionToken"])
+        self.window.resize(640, 900)
+        QTest.qWait(50)
+        self.assertEqual(grid.property("columns"), 4)
+        field = self.item("processSearch")
+        field.setProperty("text", "render PID:42")
+        QTest.qWait(30)
+        self.assertEqual([row["pid"] for row in self.host.rows], [42])
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.host.sortProcesses("unknown")
+        self.assertEqual(self.host.order, "pid")
+        self.assertEqual(self.warnings, [])
+
     def test_process_sort_clears_selection_outside_visible_limit(self):
         rows = [{"pid": pid, "name": "worker", "state": "S", "rssBytes": pid,
                  "cpuPercent": float(1000 - pid), "parentPid": 1, "threads": 1}
