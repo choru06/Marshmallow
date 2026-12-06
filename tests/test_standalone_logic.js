@@ -769,6 +769,20 @@ test("Marshmallow membership enables exact filtering and opt-in moves only", () 
 });
 
 
+test("nearby Wi-Fi band and normalized name filters retain original BSSID and order", () => {
+    const rows=[{name:"Ｃａｆｅ",bssid:"a",band:"2.4"},{name:"Cafe",bssid:"b",band:"5"},
+        {name:"Cafe",bssid:"c",band:"6"},{name:"Cafe 5G",bssid:"d"},{name:"Home",bssid:"e",band:"5"}];
+    assert.deepEqual(Array.from(context.nearbyWifiBandOptions(rows)),["2.4","5","6","unknown"]);
+    assert.deepEqual(Array.from(context.nearbyWifiBandOptions([rows[3]])),[]);
+    const ids=(band,query)=>Array.from(context.nearbyWifiFilter(rows,band,query),row=>row.bssid);
+    assert.deepEqual(ids("","cafe"),["a","b","c","d"]);
+    assert.deepEqual(ids("5","ＣＡＦＥ"),["b"]);
+    assert.deepEqual(ids("unknown","5g"),["d"]);
+    assert.deepEqual(ids("6","home"),[]);
+    assert.deepEqual(ids("",""),["a","b","c","d","e"]);
+    assert.equal(context.nearbyWifiFilter(rows,"5","")[0],rows[1]);
+});
+
 test("window app filter groups opaque IDs and retains a disappeared selection", () => {
     const rows=[{appId:"Blender"},{appId:"blender"},{appId:"Blender"},{appId:""},{appId:"__proto__"}];
     assert.deepEqual(JSON.parse(JSON.stringify(context.windowAppGroups(rows,"missing"))),

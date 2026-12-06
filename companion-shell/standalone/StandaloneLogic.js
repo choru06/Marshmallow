@@ -480,6 +480,23 @@ function wifiPasswordProblem(password) {
 }
 function validWifiPassword(password) { return wifiPasswordProblem(password) === ""; }
 // The scanned network a join names; no password field.
+// Filter only the existing scan snapshot. Preserve BSSID and order;
+// connection eligibility and security collision checks use the full list.
+function nearbyWifiBand(row) {
+    return row && ["2.4","5","6"].includes(row.band) ? row.band : "";
+}
+function nearbyWifiBandOptions(rows) {
+    const bands = ["2.4","5","6"].filter(band => rows.some(row => nearbyWifiBand(row) === band));
+    if (!bands.length) return [];
+    if (rows.some(row => !nearbyWifiBand(row))) bands.push("unknown");
+    return bands;
+}
+function nearbyWifiFilter(rows, band, query) {
+    const needle = String(query || "").normalize("NFKC").toLowerCase().trim();
+    return rows.filter(row => (!band || (band === "unknown" ? !nearbyWifiBand(row) : nearbyWifiBand(row) === band))
+        && String(row.name || "").normalize("NFKC").toLowerCase().includes(needle));
+}
+
 function wifiJoinSetting(row) {
     if (!row || typeof row.name !== "string" || typeof row.bssid !== "string" || row.name === ""
             || utf8Length(row.name) > 32 || /[\x00-\x1f\x7f-\x9f]/.test(row.name)
