@@ -27,7 +27,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_side, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -306,6 +306,9 @@ impl State {
         }
         debug!(?target, "keyboard focus");
         self.focus = target.clone();
+        if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
+            self.clear_drag_snap();
+        }
 
         let focused_window = match &target {
             Some(FocusTarget::Window(surface)) => Some(surface.clone()),
@@ -430,6 +433,29 @@ impl State {
             && !self.is_snapped(window)
             && !has_state(window, xdg_toplevel::State::Maximized)
             && !has_state(window, xdg_toplevel::State::Fullscreen)
+    }
+
+    pub fn clear_drag_snap(&mut self) {
+        if self.drag_snap.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn drag_snap_candidate(&self, window: &Window) -> Option<(SnapSide, Rectangle<i32, Logical>)> {
+        let drag = self.drag_snap.as_ref()?;
+        if !self.config.drag_snap || &drag.window != window || !self.can_move_floating(window)
+            || self.focused_window().as_ref() != Some(window)
+        {
+            return None;
+        }
+        let side = drag_snap_side(self.output_geometry(), drag.start, drag.pointer)?;
+        let rect = snap_rect(self.usable_area(), side, window_size_limits(window))?;
+        Some((side, rect))
+    }
+
+    pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
+        let drag = self.drag_snap.as_ref()?;
+        self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)
     }
 
     pub fn floating_drag_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {

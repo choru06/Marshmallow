@@ -30,7 +30,7 @@ use smithay::{
 use crate::{
     shell::window_size_limits,
     state::State,
-    wm::geometry::{anchored_origin, drag_snap_side, keep_reachable, resize_rect, Edges, SizeLimits},
+    wm::geometry::{anchored_origin, keep_reachable, resize_rect, Edges, SizeLimits},
 };
 
 /// Pointer grab methods that simply forward to the inner handle.
@@ -150,13 +150,19 @@ pub struct ResizeStart {
     pub start: PointerGrabStartData<State>,
 }
 
+/// One active move session. Preview and drop use this exact same candidate.
+pub struct DragSnap {
+    pub window: Window,
+    pub start: Point<f64, Logical>,
+    pub pointer: Point<f64, Logical>,
+}
+
 pub struct MoveGrab {
     start: PointerGrabStartData<State>,
     window: Window,
     initial_location: Point<i32, Logical>,
     // Retain the pre-drag floating size even before a restore configure is acked.
     original: Rectangle<i32, Logical>,
-    last_pointer: Point<f64, Logical>,
     canceled: bool,
 }
 
@@ -170,11 +176,16 @@ impl PointerGrab<State> for MoveGrab {
     ) {
         // No client has pointer focus while the grab is active.
         handle.motion(state, None, event);
-        if self.canceled || !state.can_move_floating(&self.window) {
+        if self.canceled || !state.can_move_floating(&self.window)
+            || !state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+        {
             self.canceled = true;
+            state.clear_drag_snap();
             return;
         }
-        self.last_pointer = event.location;
+        if let Some(drag) = &mut state.drag_snap {
+            drag.pointer = event.location;
+        }
         let delta = event.location - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
         let location = keep_reachable(wanted, self.original.size, state.usable_area());
@@ -185,15 +196,16 @@ impl PointerGrab<State> for MoveGrab {
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
         handle.button(state, event);
         if handle.current_pressed().is_empty() {
-            let target = if !state.config.drag_snap || self.canceled || !state.can_move_floating(&self.window) {
+            let target = if self.canceled {
                 None
             } else {
-                drag_snap_side(state.output_geometry(), self.start.location, self.last_pointer)
+                state.drag_snap_candidate(&self.window).map(|(side, _)| side)
             };
             let window = self.window.clone();
             let original = self.original;
             // Finish the grab first; no snap on cancellation or an intermediate
             // button release. The normal motion path remains floating.
+            state.clear_drag_snap();
             handle.unset_grab(self, state, event.serial, event.time, true);
             if let Some(side) = target {
                 state.snap_window_from_drag(&window, side, original);
@@ -205,7 +217,9 @@ impl PointerGrab<State> for MoveGrab {
         &self.start
     }
 
-    fn unset(&mut self, _state: &mut State) {}
+    fn unset(&mut self, state: &mut State) {
+        state.clear_drag_snap();
+    }
 
     forward_pointer_grab_methods!();
 }
@@ -350,16 +364,20 @@ impl State {
             return;
         };
         self.activate_window(&window);
-        let last_pointer = start.location;
+        let drag = DragSnap {
+            window: window.clone(),
+            start: start.location,
+            pointer: start.location,
+        };
         let grab = MoveGrab {
             start,
             window,
             initial_location,
             original,
-            last_pointer,
             canceled: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.drag_snap = Some(drag);
     }
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
