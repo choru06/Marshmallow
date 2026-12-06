@@ -273,6 +273,51 @@ Item {
             calendar.moveMonth(1, false);
             compareDate(calendar.selectedDate, 2024, 2, 28);
         }
+        function test_calendar_keyboard_month_boundaries_and_modifier_isolation() {
+            config.calendarWeekStart = "monday";
+            calendar.select(new Date(2024, 1, 14, 12), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 1, 29);
+            compare(calendar.monthAnchorDay, 29);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Home, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 1, 1);
+            compare(calendar.monthAnchorDay, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_PageDown);
+            compareDate(calendar.selectedDate, 2024, 2, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 2024, 2, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_PageDown, Qt.ShiftModifier);
+            compareDate(calendar.selectedDate, 2025, 2, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            for (const combination of [
+                [Qt.Key_Left, Qt.AltModifier], [Qt.Key_Right, Qt.ControlModifier],
+                [Qt.Key_Home, Qt.ControlModifier | Qt.ShiftModifier],
+                [Qt.Key_PageUp, Qt.MetaModifier]
+            ]) {
+                const event = {key: combination[0], modifiers: combination[1], accepted: true};
+                calendar.handleDateKey(event);
+                verify(!event.accepted);
+                compareDate(calendar.selectedDate, 2025, 2, 31);
+                compare(calendar.monthAnchorDay, 31);
+            }
+            calendar.select(calendar.dateAtNoon(9999, 11, 15), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 9999, 11, 31);
+            tryVerify(() => selectedDay().activeFocus);
+            calendar.select(calendar.dateAtNoon(1, 0, 15), true);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Home, Qt.ControlModifier);
+            compareDate(calendar.selectedDate, 1, 0, 1);
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(Quickshell.clipboardText, "0001-01-01");
+        }
         function test_calendar_invalid_navigation_keeps_selection_and_anchor() {
             calendar.select(calendar.dateAtNoon(9999, 10, 30), false);
             verify(calendar.moveMonth(1, false));

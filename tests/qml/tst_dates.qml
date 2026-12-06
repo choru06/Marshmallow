@@ -219,6 +219,46 @@ Item {
             keyClick(Qt.Key_Space);
             compare(copied.signalArguments[1][0], "9998-12-31");
         }
+        function test_shifted_date_becomes_comparison_without_changing_origin() {
+            create(dateComponent, {width: 300, height: 240});
+            replaceText(child("dateStart"), "2024-01-31");
+            replaceText(child("dateOffset"), "1");
+            const unit = child("dateOffsetUnit");
+            unit.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Down);
+            compare(unit.currentValue, "month");
+            const apply = child("dateUseShifted");
+            verify(apply.enabled);
+            verify(apply.Accessible.name.includes("2024-02-29"));
+            clickVisible(apply);
+            compare(child("dateEnd").text, "2024-02-29");
+            compare(child("dateStart").text, "2024-01-31");
+            compare(child("dateOffset").text, "1");
+            compare(unit.currentValue, "month");
+            compare(widget.difference, 29);
+            compare(copied.count, 0, "applying does not touch the clipboard");
+            const differenceCopy = child("dateCopyDifference");
+            tryVerify(() => differenceCopy.activeFocus && isVisibleInScroll(differenceCopy));
+            keyClick(Qt.Key_Space);
+            compare(copied.signalArguments[0][0], "29");
+            replaceText(child("dateOffset"), "-1");
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(child("dateEnd").text, "2023-12-31");
+            compare(widget.difference, -31);
+            useWeekdays();
+            replaceText(child("dateStart"), "2026-12-04");
+            replaceText(child("dateOffset"), "1");
+            clickVisible(apply);
+            compare(child("dateEnd").text, "2026-12-07");
+            compare(widget.periodCount, 2, "period includes both weekdays");
+            replaceText(child("dateOffset"), "1.5");
+            verify(!apply.enabled);
+            verify(!widget.useShiftedAsComparison());
+            compare(child("dateEnd").text, "2026-12-07");
+            verify(apply.width >= 48 && apply.height >= 48);
+        }
         function test_date_keyboard_swap_and_sign_flip() {
             create(dateComponent, {width: 300, height: 240});
             const swap = child("dateSwap");

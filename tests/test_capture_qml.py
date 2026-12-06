@@ -403,6 +403,27 @@ class CaptureStateTests(CaptureFixture):
         self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
         self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
 
+    def test_mark_preview_and_save_use_shared_lease_and_new_path(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "previewMark", IMAGE["path"], {"ticket": 1}))
+        self.assertEqual(variant(self.opener.property("command"))[-3:],
+                         ["edit-copy", IMAGE["path"], "mark-preview"])
+        self.assertFalse(call(self.state, "copyLastImage"))
+        preview = {"width": 800, "height": 400, "png": "iVBORw0KGgo=", "token": "a" * 64}
+        call(self.opener, "complete", json.dumps({"ok": True, "value": preview}), 0, 0)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.state.property("recentCaptures")), [IMAGE])
+        self.assertFalse(call(self.state, "saveMark", IMAGE["path"], "redact", ["0", "0", "801", "1"], preview, {"ticket": 1}))
+        self.assertTrue(call(self.state, "saveMark", IMAGE["path"], "redact", ["0", "0", "800", "400"], preview, {"ticket": 1}))
+        self.assertEqual(variant(self.opener.property("command"))[-5:],
+                         ["edit-copy", IMAGE["path"], "redact", "0,0,800,400", "a" * 64])
+        file = "marshmallow-20261205-123456-redact-new.png"
+        edited = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        call(self.opener, "complete", json.dumps({"ok": True, "value": edited}), 0, 0)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.state.property("recentCaptures")), [edited, IMAGE])
+
     def test_edit_result_uses_shared_action_and_remembers_only_new_valid_copy(self):
         self.start_capture()
         self.complete()
@@ -935,6 +956,21 @@ QtObject {
         self.assertTrue(QMetaObject.invokeMethod(button, "clicked"))
         self.assertEqual(variant(self.opener.property("command"))[-2:],
                          ["copy-image", IMAGE["path"]])
+
+    def test_mark_preview_does_not_reappear_after_panel_closes(self):
+        self.start_capture()
+        self.complete()
+        self.click("captureMarkOpen")
+        self.assertEqual(variant(self.opener.property("command"))[-3:],
+                         ["edit-copy", IMAGE["path"], "mark-preview"])
+        self.panel.setVisible(False)
+        preview = {"width": 800, "height": 400, "png": "iVBORw0KGgo=", "token": "a" * 64}
+        call(self.opener, "complete", json.dumps({"ok": True, "value": preview}), 0, 0)
+        QTest.qWait(5)
+        self.panel.setVisible(True)
+        QTest.qWait(5)
+        self.assertIsNone(variant(self.panel.property("markPreview")))
+        self.assertFalse(self.button("captureMarkSave").isVisible())
 
     def test_capture_edit_button_uses_selected_result_and_keyboard(self):
         self.start_capture()

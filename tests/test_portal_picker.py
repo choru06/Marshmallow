@@ -174,6 +174,17 @@ class PortalPickerTests(unittest.TestCase):
             self.assertEqual(bus.calls[-1][0], ':1.7')
             self.assertIsNone(bus.callback)
 
+    def test_pinned_session_rejects_new_owner_or_caller_before_submission(self):
+        for pinned in ((':1.8', ':1.42'), (':1.7', ':1.43')):
+            bus = FakeBus()
+            with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+                picker.request_portal(bus, FakeGio, FakeGLib(bus), picker.CHOOSER, 1,
+                                      'OpenFile', '(ssa{sv})', ('', 'Test'), {},
+                                      picker.selected_uri, pinned=pinned)
+            self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get'])
+            self.assertIsNone(bus.callback)
+            self.assertIsNone(bus.owner_callback)
+
     def test_owner_disappears_while_waiting_without_timeout(self):
         for new_owner in ('', ':1.8'):
             with self.subTest(new_owner=new_owner):

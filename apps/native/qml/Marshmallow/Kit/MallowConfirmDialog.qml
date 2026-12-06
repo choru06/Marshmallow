@@ -8,6 +8,8 @@ Dialog {
     property string message
     property string confirmationText: qsTr("확인")
     property string cancelText: qsTr("취소")
+    // Action sheets can share the same modal motion with only a close button.
+    property bool confirmationVisible: true
     // Qt owns modal lifetime, escape/accept/reject and focus restoration.
     // The shared controller owns the painted pose. No deferred data action.
     property bool presentationRequested: false
@@ -89,7 +91,9 @@ Dialog {
                 onClicked: control.reject()
             }
             MallowButton {
-                objectName: "confirmButton"
+                objectName: control.confirmationVisible ? "confirmButton" : ""
+                visible: control.confirmationVisible
+                enabled: control.confirmationVisible
                 theme: control.theme
                 text: control.confirmationText
                 primary: true

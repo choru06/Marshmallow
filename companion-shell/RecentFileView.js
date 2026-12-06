@@ -122,6 +122,7 @@ function previewKind(row) {
     const extension = extensionOf(row.name);
     if ([".txt", ".md", ".csv", ".log"].includes(extension)) return "text";
     if ([".png", ".jpg", ".jpeg", ".webp"].includes(extension)) return "image";
+    if (extension === ".pdf") return "pdf";
     return "";
 }
 
@@ -133,6 +134,7 @@ function validPreview(value, row) {
         && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value.text);
     return Number.isSafeInteger(value.width) && Number.isSafeInteger(value.height)
         && value.width > 0 && value.height > 0 && value.width * value.height <= 12000000
+        && (value.kind !== "pdf" || (value.width <= 320 && value.height <= 320))
         && typeof value.png === "string" && value.png.length <= 699052 && value.png.length % 4 === 0
         && value.png.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+={0,2}$/.test(value.png)
         && !/\s/.test(value.png);

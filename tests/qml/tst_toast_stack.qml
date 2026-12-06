@@ -407,6 +407,35 @@ Item {
             compare(card(0), first, "replacement reuses the visible delegate");
             tryCompare(root, "popupCalls", 2, 1500);
         }
+        function test_reused_notification_id_does_not_inherit_dismissal() {
+            output.height = 700;
+            make(2, {urgency: 2});
+            const old = card(0);
+            const original = old.note;
+            const sibling = card(1);
+            const siblingNote = sibling.note;
+            const replacement = createTemporaryObject(noteComponent, root, {urgency: 2, summary: "새 알림"});
+            verify(replacement !== null);
+            replacement.id = original.id;
+            mouseClick(findChild(old, "notificationClose"));
+            verify(old.dismissing);
+            compare(root.popupCalls, 0);
+            center.popups = [replacement, siblingNote];
+            tryVerify(() => card(0) && card(0).note === replacement);
+            verify(card(0) !== old);
+            verify(!card(0).dismissing);
+            compare(card(1), sibling);
+            original.closed();
+            wait(200);
+            compare(root.popupCalls, 0, "old dismissal cannot hide the replacement");
+            compare(center.popups.length, 2);
+            compare(card(0).note, replacement);
+            mouseClick(findChild(card(0), "notificationClose"));
+            tryCompare(root, "popupCalls", 1);
+            compare(center.popups.length, 1);
+            compare(center.popups[0], siblingNote);
+            compare(card(0), sibling);
+        }
         function test_dismissal_keeps_other_cards_mid_swipe() {
             make(3, {urgency: 2});
             const second = card(1);
