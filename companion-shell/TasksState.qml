@@ -114,6 +114,15 @@ QtObject {
             && current.every((item, index) => snapshot[index] && item.id === snapshot[index].id
                 && item.text === snapshot[index].text);
     }
+    function reopenCompleted(snapshot) {
+        if (!writable) return false;
+        const next = Logic.reopenCompleted(currentItems(), snapshot);
+        if (!next) {
+            message = "완료한 할 일이 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
+        return save(next);
+    }
     function clearCompleted(snapshot) {
         if (!sameCompleted(snapshot)) {
             message = "완료한 할 일이 바뀌었습니다. 다시 확인하세요.";

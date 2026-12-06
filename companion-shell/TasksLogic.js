@@ -98,3 +98,20 @@ function moveConfirmed(items, id, direction, neighborId) {
     const other = items.findIndex(item => item.id === neighborId);
     return at >= 0 && other >= 0 && (direction === -1 ? at < other : at > other);
 }
+
+
+// A repeated checklist is not a deletion or a new set of tasks. Require the
+// exact completed IDs and titles shown at confirmation; leave other records
+// alone, including unrelated edits/additions in the latest queued snapshot.
+function reopenCompleted(items, snapshot) {
+    if (!Array.isArray(items) || !Array.isArray(snapshot) || !snapshot.length) return null;
+    const completed = items.filter(item => item.done === true);
+    if (completed.length !== snapshot.length || !completed.every((item, i) =>
+            snapshot[i] && item.id === snapshot[i].id && item.text === snapshot[i].text)) return null;
+    return items.map(item => item.done === true ? Object.assign({}, item, {done:false}) : item);
+}
+
+function reopenConfirmed(items, snapshot) {
+    return Array.isArray(items) && Array.isArray(snapshot) && snapshot.length > 0
+        && snapshot.every(target => target && items.some(item => item.id === target.id && item.done === false));
+}
