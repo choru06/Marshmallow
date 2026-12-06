@@ -159,6 +159,8 @@ Item {
             controls.diagnosticsExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
+            controls.accessibilityExpanded = false;
+            config.settingsWritable = true;
             controls.infoExpanded = false;
             controls.audioDevicesExpanded = false;
             controls.defaultAppsExpanded = false;
@@ -227,6 +229,49 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
+                reduceTransparency:false,textScale:1}));
+            const store = findChild(config,"settingsStore");
+            controls.width = 280;
+            const open = findChild(controls,"quickAccessibilityToggle");
+            verify(open.visible && open.height >= 48);
+            verify(!controls.accessibilityExpanded);
+            verify(!controls.setAccessibilityOption("highContrast",true));
+            activate("quickAccessibilityToggle");
+            verify(controls.accessibilityExpanded);
+            const contrast = button("quickHighContrast");
+            contrast.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(config.editingOptions.highContrast);
+            const solid = button("quickReduceTransparency");
+            solid.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.reduceTransparency);
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null, 1000, "Queued setting starts after the first save callback");
+            store.finishSave();
+            verify(config.highContrast && config.reduceTransparency);
+            const large = button("quickTextScale-130");
+            large.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.textScale === 1.3);
+            store.finishSave();
+            compare(config.textScale,1.3);
+            verify(large.Accessible.checked);
+            verify(!controls.setAccessibilityOption("opacityPercent",50));
+            verify(!controls.setAccessibilityOption("textScale",2));
+            config.setOption("animationsEnabled",false);
+            store.finishSave();
+            verify(!findChild(controls,"quickReducedMotion").enabled);
+            verify(!controls.setAccessibilityOption("reducedMotion",true));
+            config.settingsWritable = false;
+            verify(!contrast.enabled);
+            verify(findChild(controls,"quickAccessibilitySaveStatus").visible);
+            config.settingsWritable = true;
+            controls.visible = false;
+            verify(!controls.accessibilityExpanded);
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
