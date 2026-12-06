@@ -49,3 +49,49 @@ test("missing or invalid transport targets are never invoked", () => {
     assert.equal(logic.applyTransport(null, null), false);
     assert.deepEqual(media.calls, []);
 });
+
+function managedPlayback() {
+    const media = playback(), second = {}, third = {};
+    Object.assign(media, {players:[media.player,second,third],pinned:false,canRaise:true,
+        cyclePlayer(){this.calls.push("cycle");},
+        raisePlayer(){this.calls.push("raise");return true;},
+        togglePlayerSelection(){this.calls.push("pin");return true;}});
+    return {media,second,third};
+}
+test("player management accepts unchanged targets even as the track advances",()=>{
+    const {media} = managedPlayback();
+    for (const action of ["cyclePlayer","raisePlayer","togglePlayerSelection"])
+        assert.equal(apply(media,action,()=>{media.trackKey += "-next";}),true);
+    assert.deepEqual(media.calls,["cycle","raise","pin"]);
+});
+test("a different displayed player cannot receive a held management action",()=>{
+    for(const action of ["cyclePlayer","raisePlayer","togglePlayerSelection"]){
+        const {media,second}=managedPlayback();
+        assert.equal(apply(media,action,()=>{media.player=second;}),false);
+        assert.deepEqual(media.calls,[]);
+    }
+});
+test("a changed next player or a same-name replacement cannot receive a cycle press",()=>{
+    const {media,second,third}=managedPlayback();
+    assert.equal(apply(media,"cyclePlayer",()=>{media.players=[media.player,third,second];}),false);
+    assert.equal(apply(media,"cyclePlayer",()=>{media.players=[media.player,{},second];}),false);
+    assert.deepEqual(media.calls,[]);
+});
+test("unrelated player changes do not cancel the same next target",()=>{
+    const {media,second}=managedPlayback();
+    assert.equal(apply(media,"cyclePlayer",()=>{media.players=[media.player,second,{}];}),true);
+    assert.deepEqual(media.calls,["cycle"]);
+});
+test("pin state or raise capability changes invalidate the respective action",()=>{
+    const {media}=managedPlayback();
+    assert.equal(apply(media,"togglePlayerSelection",()=>{media.pinned=true;}),false);
+    assert.equal(apply(media,"raisePlayer",()=>{media.canRaise=false;}),false);
+    assert.deepEqual(media.calls,[]);
+});
+test("management without a live target or capability never runs",()=>{
+    const {media}=managedPlayback();
+    media.players=[media.player];media.canRaise=false;delete media.togglePlayerSelection;
+    for(const action of ["cyclePlayer","raisePlayer","togglePlayerSelection"])
+        assert.equal(logic.transportSnapshot(media,action,0),null);
+    assert.deepEqual(media.calls,[]);
+});

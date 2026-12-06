@@ -20,6 +20,13 @@ Item {
         property bool canPrevious: true
         property bool canSeek: true
         property bool playing: false
+        property var otherPlayer: ({name: "player-b"})
+        property var players: [player, otherPlayer]
+        property bool pinned: false
+        property bool canRaise: true
+        function cyclePlayer() { calls = calls.concat(["cycle"]); }
+        function raisePlayer() { calls = calls.concat(["raise"]); return true; }
+        function togglePlayerSelection() { calls = calls.concat(["pin"]); return true; }
         property var calls: []
         property bool seekResult: true
         function toggle() { calls = calls.concat(["toggle"]); }
@@ -59,6 +66,9 @@ Item {
             fakeMedia.canPrevious = true;
             fakeMedia.canSeek = true;
             fakeMedia.playing = false;
+            fakeMedia.pinned = false;
+            fakeMedia.canRaise = true;
+            fakeMedia.otherPlayer = {name: "player-b"};
             fakeMedia.calls = [];
             fakeMedia.seekResult = true;
             guard.transportCommand = "toggle";
@@ -217,6 +227,31 @@ Item {
             compare(fakeMedia.calls, []);
         }
 
+        function test_management_uses_player_not_track() {
+            guard.transportCommand = "raisePlayer";
+            mousePress(button);
+            fakeMedia.trackKey = "track-2";
+            verify(!guard.invalidated);
+            mouseRelease(button);
+            compare(fakeMedia.calls, ["raise"]);
+        }
+        function test_management_rejects_changed_next_or_pin_even_if_returned() {
+            guard.transportCommand = "cyclePlayer";
+            mousePress(button);
+            const old = fakeMedia.otherPlayer;
+            fakeMedia.otherPlayer = {name: "player-b"};
+            fakeMedia.otherPlayer = old;
+            verify(guard.invalidated);
+            mouseRelease(button);
+            compare(fakeMedia.calls, []);
+            guard.transportCommand = "togglePlayerSelection";
+            mousePress(button);
+            fakeMedia.pinned = true;
+            mouseRelease(button);
+            compare(fakeMedia.calls, []);
+            mouseClick(button);
+            compare(fakeMedia.calls, ["pin"]);
+        }
         function test_seek_boundaries_data() {
             return [
                 {tag: "zero", seconds: 0, sent: false},
