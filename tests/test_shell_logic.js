@@ -28,6 +28,23 @@ test('saved app IDs are unique, bounded and preserve the first spelling and orde
     assert.deepEqual(plain(settings.appIds([], defaults, 8)), [], 'an intentionally empty dock is respected');
 });
 
+test('recent app privacy defaults to existing behavior and clears only history when disabled', () => {
+    const previous = {recentApps:['firefox','kate'], pinnedApps:['firefox'], memo:'private'};
+    const defaulted = settings.normalize(previous);
+    assert.equal(defaulted.recentAppsEnabled,true);
+    assert.deepEqual(plain(defaulted.recentApps),previous.recentApps);
+    const disabled = settings.normalize({...previous,recentAppsEnabled:false});
+    assert.equal(disabled.recentAppsEnabled,false);
+    assert.deepEqual(plain(disabled.recentApps),[]);
+    assert.deepEqual(plain(disabled.pinnedApps),previous.pinnedApps);
+    assert.equal(disabled.memo,previous.memo);
+    assert.deepEqual(plain(settings.normalize({...disabled,recentAppsEnabled:true}).recentApps),[]);
+    assert.equal(settings.normalize({...previous,recentAppsEnabled:'false'}).recentAppsEnabled,true);
+    const exported = JSON.parse(settings.exportProfile(disabled,false)).settings;
+    assert.equal(Object.hasOwn(exported,'recentAppsEnabled'),false);
+    assert.equal(Object.hasOwn(exported,'recentApps'),false);
+});
+
 test('memo persistence preserves Korean and complete emoji at the size boundary', () => {
     assert.equal(settings.memoText('한글 메모 🍓'), '한글 메모 🍓');
     assert.equal(settings.memoText('가'.repeat(2001)), '가'.repeat(2000));

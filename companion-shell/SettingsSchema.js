@@ -363,7 +363,9 @@ function normalize(data, design) {
         startHintShown: flag(data.startHintShown, false),
         timerSession: timerSession(data.timerSession),
         pinnedApps: appIds(data.pinnedApps, ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"], 8),
-        recentApps: appIds(data.recentApps, [], 7),
+        // Local privacy choice: never include it in appearance profiles.
+        recentAppsEnabled: flag(data.recentAppsEnabled, true),
+        recentApps: flag(data.recentAppsEnabled, true) ? appIds(data.recentApps, [], 7) : [],
         fontChoice: font,
         textScale: bounded(data.textScale, 1, 0.9, 1.3),
         useSystemFont: font === "system",

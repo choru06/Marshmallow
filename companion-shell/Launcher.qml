@@ -224,11 +224,44 @@ ColumnLayout {
                 library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
     }
+    readonly property var recentOptions: theme.editingOptions && typeof theme.editingOptions === "object"
+        ? theme.editingOptions : theme
+    readonly property bool recentRecording: recentOptions.recentAppsEnabled !== false
+    readonly property var recentSnapshot: savedList("recentApps")
     // The last few apps opened from here, newest first.
     readonly property var recents: {
+        if (!recentRecording) return [];
         const lookup = Object.create(null);
         for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return (library.savedList("recentApps")).map(id => lookup[id]).filter(Boolean);
+        return recentSnapshot.map(id => lookup[id]).filter(Boolean);
+    }
+    property bool recentClearPending: false
+    property string recentClearMessage: ""
+    function clearRecentApps(expected) {
+        if (!recentRecording || !browsing || !expected.length
+                || !Logic.sameRecentApps(expected, savedList("recentApps"))) return false;
+        recentClearPending = true;
+        recentClearMessage = "";
+        if (theme.setOption("recentApps", []) === false) {
+            recentClearPending = false;
+            recentClearMessage = qsTr("최근 앱 기록을 지우지 못했습니다. 설정 저장 상태를 확인하세요.");
+            return false;
+        }
+        search.forceActiveFocus(Qt.OtherFocusReason);
+        return true;
+    }
+    Connections {
+        target: library.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            if (library.recentClearPending && Array.isArray(snapshot.recentApps) && snapshot.recentApps.length === 0)
+                library.recentClearPending = false;
+        }
+        function onOptionsSaveFailed() {
+            if (!library.recentClearPending) return;
+            library.recentClearPending = false;
+            library.recentClearMessage = qsTr("최근 앱 기록을 지우지 못했습니다. 설정 저장 상태를 확인하세요.");
+        }
     }
     // Recents and pins are edited from the newest requested list (Config's
     // editingOptions), so two quick launches or pins never drop the first one.
@@ -587,11 +620,8 @@ ColumnLayout {
         const shown = running === "" ? "gone" : activateRunning(entry, running);
         if (shown === "refused") return;
         if (shown === "gone") startApp(entry);
-        if (/^[\w.-]{1,120}$/.test(entry.id)) {
-            const recent = savedList("recentApps").filter(id => id !== entry.id);
-            recent.unshift(entry.id);
-            theme.setOption("recentApps", recent.slice(0, 7));
-        }
+        const recent = Logic.recentAppsAfterLaunch(savedList("recentApps"), entry.id, recentRecording);
+        if (recent !== null) theme.setOption("recentApps", recent);
         stateModel.page = "";
     }
     // Desktop ids compare without case, as the dock does.
@@ -1304,19 +1334,83 @@ ColumnLayout {
     }
     ColumnLayout {
         Layout.fillWidth: true
-        visible: library.browsing && library.recents.length > 0
+        visible: library.browsing && ((library.recentRecording && library.recentSnapshot.length > 0)
+            || library.recentClearMessage !== "")
         spacing: 8
+        RowLayout {
+            Layout.fillWidth: true
+            visible: library.recentRecording && library.recentSnapshot.length > 0
+            Text {
+                Layout.leftMargin: 4
+                Layout.fillWidth: true
+                text: qsTr("최근")
+                color: library.theme.secondary
+                font.family: library.theme.fontFamily
+                font.variableAxes: library.theme.fontAxes(Font.Normal)
+                font.pixelSize: library.theme.typeScale.caption + 1
+                Accessible.role: Accessible.Heading
+            }
+            TouchButton {
+                id: clearRecents
+                objectName: "clearRecentApps"
+                theme: library.theme
+                plain: !armed
+                strong: armed
+                property var expected: []
+                readonly property bool armed: expected.length > 0
+                text: armed ? qsTr("한 번 더") : qsTr("기록 지우기")
+                label: armed ? qsTr("최근 앱 기록 %1개 지우기, 한 번 더 누르면 지웁니다").arg(expected.length)
+                    : qsTr("최근 앱 기록 지우기")
+                Accessible.description: qsTr("앱과 파일은 삭제하지 않습니다.")
+                function resetConfirmation() {
+                    expected = [];
+                    recentConfirmDeadline.stop();
+                }
+                onVisibleChanged: if (!visible) resetConfirmation()
+                Keys.onEscapePressed: event => {
+                    if (!armed) { event.accepted = false; return; }
+                    resetConfirmation();
+                    event.accepted = true;
+                }
+                onClicked: {
+                    const current = library.savedList("recentApps");
+                    if (!library.recentRecording || !library.browsing || current.length === 0) {
+                        resetConfirmation();
+                        return;
+                    }
+                    if (!armed || !Logic.sameRecentApps(expected, current)) {
+                        expected = current.slice();
+                        recentConfirmDeadline.restart();
+                        return;
+                    }
+                    const confirmed = expected;
+                    resetConfirmation();
+                    library.clearRecentApps(confirmed);
+                }
+                Timer { id: recentConfirmDeadline; interval: 4000; onTriggered: clearRecents.resetConfirmation() }
+                Connections {
+                    target: library
+                    function onRecentSnapshotChanged() {
+                        if (clearRecents.armed && !Logic.sameRecentApps(clearRecents.expected, library.recentSnapshot))
+                            clearRecents.resetConfirmation();
+                    }
+                }
+            }
+        }
         Text {
-            Layout.leftMargin: 4
-            text: "최근"
-            color: library.theme.secondary
+            objectName: "recentClearMessage"
+            Layout.fillWidth: true
+            visible: text !== ""
+            text: library.recentClearMessage
+            wrapMode: Text.Wrap
+            color: library.theme.ink
             font.family: library.theme.fontFamily
-            font.variableAxes: library.theme.fontAxes(Font.Normal)
-            font.pixelSize: library.theme.typeScale.caption + 1
-            Accessible.role: Accessible.Heading
+            font.pixelSize: library.theme.typeScale.caption
+            Accessible.role: Accessible.StaticText
         }
         Rectangle {
             Layout.fillWidth: true
+            visible: library.recents.length > 0 && library.recentRecording
             implicitHeight: 104
             radius: 24
             color: library.theme.card

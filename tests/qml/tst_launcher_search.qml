@@ -529,6 +529,14 @@ Item {
             compare(colors.recentApps.join(","), "org.kde.dolphin", "nothing saved yet");
             colors.editingOptions = null;
         }
+        function test_pending_privacy_setting_prevents_recording_before_save() {
+            colors.editingOptions = {recentAppsEnabled:false, recentApps:[], pinnedApps:["firefox"]};
+            launcher.launch(launcher.searchIndex.find(record => record.entry.id === "org.kde.kate").entry);
+            compare(colors.editingOptions.recentApps.length,0);
+            compare(colors.editingOptions.pinnedApps,["firefox"]);
+            compare(launcher.recents.length,0);
+            compare(model.page,"");
+        }
         function test_two_quick_pins_keep_both_and_the_limit_counts_pending_pins() {
             colors.pinnedApps = [];
             colors.editingOptions = {recentApps: [], pinnedApps: []};

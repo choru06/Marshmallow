@@ -439,3 +439,26 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+// Recent history is not the app catalog or pin list.
+test('recent history writes are disabled without blocking a launch', () => {
+    assert.equal(logic.recentAppsAfterLaunch(['old'], 'new', false), null);
+    for (const id of [null, '', '../bad', 'a'.repeat(121)])
+        assert.equal(logic.recentAppsAfterLaunch([], id, true), null);
+});
+test('recents use newest requested list, preserve exact identity and limit', () => {
+    const previous = ['old','new','New','b','c','d','e','f'];
+    assert.deepEqual(JSON.parse(JSON.stringify(logic.recentAppsAfterLaunch(previous,'new',true))),
+        ['new','old','New','b','c','d','e']);
+    assert.deepEqual(previous,['old','new','New','b','c','d','e','f']);
+});
+test('clear confirmation binds the exact ordered snapshot including uninstalled apps', () => {
+    assert.equal(logic.sameRecentApps(['a','missing'],['a','missing']),true);
+    for (const current of [[],['a'],['missing','a'],['b','a','missing'],null])
+        assert.equal(logic.sameRecentApps(['a','missing'],current),false);
+});
+test('recent app history is a settings navigation target', () => {
+    const result = logic.settingMatches('최근 앱 기록', {});
+    assert.equal(result[0].id, 'recent-app-history');
+    assert.equal(result[0].focusTarget, 'recentAppsRecordingToggle');
+});

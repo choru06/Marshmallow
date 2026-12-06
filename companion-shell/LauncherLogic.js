@@ -1,5 +1,15 @@
 .pragma library
 
+function recentAppsAfterLaunch(previous, id, enabled) {
+    if (enabled === false || typeof id !== "string" || !/^[\w.-]{1,120}$/.test(id)) return null;
+    return [id].concat((Array.isArray(previous) ? previous : []).filter(value => value !== id)).slice(0, 7);
+}
+
+function sameRecentApps(expected, current) {
+    return Array.isArray(expected) && Array.isArray(current) && expected.length === current.length
+        && expected.every((id, index) => id === current[index]);
+}
+
 // Index once when installed applications change; typing only filters these records.
 function normalized(value) {
     return String(value || "").normalize("NFKC").toLocaleLowerCase().trim();
@@ -333,6 +343,7 @@ var settingPages = [
     {id:"reduce-motion", name:"움직임 줄이기", keywords:["움직임 줄이기","모션 감소","reduced motion","reduce motion"], page:"appearance", section:"behavior", hint:"접근성 · 화면 동작", focusTarget:"reducedMotionToggle"},
     {id:"edges", name:"화면 모서리", keywords:["둥근","모서리","반경","radius","corner","rounded edges"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"graphics", name:"그래픽 품질", keywords:["성능","그래픽","저사양","절전","graphics","performance","quality"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
+    {id:"recent-app-history", name:"최근 앱 기록", keywords:["최근 앱","최근 실행 앱","앱 기록","사용 기록","개인정보","recent apps","app history","privacy"], page:"appearance", section:"behavior", hint:"모양 · 화면 동작 · 기록", focusTarget:"recentAppsRecordingToggle"},
     {id:"dock", name:"앱 바와 스와이프 제스처", aliases:["독"], keywords:["앱 바","독","제스처","자동 숨기기","dock","gesture","touch","auto hide"], page:"appearance", section:"appearance", hint:"모양 · 화면"},
     {id:"motion", name:"디저트 모션", keywords:["모션","움직임","애니메이션","motion","animation"], page:"motion", hint:"디저트 모션 스튜디오"},
     {id:"widgets", name:"바탕 화면 카드", aliases:["위젯"], keywords:["바탕 화면 위젯","위젯","카드","시계","달력","widget","clock","calendar"], page:"appearance", section:"widgets", hint:"꾸미기 · 바탕 화면 카드"},

@@ -393,6 +393,16 @@ ColumnLayout {
                         onClicked: settings.theme.toggleOption("dockAutoHide")
                     }
                     ListRow {
+                        objectName: "recentAppsRecordingToggle"
+                        theme: settings.theme
+                        toggle: true
+                        text: qsTr("최근 앱 기록")
+                        note: qsTr("끄면 기존 기록도 지웁니다")
+                        Accessible.description: qsTr("앱 보관함에서 연 앱만 기록합니다. 끄면 최근 앱 목록을 비웁니다.")
+                        current: settings.optionsSnapshot.recentAppsEnabled !== false
+                        onClicked: settings.theme.toggleOption("recentAppsEnabled")
+                    }
+                    ListRow {
                         objectName: "shellNotificationsToggle"
                         theme: settings.theme
                         toggle: true

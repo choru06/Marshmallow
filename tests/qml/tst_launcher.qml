@@ -33,6 +33,10 @@ Item {
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, control: 15, body: 16})
         property var recentApps: []
+        property bool recentAppsEnabled: true
+        property bool failRecentSave: false
+        signal optionsSaveFailed()
+        signal optionsSaved(var snapshot)
         property var pinnedApps: []
         property bool styleApps: false
         property bool touchGesturesEnabled: true
@@ -40,7 +44,11 @@ Item {
         property var flavours: []
         function fontAxes(weight) { return {}; }
         function duration(ms) { return motionEnabled ? ms : 0; }
-        function setOption(name, value) { testTheme[name] = value; }
+        function setOption(name, value) {
+            if (name === "recentApps" && failRecentSave) return false;
+            testTheme[name] = value;
+            return true;
+        }
     }
     QtObject {
         id: scene
@@ -82,6 +90,8 @@ Item {
             root.height = 800;
             testTheme.pinnedApps = [];
             testTheme.recentApps = [];
+            testTheme.recentAppsEnabled = true;
+            testTheme.failRecentSave = false;
             testTheme.motionEnabled = false;
             testTheme.reducedMotion = false;
             testTheme.motionBase = "house";
@@ -136,6 +146,47 @@ Item {
             mouseClick(part("appTile-0"), 35, 55);
             compare(scene.page, "");
             compare(testTheme.recentApps[0], "test.app0");
+        }
+        function test_clear_recent_history_requires_current_confirmation_and_preserves_pins() {
+            testTheme.recentApps = ["test.app0", "missing.app"];
+            testTheme.pinnedApps = ["test.app0"];
+            const clear = part("clearRecentApps");
+            tryVerify(() => clear.visible);
+            verify(clear.width >= 48 && clear.height >= 48);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(clear.armed);
+            compare(testTheme.recentApps.length, 2);
+            keyClick(Qt.Key_Escape);
+            verify(!clear.armed);
+            mouseClick(clear);
+            testTheme.recentApps = ["test.app1", "test.app0", "missing.app"];
+            tryVerify(() => !clear.armed);
+            mouseClick(clear);
+            compare(testTheme.recentApps.length, 3, "a new snapshot requires its own confirmation");
+            mouseClick(clear);
+            compare(testTheme.recentApps.length, 0);
+            compare(testTheme.pinnedApps, ["test.app0"]);
+            tryVerify(() => part("appSearch").activeFocus);
+            verify(!clear.visible);
+        }
+        function test_recent_history_save_failure_and_recording_off() {
+            testTheme.recentApps = ["test.app0"];
+            testTheme.failRecentSave = true;
+            const clear = part("clearRecentApps");
+            tryVerify(() => clear.visible);
+            mouseClick(clear);
+            mouseClick(clear);
+            compare(testTheme.recentApps, ["test.app0"]);
+            verify(part("recentClearMessage").visible);
+            testTheme.failRecentSave = false;
+            testTheme.recentAppsEnabled = false;
+            compare(launcher.recents.length, 0);
+            verify(!clear.visible);
+            scene.appLauncher = sharedLauncher;
+            launcher.launch(launcher.searchIndex.find(record => record.entry.id === "test.app1").entry);
+            compare(sharedLauncher.launches, 1);
+            compare(testTheme.recentApps, ["test.app0"], "no history write when disabled");
         }
         function test_launches_go_through_the_scene_launcher_that_outlives_the_page() {
             compare(launcher.appLauncher.launches, 0, "standalone, the page has its own launcher");
