@@ -1064,7 +1064,9 @@ FocusScope {
                             Label {
                                 objectName: "islandTimerClock"
                                 Layout.fillWidth: true
-                                text: island.timer && island.timer.finished ? "시간이 다 됐습니다" : island.clock(island.timer ? island.timer.remaining : 0)
+                                text: island.timer && island.timer.finished
+                                    ? (island.timer.canRepeat === true ? island.clock(island.timer.total) + " 완료" : "시간이 다 됐습니다")
+                                    : island.clock(island.timer ? island.timer.remaining : 0)
                                 textWeight: Font.Bold
                                 font.features: island.tabularFigures
                                 font.pixelSize: island.timer && island.timer.finished ? 23 : 32
@@ -1097,8 +1099,35 @@ FocusScope {
                                         textWeight: Font.DemiBold
                                     }
                                 }
+                                RoundButton {
+                                    id: repeatTimer
+                                    objectName: "islandTimerRepeat"
+                                    visible: !!island.timer && island.timer.finished && island.timer.canRepeat === true
+                                    implicitWidth: 76
+                                    solid: true
+                                    text: "다시"
+                                    Accessible.name: visible ? island.clock(island.timer.total) + " 타이머 다시 시작" : text
+                                    function activate() {
+                                        const restoreFocus = activeFocus;
+                                        if (island.timer.repeatCompleted() && restoreFocus)
+                                            Qt.callLater(() => {
+                                                if (island.expanded && islandPause.visible && islandPause.enabled)
+                                                    islandPause.forceActiveFocus(Qt.TabFocusReason);
+                                            });
+                                    }
+                                    onClicked: activate()
+                                    Keys.onReturnPressed: event => {
+                                        if (!event.isAutoRepeat) repeatTimer.click();
+                                        event.accepted = true;
+                                    }
+                                    Keys.onEnterPressed: event => {
+                                        if (!event.isAutoRepeat) repeatTimer.click();
+                                        event.accepted = true;
+                                    }
+                                }
                                 Item { Layout.fillWidth: true }
                                 RoundButton {
+                                    id: islandPause
                                     objectName: "islandTimerPause"
                                     visible: !!island.timer && !island.timer.finished && typeof island.timer.togglePause === "function"
                                     symbol: island.timer && island.timer.paused ? "play" : "pause"
@@ -1111,7 +1140,7 @@ FocusScope {
                                     objectName: "islandTimerCancel"
                                     symbol: "dismiss"
                                     // Cancelling is not the main action unless it is the only one left.
-                                    solid: !!island.timer && island.timer.finished
+                                    solid: !!island.timer && island.timer.finished && island.timer.canRepeat !== true
                                     Accessible.name: island.timer && island.timer.finished ? "타이머 완료 지우기" : "타이머 취소"
                                     onClicked: island.timer.cancel()
                                 }

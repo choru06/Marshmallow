@@ -145,7 +145,14 @@ ColumnLayout {
     readonly property bool settingsSearching: settingQuery !== null
     readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
         ? Logic.fileQuery(search.text) : null
-    readonly property bool fileSearching: fileQuery !== null
+    readonly property var folderQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
+        ? Logic.folderQuery(search.text) : null
+    readonly property bool fileSearching: fileQuery !== null || folderQuery !== null
+    function openFolderPath(path) {
+        if (folderQuery !== path || search.length >= search.maximumLength || !Logic.validFolderPath(path)
+                || stateModel.filePlaceBusy === true) return false;
+        return stateModel.openFilePlace("folder:" + path);
+    }
     readonly property var recentQuery: !settingsSearching && stateModel.standaloneMode === true
         ? Logic.recentFileQuery(search.text) : null
     readonly property bool recentSearching: recentQuery !== null
@@ -223,6 +230,10 @@ ColumnLayout {
             if (typeof library.stateModel.showNotice === "function")
                 library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
+        onLaunchOutcomeUnknown: (appId, appName) => {
+            if (typeof library.stateModel.showNotice === "function")
+                library.stateModel.showNotice("‘" + (appName || appId) + "’: 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+        }
     }
     // The last few apps opened from here, newest first.
     readonly property var recents: {
@@ -241,6 +252,7 @@ ColumnLayout {
         && Number.isFinite(stateModel.device.brightness)
     readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
         autoLock: stateModel.standaloneMode === true && !!stateModel.autoLockState,
+        startupApps: stateModel.startupAppsAvailable === true,
         nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
         modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
@@ -288,6 +300,13 @@ ColumnLayout {
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (folderQuery !== null) {
+            // A paste may have been truncated by TextField. Never open its prefix.
+            if (search.length >= search.maximumLength || !Logic.validFolderPath(folderQuery)) return [];
+            const path = folderQuery;
+            return [{label: qsTr("폴더 열기"), hint: qsTr("기본 파일 관리자"), symbol: "home", exact: true,
+                run: () => library.openFolderPath(path)}];
+        }
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
             run: () => stateModel.openFilePlace(place.id)
@@ -665,7 +684,7 @@ ColumnLayout {
     }
     function clearSearch() {
         if (settingsSearching) settingsMode = true;
-        replaceSearch(recentSearching ? "최근 파일: " : fileSearching ? "파일:" : "");
+        replaceSearch(recentSearching ? "최근 파일: " : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -1002,7 +1021,7 @@ ColumnLayout {
             Accessible.name: library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -1086,9 +1105,9 @@ ColumnLayout {
         Layout.leftMargin: 20
         Layout.topMargin: -8
         text: library.stateModel.standaloneMode === true
-            ? "최근 파일: · 파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+            ? "최근 파일: · 파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
             : typeof library.stateModel.openFilePlace === "function"
-            ? "파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+            ? "파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
             : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -1756,6 +1775,9 @@ ColumnLayout {
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
                 text: library.recentSearching ? "일치하는 최근 파일이 없습니다."
+                    : library.folderQuery !== null ? (search.length >= search.maximumLength
+                    ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
+                    : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")
                     : library.fileSearching ? "맞는 파일 위치가 없습니다."
                     : library.settingsSearching ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText

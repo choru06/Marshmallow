@@ -47,6 +47,7 @@ QtObject {
     readonly property string activeAppId: ready ? snapshot.activeAppId : ""
     readonly property string activeOutput: ready ? (snapshot.activeOutput || (windows.find(row => row.active) || {}).output || "") : ""
     function stateForOutput(output) { return Logic.activeWindowState(windows, output); }
+    readonly property WorkspacePresetState workspacePreset: WorkspacePresetState { backend: monitor }
     readonly property bool canClose: capabilities.includes("window-close")
     readonly property bool canActivate: capabilities.includes("window-focus")
     readonly property rect activeScreen: {

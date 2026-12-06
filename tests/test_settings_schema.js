@@ -67,6 +67,12 @@ rejects(() => schema.importProfile('{"format":"marshmallow-customization","versi
 equal(defaults.surfaceMaterials, {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"});
 equal(defaults.pressResponse, "classic");
 equal(defaults.favoriteThemes, []);
+equal(defaults.favoriteFolders, []);
+const folders = schema.normalize({favoriteFolders: ["/home/Work/", "/home/Work", "/home/work", "https://example.invalid", "/tmp/../etc"]});
+equal(folders.favoriteFolders, ["/home/Work", "/home/work"]);
+equal(schema.profileKeys.includes("favoriteFolders"), false);
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(folders)).settings, "favoriteFolders"), false);
+rejects(() => schema.importProfile(JSON.stringify({format: "marshmallow-customization", version: 1, settings: {favoriteFolders: ["/private"]}})), /지원하지 않는 설정/);
 equal(defaults.widgetOrder, ["clock", "timer", "memo", "media", "calendar", "tasks", "weather", "system", "shortcuts", "dday", "habit"]);
 equal(defaults.widgetEnabled, ["clock", "timer"]);
 equal(defaults.islandAutoCollapseSeconds, 6);

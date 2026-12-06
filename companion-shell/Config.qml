@@ -42,6 +42,8 @@ Scope {
     readonly property string effectiveGraphicsQuality: graphicsOnBattery && onBatteryPower ? "simple" : graphicsQuality
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
+    // Private local paths, excluded from appearance profiles.
+    property var favoriteFolders: []
     property bool styleApps: false
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true

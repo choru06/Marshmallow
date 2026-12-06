@@ -201,10 +201,10 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', 'auto-lock':'autoLockToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle', 'auto-lock':'autoLockToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -356,14 +356,14 @@ test('trash navigation uses whole normalized aliases only', () => {
         assert.equal(logic.isTrashQuery(query),false);
 });
 
-test('automatic lock settings are navigation only and require managed standalone support', () => {
-    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
-        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
-        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+test('startup apps search only navigates to the opted-in profile setting', () => {
+    for (const word of ['자동 시작','시작 프로그램','로그인 앱','startup apps','autostart','login items']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'startup-apps'), false);
+        const row = logic.settingMatches(word, {startupApps:true}).find(entry => entry.id === 'startup-apps');
         assert.ok(row, word);
-        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(logic.settingFocusTarget(row), 'startupAppsToggle');
         assert.equal(row.run, undefined);
-        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+        assert.ok(logic.settingSuggestions(word, {startupApps:true}).some(entry => entry.id === 'startup-apps'), word);
     }
 });
 
@@ -401,6 +401,21 @@ test('default app search only navigates to the independent session control', () 
         assert.equal(found.run, undefined);
         assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'default-apps'), word);
     }
+});
+
+test('folder path namespace preserves case, Unicode and literal percent characters', () => {
+    assert.equal(logic.folderQuery('폴더: ~/Work/Blender #1'), '~/Work/Blender #1');
+    assert.equal(logic.folderQuery('FOLDER: /home/me/Assets/%20'), '/home/me/Assets/%20');
+    assert.equal(logic.folderQuery('폴더： ~/프로젝트/Ａ'), '~/프로젝트/Ａ');
+    assert.equal(logic.folderQuery('폴더: ~/Folder '), '~/Folder ');
+    assert.equal(logic.folderQuery('폴더:'), '');
+    for (const value of ['파일: ~/Work','settings: folder','~/Work','folder'])
+        assert.equal(logic.folderQuery(value),null);
+    for (const value of ['~/Work/Blender #1','/home/me/Assets/%20','~/프로젝트/Ａ','~/Folder '])
+        assert.ok(logic.validFolderPath(value));
+    for (const value of ['', 'relative', '~other/Work','file:///home/me','https://example.com',
+        '~/../etc','~/a/../b','~/a\\b','//etc','~/a//b','~/a\u202eb','~/a\nb','~/a\0b','~/'+'a'.repeat(4096)])
+        assert.equal(logic.validFolderPath(value),false,value);
 });
 
 test('explicit settings browse returns the entire available closed catalog', () => {
@@ -484,3 +499,15 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+
+test('automatic lock settings are navigation only and require managed standalone support', () => {
+    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
+        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
