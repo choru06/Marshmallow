@@ -141,6 +141,8 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    /// Physical/host keyboard presses handled by process_input_event.
+    pub host_pressed_keys: Vec<smithay::input::keyboard::Keycode>,
     pub idle_inhibitors: HashSet<WlSurface>,
 
     // Rendering
@@ -331,6 +333,7 @@ impl State {
             cursor_status: CursorImageStatus::default_named(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
+            host_pressed_keys: Vec::new(),
             idle_inhibitors: HashSet::new(),
             needs_redraw: true,
             drag_snap: None,

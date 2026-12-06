@@ -170,7 +170,8 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 info!("nested window closed");
                 state.loop_signal.stop();
             }
-            WinitEvent::Focus(_) => {}
+            WinitEvent::Focus(false) => state.release_host_keys(),
+            WinitEvent::Focus(true) => {}
         })
         .map_err(|err| err.to_string())?;
     Ok(())
