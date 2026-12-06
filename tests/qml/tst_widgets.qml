@@ -14,6 +14,10 @@ Item {
     property var visibilityChanges: []
     onTimerVisibleChanged: visibilityChanges.push(timerVisible)
 
+    FontLoader {
+        id: koreanFixture
+        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
+    }
     QtObject {
         id: theme
         property color card: "#fff0f0"
@@ -926,19 +930,36 @@ Item {
             clock.date = new Date(2028, 2, 1, 0, 0, 0);
             compare(label.text, "D+1");
             compare(button.accent, false);
-            // A long Korean name wraps to two lines, then elides; the readout stays whole.
-            const short = button.height;
-            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
-            tryCompare(title, "lineCount", 2);
-            compare(title.truncated, false);
-            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
-            tryCompare(title, "truncated", true);
-            compare(title.lineCount, 2);
-            tryVerify(() => button.height > short);
-            verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
-            compare(label.text, "D+1");
-            compare(label.truncated, false);
-            compare(title.font.family, theme.fontFamily);
+            // Use the product's shipped Korean face at the board's compact
+            // column width; system fallback glyphs can have different widths.
+            tryCompare(koreanFixture, "status", FontLoader.Ready);
+            const oldFamily = theme.fontFamily;
+            const oldWidth = viewport.width;
+            const oldTitle = theme.ddayTitle;
+            try {
+                theme.fontFamily = koreanFixture.name;
+                viewport.width = 300;
+                tryVerify(() => title.font.family === koreanFixture.name);
+                tryCompare(title, "lineCount", 1);
+                wait(20);
+                const short = button.height;
+                theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
+                tryCompare(title, "lineCount", 2);
+                compare(title.truncated, false);
+                theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
+                tryCompare(title, "truncated", true);
+                compare(title.lineCount, 2);
+                tryVerify(() => button.height > short);
+                verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
+                compare(label.text, "D+1");
+                compare(label.truncated, false);
+                compare(title.font.family, theme.fontFamily);
+            } finally {
+                theme.fontFamily = oldFamily;
+                viewport.width = oldWidth;
+                theme.ddayTitle = oldTitle;
+                wait(20);
+            }
         }
     }
     TestCase {
