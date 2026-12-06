@@ -90,7 +90,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = backend::headless::init(options.size)?;
+            let (backend, output) = backend::headless::init(options.size, options.headless_refresh.unwrap_or(60_000))?;
             (Backend::Headless(backend), output)
         }
     };
