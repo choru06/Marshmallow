@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'default-apps':'defaultAppsToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -499,3 +499,95 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+
+test('automatic lock settings are navigation only and require managed standalone support', () => {
+    for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'auto-lock'), false);
+        const row = logic.settingMatches(word, {autoLock:true}).find(entry => entry.id === 'auto-lock');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
+
+test('system time search only navigates to the standalone setting', () => {
+    for (const word of ['날짜와 시간','시간대','자동 시간 동기화','date and time','timezone','ntp']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'system-time'), false);
+        const row = logic.settingMatches(word, {standalone:true}).find(entry => entry.id === 'system-time');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'systemTimeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {standalone:true}).some(entry => entry.id === 'system-time'), word);
+    }
+});
+
+test('explicit window search shares the window finder and preserves distinct documents', () => {
+    const rows = [
+        {id:'1', title:'Scene.blend — Blender', appId:'blender'},
+        {id:'2', title:'Other.blend — Blender', appId:'blender'},
+        {id:'3', title:'시스템 설정', appId:'settings'},
+        {id:'4', title:'Firefox', appId:'firefox'},
+        {id:'2', title:'duplicate', appId:'blender'},
+        {id:'', title:'invalid'}, null
+    ];
+    assert.equal(logic.windowQuery('창:'), '');
+    assert.equal(logic.windowQuery('WINDOW： Blender'), 'blender');
+    assert.equal(logic.windowQuery('창원'), null);
+    assert.equal(logic.windowQuery('windows'), null);
+    assert.equal(logic.windowQuery('설정: 창'), null);
+    assert.deepEqual(ids(logic.windowMatches(rows, '')), ['1','2','3','4']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'blender scene')), ['1']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'ㅅㅅㅌ ㅅㅈ')), ['3']);
+    assert.deepEqual(ids(logic.windowMatches(rows, '략ㄷ랱')), ['4']);
+    assert.deepEqual(ids(logic.windowMatches(rows, 'no such title')), []);
+    assert.equal(logic.windowMatches(rows, 'blender')[0], rows[0]);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], output:'DP-2'}), true);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], title:'changed'}), false);
+    assert.equal(logic.sameWindowTarget(rows[0], {...rows[0], appId:'other'}), false);
+    assert.equal(logic.sameWindowTarget(rows[0], null), false);
+});
+
+
+test('Korean app names recover a single jamo typo only after ordinary search fails', () => {
+    const index = logic.buildIndex([
+        {id:'blender',name:'블렌더',categories:['Graphics']},
+        {id:'chat',name:'카카오톡',categories:['Network']},
+        {id:'sys',name:'시스템 설정',categories:['Settings']},
+        {id:'paint',name:'컬러 페인트',categories:['Graphics']},
+        {id:'hidden',name:'블랜더',noDisplay:true},
+        {id:'metadata',name:'Other',keywords:['블렌더','게산기']},
+        {id:'calc',name:'계산기',categories:['Utility']}
+    ]);
+    for (const [query,id] of [['블랜더','blender'],['카카옹톡','chat'],
+            ['카카오토','chat'],['시스탬 설정','sys'],['패인트','paint'],
+            ['블랜더'.normalize('NFD'),'blender']]) {
+        const results = logic.ranked(index,query,'');
+        assert.equal(results[0]?.entry.id,id,query);
+        assert.ok(results[0].tier > 1,query);
+        assert.equal(new Set(ids(results.map(result => result.entry))).size,results.length);
+    }
+    assert.deepEqual(ids(logic.matches(index,'게산기','')),['metadata']);
+    assert.deepEqual(ids(logic.matches(index,'블랜더','Network')),[]);
+    assert.deepEqual(ids(logic.ranked(index,'블랜더','',false).map(result => result.entry)),[]);
+    for (const query of ['블렘다','블랜더!','블랜','블랜더 1','블랜더 app','계산키 명령'])
+        assert.deepEqual(ids(logic.matches(index,query,'')),[],query);
+});
+
+test('Korean typo recovery ranks a whole name before a word and remains bounded', () => {
+    const index = logic.buildIndex([
+        {id:'word',name:'가나다 도구'},
+        {id:'whole',name:'가나다'},
+        ...['카','나','다','바','사','아','자'].map((syllable,i) => ({id:'other'+i,name:syllable+'나타'}))
+    ]);
+    const result = logic.ranked(index,'가나타','');
+    assert.equal(result.length,5);
+    assert.equal(result[0].entry.id,'whole');
+    assert.ok(result.every(row => row.tier > 1));
+    assert.equal(new Set(result.map(row => row.entry.id)).size,5);
+    const two = logic.buildIndex([{id:'word',name:'가나다 도구'},{id:'whole',name:'가나다'}]);
+    assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
+    const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
+    assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
+});

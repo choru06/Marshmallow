@@ -300,7 +300,12 @@ impl State {
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
-        if self.top_fullscreen_window().as_ref() == Some(&window) {
+        // A delayed client move request must not remap a hidden window,
+        // including one that was maximized before show-desktop.
+        if self.stack.is_minimized(&window)
+            || self.space.element_location(&window).is_none()
+            || self.top_fullscreen_window().as_ref() == Some(&window)
+        {
             return;
         }
         if window

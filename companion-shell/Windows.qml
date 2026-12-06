@@ -92,17 +92,38 @@ Item {
         if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
         stateModel.runAction("focus-workspace",id);
     }
+    readonly property bool canUndoWorkspaceMove: stateModel.standaloneMode === true
+        && stateModel.workspaceUndoAvailable === true
     readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
     readonly property bool canMoveWorkspaceRef: stateModel.standaloneMode === true
         && layoutCapabilities.includes("window-move-workspace-ref") && workspaceRows.length > 0
     readonly property var workspaceDestinations: workspaceRows.filter(row=>Standalone.canMoveToWorkspace(
         selectedWindow,workspaceRows,row.id,layoutCapabilities)).map(row=>({id:row.id,
             label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")}))
+    readonly property int outputMoveEpoch: Number(stateModel.standaloneWindowSessionEpoch || 0)
+    readonly property var outputMoveChoices: stateModel.standaloneMode === true
+        ? Standalone.outputMoveChoices(selectedWindow,workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch) : []
+    property var chosenOutputMove: null
+    readonly property bool outputMoveValid: Standalone.validOutputMove(selectedWindow,chosenOutputMove,
+        workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)
+    onOutputMoveChoicesChanged: {
+        if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
+                stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) chosenOutputMove=null;
+    }
+    function moveSelectedOutput() {
+        if (stateModel.standaloneMode !== true || stateModel.standaloneWindowBusy === true || !outputMoveValid) return false;
+        if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
+                stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) return false;
+        if (stateModel.runAction("move-output",chosenOutputMove)!==true) return false;
+        chosenOutputMove=null;
+        return true;
+    }
     property string chosenWorkspaceRef: ""
     readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspaceRef || selectedWindow.workspace || "") : ""
     onWorkspaceSelectionChanged: {
         if (workspaceField) workspaceField.text = "";
         chosenWorkspaceRef = "";
+        chosenOutputMove = null;
     }
     onWorkspaceDestinationsChanged: if (!workspaceDestinations.some(row=>row.id===chosenWorkspaceRef)) chosenWorkspaceRef = ""
     function moveToExistingWorkspace() {
@@ -225,36 +246,7 @@ Item {
     property bool filterOpen: false
     readonly property bool filterShown: filtering || filterOpen
     property real heldListHeight: 0
-    // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
-    // does not match, every whitespace-separated term must match the same
-    // window (title, app ID or icon), regardless of the order of the terms.
-    function matchesFilter(row) {
-        const query = Logic.normalized(filterText);
-        if (query === "") return true;
-        const caption = Logic.normalized(row.title);
-        const name = Logic.normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-        const compactCaption = caption.replace(/\s+/g, "");
-        const captionInitials = Logic.initials(caption);
-        // Do not redo the title's keyboard conversion for each search word.
-        const captionKeys = caption.split(/\s+/).map(word => Logic.keyboardText(word)).filter(Boolean);
-        function matchesTerm(term) {
-            if (name.includes(term)) return true;
-            const compact = term.replace(/\s+/g, "");
-            if (Logic.isInitialsQuery(term) && captionInitials.includes(compact)) return true;
-            // Allow omitted Hangul spacing without broadening one- or
-            // two-character guesses or joining words across punctuation.
-            if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
-            const keys = Logic.keyboardText(term);
-            if (keys.length >= 2 && name.includes(keys)) return true;
-            // Preserve the short-query guard for Latin keys typed for Hangul.
-            if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
-            return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
-                || (compact.length >= 3 && wordKeys.includes(compact)));
-        }
-        if (matchesTerm(query)) return true;
-        const terms = query.split(/\s+/);
-        return terms.length > 1 && terms.every(matchesTerm);
-    }
+    function matchesFilter(row) { return Logic.matchesWindow(row, filterText); }
     onFilteringChanged: if (filtering) heldListHeight = list.contentHeight
     onFilterTextChanged: {
         if (filterField.text !== filterText) filterField.text = filterText;
@@ -419,6 +411,7 @@ Item {
                 }
                 Item { Layout.fillWidth: true }
                 ComboBox {
+                    id: workspaceFilterControl
                     objectName: "windowWorkspaceFilter"
                     Layout.maximumWidth: 240
                     model: page.workspaceFilterOptions
@@ -454,6 +447,36 @@ Item {
                     plain: true
                     onClicked: page.focusWorkspace(modelData.id)
                 }
+            }
+            TouchButton {
+                id: undoWorkspaceButton
+                objectName: "windowWorkspaceUndo"
+                theme: page.theme
+                Layout.fillWidth: true
+                visible: page.canUndoWorkspaceMove
+                enabled: visible && page.stateModel.standaloneWindowBusy !== true
+                text: qsTr("이동 되돌리기")
+                symbol: "back"
+                label: qsTr("%1 창을 작업 공간 %2로 되돌리기").arg(page.stateModel.workspaceUndoWindow || "").arg(page.stateModel.workspaceUndoLabel || "")
+                Accessible.description: label
+                onClicked: if (enabled) {
+                    // Keep focus on the sheet when the single-use action disappears.
+                    const index = list.currentIndex;
+                    if (page.stateModel.runAction("undo-workspace-move", "") === true) {
+                        if (index >= 0) page.focusCard(index, Qt.TabFocusReason);
+                        else workspaceFilterControl.forceActiveFocus(Qt.TabFocusReason);
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: undoWorkspaceButton.visible
+                text: visible ? qsTr("%1 · 원래 작업 공간 %2").arg(page.stateModel.workspaceUndoWindow || "").arg(page.stateModel.workspaceUndoLabel || "") : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.pixelSize: page.theme.typeScale.caption
             }
         }
         RowLayout {
@@ -1071,6 +1094,39 @@ Item {
                             page.dispatchLayoutTarget(captured);
                         }
                     }
+                }
+            }
+            RowLayout {
+                objectName: "windowOutputMoveRow"
+                Layout.fillWidth: true
+                visible: page.outputMoveChoices.length > 0
+                ComboBox {
+                    id: outputDestination
+                    objectName: "windowOutputDestination"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 48
+                    Layout.minimumHeight: 48
+                    model: page.outputMoveChoices
+                    textRole: "label"
+                    valueRole: "output"
+                    currentIndex: page.chosenOutputMove
+                        ? page.outputMoveChoices.findIndex(row=>row.output===page.chosenOutputMove.output
+                            && row.workspaceRef===page.chosenOutputMove.workspaceRef) : -1
+                    displayText: page.chosenOutputMove ? page.chosenOutputMove.label : qsTr("다른 화면 선택")
+                    enabled: page.stateModel.standaloneWindowBusy !== true
+                    Accessible.name: qsTr("이동할 화면 및 현재 작업 공간")
+                    onActivated: index => {
+                        if (index>=0 && index<page.outputMoveChoices.length)
+                            page.chosenOutputMove=page.outputMoveChoices[index];
+                    }
+                }
+                TouchButton {
+                    objectName: "windowOutputMove"
+                    theme: page.theme
+                    text: qsTr("화면 이동")
+                    plain: true
+                    enabled: page.outputMoveValid && page.stateModel.standaloneWindowBusy !== true
+                    onClicked: page.moveSelectedOutput()
                 }
             }
             RowLayout {

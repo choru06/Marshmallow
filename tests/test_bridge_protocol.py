@@ -253,11 +253,53 @@ class BridgeProtocolTests(unittest.TestCase):
                 bridge.main(["session", "lock"])
             self.assertEqual(error.exception.code, "lock-unconfirmed")
 
+    def test_disconnect_wifi_validates_exact_activation_and_confirms_removal(self):
+        target = "11111111-1111-1111-1111-111111111111"
+        other = "22222222-2222-2222-2222-222222222222"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        token = target + "@7"
+        remaining = f"{other}:802-3-ethernet:{path}8\n"
+        active = f"{target}:802-11-wireless:{path}7\n" + remaining
+        rejoined = f"{target}:802-11-wireless:{path}9\n" + remaining
+        listing = ["nmcli", "-t", "-f", "UUID,TYPE,ACTIVE-PATH", "connection", "show", "--active"]
+        command = ["nmcli", "--wait", "8", "connection", "down", "apath", path + "7"]
+        radio = {"enabled": True, "state": "disconnected", "name": ""}
+        saved = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output", side_effect=[active, "", remaining]) as run, \
+                patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=saved):
+            self.assertEqual(bridge.main(["wifi-disconnect", token]), {"wifi": radio, "wifiList": saved})
+            self.assertEqual([call.args[0] for call in run.call_args_list], [listing, command, listing])
+
+        for observed in (remaining, rejoined, f"{target}:802-3-ethernet:{path}7\n",
+                         active + f"{target}:802-11-wireless:{path}9\n",
+                         active + f"{other}:802-11-wireless:{path}7\n", "invalid\n"):
+            with self.subTest(observed=observed), patch.object(bridge, "output", return_value=observed) as run:
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", token])
+                run.assert_called_once_with(listing)
+
+        for after in (active, rejoined, "invalid\n", OSError("read failed")):
+            with self.subTest(after=after), patch.object(bridge, "output", side_effect=[active, "", after]) as run:
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["wifi-disconnect", token])
+                self.assertEqual(error.exception.code, "wifi-disconnect-unconfirmed")
+                self.assertEqual(run.call_count, 3)
+
+        with patch.object(bridge, "output", side_effect=[active, subprocess.TimeoutExpired(command, 10)]) as run:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["wifi-disconnect", token])
+            self.assertEqual(run.call_count, 2, "never retry a disconnect")
+
     def test_invalid_connection_targets_never_reach_a_device_tool(self):
         with patch.object(bridge, "output") as output:
             for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):
                 with self.subTest(name=name), self.assertRaisesRegex(bridge.BridgeError, "Wi-Fi"):
                     bridge.main(["wifi-connect", name])
+            uuid = "11111111-1111-1111-1111-111111111111"
+            for target in ("", "--help", "Home", uuid, uuid + "@0", uuid + "@07", uuid + "@٧", uuid + "@7\n", None):
+                with self.subTest(target=target), self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", target])
             for address in ("", "01:23:45:67:89:0G", "01:23:45:67:89:AB\n", "--help", "001122334455", None):
                 for verb in ("bt-connect", "bt-disconnect"):
                     with self.subTest(verb=verb, address=address), self.assertRaisesRegex(bridge.BridgeError, "블루투스"):
@@ -686,6 +728,194 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual(reply["error"], "plasma-panel")
         self.assertFalse(reply["ok"])
         self.assertIn("시스템 트레이", reply["message"])
+
+
+class AutoLockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "1",
+            "MARSHMALLOW_SESSION_CONTROL": str(Path(self.tmp.name) / "control")}, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.context = (":1.2", "/org/freedesktop/login1/session/_1")
+        self.locker = ("swaylock", "/usr/bin/swaylock")
+        self.locked = False
+        self.sleeping = False
+        self.shutdown = False
+        self.calls = []
+        for name, kwargs in (
+            ("managed_session_request", {"return_value": True}),
+            ("local_session", {"side_effect": lambda: self.context}),
+            ("standalone_locker", {"side_effect": lambda: self.locker}),
+            ("system_bus_scalar", {"side_effect": self.property}),
+            ("lock_standalone", {"side_effect": lambda **kw: self.calls.append(kw)}),
+        ):
+            mock = patch.object(bridge, name, **kwargs)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def property(self, args, signature):
+        self.assertEqual(signature, "b")
+        return {"PreparingForSleep": self.sleeping, "PreparingForShutdown": self.shutdown,
+                "LockedHint": self.locked}[args[-1]]
+
+    def test_check_does_not_lock_and_apply_reuses_verified_locker(self):
+        self.assertEqual(bridge.main(["auto-lock-check"]), {"available": True})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(bridge.main(["auto-lock"]), {"requested": True, "alreadyLocked": False})
+        self.assertEqual(self.calls, [{"locker": self.locker, "context": self.context}])
+
+    def test_locked_hint_only_suppresses_duplicate(self):
+        self.locked = True
+        self.assertEqual(bridge.auto_lock_request(True), {"requested": False, "alreadyLocked": True})
+        self.assertEqual(self.calls, [])
+
+    def test_not_active_sleep_shutdown_or_unsupported_never_locks(self):
+        for field, value in (("context", None), ("sleeping", True), ("shutdown", True),
+                             ("locker", None), ("locked", "unknown")):
+            previous = getattr(self, field)
+            setattr(self, field, value)
+            with self.subTest(field=field), self.assertRaises(bridge.BridgeError):
+                bridge.auto_lock_request(True)
+            setattr(self, field, previous)
+        with patch.object(bridge, "managed_session_request", return_value=False), self.assertRaises(bridge.BridgeError):
+            bridge.auto_lock_request(True)
+        os.environ["MARSHMALLOW_STANDALONE"] = "0"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.auto_lock_request(True)
+        self.assertEqual(self.calls, [])
+
+    def test_context_change_and_expired_preflight_never_lock(self):
+        with patch.object(bridge, "local_session", side_effect=[self.context, (":1.3", self.context[1])]):
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True)
+            self.assertEqual(error.exception.code, "auto-lock-changed")
+        with patch.object(bridge.time, "monotonic", side_effect=[0, 6]):
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True)
+            self.assertEqual(error.exception.code, "auto-lock-expired")
+        self.assertEqual(self.calls, [])
+
+    def test_lock_contention_and_symlink_fail_closed(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "auto-lock.lock"
+        with lock.open("wb") as fd:
+            lock.chmod(0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.auto_lock_request(True)
+        lock.unlink()
+        sentinel = Path(self.tmp.name) / "sentinel"
+        sentinel.write_text("unchanged")
+        lock.symlink_to(sentinel)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.auto_lock_request(True)
+        self.assertEqual(sentinel.read_text(), "unchanged")
+        self.assertEqual(self.calls, [])
+
+
+class TimeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp.name, "MARSHMALLOW_STANDALONE": "1"}, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.zone, self.ntp, self.can, self.sync = "UTC", "yes", "yes", "no"
+        self.zones = "UTC\nAsia/Seoul\nAmerica/New_York\n"
+        self.writes = []
+        self.observe = True
+        self.deny = False
+        self.mock = patch.object(bridge, "output", side_effect=self.reply)
+        self.mock.start()
+        self.addCleanup(self.mock.stop)
+
+    def reply(self, args, **kwargs):
+        if "show" in args:
+            return f"Timezone={self.zone}\nCanNTP={self.can}\nNTP={self.ntp}\nNTPSynchronized={self.sync}\n"
+        if args[-1] == "list-timezones":
+            return self.zones
+        self.assertEqual(args[0:2], ["timedatectl", "--no-ask-password"])
+        self.writes.append(args[-2:])
+        if self.deny:
+            raise subprocess.CalledProcessError(1, args)
+        if self.observe:
+            if args[-2] == "set-timezone":
+                self.zone = args[-1]
+            elif args[-2] == "set-ntp":
+                self.ntp = "yes" if args[-1] == "true" else "no"
+        return ""
+
+    def test_reads_and_distinguishes_enabled_from_synchronized(self):
+        result = bridge.main(["time-settings"])
+        self.assertEqual(result, {"zone":"UTC", "canNtp":True, "ntp":True, "synchronized":False,
+                                  "zones":["America/New_York", "Asia/Seoul", "UTC"]})
+        self.assertEqual(self.writes, [])
+
+    def test_set_zone_and_ntp_only_after_revalidation(self):
+        self.assertEqual(bridge.main(["time-settings", "zone", "Asia/Seoul", "UTC"])["zone"], "Asia/Seoul")
+        self.assertFalse(bridge.main(["time-settings", "ntp", "off", "on"])["ntp"])
+        self.assertEqual(self.writes, [["set-timezone", "Asia/Seoul"], ["set-ntp", "false"]])
+
+    def test_bad_zone_stale_request_and_unsupported_ntp_do_not_write(self):
+        for requested, expected in (("--help", "UTC"), ("Europe/Paris", "UTC"), ("Asia/Seoul", "America/New_York")):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", requested, expected)
+        self.can = "no"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("ntp", "off", "on")
+        self.assertEqual(self.writes, [])
+
+    def test_denied_or_unconfirmed_change_is_not_success(self):
+        self.deny = True
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-write")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+        self.deny = False
+        self.observe = False
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-unconfirmed")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+
+    def test_bad_status_and_catalog_fail_closed(self):
+        self.ntp = "unknown"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.ntp = "yes"
+        self.zones += "--help\n"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.assertEqual(self.writes, [])
+
+    def test_shared_runtime_lock_and_link_are_refused(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "marshmallow-time-settings.lock"
+        with lock.open("wb") as stream:
+            lock.chmod(0o600)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        lock.unlink()
+        target = Path(self.tmp.name) / "sentinel"
+        target.write_text("unchanged")
+        lock.symlink_to(target)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(target.read_text(), "unchanged")
+        self.assertEqual(self.writes, [])
+
+    def test_plasma_and_missing_runtime_are_not_allowed_to_write(self):
+        os.environ["MARSHMALLOW_STANDALONE"] = "0"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        os.environ["MARSHMALLOW_STANDALONE"] = "1"
+        del os.environ["XDG_RUNTIME_DIR"]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(self.writes, [])
 
 
 if __name__ == "__main__":

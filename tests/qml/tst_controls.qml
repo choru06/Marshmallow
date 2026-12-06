@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 import "../../companion-shell/standalone" as Standalone
 
@@ -13,6 +14,12 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component {
+        id: autoLockFixture
+        Standalone.AutoLockState {
+            monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+        }
+    }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
     QtObject {
@@ -23,8 +30,13 @@ Item {
         property var clock: clock
         property var device: null
         property bool powerProfileBusy: false
-        property QtObject deviceState: QtObject { property string powerProfileMessage: "" }
+        property QtObject deviceState: QtObject {
+            property string powerProfileMessage: ""
+            property bool mutationBusy: false
+            property bool stale: false
+        }
         property var batteryState: null
+        property string wifiDisconnecting: ""
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -33,6 +45,7 @@ Item {
         property bool standaloneMode: false
         property bool startupAppsAvailable: false
         property var idleInhibit: null
+        property var autoLockState: null
         property var nightLight: null
         property var sessionExtras: null
         property int sessionExtrasRequest: 0
@@ -145,6 +158,8 @@ Item {
             scene.startupAppsAvailable = false;
             controls.startupAppsExpanded = false;
             scene.idleInhibit = null;
+            scene.autoLockState = null;
+            controls.autoLockExpanded = false;
             scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
@@ -156,8 +171,11 @@ Item {
             controls.logoutConfirmation = false;
             controls.suspendConfirmation = false;
             controls.diagnosticsExpanded = false;
+            controls.systemTimeExpanded = false;
             controls.editingShortcuts = false;
             controls.moreExpanded = false;
+            controls.accessibilityExpanded = false;
+            config.settingsWritable = true;
             controls.infoExpanded = false;
             controls.audioDevicesExpanded = false;
             controls.defaultAppsExpanded = false;
@@ -167,6 +185,8 @@ Item {
             scene.sessionExtras = null;
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
+            controls.diagnosticReport = "";
+            controls.diagnosticAccept = false;
             controls.diagnosticMessage = "";
             // A saved-network or nearby join left pending by an earlier case
             // would otherwise disable every Wi-Fi row in the next one.
@@ -180,6 +200,9 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = false;
+            scene.wifiDisconnecting = "";
             scene.powerProfileBusy = false;
             scene.deviceState.powerProfileMessage = "";
             scene.batteryState = null;
@@ -224,6 +247,49 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
+            config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,
+                reduceTransparency:false,textScale:1}));
+            const store = findChild(config,"settingsStore");
+            controls.width = 280;
+            const open = findChild(controls,"quickAccessibilityToggle");
+            verify(open.visible && open.height >= 48);
+            verify(!controls.accessibilityExpanded);
+            verify(!controls.setAccessibilityOption("highContrast",true));
+            activate("quickAccessibilityToggle");
+            verify(controls.accessibilityExpanded);
+            const contrast = button("quickHighContrast");
+            contrast.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(config.editingOptions.highContrast);
+            const solid = button("quickReduceTransparency");
+            solid.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.reduceTransparency);
+            store.finishSave();
+            tryVerify(() => config.pendingOptions !== null, 1000, "Queued setting starts after the first save callback");
+            store.finishSave();
+            verify(config.highContrast && config.reduceTransparency);
+            const large = button("quickTextScale-130");
+            large.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(config.editingOptions.textScale === 1.3);
+            store.finishSave();
+            compare(config.textScale,1.3);
+            verify(large.Accessible.checked);
+            verify(!controls.setAccessibilityOption("opacityPercent",50));
+            verify(!controls.setAccessibilityOption("textScale",2));
+            config.setOption("animationsEnabled",false);
+            store.finishSave();
+            verify(!findChild(controls,"quickReducedMotion").enabled);
+            verify(!controls.setAccessibilityOption("reducedMotion",true));
+            config.settingsWritable = false;
+            verify(!contrast.enabled);
+            verify(findChild(controls,"quickAccessibilitySaveStatus").visible);
+            config.settingsWritable = true;
+            controls.visible = false;
+            verify(!controls.accessibilityExpanded);
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
@@ -533,6 +599,40 @@ Item {
             verify(!findChild(controls, "wifiDrawerTurnOff").visible);
             mouseClick(tile);
             compare(scene.actions[3], {action: "wifi", value: "off"}, "a connected tile still switches");
+        }
+        function test_standalone_wifi_can_disconnect_without_switching_the_radio_off() {
+            const id = "11111111-1111-1111-1111-111111111111@7";
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
+                            wifiList: [{name: "우리 집", active: true, disconnectId: id},
+                                       {name: "작업실", active: false}]};
+            activate("wifiSettings");
+            const disconnect = button("wifiDisconnect_" + id);
+            verify(disconnect.visible);
+            scene.deviceState.mutationBusy = true;
+            verify(!disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            verify(disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = true;
+            verify(!disconnect.enabled);
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = false;
+            disconnect.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(scene.actions[1], {action: "wifi-disconnect", value: id});
+            compare(scene.actions.length, 2);
+            scene.wifiDisconnecting = id;
+            scene.deviceState.mutationBusy = true;
+            compare(disconnect.text, "해제 중…");
+            verify(!disconnect.enabled);
+            scene.wifiDisconnecting = "";
+            scene.deviceState.mutationBusy = false;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"},
+                            wifiList: [{name: "우리 집", active: false}, {name: "작업실", active: false}]};
+            verify(!findChild(controls, "wifiDisconnect_" + id));
+            activate("wifiProfile_우리 집");
+            compare(scene.actions[2], {action: "wifi-connect", value: "우리 집"});
         }
         function test_wifi_rows_show_connecting_until_the_result() {
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
@@ -1039,10 +1139,12 @@ Item {
             mouseClick(disclosure);
             tryCompare(glyph, "rotation", 90);
             tryCompare(drawer, "reveal", 1);
+            tryCompare(drawer, "effectProgress", 1);
             mouseClick(disclosure);
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
             compare(glyph.rotation, 0);
             compare(drawer.reveal, 0);
+            compare(drawer.effectProgress, 0);
             mouseClick(disclosure);
             compare(glyph.rotation, 90);
             compare(drawer.reveal, 1);
@@ -1207,13 +1309,16 @@ Item {
         }
         function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
             controls.width = 240;
-            controls.infoExpanded = true;
+            verify(!controls.infoExpanded);
+            const power = findChild(controls, "powerAndAwake");
             const group = findChild(controls,"batteryInfoGroup");
             const status = findChild(controls,"batteryInfoStatus");
             const estimate = findChild(controls,"batteryInfoEstimate");
             verify(!group.visible);
             scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
             verify(group.visible);
+            verify(power.visible);
+            verify(!controls.infoExpanded, "battery needs no disclosure");
             compare(status.text,"50% · 배터리 사용");
             compare(estimate.text,"약 1시간 2분 사용 가능");
             verify(estimate.visible);
@@ -1223,9 +1328,23 @@ Item {
             scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
             compare(status.text,"100% · 충전 완료");
             verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:5,state:"discharging",remainingSeconds:0}};
+            compare(status.color, config.berry);
+            verify(!estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:101}};
+            verify(!group.visible);
             scene.batteryState = {reading:null};
             verify(!group.visible);
-            controls.infoExpanded = false;
+            verify(!controls.infoExpanded);
+            scene.device = {powerProfile:"balanced",powerProfiles:["power-saver","balanced","performance"]};
+            verify(power.visible);
+            verify(!group.visible, "desktops still have their available power controls");
+            const track = findChild(controls, "powerModeControl");
+            const modeRow = findChild(controls, "powerModeRow");
+            tryCompare(modeRow, "columns", 1);
+            tryVerify(() => track.width >= 3 * 48 && track.mapToItem(controls, track.width, 0).x <= controls.width);
+            controls.width = 420;
+            tryCompare(modeRow, "columns", 2);
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;
@@ -1480,6 +1599,59 @@ Item {
             compare(card.snapshot,null,"duplicate ids are not accepted");
             controls.defaultAppsExpanded = false;
         }
+        function test_system_time_only_writes_on_explicit_apply_and_checks_observed_state() {
+            const request = findChild(controls, "systemTimeRequest");
+            const card = findChild(controls, "systemTimeCard");
+            const worker = findChild(request, "bridgeWorker");
+            const state = {zone:"UTC",canNtp:true,ntp:true,synchronized:false,zones:["UTC","Asia/Seoul"]};
+            verify(!controls.focusControl("systemTimeToggle"));
+            scene.standaloneMode = true;
+            verify(controls.focusControl("systemTimeToggle"));
+            verify(!request.running);
+            activate("systemTimeToggle");
+            tryVerify(() => request.running);
+            compare(worker.command.slice(-1), ["time-settings"]);
+            finishRequest(request, state);
+            compare(card.snapshot.zone,"UTC");
+            compare(findChild(controls,"systemTimeNtpStatus").text,"켜짐");
+            verify(!button("systemTimeApply").enabled);
+            const search = findChild(controls,"systemTimeZoneSearch");
+            search.text = "Seoul";
+            compare(card.visibleZones,["Asia/Seoul"]);
+            card.chosen = "Asia/Seoul";
+            verify(!request.running);
+            activate("systemTimeApply");
+            compare(worker.command.slice(-4),["time-settings","zone","Asia/Seoul","UTC"]);
+            verify(!button("systemTimeApply").enabled);
+            finishRequest(request,state);
+            compare(card.snapshot.zone,"UTC");
+            verify(!card.message.includes("변경했습니다"));
+            card.chosen = "Asia/Seoul";
+            activate("systemTimeApply");
+            const changed = Object.assign({},state,{zone:"Asia/Seoul"});
+            finishRequest(request,changed);
+            compare(card.snapshot.zone,"Asia/Seoul");
+            verify(card.message.includes("변경했습니다"));
+            activate("systemTimeNtp");
+            compare(worker.command.slice(-4),["time-settings","ntp","off","on"]);
+            finishRequest(request,Object.assign({},changed,{ntp:false}));
+            compare(findChild(controls,"systemTimeNtpStatus").text,"꺼짐");
+            activate("systemTimeRefresh");
+            controls.systemTimeExpanded = false;
+            controls.systemTimeExpanded = true;
+            worker.stdout.text = JSON.stringify({ok:true,value:state});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0,0);
+            tryVerify(() => request.running && request.generation === card.generation);
+            compare(card.snapshot,null);
+            finishRequest(request,Object.assign({},changed,{canNtp:false,ntp:false}));
+            verify(!button("systemTimeNtp").enabled);
+            activate("systemTimeRefresh");
+            finishRequest(request,Object.assign({},changed,{zones:["UTC","UTC"]}));
+            compare(card.snapshot,null);
+            controls.systemTimeExpanded = false;
+        }
         function test_session_diagnostics_is_on_demand_and_rejects_invalid_reply() {
             scene.standaloneMode=true;
             const request=findChild(controls,"standaloneDiagnosticRequest");
@@ -1514,6 +1686,28 @@ Item {
             verify(controls.diagnosticRows.some(row=>row.label==="시스템 트레이" && row.value==="외부 서비스 사용 중"));
             verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
+            const copy=findChild(controls,"standaloneDiagnosticsCopy");
+            tryVerify(()=>copy.enabled && copy.width>=48 && copy.height>=48);
+            Quickshell.clipboardText="기존 클립보드";
+            activate("standaloneDiagnosticsCopy");
+            verify(Quickshell.clipboardText.includes("컴포지터: niri"));
+            verify(!Quickshell.clipboardText.includes("hangul"));
+            verify(!Quickshell.clipboardText.includes("keyboard-us"));
+            verify(controls.diagnosticMessage.includes("복사"));
+            activate("standaloneDiagnosticsRefresh");
+            verify(!copy.enabled);
+            verify(!controls.copyDiagnostics());
+            controls.infoExpanded=false;
+            compare(controls.diagnosticReport,"");
+            controls.infoExpanded=true;
+            activate("standaloneDiagnosticsToggle");
+            // The old request cannot become the new opening's report.
+            finishRequest(request,value);
+            compare(controls.diagnosticReport,"");
+            verify(!copy.enabled);
+            activate("standaloneDiagnosticsRefresh");
+            finishRequest(request,value);
+            verify(copy.enabled);
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
             compare(scene.actions.length,0);
@@ -1526,6 +1720,58 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+        }
+        function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            const local = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.lifecycle = local;
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const request = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.available);
+            verify(!policy.watching,"default off");
+            scene.standaloneMode = true;
+            scene.autoLockState = policy;
+            verify(controls.focusControl("autoLockToggle"));
+            verify(!request.running);
+            policy.minutes = 5;
+            tryVerify(() => policy.watching && grace.running);
+            const monitor = findChild(policy,"autoLockMonitorFixture");
+            verify(monitor !== null);
+            compare(monitor.timeout,300);
+            monitor.isIdle = true;
+            verify(!request.running,"old idle cannot immediately lock");
+            grace.triggered();
+            tryVerify(() => request.running);
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            finishRequest(request,{requested:true,alreadyLocked:false});
+            verify(!policy.considerLock(),"same idle period never retries");
+            monitor.isIdle = false;
+            monitor.isIdle = true;
+            tryVerify(() => request.running);
+            finishRequest(request,{requested:false,alreadyLocked:true});
+            policy.inhibited = true;
+            verify(!policy.watching);
+            verify(!monitor.enabled);
+            policy.inhibited = false;
+            verify(policy.watching);
+            verify(!policy.gracePassed);
+            verify(!request.running);
+            policy.lifecycle = {active:false,preparingForSleep:false,lockedHint:false};
+            verify(!policy.watching);
+            grace.triggered();
+            verify(!request.running);
+            policy.lifecycle = local;
+            tryVerify(() => probe.running);
+            policy.protocolAvailable = false;
+            finishRequest(probe,{available:true});
+            verify(!policy.available);
+            verify(!request.running);
+            scene.autoLockState = null;
         }
         function test_native_power_observations_fail_closed() {
             scene.standaloneMode = true;
@@ -2013,12 +2259,13 @@ Item {
             verify(!section.visible);
             controls.moreExpanded = true;
             verify(section.visible);
-            const body = section.children[0];
+            const body = findChild(section, "controlsDisclosureBody");
             tryVerify(() => section.reveal > 0.05 && section.reveal < 0.95, 2000, "the section is mid-way");
             verify(body.transform[0].xScale < 1, "content grows from a smaller pose");
             verify(body.transform[1].y < 0, "content slides into place");
             verify(section.height < body.implicitHeight, "height follows the reveal");
-            tryCompare(section, "reveal", 1, 3000);
+            tryCompare(section.transition, "running", false, 3000);
+            compare(section.reveal, 1);
             compare(body.transform[0].xScale, 1);
             compare(body.transform[1].y, 0);
             controls.moreExpanded = false;
@@ -2028,6 +2275,28 @@ Item {
             compare(section.reveal, 1);
             config.applyOptions(config.normalized({animationsEnabled: false}));
             controls.moreExpanded = false;
+            compare(section.reveal, 0);
+        }
+        function test_disclosure_reversal_and_hidden_host_settle() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                motionDistance: 12, fades: true, speed: 0.5}));
+            const section = findChild(controls, "moreShortcuts");
+            const pose = section.transition;
+            const body = findChild(section, "controlsDisclosureBody");
+            controls.moreExpanded = true;
+            tryVerify(() => pose.running && section.reveal > 0);
+            controls.moreExpanded = false;
+            verify(!body.enabled);
+            const scale = pose.poseScale;
+            const y = pose.poseY;
+            controls.moreExpanded = true;
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            fuzzyCompare(pose.poseY, y, 0.001);
+            controls.visible = false;
+            compare(pose.running, false);
+            controls.moreExpanded = false;
+            compare(pose.running, false);
+            controls.visible = true;
             compare(section.reveal, 0);
         }
         function test_session_footer_stays_pinned_and_confirms_in_place() {
@@ -2075,6 +2344,46 @@ Item {
             compare(findChild(controls, "confirmStandaloneSuspend").text, "절전");
             verify(findChild(controls, "cancelStandaloneSuspend").activeFocus);
             compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reverses_without_restarting_or_enabling_stale_action() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12, fades: true, speed: 0.5}));
+            const footer = findChild(controls, "sessionFooter");
+            const pose = footer.transition;
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            tryVerify(() => pose.running && footer.confirmReveal > 0 && footer.confirmReveal < 1);
+            controls.closeSessionConfirmation(true);
+            verify(!bar.enabled);
+            const old = footer.confirmReveal;
+            controls.openSessionConfirmation("logout", true, button("session_logout"));
+            fuzzyCompare(footer.confirmReveal, old, 0.001);
+            verify(bar.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(footer.confirmReveal, 1);
+            compare(footer.confirmEffect, 1);
+            compare(scene.actions.length, 0);
+        }
+        function test_session_confirmation_reduced_motion_keeps_identity_geometry() {
+            scene.standaloneMode = true;
+            scene.sessionActions = ["lock", "logout", "suspend"];
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            const footer = findChild(controls, "sessionFooter");
+            const row = findChild(controls, "sessionRow");
+            const bar = findChild(controls, "sessionConfirmBar");
+            activate("session_logout");
+            compare(footer.confirmReveal, 1);
+            verify(!row.enabled);
+            fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
+            fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
+            tryCompare(footer, "confirmEffect", 1, 500);
+            verify(!row.visible);
+            activate("cancelStandaloneLogout");
+            compare(footer.confirmReveal, 0);
+            tryCompare(footer, "confirmEffect", 0, 500);
+            verify(row.visible && row.enabled);
+            verify(!bar.visible);
         }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];

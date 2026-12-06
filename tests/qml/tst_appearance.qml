@@ -100,6 +100,15 @@ Item {
             compare(behavior.scale, 1);
             fuzzyCompare(behavior.mapToItem(settings, 0, 0).y, behavior.y, 0.001);
         }
+        function test_tab_exit_stays_visible_but_cannot_receive_input() {
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false}));
+            const settings = createTemporaryObject(appearanceComponent, root);
+            const outgoing = findChild(settings, "themeStudioSection");
+            settings.selectedSection = "behavior";
+            verify(outgoing.visible);
+            verify(!outgoing.enabled);
+            tryCompare(outgoing, "visible", false, 3000);
+        }
         function test_contrast_known_anchors_and_both_brightness_families() {
             compare(Colors.contrast("#000000", "#ffffff"), 21);
             compare(Colors.contrast("#123456", "#123456"), 1);

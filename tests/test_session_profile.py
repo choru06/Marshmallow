@@ -62,6 +62,36 @@ class SessionProfileTests(unittest.TestCase):
             profile.generate("hyprland", legacy, ROOT, "conf")
             self.assertIn("exec-once", (legacy / "hyprland.conf").read_text())
 
+    def test_task_manager_shortcut_opt_in(self):
+        import sys
+        with tempfile.TemporaryDirectory(prefix="mm-task-profile-") as folder:
+            root = Path(folder)
+            variants = (("wayfire", "lua", "wayfire.ini", "<ctrl> <shift> KEY_ESC"),
+                        ("labwc", "lua", "labwc/rc.xml", "C-S-Escape"),
+                        ("hyprland", "lua", "hyprland.lua", "CTRL + SHIFT + Escape"),
+                        ("hyprland", "conf", "hyprland.conf", "CTRL SHIFT, Escape"),
+                        ("niri", "lua", "niri.kdl", "Ctrl+Shift+Escape"))
+            for backend, fmt, filename, chord in variants:
+                dest = root / (backend + "-" + fmt)
+                profile.generate(backend, dest, ROOT, fmt, task_manager_python=Path(sys.executable))
+                script = dest / "task-manager.sh"
+                self.assertTrue(os.access(script, os.X_OK))
+                self.assertIn("-E -s -B -m apps.native processes", script.read_text())
+                subprocess.run(["/bin/sh", "-n", str(script)], check=True)
+                config = (dest / filename).read_text()
+                self.assertIn(chord, config)
+                self.assertIn(str(script), config)
+                self.assertEqual(json.loads((dest / "profile.json").read_text())["taskManagerShortcut"],
+                                 "Ctrl+Shift+Escape")
+            default = profile.generate("niri", root / "default", ROOT)
+            self.assertFalse((default / "task-manager.sh").exists())
+            self.assertNotIn("taskManagerShortcut", json.loads((default / "profile.json").read_text()))
+            for backend, python in (("kwin", Path(sys.executable)), ("niri", root / "missing")):
+                target = root / ("invalid-" + backend)
+                with self.assertRaises(ValueError):
+                    profile.generate(backend, target, ROOT, task_manager_python=python)
+                self.assertFalse(target.exists())
+
     def test_sleep_guard_is_explicit_and_non_kwin_only(self):
         with tempfile.TemporaryDirectory(prefix="mm-guard-profile-") as folder:
             parent = Path(folder)
@@ -181,6 +211,45 @@ class SessionProfileTests(unittest.TestCase):
             self.assertIn(f"Super+{key} {{ spawn " + " ".join(map(json.dumps, [*ipc, method])) + "; }", niri)
         for chord, direction in [("Alt+Tab", "next"), ("Super+Shift+Tab", "previous"), ("Alt+Shift+Tab", "previous")]:
             self.assertIn(f"    {chord} {{ spawn " + " ".join(map(json.dumps, [*ipc, "switcher", direction])) + "; }", niri)
+
+
+    def test_custom_shortcuts_render_all_supported_profiles_and_metadata(self):
+        overrides = ["apps=super+ctrl+k", "controls=Super+Ctrl+J"]
+        with tempfile.TemporaryDirectory(prefix="mm-shortcuts-") as folder:
+            for backend, fmt, name, chord in (
+                ("wayfire", "lua", "wayfire.ini", "<super> <ctrl> KEY_K"),
+                ("labwc", "lua", "labwc/rc.xml", 'key="W-C-k"'),
+                ("hyprland", "conf", "hyprland.conf", "bind = SUPER CTRL, K, exec,"),
+                ("hyprland", "lua", "hyprland.lua", 'hl.bind("SUPER + CTRL + K"'),
+                ("niri", "lua", "niri.kdl", "Super+Ctrl+K { spawn"),
+            ):
+                dest = Path(folder) / (backend + "-" + fmt)
+                profile.generate(backend, dest, ROOT, fmt, shortcuts=overrides)
+                data = json.loads((dest / "profile.json").read_text())
+                self.assertEqual(data["shortcuts"]["apps"], "Super+Ctrl+K")
+                self.assertEqual(data["shortcuts"]["controls"], "Super+Ctrl+J")
+                self.assertEqual(data["shortcuts"]["lock"], "Super+L")
+                config = (dest / name).read_text()
+                self.assertIn(chord, config)
+                self.assertIn("toggleApps", config)
+                shell = (dest / "shell.sh").read_text()
+                self.assertIn("MARSHMALLOW_PROFILE_KEYMAP=", shell)
+                self.assertIn('"apps":"Super+Ctrl+K"', shell)
+                subprocess.run(["/bin/sh", "-n", str(dest / "shell.sh")], check=True)
+
+    def test_shortcut_validation_is_atomic_and_preserves_reserved_bindings(self):
+        with tempfile.TemporaryDirectory(prefix="mm-invalid-shortcuts-") as folder:
+            dest = Path(folder) / "new"
+            for overrides in (["apps=Super+C"], ["apps=Super+Ctrl+K", "dock=Super+Ctrl+K"],
+                              ["apps=Super+Shift+S"], ["apps=Alt+Tab"], ["apps=Super+Ctrl+K;exec"],
+                              ["unknown=Super+Ctrl+K"], ["apps=Super+Ctrl+K", "apps=Super+Ctrl+J"]):
+                with self.assertRaises(ValueError):
+                    profile.generate("niri", dest, ROOT, shortcuts=overrides)
+                self.assertFalse(dest.exists())
+            with self.assertRaises(ValueError):
+                profile.generate("kwin", dest, ROOT, shortcuts=["apps=Super+Ctrl+K"])
+            self.assertFalse(dest.exists())
+            self.assertEqual(profile.shortcut_map(["apps=Super+C", "controls=Super+A"])["apps"], "Super+C")
 
     def test_refuses_paths_that_can_change_config_grammar(self):
         with tempfile.TemporaryDirectory(prefix="mm-profile-") as folder:

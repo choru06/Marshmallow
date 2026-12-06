@@ -77,3 +77,190 @@ test("shared press responses are bounded and zero motion has identity paint", ()
     assert.ok(squash.scaleX > 1 && squash.scaleY < 1);
     assert.ok(motion.pressResponsePose("tilt", 0.035, 1, 0).rotation < 0);
 });
+
+/* Targeted integration guard, not a general QML parser or a substitute for
+ * Qt Quick tests. Keep these previously audited consumers on shared policy. */
+test("audited shell consumers cannot silently restore old HIG bypasses", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    for (const name of ["ScreenShell.qml", "DesktopWidgets.qml"]) {
+        const content = qml(name);
+        assert.doesNotMatch(content, /startupReveal\.enabled[^\n]*NumberAnimation/, name);
+        assert.match(content, /startupReveal\.(barScale|widgetsScale)/, name);
+    }
+    assert.match(qml("StartupReveal.qml"), /readonly property MotionTransition widgetsPose:/);
+    assert.doesNotMatch(qml("Surface.qml"), /#3d493239|pageSlide\.restart\(/i);
+    assert.match(qml("Surface.qml"), /pageMotion\.replayContinuous\(\)/);
+    assert.match(qml("Controls.qml"), /DisclosureMotion\s*\{\s*id: pose/);
+    assert.match(qml("Controls.qml"), /ConfirmationMotion\s*\{\s*id: sessionExchange/);
+    assert.match(qml("ToastCard.qml"), /onClicked: card\.requestClose\(\)/);
+    assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
+    assert.match(qml("AppearanceSettings.qml"), /visible: selected \|\| entry\.running/);
+});
+
+test("common layout templates never interpolate spatial reveal in reduced motion", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell/templates", name), "utf8");
+    assert.match(qml("DisclosureSection.qml"), /readonly property real reveal: bodyPose\.progress/);
+    assert.match(qml("InlineConfirmBar.qml"), /readonly property real reveal: exchange\.progress/);
+    for (const [name, property] of [["ScreenPageTemplate.qml", "emptyReveal"]]) {
+        const source = qml(name);
+        assert.match(source, new RegExp("Behavior on " + property + " \\{\\s*enabled: [^\\n]*motion\\.spatial"), name);
+    }
+    const empty = qml("EmptyStateCard.qml");
+    assert.match(empty, /property: "effectProgress"/);
+    assert.match(empty, /easing\.bezierCurve: motion\.fadeCurve\(true\)/);
+    assert.doesNotMatch(empty, /opacity:[^\n]*empty\.trailing\b/);
+});
+
+test("notification reading motion and session confirmation follow the spatial policy", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const toast = qml("ToastCard.qml");
+    assert.match(toast, /id: bodyPose\s+style: notificationMotion/);
+    assert.match(toast, /bodyPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(toast, /id: bodyRevealMotion/);
+    const controls = qml("Controls.qml");
+    assert.match(controls, /poseScale: pose\.paintScale/);
+    assert.match(controls, /xScale: motion\.spatial \? 1 - sessionFooter\.confirmReveal/);
+    assert.match(controls, /xScale: motion\.spatial \? 1 - \(1 - sessionFooter\.confirmReveal\)/);
+});
+
+test("tool tabs and media picker retain outgoing content on the shared motion engine", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const tools = qml("ToolsPanel.qml");
+    assert.doesNotMatch(tools, /StackLayout\s*\{/);
+    assert.match(tools, /component ToolPane: Item/);
+    assert.match(tools, /visible: selected \|\| entry\.running/);
+    assert.match(tools, /enabled: selected/);
+    assert.match(tools, /shown: pane\.selected/);
+    const media = qml("MediaCard.qml");
+    assert.match(media, /id: pickerPose\s+objectName: "mediaPickerTransition"\s+style: pickerMotion/);
+    assert.match(media, /pickerOpen \|\| \(pickerPose && pickerPose\.retained\)/);
+    assert.match(media, /enabled: card\.pickerOpen && card\.canPick/);
+    assert.match(media, /if \(!card\.pickerRetaining\) card\.syncPicker\(\)/);
+});
+
+test("launcher category and notification history transitions use the shared engine", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const launcher = qml("Launcher.qml");
+    assert.match(launcher, /id: categoryPose\s+objectName: "launcherCategoryTransition"/);
+    assert.match(launcher, /categoryPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(launcher, /id: category(?:Enter|X|Fade)\b/);
+    const history = qml("Notifications.qml");
+    assert.match(history, /id: searchPose\s+objectName: "notificationSearchTransition"/);
+    assert.match(history, /id: emptyPose\s+objectName: "notificationEmptyTransition"/);
+    assert.match(history, /visible: emptyPose\.shown \|\| emptyPose\.running/);
+    assert.match(history, /id: searchSlot[\s\S]*?enabled: page\.searchOpen/);
+});
+
+test("lock error feedback and theme disclosures honor the shared motion policy", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const lock = qml("standalone/LockSurface.qml");
+    assert.match(lock, /motionAllowed: feedbackMotion\.spatial/);
+    assert.match(lock, /Shell\.MotionTransition\s*\{\s*id: errorPose/);
+    assert.match(lock, /errorPose\.replayContinuous\(\)/);
+    assert.doesNotMatch(lock, /id: shakeOffset|id: shake\b/);
+    const studio = qml("ThemeStudio.qml");
+    assert.match(studio, /scale: pose\.paintScale\s+opacity: pose\.paintOpacity/);
+    assert.match(studio, /DisclosureMotion\s*\{\s*id: pose/);
+});
+
+test("launcher popup and explanatory disclosures use shared poses", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const launcher = qml("Launcher.qml");
+    assert.match(launcher, /id: menuPose\s+objectName: "launcherMenuTransition"/);
+    assert.match(launcher, /onAboutToHide: presentationOpen = false/);
+    assert.match(launcher, /duration: Math\.max\(menuPose\.plannedDuration/);
+    assert.doesNotMatch(launcher, /id: menuArrival/);
+    const details = qml("InlineDetails.qml");
+    assert.match(details, /shown: details\.open/);
+    assert.match(details, /opacity: pose\.paintOpacity/);
+    assert.match(details, /Accessible\.ignored: !details\.open/);
+    assert.match(qml("AppLab.qml"), /component Details: InlineDetails/);
+    assert.match(qml("AppLab.qml"), /editorPose\.replayContinuous\(\)/);
+    assert.match(qml("RemotePanel.qml"), /component Details: InlineDetails/);
+});
+
+test("arrangement and remote status transitions preserve action contracts", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const pairing = qml("PairingPanel.qml");
+    assert.match(pairing, /motionOverrides: theme\.motionOverrides/);
+    assert.match(pairing, /onPresentationPhaseChanged:[^\n]*statusPose\.replayContinuous/);
+    assert.match(pairing, /objectName: "pairActionSlot"\s+Layout\.fillWidth: true\s+Layout\.preferredHeight: 56/);
+    const remote = qml("RemotePanel.qml");
+    assert.match(remote, /onPresentationPhaseChanged:[^\n]*heroPose\.replayContinuous/);
+    assert.match(remote, /id: shortcutPose[\s\S]*?shown: panel\.active/);
+    assert.match(remote, /enabled: panel\.active\s+Accessible\.ignored: !panel\.active/);
+});
+
+test("all audited disclosures use the same bounded layout and retained pose controller", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const controller = qml("DisclosureMotion.qml");
+    assert.match(controller, /MotionTransition\s*\{/);
+    assert.match(controller, /!style\.spatial \|\| \(reserveOnOpen && shown\)/);
+    assert.match(controller, /retained: shown \|\| running/);
+    assert.match(controller, /Math\.max\(0, Math\.min\(1, reveal\)\)/);
+    for (const [name, id] of [["InlineDetails.qml", "pose"], ["ThemeStudio.qml", "pose"],
+        ["MediaCard.qml", "pickerPose"], ["Notifications.qml", "searchPose"],
+        ["RemotePanel.qml", "shortcutPose"], ["templates/DisclosureSection.qml", "bodyPose"],
+        ["Controls.qml", "pose"]]) {
+        assert.match(qml(name), new RegExp("DisclosureMotion\\s*\\{\\s*id: " + id), name);
+    }
+    assert.match(qml("Notifications.qml"), /reserveOnOpen: true/);
+    assert.match(qml("TrayDrawer.qml"), /retaining: expanded \|\| presentationActive/);
+});
+
+test("control disclosures settle offscreen and new widgets enter only after initial layout", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    assert.match(qml("MotionTransition.qml"), /if \(!style\.enabled \|\| !presentationActive\) \{ settle\(\); return; \}/);
+    const controls = qml("Controls.qml");
+    assert.match(controls, /presentationActive: controls\.visible/);
+    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.revealFocus\(\)/);
+    const widgets = qml("WidgetBoard.qml");
+    assert.match(widgets, /if \(layoutReady && canEnter\) card\.enter\(\)/);
+    assert.match(widgets, /presentationActive: board\.canEnter && card\.place !== null/);
+    assert.match(widgets, /y: card\.offsetY \+ card\.entryOffsetY/);
+    assert.match(widgets, /Math\.max\(-y - offsetY, Math\.min/);
+});
+
+test("dock entries and window previews keep stable identity and share presentation motion", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const dock = qml("ScreenShell.qml");
+    assert.match(dock, /id: bubblePose\s+objectName: "dockBubbleTransition"/);
+    assert.doesNotMatch(dock, /Behavior on pop\s*\{/);
+    assert.match(dock, /bubble\.height \* \(1 - bubble\.scale\) \+ bubble\.paintLift/);
+    assert.match(dock, /id: iconArrival[\s\S]*?animateOnCompleted: dock\.pinnedReady && scene\.dockShown/);
+    assert.match(dock, /ListSync\.syncKeyed\(pinnedRows, "appKey"/);
+    assert.match(dock, /id: previewArrival[\s\S]*?presentationActive: dock\.bubbleShown && dock\.bubbleMenu/);
+    assert.match(dock, /ListSync\.syncKeyed\(windowCardRows, "windowKey"/);
+    assert.match(dock, /runningIndicator\.opacity = Qt\.binding\(\(\) => pinned\.row\.running !== "" \? 1 : pinned\.launchPending \? 0\.55 : 0\)/);
+});
+
+test("confirmation faces share finite complementary effects and dock order follows real keyed buttons", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    const common = qml("ConfirmationMotion.qml");
+    assert.match(common, /entryFade: 0\s+exitFade: 0/);
+    assert.match(common, /effect: style\.fade \? Math\.max\(0, Math\.min\(1, fadeAmount\)\)/);
+    assert.match(qml("templates/InlineConfirmBar.qml"), /enabled: bar\.confirming\s+Accessible\.ignored: !bar\.confirming/);
+    assert.match(qml("Controls.qml"), /enabled: controls\.confirming\s+Accessible\.ignored: !controls\.confirming/);
+    const dock = qml("ScreenShell.qml");
+    assert.match(dock, /const poses = changed \? snapshotIconOrder\(\) : null/);
+    assert.match(dock, /transform: Translate \{ x: pinned\.orderOffset \}/);
+    assert.match(dock, /Motion\.boundedPoseVelocity\(delta, old\.velocity, lower, upper\)/);
+    assert.match(dock, /onCanPresentIconOrderChanged: if \(!canPresentIconOrder\) settleIconOrder\(\)/);
+    assert.match(dock, /if \(!canReorderIcons\) icon\.freezeOrder\(\);\s+else icon\.resumeOrder\(\)/);
+});
+
+test("tool geometry follows design tokens and hidden material invalidations defer paint", () => {
+    const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
+    for (const name of ["ToolField.qml", "ToolChoice.qml"]) {
+        const source = qml(name);
+        assert.match(source, /implicitHeight: Design\.touchTarget \+ Design\.spacing\[0\]/);
+        assert.match(source, /theme\.radius \?\? Design\.radius/);
+        assert.doesNotMatch(source, /radius: 14/);
+    }
+    assert.match(qml("ToolResult.qml"), /theme\.surfaceRoundness \?\? theme\.radius \?\? Design\.radius/);
+    const material = qml("MaterialDecoration.qml");
+    assert.match(material, /if \(visible && available && paintTurn && !paintTurn\.running\) paintTurn\.start\(\)/);
+    assert.match(material, /onEffectLayersChanged: invalidatePaint\(\)/);
+    assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
+    assert.match(qml("ToolPage.qml"), /if \(!page\.visible \|\| !followFocus/);
+});

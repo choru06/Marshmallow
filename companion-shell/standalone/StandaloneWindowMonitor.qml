@@ -35,7 +35,11 @@ QtObject {
     readonly property var displays: displayRows
     property var displayRecords: null
     property bool idleInhibitAvailable: false
-    onSnapshotChanged: publishAuxiliary()
+    property bool idleNotifyAvailable: false
+    onSnapshotChanged: {
+        publishAuxiliary();
+        observeWorkspaceUndo();
+    }
     onDisplayRecordsChanged: publishAuxiliary()
     function publishAuxiliary() {
         const nextWorkspaces=snapshot ? (snapshot.workspaces || []) : [];
@@ -67,6 +71,35 @@ QtObject {
     property int actionTimeoutMs: 65000
     property int stableMs: 30000
     readonly property bool actionBusy: pending !== 0 || terminating
+    // Shared across outputs and sheet lifetimes. Only the most recent
+    // explicitly requested move to an existing workspace is reversible.
+    property var workspaceUndoRecord: null
+    readonly property bool workspaceUndoAvailable: !actionBusy && Logic.workspaceUndoReady(workspaceUndoRecord,snapshot)
+    readonly property string workspaceUndoLabel: workspaceUndoAvailable
+        ? Logic.workspaceLabel({workspaceRef:workspaceUndoRecord.from},workspaces) : ""
+    readonly property string workspaceUndoWindow: workspaceUndoAvailable
+        ? ((windows.find(row=>row.id===workspaceUndoRecord.id && row.appId===workspaceUndoRecord.appId) || {}).title || workspaceUndoRecord.appId) : ""
+    readonly property Timer workspaceUndoExpiry: Timer {
+        interval: 60000
+        onTriggered: monitor.clearWorkspaceUndo()
+    }
+    function clearWorkspaceUndo() {
+        workspaceUndoExpiry.stop();
+        workspaceUndoRecord = null;
+    }
+    function observeWorkspaceUndo() {
+        if (!workspaceUndoRecord) return;
+        const next = Logic.workspaceUndoObserve(workspaceUndoRecord,snapshot);
+        if (!next) clearWorkspaceUndo();
+        else if (next !== workspaceUndoRecord) workspaceUndoRecord = next;
+    }
+    function undoWorkspaceMove(owner) {
+        // Revalidate at dispatch, not just when the button was rendered.
+        if (!workspaceUndoAvailable || !Logic.workspaceUndoReady(workspaceUndoRecord,snapshot)) return false;
+        const record = workspaceUndoRecord;
+        // One shot; no replay or inverse-of-inverse after an uncertain reply.
+        return dispatchWorkspaceMove(record.id,record.from,owner,true);
+    }
     property var pendingOwner: null
     property string pendingVerb: ""
     property string pendingService: ""
@@ -111,6 +144,11 @@ QtObject {
         if (!pending) return;
         if (radioBusy) { completeRadio({ok:false,message:message}); return; }
         const owner = pendingOwner, verb = pendingVerb;
+        if (verb === "move-workspace-ref" && workspaceUndoRecord) {
+            const next = Logic.workspaceUndoAck(workspaceUndoRecord,ok);
+            if (next) { workspaceUndoRecord = next; observeWorkspaceUndo(); }
+            else clearWorkspaceUndo();
+        }
         clearPending();
         actionFinished(owner, verb, ok, message);
     }
@@ -218,6 +256,7 @@ QtObject {
         connectionDetail = message;
         displayRecords = null;
         idleInhibitAvailable = false;
+        idleNotifyAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -245,6 +284,7 @@ QtObject {
         launchCheck.stop();
         displayRecords = null;
         idleInhibitAvailable = false;
+        idleNotifyAvailable = false;
         deviceRecords = ({});
         nativeFields = ({});
         radioControls = ({});
@@ -275,6 +315,7 @@ QtObject {
         try { value = JSON.parse(line); } catch (_) { stopUnresponsive("창 데몬 응답 형식이 올바르지 않습니다."); return; }
         if (value && value.kind === "display") {
             idleInhibitAvailable = value.version === 1 && value.idleInhibitAvailable === true;
+            idleNotifyAvailable = value.version === 1 && value.idleNotifyAvailable === true;
             displayRecords = Logic.decodeDisplayService(value);
             return;
         }
@@ -379,6 +420,7 @@ QtObject {
         if (!rows.every(row => Logic.canWindowAction(row, verb, capabilities))) return false;
         if (verb === "move-workspace") {
             if (rows.length !== 1 || !Logic.canMoveWorkspace(rows[0], workspace, capabilities)) return false;
+            clearWorkspaceUndo();
         } else if (workspace !== undefined) return false;
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pending = serial;
@@ -395,8 +437,16 @@ QtObject {
         return true;
     }
     function moveToWorkspace(windowId,id,owner) {
+        return dispatchWorkspaceMove(windowId,id,owner,false);
+    }
+    function dispatchWorkspaceMove(windowId,id,owner,undoing) {
         const row = windows.find(w=>w.id===windowId);
         if (!ready || !helper.running || actionBusy || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
+        clearWorkspaceUndo();
+        if (undoing !== true) {
+            workspaceUndoRecord = Logic.workspaceUndoStart(snapshot,row,id);
+            if (workspaceUndoRecord) workspaceUndoExpiry.restart();
+        }
         serial = serial >= 2147483646 ? 1 : serial + 1;
         pendingCount = 1;
         pendingOwner = owner || null;
@@ -409,6 +459,13 @@ QtObject {
         try { helper.write(JSON.stringify(request) + "\n"); }
         catch (_) { stopUnresponsive("작업공간 이동 요청을 전달하지 못했습니다."); return false; }
         return true;
+    }
+    function moveToOutput(choice, owner) {
+        if (!ready || actionBusy || !choice) return false;
+        const row=windows.find(w=>w.id===choice.id);
+        if (!Logic.validOutputMove(row,choice,workspaces,Quickshell.screens,
+                                   capabilities,snapshot.sessionEpoch)) return false;
+        return moveToWorkspace(choice.id,choice.workspaceRef,owner);
     }
     function focusWorkspace(id, owner) {
         if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;

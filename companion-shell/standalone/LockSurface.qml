@@ -27,7 +27,7 @@ FocusScope {
     property string userName: ""
     readonly property alias field: passwordField
     readonly property bool portrait: height > width
-    readonly property bool motionAllowed: !!theme && theme.animationsEnabled !== false && theme.reducedMotion !== true
+    readonly property bool motionAllowed: feedbackMotion.spatial
     property bool showPassword: false
     // Best effort: Qt reports no Caps Lock state, so it is inferred from
     // letters typed with or without Shift.
@@ -92,7 +92,8 @@ FocusScope {
         function onAttemptChanged() {
             surface.showPassword = false;
             if (surface.primary || passwordField.activeFocus) passwordField.forceActiveFocus();
-            if (surface.controller.messageIsError && surface.motionAllowed) shake.restart();
+            if (surface.controller.messageIsError && surface.motionAllowed) errorPose.replayContinuous();
+            else errorPose.settle();
         }
     }
 
@@ -186,12 +187,21 @@ FocusScope {
         color: Qt.rgba(surface.theme.card.r, surface.theme.card.g, surface.theme.card.b, 0.86)
         border.width: 1
         border.color: Qt.rgba(surface.theme.berry.r, surface.theme.berry.g, surface.theme.berry.b, 0.18)
-        transform: Translate { id: shakeOffset }
-        SequentialAnimation {
-            id: shake
-            NumberAnimation { target: shakeOffset; property: "x"; to: -10; duration: 60; easing.type: Easing.OutQuad }
-            NumberAnimation { target: shakeOffset; property: "x"; to: 8; duration: 90; easing.type: Easing.InOutQuad }
-            NumberAnimation { target: shakeOffset; property: "x"; to: 0; duration: 140; easing.type: Easing.OutBack }
+        // Authentication feedback must never move the password field or its
+        // hit targets. Only the error message uses the shared spatial pose.
+        Shell.MotionStyle {
+            id: feedbackMotion
+            theme: surface.theme
+            channel: "controls"
+        }
+        Shell.MotionTransition {
+            id: errorPose
+            objectName: "lockErrorTransition"
+            style: feedbackMotion
+            animateOnCompleted: false
+            entryX: 0
+            entryY: feedbackMotion.spatial ? -Math.min(8, feedbackMotion.travel) : 0
+            entryScale: feedbackMotion.spatial ? Math.max(0.96, feedbackMotion.entryScale) : 1
         }
 
         ColumnLayout {
@@ -291,6 +301,10 @@ FocusScope {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
                 text: surface.message
+                // The error remains readable at full opacity even while settling.
+                transformOrigin: Item.Top
+                scale: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseScale : 1
+                transform: Translate { y: surface.messageIsError && feedbackMotion.spatial ? errorPose.poseY : 0 }
                 color: surface.messageIsError ? surface.theme.berry : surface.theme.secondary
                 font.family: surface.theme.fontFamily
                 font.pixelSize: surface.theme.typeScale.caption + 1

@@ -77,6 +77,54 @@ QtObject {
     def action(self):
         return call(self.monitor, "windowAction", "close", "0xabc", None, None)
 
+    def undo_snapshot(self, workspace=1, epoch=1, include_origin=True):
+        spaces = [{"id":"hyprland:"+str(i),"index":i,"name":"","output":"DP-1",
+                   "active":i==2,"focused":i==2} for i in ([1,2,3] if include_origin else [2,3])]
+        return {**SNAPSHOT,"sessionEpoch":epoch,"windows":[{**ROW,"workspace":workspace}],
+                "capabilities":SNAPSHOT["capabilities"]+["workspace-list","window-move-workspace-ref"],
+                "workspaces":spaces}
+
+    def acknowledge_move(self, ok=True):
+        self.accept({"version":1,"kind":"action","backend":"hyprland","sessionEpoch":1,
+                     "requestId":prop(self.monitor,"pending"),"ok":ok,"completed":1 if ok else 0,
+                     "error":"" if ok else "dispatch-failed"})
+
+    def test_workspace_undo_waits_for_observation_and_ack_and_is_single_use(self):
+        self.accept(self.undo_snapshot())
+        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.acknowledge_move()
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.accept(self.undo_snapshot(2))
+        self.assertTrue(prop(self.monitor,"workspaceUndoAvailable"))
+        self.assertEqual(prop(self.monitor,"workspaceUndoLabel"),"1")
+        self.assertTrue(call(self.monitor,"undoWorkspaceMove",None))
+        req=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(req["workspaceRef"],"hyprland:1")
+        self.assertEqual(req["targets"],[{"id":"0xabc","appId":"firefox"}])
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.acknowledge_move()
+        self.accept(self.undo_snapshot(1))
+        self.assertFalse(call(self.monitor,"undoWorkspaceMove",None))
+
+    def test_workspace_undo_retires_on_external_move_or_disconnection(self):
+        self.accept(self.undo_snapshot())
+        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:2",None))
+        self.accept(self.undo_snapshot(2))
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.acknowledge_move()
+        self.assertTrue(prop(self.monitor,"workspaceUndoAvailable"))
+        self.accept(self.undo_snapshot(3))
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.accept(self.undo_snapshot(2))
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+        self.assertTrue(call(self.monitor,"moveToWorkspace","0xabc","hyprland:1",None))
+        self.acknowledge_move()
+        self.accept(self.undo_snapshot(1))
+        self.assertTrue(prop(self.monitor,"workspaceUndoAvailable"))
+        self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
+        self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
+
     def test_auxiliary_lists_publish_only_when_their_content_changes(self):
         ws={"id":"hyprland:1","index":1,"name":"one","output":"DP-1","active":True,"focused":True}
         display={"name":"DP-1","width":1920,"height":1080,"scale":1.25,"refreshHz":60,"transform":"normal"}

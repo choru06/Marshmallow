@@ -454,6 +454,28 @@ Item {
             compare(launcher.category, "");
             compare(scene.page, "apps");
         }
+        function test_rapid_category_selection_preserves_current_painted_pose() {
+            testTheme.motionEnabled = true;
+            testTheme.travel = 12;
+            testTheme.fades = true;
+            const frame = part("appGridFrame");
+            const pose = part("launcherCategoryTransition");
+            launcher.chooseCategory(1, 1);
+            tryVerify(() => pose.running && frame.settleOffset > 0);
+            const x = frame.settleOffset;
+            const y = frame.settleY;
+            const scale = frame.settleScale;
+            launcher.chooseCategory(0, -1);
+            fuzzyCompare(frame.settleOffset, x, 0.001);
+            fuzzyCompare(frame.settleY, y, 0.001);
+            fuzzyCompare(frame.settleScale, scale, 0.001);
+            compare(launcher.category, "");
+            tryCompare(pose, "running", false, 3000);
+            compare(frame.settleOffset, 0);
+            compare(frame.settleY, 0);
+            compare(frame.settleScale, 1);
+            compare(frame.opacity, 1);
+        }
         function test_recipe_change_settles_category_and_visible_menu() {
             testTheme.motionEnabled = true;
             testTheme.travel = 12;
@@ -502,6 +524,29 @@ Item {
             root.height = 360;
             tryCompare(menu, "visible", false, 1000, "rotation dismisses the old menu anchor");
         }
+        function test_menu_exit_retains_presentation_and_blocks_actions() {
+            testTheme.motionEnabled = true;
+            testTheme.fades = true;
+            testTheme.travel = 12;
+            mouseClick(part("appOptions-0"));
+            const menu = part("appContextMenu");
+            const pose = part("launcherMenuTransition");
+            tryCompare(pose, "running", false, 3000);
+            verify(menu.opened);
+            keyClick(Qt.Key_Escape);
+            verify(!menu.presentationOpen);
+            verify(!part("pinAppAction").enabled);
+            verify(pose.running);
+            tryCompare(menu, "visible", false, 3000);
+            compare(testTheme.pinnedApps.length, 0);
+            mouseClick(part("appOptions-0"));
+            testTheme.reducedMotion = true;
+            tryCompare(pose, "running", false);
+            compare(menu.scale, 1);
+            compare(menu.lift, 0);
+            keyClick(Qt.Key_Escape);
+            tryCompare(menu, "visible", false, 1000);
+        }
         function test_menu_and_empty_state_pop_in_and_respect_reduced_motion() {
             testTheme.motionEnabled = true;
             testTheme.fades = true;
@@ -509,7 +554,7 @@ Item {
             const menu = part("appContextMenu");
             mouseClick(part("appOptions-0"));
             verify(menu.scale < 1, "the menu grows in");
-            verify(menu.y < menu.restY, "while sliding into place");
+            verify(menu.lift < 0, "while sliding into place");
             tryCompare(menu, "scale", 1, 2000);
             tryCompare(menu, "y", menu.restY, 2000);
             keyClick(Qt.Key_Escape);

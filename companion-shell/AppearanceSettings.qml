@@ -59,8 +59,11 @@ ColumnLayout {
         required property string name
         readonly property bool selected: settings.activeSection === name
         active: settings.sectionVisited(name)
-        visible: selected
-        Layout.fillWidth: true
+        visible: selected || entry.running
+        enabled: selected
+        z: selected ? 1 : 0
+        width: parent ? parent.width : 0
+        opacity: entry.fadeAmount
         transformOrigin: Item.Top
         scale: tabMotion.spatial ? entry.poseScale : 1
         transform: Translate { y: tabMotion.spatial ? entry.poseY : 0 }
@@ -69,9 +72,12 @@ ColumnLayout {
             style: tabMotion
             shown: section.selected
             animateOnCompleted: false
-            entryScale: 0.96
+            entryScale: tabMotion.spatial ? 0.96 : 1
             entryX: 0
             entryY: Math.min(10, tabMotion.travel)
+            exitScale: entryScale
+            exitX: 0
+            exitY: entryY
         }
     }
 
@@ -305,248 +311,261 @@ ColumnLayout {
         }
     }
 
-    SectionLoader {
-        objectName: "themeStudioSection"
-        name: "appearance"
-        sourceComponent: ColumnLayout {
-            spacing: 20
-            ThemeStudio {
-                theme: settings.theme
-                blurAvailable: settings.blurAvailable
-                Layout.fillWidth: true
-            }
-            Section {
-                Caption { text: "글꼴" }
-                Segmented {
-                    objectName: "fontChoice"
+    Item {
+        Layout.fillWidth: true
+        Layout.preferredHeight: implicitHeight
+        clip: true
+        readonly property var activePage: [appearancePage, behaviorPage, widgetsPage, islandPage, profilesPage]
+            .find(page => page && page.selected)
+        implicitHeight: activePage ? activePage.implicitHeight : 0
+        SectionLoader {
+            id: appearancePage
+            objectName: "themeStudioSection"
+            name: "appearance"
+            sourceComponent: ColumnLayout {
+                spacing: 20
+                ThemeStudio {
                     theme: settings.theme
-                    Layout.fillWidth: true
-                    label: "글꼴"
-                    options: [["rounded", "둥근 글꼴"], ["suit", "SUIT"], ["system", "시스템"]]
-                    current: settings.optionsSnapshot.fontChoice
-                    onChosen: value => settings.theme.setOption("fontChoice", value)
-                }
-                Caption { text: "글자 크기" }
-                Segmented {
-                    objectName: "textScaleSelector"
-                    theme: settings.theme
-                    Layout.fillWidth: true
-                    label: "글자 크기"
-                    options: [[0.9, "작게"], [1.0, "기본"], [1.15, "크게"], [1.3, "더 크게"]]
-                    current: settings.optionsSnapshot.textScale
-                    onChosen: value => settings.theme.setOption("textScale", value)
-                }
-            }
-        }
-    }
-
-    SectionLoader {
-        objectName: "behaviorSection"
-        name: "behavior"
-        // Keep setting targets mounted for callers that look them up by name.
-        active: true
-        sourceComponent: GridLayout {
-            id: behaviorGrid
-            columns: width >= 620 ? 2 : 1
-            columnSpacing: 28
-            rowSpacing: 20
-
-            Section {
-                Caption { text: "화면" }
-                Group {
-                    theme: settings.theme
-                    border.width: theme.highContrast ? 2 : 0
-                    border.color: theme.stroke || theme.berry
-                    ListRow {
-                        objectName: "highContrastToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "고대비 모드"
-                        current: settings.optionsSnapshot.highContrast === true
-                        onClicked: settings.theme.toggleOption("highContrast")
-                    }
-                    ListRow {
-                        objectName: "reduceTransparencyToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "투명도 줄이기"
-                        current: settings.optionsSnapshot.reduceTransparency === true
-                        onClicked: settings.theme.toggleOption("reduceTransparency")
-                    }
-                    ListRow {
-                        objectName: "touchGesturesToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "스와이프 제스처"
-                        note: "밀어서 열고 닫기"
-                        Accessible.description: "앱 바·패널·알림을 밀어서 열고 닫기"
-                        // Read and flip the pending value, so a second tap during a write is not lost.
-                        current: settings.optionsSnapshot.touchGesturesEnabled
-                        onClicked: settings.theme.toggleOption("touchGesturesEnabled")
-                    }
-                    ListRow {
-                        objectName: "dockAutoHideToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "앱 바 자동 숨기기"
-                        current: settings.optionsSnapshot.dockAutoHide
-                        onClicked: settings.theme.toggleOption("dockAutoHide")
-                    }
-                    ListRow {
-                        objectName: "shellNotificationsToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "마시멜로 알림 사용"
-                        note: settings.notificationState && settings.notificationState.message
-                            ? settings.notificationState.message : "시스템 알림 대신"
-                        current: settings.notificationState ? settings.notificationState.shellEnabled : settings.optionsSnapshot.shellNotifications
-                        enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
-                        onClicked: settings.switchNotifier(!current)
-                    }
-                    TouchButton {
-                        objectName: "retryNotificationRestore"
-                        theme: settings.theme
-                        width: parent.width
-                        visible: !!settings.notificationState && settings.notificationState.recoveryNeeded
-                        enabled: visible && !settings.notificationState.busy
-                        text: "이전 알림 방식 복구 다시 시도"
-                        onClicked: settings.notificationState.retryRestore()
-                    }
-                    ListRow {
-                        objectName: "styleAppsToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "지원 앱에도 테마 사용"
-                        current: settings.optionsSnapshot.styleApps
-                        onClicked: settings.theme.toggleOption("styleApps")
-                    }
-                    ListRow {
-                        objectName: "roundedEdgesToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "화면 모서리 둥글게"
-                        current: settings.optionsSnapshot.roundedEdges
-                        divider: settings.optionsSnapshot.roundedEdges
-                        onClicked: settings.theme.toggleOption("roundedEdges")
-                    }
-                    AdjustRow {
-                        theme: settings.theme
-                        enabled: settings.optionsSnapshot.roundedEdges
-                        title: "둥글기"
-                        keyName: "edgeRadius"
-                        value: settings.optionsSnapshot.edgeRadius
-                        minimum: 0
-                        maximum: 48
-                        increment: 4
-                        divider: false
-                        onSettled: amount => settings.theme.setOption("edgeRadius", amount)
-                    }
-                }
-            }
-
-            Section {
-                Caption { text: "움직임" }
-                Segmented {
-                    objectName: "pressResponse"
-                    theme: settings.theme
-                    Layout.fillWidth: true
-                    label: "누를 때의 반응"
-                    options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
-                    current: settings.optionsSnapshot.pressResponse
-                    onChosen: value => settings.theme.setOption("pressResponse", value)
-                }
-                InteractionPreview {
-                    theme: settings.theme
+                    blurAvailable: settings.blurAvailable
                     Layout.fillWidth: true
                 }
-                Caption {
-                    objectName: "pressResponseStill"
-                    visible: !settings.moving || settings.optionsSnapshot.motionDistance === 0 || settings.optionsSnapshot.motionStrength === 0
-                    text: "움직임 설정으로 누름 반응 꺼짐"
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.StaticText
-                }
-                Group {
-                    theme: settings.theme
-                    border.width: theme.highContrast ? 2 : 0
-                    border.color: theme.stroke || theme.berry
-                    ListRow {
-                        objectName: "animationsToggle"
+                Section {
+                    Caption { text: "글꼴" }
+                    Segmented {
+                        objectName: "fontChoice"
                         theme: settings.theme
-                        toggle: true
-                        text: "애니메이션"
-                        current: settings.optionsSnapshot.animationsEnabled
-                        onClicked: settings.theme.toggleOption("animationsEnabled")
+                        Layout.fillWidth: true
+                        label: "글꼴"
+                        options: [["rounded", "둥근 글꼴"], ["suit", "SUIT"], ["system", "시스템"]]
+                        current: settings.optionsSnapshot.fontChoice
+                        onChosen: value => settings.theme.setOption("fontChoice", value)
                     }
-                    ListRow {
-                        objectName: "reducedMotionToggle"
+                    Caption { text: "글자 크기" }
+                    Segmented {
+                        objectName: "textScaleSelector"
                         theme: settings.theme
-                        toggle: true
-                        text: "움직임 줄이기"
-                        note: "페이드만 사용"
-                        Accessible.description: "이동과 반동 없이 페이드만"
-                        enabled: settings.optionsSnapshot.animationsEnabled
-                        current: settings.optionsSnapshot.reducedMotion
-                        onClicked: settings.theme.toggleOption("reducedMotion")
-                    }
-                    ListRow {
-                        objectName: "openMotionSettings"
-                        theme: settings.theme
-                        text: "움직임 자세히"
-                        note: settings.motionSummary
-                        divider: false
-                        onClicked: settings.openMotionSettings()
-                    }
-                }
-            }
-
-            Section {
-                Layout.columnSpan: behaviorGrid.columns
-                Caption { text: "그래픽 품질" }
-                Segmented {
-                    objectName: "graphicsQuality"
-                    theme: settings.theme
-                    Layout.fillWidth: true
-                    label: "그래픽 품질"
-                    options: [["simple", "간소화"], ["balanced", "균형"], ["detail", "정밀"]]
-                    Accessible.description: "간소화는 장식과 그림자를 줄여 가볍게 합니다."
-                    current: settings.optionsSnapshot.graphicsQuality || "balanced"
-                    onChosen: value => settings.theme.setOption("graphicsQuality", value)
-                }
-                Group {
-                    theme: settings.theme
-                    border.width: theme.highContrast ? 2 : 0
-                    border.color: theme.stroke || theme.berry
-                    ListRow {
-                        objectName: "graphicsOnBatteryToggle"
-                        theme: settings.theme
-                        toggle: true
-                        text: "배터리 사용 시 간소화"
-                        note: settings.theme.graphicsOnBattery === true && settings.theme.onBatteryPower === true
-                            ? "지금 적용 중" : ""
-                        Accessible.description: note || "전원 연결 시 선택한 품질로 복귀"
-                        current: settings.optionsSnapshot.graphicsOnBattery === true
-                        divider: false
-                        onClicked: settings.theme.toggleOption("graphicsOnBattery")
+                        Layout.fillWidth: true
+                        label: "글자 크기"
+                        options: [[0.9, "작게"], [1.0, "기본"], [1.15, "크게"], [1.3, "더 크게"]]
+                        current: settings.optionsSnapshot.textScale
+                        onChosen: value => settings.theme.setOption("textScale", value)
                     }
                 }
             }
         }
-    }
 
-    SectionLoader {
-        objectName: "widgetSection"
-        name: "widgets"
-        sourceComponent: WidgetSettings { theme: settings.theme }
-    }
-    SectionLoader {
-        objectName: "islandSection"
-        name: "island"
-        sourceComponent: IslandSettings { theme: settings.theme }
-    }
-    SectionLoader {
-        objectName: "presetSection"
-        name: "profiles"
-        sourceComponent: PresetSettings { theme: settings.theme }
+        SectionLoader {
+            id: behaviorPage
+            objectName: "behaviorSection"
+            name: "behavior"
+            // Keep setting targets mounted for callers that look them up by name.
+            active: true
+            sourceComponent: GridLayout {
+                id: behaviorGrid
+                columns: width >= 620 ? 2 : 1
+                columnSpacing: 28
+                rowSpacing: 20
+
+                Section {
+                    Caption { text: "화면" }
+                    Group {
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        ListRow {
+                            objectName: "highContrastToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "고대비 모드"
+                            current: settings.optionsSnapshot.highContrast === true
+                            onClicked: settings.theme.toggleOption("highContrast")
+                        }
+                        ListRow {
+                            objectName: "reduceTransparencyToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "투명도 줄이기"
+                            current: settings.optionsSnapshot.reduceTransparency === true
+                            onClicked: settings.theme.toggleOption("reduceTransparency")
+                        }
+                        ListRow {
+                            objectName: "touchGesturesToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "스와이프 제스처"
+                            note: "밀어서 열고 닫기"
+                            Accessible.description: "앱 바·패널·알림을 밀어서 열고 닫기"
+                            // Read and flip the pending value, so a second tap during a write is not lost.
+                            current: settings.optionsSnapshot.touchGesturesEnabled
+                            onClicked: settings.theme.toggleOption("touchGesturesEnabled")
+                        }
+                        ListRow {
+                            objectName: "dockAutoHideToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "앱 바 자동 숨기기"
+                            current: settings.optionsSnapshot.dockAutoHide
+                            onClicked: settings.theme.toggleOption("dockAutoHide")
+                        }
+                        ListRow {
+                            objectName: "shellNotificationsToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "마시멜로 알림 사용"
+                            note: settings.notificationState && settings.notificationState.message
+                                ? settings.notificationState.message : "시스템 알림 대신"
+                            current: settings.notificationState ? settings.notificationState.shellEnabled : settings.optionsSnapshot.shellNotifications
+                            enabled: !settings.notificationState || (!settings.notificationState.busy && !settings.notificationState.preparing)
+                            onClicked: settings.switchNotifier(!current)
+                        }
+                        TouchButton {
+                            objectName: "retryNotificationRestore"
+                            theme: settings.theme
+                            width: parent.width
+                            visible: !!settings.notificationState && settings.notificationState.recoveryNeeded
+                            enabled: visible && !settings.notificationState.busy
+                            text: "이전 알림 방식 복구 다시 시도"
+                            onClicked: settings.notificationState.retryRestore()
+                        }
+                        ListRow {
+                            objectName: "styleAppsToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "지원 앱에도 테마 사용"
+                            current: settings.optionsSnapshot.styleApps
+                            onClicked: settings.theme.toggleOption("styleApps")
+                        }
+                        ListRow {
+                            objectName: "roundedEdgesToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "화면 모서리 둥글게"
+                            current: settings.optionsSnapshot.roundedEdges
+                            divider: settings.optionsSnapshot.roundedEdges
+                            onClicked: settings.theme.toggleOption("roundedEdges")
+                        }
+                        AdjustRow {
+                            theme: settings.theme
+                            enabled: settings.optionsSnapshot.roundedEdges
+                            title: "둥글기"
+                            keyName: "edgeRadius"
+                            value: settings.optionsSnapshot.edgeRadius
+                            minimum: 0
+                            maximum: 48
+                            increment: 4
+                            divider: false
+                            onSettled: amount => settings.theme.setOption("edgeRadius", amount)
+                        }
+                    }
+                }
+
+                Section {
+                    Caption { text: "움직임" }
+                    Segmented {
+                        objectName: "pressResponse"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "누를 때의 반응"
+                        options: [["classic", "기본"], ["squish", "말랑"], ["lift", "둥실"], ["tilt", "갸웃"]]
+                        current: settings.optionsSnapshot.pressResponse
+                        onChosen: value => settings.theme.setOption("pressResponse", value)
+                    }
+                    InteractionPreview {
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                    }
+                    Caption {
+                        objectName: "pressResponseStill"
+                        visible: !settings.moving || settings.optionsSnapshot.motionDistance === 0 || settings.optionsSnapshot.motionStrength === 0
+                        text: "움직임 설정으로 누름 반응 꺼짐"
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                    }
+                    Group {
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        ListRow {
+                            objectName: "animationsToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "애니메이션"
+                            current: settings.optionsSnapshot.animationsEnabled
+                            onClicked: settings.theme.toggleOption("animationsEnabled")
+                        }
+                        ListRow {
+                            objectName: "reducedMotionToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "움직임 줄이기"
+                            note: "페이드만 사용"
+                            Accessible.description: "이동과 반동 없이 페이드만"
+                            enabled: settings.optionsSnapshot.animationsEnabled
+                            current: settings.optionsSnapshot.reducedMotion
+                            onClicked: settings.theme.toggleOption("reducedMotion")
+                        }
+                        ListRow {
+                            objectName: "openMotionSettings"
+                            theme: settings.theme
+                            text: "움직임 자세히"
+                            note: settings.motionSummary
+                            divider: false
+                            onClicked: settings.openMotionSettings()
+                        }
+                    }
+                }
+
+                Section {
+                    Layout.columnSpan: behaviorGrid.columns
+                    Caption { text: "그래픽 품질" }
+                    Segmented {
+                        objectName: "graphicsQuality"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "그래픽 품질"
+                        options: [["simple", "간소화"], ["balanced", "균형"], ["detail", "정밀"]]
+                        Accessible.description: "간소화는 장식과 그림자를 줄여 가볍게 합니다."
+                        current: settings.optionsSnapshot.graphicsQuality || "balanced"
+                        onChosen: value => settings.theme.setOption("graphicsQuality", value)
+                    }
+                    Group {
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        ListRow {
+                            objectName: "graphicsOnBatteryToggle"
+                            theme: settings.theme
+                            toggle: true
+                            text: "배터리 사용 시 간소화"
+                            note: settings.theme.graphicsOnBattery === true && settings.theme.onBatteryPower === true
+                                ? "지금 적용 중" : ""
+                            Accessible.description: note || "전원 연결 시 선택한 품질로 복귀"
+                            current: settings.optionsSnapshot.graphicsOnBattery === true
+                            divider: false
+                            onClicked: settings.theme.toggleOption("graphicsOnBattery")
+                        }
+                    }
+                }
+            }
+        }
+
+        SectionLoader {
+            id: widgetsPage
+            objectName: "widgetSection"
+            name: "widgets"
+            sourceComponent: WidgetSettings { theme: settings.theme }
+        }
+        SectionLoader {
+            id: islandPage
+            objectName: "islandSection"
+            name: "island"
+            sourceComponent: IslandSettings { theme: settings.theme }
+        }
+        SectionLoader {
+            id: profilesPage
+            objectName: "presetSection"
+            name: "profiles"
+            sourceComponent: PresetSettings { theme: settings.theme }
+        }
     }
 }

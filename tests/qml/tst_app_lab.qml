@@ -89,6 +89,29 @@ Item {
             helper.reply(detail());
             wait(30);
         }
+        function test_details_and_editor_use_shared_motion_without_changing_selection() {
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false,
+                motionDistance: 12, motionStrength: 1, fades: true}));
+            const toggle = findChild(page, "appLabIntroDetailsToggle");
+            const slot = findChild(page, "appLabIntroDetailsReveal");
+            toggle.click();
+            tryVerify(() => slot.visible && slot.progress > 0);
+            toggle.click();
+            verify(!slot.enabled);
+            toggle.click();
+            tryCompare(slot, "progress", 1, 3000);
+            verify(lab.selectedId === "");
+            const pose = findChild(page, "appLabEditorTransition");
+            verify(lab.selectApp("example.paint"));
+            helper.reply(detail());
+            tryVerify(() => pose.running);
+            verify(findChild(page, "appLabEditor").visible);
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true}));
+            tryCompare(pose, "running", false);
+            compare(pose.poseY, 0);
+            compare(pose.poseScale, 1);
+            compare(lab.selectedId, "example.paint");
+        }
         function test_list_gets_room_until_an_app_is_chosen_and_shows_kinds_not_ids() {
             const entries = [];
             for (let index = 0; index < 10; index++) entries.push(app("example.paint" + (index || "")));

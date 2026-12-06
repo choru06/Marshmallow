@@ -46,7 +46,9 @@ PanelWindow {
     FocusScope {
         id: viewport
         opacity: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgets : 1
-        Behavior on opacity { enabled: !!desktop.shell.startupReveal && desktop.shell.startupReveal.enabled; NumberAnimation { duration: 180 } }
+        scale: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsScale : 1
+        transformOrigin: desktop.bottomSide ? Item.Bottom : Item.Top
+        transform: Translate { y: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsY : 0 }
         x: desktop.pad
         y: desktop.pad
         width: desktop.showEmpty ? emptyCard.width : board.implicitWidth

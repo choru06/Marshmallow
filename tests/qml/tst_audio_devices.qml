@@ -16,8 +16,21 @@ Item {
         property real volume: 0.5
         property bool muted: false
     }
-    // PwNode's `id` cannot be declared on a QML object, so nodes are plain
-    // objects; their audio objects notify like PwNodeAudio.
+    // Use QObjects so delegates observe the same identity as the live graph.
+    Component {
+        id: nodeFixture
+        QtObject {
+            property int id: 0
+            property string name: ""
+            property string description: ""
+            property string nickname: ""
+            property bool isSink: true
+            property bool isStream: false
+            property bool ready: true
+            property var properties: ({})
+            property var audio: speakerAudio
+        }
+    }
     Audio { id: speakerAudio }
     Audio { id: hdmiAudio }
     Audio { id: budsAudio }
@@ -26,8 +39,7 @@ Item {
     Audio { id: playerAudio; volume: 0.8 }
     Audio { id: mpvAudio; volume: 0.3 }
     function node(fields) {
-        return Object.assign({id: 0, name: "", description: "", nickname: "", isSink: true, isStream: false,
-                              ready: true, properties: {}, audio: speakerAudio}, fields);
+        return nodeFixture.createObject(root, fields);
     }
     readonly property var speaker: node({id: 40, name: "alsa_output.pci-0000_00_1f.3.analog-stereo", description: "내장 오디오 아날로그 스테레오",
         properties: {"media.class": "Audio/Sink", "device.api": "alsa", "device.bus": "pci"}})
@@ -309,6 +321,11 @@ Item {
             verify(firefox !== null);
             compare(firefox.label, "Firefox");
             compare(firefox.value, 80);
+            playerAudio.volume = 1.30;
+            compare(firefox.value, 100, "writes stay within the slider range");
+            compare(firefox.Accessible.description, "130%");
+            compare(playerAudio.volume, 1.30, "showing the stream never changes its gain");
+            playerAudio.volume = 0.8;
             firefox.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Left);
             fuzzyCompare(playerAudio.volume, 0.75, 0.001);
@@ -339,10 +356,11 @@ Item {
             compare(findChild(panel, "appVolume_60"), null);
         }
 
-        function test_reused_id_does_not_confirm_or_select_retired_device() {
+
+        function test_recycled_device_id_does_not_confirm_or_accept_old_selection() {
             live();
             verify(state.select(true, root.hdmi));
-            const replacement = root.node({id: root.hdmi.id, description: "새 장치", audio: hdmiAudio});
+            const replacement = root.node({id: root.hdmi.id, name: "replacement"});
             Pipewire.nodes = {values: root.everything.map(node => node === root.hdmi ? replacement : node)};
             Pipewire.defaultAudioSink = replacement;
             compare(state.outputRequest, null);
@@ -350,6 +368,51 @@ Item {
             Pipewire.preferredDefaultAudioSink = null;
             verify(!state.select(true, root.hdmi));
             compare(Pipewire.preferredDefaultAudioSink, null);
+        }
+
+        function test_removed_stream_or_previous_microphone_cannot_be_edited() {
+            live();
+            Pipewire.defaultAudioSource = root.headset;
+            verify(!state.setNodeVolume(root.mic, 90));
+            verify(!state.toggleNodeMute(root.mic));
+            compare(micAudio.volume, 0.4);
+            verify(micAudio.muted);
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.player)};
+            verify(!state.setNodeVolume(root.player, 10));
+            verify(!state.toggleNodeMute(root.player));
+            compare(playerAudio.volume, 0.8);
+            verify(!playerAudio.muted);
+            verify(!state.toggleNodeMute(root.recorder));
+        }
+
+        function test_microphone_change_cancels_unfinished_volume_and_mute_input() {
+            live();
+            headsetAudio.volume = 0.5;
+            headsetAudio.muted = false;
+            const panel = createTemporaryObject(panelComponent, root);
+            verify(panel !== null);
+            waitForRendering(panel);
+            const level = findChild(panel, "selectedMicrophoneLevel");
+            const mute = findChild(panel, "selectedMicrophoneMute");
+            verify(!!level && !!mute);
+            mousePress(level, level.width * 0.85, level.height - 8);
+            tryCompare(level, "held", true);
+            Pipewire.defaultAudioSource = root.headset;
+            tryCompare(level, "held", false);
+            mouseRelease(level, level.width * 0.85, level.height - 8);
+            tryCompare(headsetAudio, "volume", 0.5);
+            compare(micAudio.volume, 0.4);
+
+            Pipewire.defaultAudioSource = root.mic;
+            mousePress(mute);
+            tryCompare(mute, "pressed", true);
+            Pipewire.defaultAudioSource = root.headset;
+            mouseRelease(mute);
+            tryCompare(headsetAudio, "muted", false);
+            verify(micAudio.muted);
+            mouseClick(mute);
+            tryCompare(headsetAudio, "muted", true);
+            headsetAudio.muted = false;
         }
 
         function test_mic_gesture_does_not_move_to_a_new_default() {

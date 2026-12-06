@@ -20,7 +20,7 @@ Item {
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     // Read the shared, validated source rather than caching a device snapshot.
-    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    readonly property var batteryReading: BatteryLogic.presentation(stateModel.batteryState?.reading)
     function batteryStateLabel(reading) {
         if (!reading) return "";
         switch (reading.state) {
@@ -35,7 +35,7 @@ Item {
     }
     function batteryEstimateLabel(reading) {
         if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        const minutes = reading.minutes;
         if (!minutes) return "";
         const hours = Math.floor(minutes / 60), rest = minutes % 60;
         const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
@@ -556,6 +556,7 @@ Item {
         onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    readonly property var autoLock: stateModel.standaloneMode === true ? (stateModel.autoLockState || null) : null
     // Standalone night light; hidden under Plasma and KWin, which have their own.
     readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
         && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
@@ -647,9 +648,29 @@ Item {
     // Disclosures. "더 보기" keeps its state while the shell runs; device
     // information always opens closed.
     property bool moreExpanded: false
+    property bool accessibilityExpanded: false
+    readonly property var accessibilityOptions: theme.editingOptions || ({})
+    readonly property bool accessibilityAvailable: typeof theme.setOption === "function"
+        && typeof accessibilityOptions.textScale === "number"
+        && typeof accessibilityOptions.highContrast === "boolean"
+        && typeof accessibilityOptions.reduceTransparency === "boolean"
+        && typeof accessibilityOptions.reducedMotion === "boolean"
+        && typeof accessibilityOptions.animationsEnabled === "boolean"
+    readonly property bool accessibilityWritable: accessibilityAvailable && theme.settingsWritable !== false
+    function setAccessibilityOption(key,value) {
+        if (!accessibilityExpanded || !visible || !accessibilityWritable) return false;
+        if (key === "textScale") {
+            if (![0.9,1,1.15,1.3].includes(value)) return false;
+        } else if (!["highContrast","reduceTransparency","reducedMotion"].includes(key)
+                || typeof value !== "boolean"
+                || (key === "reducedMotion" && !accessibilityOptions.animationsEnabled)) return false;
+        return theme.setOption(key,value);
+    }
     property bool infoExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool autoLockExpanded: false
+    property bool systemTimeExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -690,6 +711,7 @@ Item {
         storageAccept = false;
         storageSpace = null;
         storageMessage = "";
+        diagnosticsExpanded = false;
     }
     function refreshStorage() {
         if (!infoExpanded || storageRequest.running) return;
@@ -826,26 +848,48 @@ Item {
     property bool diagnosticsExpanded: false
     property var diagnosticRows: []
     property string diagnosticMessage: ""
+    property string diagnosticReport: ""
+    property bool diagnosticAccept: false
+    readonly property bool diagnosticCopyReady: visible && infoExpanded && diagnosticsExpanded
+        && stateModel.standaloneMode === true && !diagnosticsRequest.running && diagnosticReport !== ""
+    onDiagnosticsExpandedChanged: if (!diagnosticsExpanded) {
+        diagnosticAccept = false;
+        diagnosticRows = [];
+        diagnosticReport = "";
+        diagnosticMessage = "";
+    }
     function refreshDiagnostics() {
-        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || diagnosticsRequest.running) return;
+        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || !infoExpanded) return;
         diagnosticRows=[];
+        diagnosticReport="";
+        if (diagnosticsRequest.running) {
+            diagnosticMessage=qsTr("이전 점검이 끝나면 다시 확인하세요.");
+            return;
+        }
         diagnosticMessage=qsTr("확인하는 중입니다.");
-        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"]))
+        diagnosticAccept=true;
+        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"])) {
+            diagnosticAccept=false;
             diagnosticMessage=qsTr("점검을 시작하지 못했습니다.");
+        }
+    }
+    function copyDiagnostics() {
+        if (!diagnosticCopyReady) return false;
+        Quickshell.clipboardText = diagnosticReport;
+        diagnosticMessage=qsTr("개인 정보가 제외된 점검 결과를 복사했습니다.");
+        return true;
     }
     BridgeProcess {
         id: diagnosticsRequest
         objectName: "standaloneDiagnosticRequest"
         onFinished: result => {
-            if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
+            if (!controls.diagnosticAccept || !controls.diagnosticsExpanded || !controls.infoExpanded
+                    || controls.stateModel.standaloneMode !== true) return;
+            controls.diagnosticAccept=false;
             const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
             const owners = result.ok && result.value && result.value.ownership;
-            if (rows && owners) {
-                const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
-                for (const [name, label] of [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]])
-                    rows.push({label:label, value:labels[owners[name]] || labels.unknown});
-            }
-            controls.diagnosticRows=rows || [];
+            controls.diagnosticRows=rows ? rows.concat(owners ? Standalone.diagnosticOwnershipRows(owners) : []) : [];
+            controls.diagnosticReport=rows ? Standalone.diagnosticReport(result.value) : "";
             controls.diagnosticMessage=rows ? qsTr("지금 관측된 상태입니다. 실제 동작까지 보장하지는 않습니다.")
                 : qsTr("점검에 실패했습니다. 다시 확인하세요.");
         }
@@ -874,6 +918,9 @@ Item {
         infoExpanded = false;
         startupAppsExpanded = false;
         recentFilesExpanded = false;
+        autoLockExpanded = false;
+        systemTimeExpanded = false;
+        accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
@@ -1048,52 +1095,55 @@ Item {
         property bool expanded: false
         // Called by focusControl() to open a closed disclosure.
         property var opener: null
-        property bool snappingMotion: false
-        property real reveal: expanded ? 1 : 0
-        readonly property real shown: Math.max(0, Math.min(1, reveal))
-        readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
-        readonly property real hiddenShift: -Math.max(6, Math.min(18, motion.travel > 0 ? motion.travel / 2 : 10))
-        readonly property real poseScale: 1 - (1 - reveal) * (1 - hiddenScale)
+        readonly property alias transition: pose
+        readonly property real reveal: pose.progress
+        readonly property real effectProgress: pose.retained ? pose.paintOpacity : 0
+        readonly property real shown: reveal
+        readonly property real poseScale: pose.paintScale
         signal settled()
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * shown
-        visible: expanded || reveal > 0
+        visible: pose.paintVisible
         clip: reveal < 1
-        Behavior on reveal {
-            enabled: motion.spatial && controls.visible && !disclosure.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(disclosure.expanded ? "enter" : "exit")
-                easing.type: motion.easing(disclosure.expanded ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(disclosure.expanded ? "enter" : "exit")
-                onRunningChanged: if (!running) {
-                    if (disclosure.expanded) scroller.revealFocus();
-                    disclosure.settled();
-                }
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                disclosure.snappingMotion = true;
-                disclosure.reveal = Qt.binding(() => disclosure.expanded ? 1 : 0);
-                disclosure.snappingMotion = false;
+
+        // A shared transition may stop and restart in the same turn. Deliver
+        // the scroll/focus callback only after the final target has settled,
+        // including when reduced/disabled motion makes the change immediate.
+        onExpandedChanged: if (settleTurn) settleTurn.restart()
+        Timer {
+            id: settleTurn
+            interval: 0
+            onTriggered: {
+                if (pose.running) return;
+                if (disclosure.expanded) scroller.revealFocus();
+                disclosure.settled();
             }
         }
         ColumnLayout {
             id: body
+            objectName: "controlsDisclosureBody"
             width: disclosure.width
             spacing: 6
             enabled: disclosure.expanded
-            opacity: motion.fade ? Math.min(1, disclosure.shown * 2) : 1
+            opacity: pose.paintOpacity
             transform: [
                 Scale {
                     origin.x: body.width / 2
                     origin.y: 0
                     xScale: disclosure.poseScale
-                    yScale: disclosure.poseScale
+                    yScale: xScale
                 },
-                Translate { y: (1 - disclosure.reveal) * disclosure.hiddenShift }
+                Translate { y: pose.paintY }
             ]
+        }
+        DisclosureMotion {
+            id: pose
+            style: motion
+            shown: disclosure.expanded
+            presentationActive: controls.visible
+            collapsedScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
+            travelLimit: Math.min(18, motion.travel / 2)
+            onRunningChanged: if (!running && settleTurn) settleTurn.restart()
         }
     }
 
@@ -1392,7 +1442,12 @@ Item {
     }
     function shortcutNote(id) {
         switch (id) {
-        case "notifications": return stateModel.notify ? (stateModel.notify.count ? stateModel.notify.count + "개" : "없음") : "";
+        case "notifications": {
+            const notify = stateModel.notify;
+            if (!notify) return "";
+            const unread = typeof notify.unreadCount === "number" ? notify.unreadCount : notify.count;
+            return unread ? "새 " + unread + "개" : notify.count ? "기록 " + notify.count + "개" : "없음";
+        }
         case "memo": return theme.memo.trim().split("\n")[0].slice(0, 18);
         case "tasks":
             const count = (theme.tasks || []).filter(task => !task.done).length;
@@ -1947,6 +2002,30 @@ Item {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
                                         } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                                    }
+                                }
+                                ActionButton {
+                                    readonly property string targetId: typeof entryRow.modelData.disconnectId === "string"
+                                        ? entryRow.modelData.disconnectId : ""
+                                    objectName: "wifiDisconnect_" + targetId
+                                    visible: radioDrawer.isWifi && controls.stateModel.standaloneMode === true
+                                        && controls.wifiState === "connected" && entryRow.modelData.active === true
+                                        && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}@[1-9][0-9]{0,19}$/.test(targetId)
+                                    enabled: visible && radioDrawer.expanded && controls.wifiConnecting === ""
+                                        && controls.nearbyJoining === "" && !nearbyScan.running
+                                        && controls.stateModel.deviceState?.mutationBusy !== true
+                                        && controls.stateModel.deviceState?.stale !== true
+                                    plain: true
+                                    text: controls.stateModel.wifiDisconnecting === targetId ? "해제 중…" : "연결 해제"
+                                    label: entryRow.modelData.name + " Wi-Fi 연결 해제"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.minimumWidth: implicitWidth
+                                    onClicked: {
+                                        if (!enabled || !radioDrawer.entries?.some(row => row.active === true
+                                                && row.disconnectId === targetId)) return;
+                                        // The active row can disappear as soon as the state is published.
+                                        controls.focusControl("wifiSettings");
+                                        controls.stateModel.runAction("wifi-disconnect", targetId);
                                     }
                                 }
                                 ActionButton {
@@ -2842,20 +2921,62 @@ Item {
                 }
             }
 
-            // One power mode control and one keep-awake row, whatever the backend.
+            // Keep the current battery reading, power mode and keep-awake together.
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
+                visible: controls.batteryReading !== null || controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     spacing: 8
-                    RowLayout {
+                    ColumnLayout {
+                        objectName: "batteryInfoGroup"
+                        visible: controls.batteryReading !== null
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.weight: Font.DemiBold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    GridLayout {
+                        id: powerModeRow
+                        objectName: "powerModeRow"
                         visible: controls.powerOptions.length > 0
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: width >= powerModeLabel.implicitWidth + powerModeTrack.implicitWidth + 10 ? 2 : 1
+                        columnSpacing: 10
+                        rowSpacing: 4
                         Text {
+                            id: powerModeLabel
+                            Layout.fillWidth: powerModeRow.columns === 1
                             text: "전원 모드"
                             textFormat: Text.PlainText
                             font.family: controls.theme.fontFamily
@@ -2866,6 +2987,7 @@ Item {
                             Accessible.ignored: true
                         }
                         Segmented {
+                            id: powerModeTrack
                             objectName: "powerModeControl"
                             theme: controls.theme
                             Layout.fillWidth: true
@@ -3088,7 +3210,8 @@ Item {
                     }
                     // Waits for "더 보기" to finish opening before scrolling.
                     function scrollIntoView() {
-                        if (!scrollPending || !item || !visible || moreSection.reveal < 1) return;
+                        if (!scrollPending || !item || !visible || moreSection.transition.running
+                                || moreSection.reveal < 1) return;
                         scrollPending = false;
                         const y = sessionCard.mapToItem(contents, 0, 0).y;
                         scroller.contentY = Math.max(0, Math.min(y, scroller.contentHeight - scroller.height));
@@ -3110,6 +3233,114 @@ Item {
                         extras: controls.stateModel.sessionExtras
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
+                    }
+                }
+            }
+
+            DisclosureRow {
+                id: accessibilityToggle
+                objectName: "quickAccessibilityToggle"
+                visible: controls.accessibilityAvailable
+                text: qsTr("접근성")
+                label: controls.accessibilityExpanded ? qsTr("접근성 접기") : qsTr("접근성 열기")
+                symbol: "configure"
+                expanded: controls.accessibilityExpanded
+                onClicked: controls.accessibilityExpanded = !controls.accessibilityExpanded
+            }
+            Reveal {
+                objectName: "quickAccessibilitySection"
+                expanded: controls.accessibilityExpanded && accessibilityToggle.visible
+                opener: () => { controls.accessibilityExpanded = true; }
+                Group {
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            text: qsTr("마시멜로 셸의 화면과 움직임을 조절합니다.")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        ListRow {
+                            objectName: "quickHighContrast"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("고대비 모드")
+                            current: controls.accessibilityOptions.highContrast === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("highContrast", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReduceTransparency"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("투명도 줄이기")
+                            current: controls.accessibilityOptions.reduceTransparency === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("reduceTransparency", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReducedMotion"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("움직임 줄이기")
+                            note: controls.accessibilityOptions.animationsEnabled === false ? qsTr("애니메이션 꺼짐") : qsTr("페이드만 사용")
+                            current: controls.accessibilityOptions.reducedMotion === true
+                            enabled: controls.accessibilityWritable && controls.accessibilityOptions.animationsEnabled === true
+                            onClicked: controls.setAccessibilityOption("reducedMotion", !current)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 12
+                            Layout.rightMargin: 12
+                            text: qsTr("글자 크기 · %1%").arg(Math.round((controls.accessibilityOptions.textScale || 1) * 100))
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.Heading
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            columns: width >= 320 ? 4 : 2
+                            uniformCellWidths: true
+                            Repeater {
+                                model: [0.9,1,1.15,1.3]
+                                ActionButton {
+                                    required property real modelData
+                                    objectName: "quickTextScale-" + Math.round(modelData * 100)
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: Math.round(modelData * 100) + "%"
+                                    label: qsTr("글자 크기 %1%").arg(Math.round(modelData * 100))
+                                    accent: controls.accessibilityOptions.textScale === modelData
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    enabled: controls.accessibilityWritable
+                                    onClicked: if (!accent) controls.setAccessibilityOption("textScale",modelData)
+                                }
+                            }
+                        }
+                        Text {
+                            objectName: "quickAccessibilitySaveStatus"
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            visible: text !== ""
+                            text: controls.theme.settingsWritable === false ? qsTr("설정을 저장할 수 없습니다. 모양 설정에서 복구하세요.")
+                                : controls.theme.savingSettings === true ? qsTr("저장 중…")
+                                : controls.theme.saveStatus === "failed" ? qsTr("저장 실패. 다시 시도하세요.") : ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
                     }
                 }
             }
@@ -3147,6 +3378,45 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: autoLockToggle
+                objectName: "autoLockToggle"
+                visible: controls.autoLock !== null
+                text: qsTr("자동 잠금")
+                label: text
+                symbol: "lock"
+                expanded: controls.autoLockExpanded
+                onClicked: controls.autoLockExpanded = !controls.autoLockExpanded
+            }
+            Reveal {
+                expanded: controls.autoLockExpanded && autoLockToggle.visible
+                opener: () => { controls.autoLockExpanded = true; }
+                AutoLockCard {
+                    theme: controls.theme
+                    policy: controls.autoLock
+                }
+            }
+
+            DisclosureRow {
+                id: systemTimeToggle
+                objectName: "systemTimeToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("날짜와 시간")
+                label: text
+                symbol: "calendar"
+                expanded: controls.systemTimeExpanded
+                onClicked: controls.systemTimeExpanded = !controls.systemTimeExpanded
+            }
+            Reveal {
+                expanded: controls.systemTimeExpanded && systemTimeToggle.visible
+                opener: () => { controls.systemTimeExpanded = true; }
+                SystemTimeCard {
+                    objectName: "systemTimeCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.systemTimeExpanded && systemTimeToggle.visible
                 }
             }
 
@@ -3566,45 +3836,6 @@ Item {
                                 text: startupCard.message
                                 Accessible.role: Accessible.AlertMessage
                             }
-                        }
-                    }
-                }
-
-                Group {
-                    objectName: "batteryInfoGroup"
-                    theme: controls.theme
-                    visible: controls.batteryReading !== null
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.margins: 12
-                        spacing: 6
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTr("배터리")
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
-                        }
-                        Text {
-                            objectName: "batteryInfoStatus"
-                            Layout.fillWidth: true
-                            text: controls.batteryReading
-                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            wrapMode: Text.Wrap
-                        }
-                        Text {
-                            objectName: "batteryInfoEstimate"
-                            Layout.fillWidth: true
-                            text: controls.batteryEstimateLabel(controls.batteryReading)
-                            visible: text !== ""
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -4189,6 +4420,15 @@ Item {
                             }
                         }
                         ActionButton {
+                            objectName:"standaloneDiagnosticsCopy"
+                            Layout.fillWidth:true
+                            text:qsTr("점검 결과 복사")
+                            plain:true
+                            enabled:controls.diagnosticCopyReady
+                            Accessible.description:qsTr("개인 경로와 입력기 이름을 제외한 연결 상태를 복사합니다.")
+                            onClicked:controls.copyDiagnostics()
+                        }
+                        ActionButton {
                             objectName:"standaloneDiagnosticsRefresh"
                             Layout.fillWidth:true
                             text:qsTr("다시 확인")
@@ -4212,27 +4452,19 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: controls.sessionActions.length > 0
-        property bool snappingMotion: false
-        property real confirmReveal: controls.confirming ? 1 : 0
-        readonly property real shown: Math.max(0, Math.min(1, confirmReveal))
+        readonly property alias transition: sessionExchange
+        readonly property real confirmReveal: sessionExchange.progress
+        readonly property real confirmEffect: sessionExchange.effect
+        readonly property real shown: confirmReveal
         readonly property real hiddenScale: Math.max(0.9, Math.min(0.97, motion.entryScale))
         height: visible ? sessionRow.implicitHeight + (confirmBar.implicitHeight - sessionRow.implicitHeight) * shown : 0
-        clip: confirmReveal > 0 && confirmReveal < 1
-        Behavior on confirmReveal {
-            enabled: motion.spatial && controls.visible && !sessionFooter.snappingMotion
-            NumberAnimation {
-                duration: motion.duration(controls.confirming ? "enter" : "exit")
-                easing.type: motion.easing(controls.confirming ? "enter" : "exit")
-                easing.bezierCurve: motion.bezierCurve(controls.confirming ? "enter" : "exit")
-            }
-        }
-        Connections {
-            target: motion
-            function onSignatureChanged() {
-                sessionFooter.snappingMotion = true;
-                sessionFooter.confirmReveal = Qt.binding(() => controls.confirming ? 1 : 0);
-                sessionFooter.snappingMotion = false;
-            }
+        clip: sessionExchange.clipping
+        ConfirmationMotion {
+            id: sessionExchange
+            objectName: "sessionConfirmationTransition"
+            style: motion
+            shown: controls.confirming
+            presentationActive: controls.visible && sessionFooter.visible
         }
         Rectangle {
             anchors.left: parent.left
@@ -4240,7 +4472,7 @@ Item {
             anchors.top: parent.top
             height: 1
             color: controls.theme.tint
-            opacity: 1 - sessionFooter.shown
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : (controls.confirming ? 0 : 1)
         }
 
         // Leaving the session. Plasma's log out, restart and shut down open its
@@ -4253,16 +4485,18 @@ Item {
             anchors.top: parent.top
             implicitHeight: sessionRowContent.implicitHeight + 6
             height: implicitHeight
-            visible: !controls.confirming || sessionFooter.confirmReveal < 1
+            visible: sessionExchange.normalVisible
+            Accessible.ignored: controls.confirming
             enabled: !controls.confirming
+            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             transform: [
                 Scale {
                     origin.x: sessionRow.width / 2
                     origin.y: sessionRow.height
-                    xScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - sessionFooter.confirmReveal * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: sessionFooter.confirmReveal * 24 }
+                Translate { y: motion.spatial ? sessionFooter.confirmReveal * Math.min(24, 2 * motion.travel) : 0 }
             ]
             RowLayout {
                 id: sessionRowContent
@@ -4324,19 +4558,22 @@ Item {
             anchors.top: parent.top
             implicitHeight: confirmColumn.implicitHeight + 24
             height: implicitHeight
-            visible: controls.confirming || sessionFooter.confirmReveal > 0
+            visible: sessionExchange.confirmationVisible
+            enabled: controls.confirming
+            Accessible.ignored: !controls.confirming
             radius: Math.min(controls.cardRadius, 24)
             color: controls.theme.card
+            opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
             Accessible.name: confirmText.text
             transform: [
                 Scale {
                     origin.x: confirmBar.width / 2
                     origin.y: confirmBar.height
-                    xScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
-                    yScale: 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale)
+                    xScale: motion.spatial ? 1 - (1 - sessionFooter.confirmReveal) * (1 - sessionFooter.hiddenScale) : 1
+                    yScale: xScale
                 },
-                Translate { y: (1 - sessionFooter.confirmReveal) * Math.max(24, confirmBar.height * 0.6) }
+                Translate { y: motion.spatial ? (1 - sessionFooter.confirmReveal) * Math.min(24, 2 * motion.travel) : 0 }
             ]
             ColumnLayout {
                 id: confirmColumn

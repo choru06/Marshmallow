@@ -156,34 +156,30 @@ ColumnLayout {
         required property bool expanded
         default property alias content: body.data
         property alias spacing: body.spacing
+        readonly property alias transition: pose
+        readonly property real effectOpacity: body.opacity
         Layout.fillWidth: true
         implicitHeight: body.implicitHeight * progress
-        readonly property real progress: panelMotion.spatial
-            ? Math.max(0, Math.min(1, pose.reveal)) : (expanded ? 1 : 0)
-        visible: expanded || progress > 0
+        readonly property real progress: pose.progress
+        visible: pose.paintVisible
         enabled: expanded
         clip: true
 
         MotionStyle { id: panelMotion; theme: panel.theme; channel: "controls" }
-        MotionTransition {
+        DisclosureMotion {
             id: pose
             style: panelMotion
             shown: panel.expanded
-            animateOnCompleted: false
-            entryScale: 0.96
-            exitScale: entryScale
-            entryX: 0
-            exitX: 0
-            entryY: Math.min(8, panelMotion.travel)
-            exitY: entryY
+            direction: 1
         }
         ColumnLayout {
             id: body
             width: panel.width
             height: implicitHeight
             transformOrigin: Item.Top
-            scale: panelMotion.spatial ? pose.poseScale : 1
-            transform: Translate { y: panelMotion.spatial ? pose.poseY : 0 }
+            scale: pose.paintScale
+            opacity: pose.paintOpacity
+            transform: Translate { y: pose.paintY }
         }
     }
     component StudioField: TextField {
@@ -394,6 +390,7 @@ ColumnLayout {
                     }
                 }
                 RevealPanel {
+                    objectName: "themeSaveReveal"
                     theme: studio.theme
                     expanded: studio.saveOpen
                     RowLayout {
@@ -727,6 +724,7 @@ ColumnLayout {
                 onClicked: studio.hexOpen = !studio.hexOpen
             }
             RevealPanel {
+                objectName: "themeHexReveal"
                 theme: studio.theme
                 expanded: studio.hexOpen
                 spacing: 8
@@ -825,6 +823,7 @@ ColumnLayout {
                 onClicked: studio.colorComparisonOpen = !studio.colorComparisonOpen
             }
             RevealPanel {
+                objectName: "themeColorComparisonReveal"
                 theme: studio.theme
                 expanded: studio.colorComparisonOpen
                 GridLayout {

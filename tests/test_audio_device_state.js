@@ -6,7 +6,7 @@ const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceState.qml"), "utf8");
 const logicSource = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceLogic.js"), "utf8");
 const Logic = new Function(logicSource.replace(/^\.pragma library\s*$/m, "")
-    + "\nreturn {hardwareDevices, playbackStreams, deviceLabel};")();
+    + "\nreturn {hardwareDevices, playbackStreams, deviceLabel, liveNode, adjustableNode};")();
 
 function node(id, fields = {}) {
     return Object.assign({id, name: "node-" + id, ready: true, isStream: false, isSink: true,

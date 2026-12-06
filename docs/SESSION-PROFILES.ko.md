@@ -83,6 +83,20 @@ swipe 예시와 Hyprland trackpad 예시는 충돌이 없는 경우만 활성화
 Niri/Labwc/KWin에서 전역 임의 touchscreen binding을 지원한다고 가정하지 않는다.
 compositor의 잠금 정책을 유지하고 input 그룹, evdev, 권한 상승을 사용하지 않는다.
 
+## 사용자 지정 키보드 단축키
+
+새 독립 프로필 생성 시 `--shortcut ACTION=CHORD`를 반복 지정할 수 있습니다.
+
+    python3 -B companion-shell/standalone/session_profile.py niri --output "$HOME/mm-custom" --shortcut apps=Super+Ctrl+K --shortcut controls=Super+Ctrl+J
+
+대상: apps, windows, controls, dock, notifications, island, lock, files, clipboard.
+기존 9개 Super+문자 조합을 서로 교환하거나 Super+Ctrl+A–Z를 지정할 수 있습니다.
+중복 조합·알 수 없는 동작·허용하지 않는 문자 및 조합은 디렉터리를 만들기 전에 거절합니다.
+Super 단독, 창 전환, 화면 캡처 및 제스처 바인딩은 유지됩니다.
+Wayfire, Labwc, Hyprland(Lua/conf), Niri에만 적용하며 KWin은 거절합니다.
+생성된 profile.json과 셸의 쓰는 법 화면에는 지정된 조합이 표시됩니다. 기존 프로필은 수정하지 않으며 실행 중 재등록 기능은 아닙니다.
+컴포지터의 기본 및 사용자가 추가한 바인딩과의 충돌은 실제 설정에서 확인해야 합니다.
+
 ## 후속
 
 포털/화면 공유, fcitx5, 배경화면, 회전, 전원 관리, 잠금, 로그아웃 및 실제 장비 측정은
@@ -182,6 +196,9 @@ https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
 Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
 같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.
 
+### 작업 관리자 단축키 (실험, opt-in)
+
+소스 체크아웃의 네이티브 앱과 PySide6-Essentials가 준비된 절대 Python 실행 경로를 사용합니다. 예: `python3 companion-shell/standalone/session_profile.py niri --output /tmp/mm-task-profile --task-manager-python /home/user/venv/bin/python`. Wayfire, Labwc, Hyprland Lua/conf 및 Niri의 신규 프로필에서 Ctrl+Shift+Esc로 작업 관리자를 엽니다. 생성한 task-manager.sh는 해당 소스 디렉터리에서 고정 Python 모듈을 실행하며 로그인 시 자동으로 앱을 열지 않습니다. KWin 요청은 사전 거절합니다. 기존 프로필과 단축키는 변경하지 않으며 실제 세션의 외부 단축키 충돌 여부는 별도 검증이 필요합니다. 설치된 셸 번들에는 네이티브 앱이 없을 수 있어 소스 체크아웃이 필요합니다.
 
 ## 선택형 자동 시작 앱
 

@@ -145,7 +145,7 @@ function decodeInputMethods(value) {
             || !(value.current===null || (valid(value.current) && value.configured.includes(value.current)))) return null;
     return {current:value.current,configured:value.configured.slice()};
 }
-function diagnosticRows(v) {
+function diagnosticRows(v, includeInputMethods = true) {
     if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
             || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
             || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
@@ -161,7 +161,7 @@ function diagnosticRows(v) {
         rows.push({label:({portal:"Desktop Portal",fcitx5:"Fcitx5",screensaver:"ScreenSaver"})[name],value:stateLabels[v.services[name]]});
     }
     // Optional, independently validated Fcitx controller observation.
-    const ime=decodeInputMethods(v.inputMethods);
+    const ime=includeInputMethods ? decodeInputMethods(v.inputMethods) : null;
     if (ime) {
         rows.push({label:"Fcitx5 현재 입력기",value:ime.current || "확인 안 됨"});
         rows.push({label:"현재 그룹 입력기",value:String(ime.configured.length)+"개"});
@@ -189,6 +189,24 @@ function diagnosticRows(v) {
         rows.push({label:"야간 모드 · "+tool,value:v.tools[tool]?"설치됨":"없음"});
     }
     return rows;
+}
+// Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.
+function diagnosticOwnershipRows(owners) {
+    const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
+    return [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]].map(([name,label]) => {
+        const status = owners && owners[name];
+        return {label:label, value:typeof status === "string" && Object.prototype.hasOwnProperty.call(labels,status)
+            ? labels[status] : labels.unknown};
+    });
+}
+// Shared report deliberately omits even validated, user-configurable engine IDs.
+// Only fixed labels and validated observation values are serialized.
+function diagnosticReport(value) {
+    if (!value || typeof value !== "object") return "";
+    const rows = diagnosticRows(value, false);
+    if (!rows) return "";
+    return ["마시멜로 연결 상태 점검", "관측된 상태이며 실제 동작을 보장하지 않습니다."].concat(
+        rows.concat(diagnosticOwnershipRows(value.ownership)).map(row=>row.label+": "+row.value)).join("\n");
 }
 function screenLayout(screens) {
     const rows=[], names=new Set();
@@ -558,6 +576,70 @@ function windowOutputFilterRows(windows, output, names) {
     return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
 }
 
+
+// A workspace undo is a single in-memory, connection-bound inverse move.
+// It never creates a workspace or assumes a command acknowledgement is a
+// compositor observation. Treat opaque IDs as strings throughout.
+function workspaceUndoStart(snapshot, row, target) {
+    if (!snapshot || !Number.isInteger(snapshot.sessionEpoch) || snapshot.sessionEpoch <= 0
+            || !row || !row.appId || typeof row.id !== "string" || typeof row.workspaceRef !== "string"
+            || !Array.isArray(snapshot.workspaces) || !Array.isArray(snapshot.windows)
+            || !canMoveToWorkspace(row,snapshot.workspaces,target,snapshot.capabilities)
+            || !snapshot.workspaces.some(ws=>ws.id===row.workspaceRef)
+            || !snapshot.windows.some(w=>w.id===row.id && w.appId===row.appId && w.workspaceRef===row.workspaceRef))
+        return null;
+    return {backend:snapshot.backend,epoch:snapshot.sessionEpoch,id:row.id,appId:row.appId,
+        from:row.workspaceRef,to:target,acked:false,observed:false};
+}
+function workspaceUndoObserve(record,snapshot) {
+    if (!record || !snapshot || record.backend!==snapshot.backend || record.epoch!==snapshot.sessionEpoch
+            || !snapshot.capabilities.includes("window-move-workspace-ref") || !Array.isArray(snapshot.workspaces)
+            || !snapshot.workspaces.some(ws=>ws.id===record.from) || !snapshot.workspaces.some(ws=>ws.id===record.to))
+        return null;
+    const row=snapshot.windows.find(w=>w.id===record.id && w.appId===record.appId);
+    if (!row) return null;
+    if (row.workspaceRef===record.to) return record.observed ? record : Object.assign({},record,{observed:true});
+    if (row.workspaceRef===record.from && !record.observed) return record;
+    return null;
+}
+function workspaceUndoAck(record,ok) {
+    return record && ok === true ? Object.assign({},record,{acked:true}) : null;
+}
+function workspaceUndoReady(record,snapshot) {
+    return !!record && record.acked === true && record.observed === true
+        && workspaceUndoObserve(record,snapshot) !== null;
+}
+
+// Resolve an output to its observed active workspace. Never create a
+// workspace, guess from geometry, or fall back to a different screen.
+function outputMoveChoices(row,workspaces,screens,caps,epoch) {
+    if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string" || !row.appId
+            || !Number.isInteger(epoch) || epoch<1 || !caps.includes("workspace-list")
+            || !caps.includes("window-move-workspace-ref")) return [];
+    const names=screens.map(screen=>screen.name).filter(name=>typeof name==="string" && name);
+    if (new Set(names).size!==names.length) return [];
+    const ids=workspaces.map(ws=>ws.id);
+    if (new Set(ids).size!==ids.length) return [];
+    const source=workspaces.find(ws=>ws.id===row.workspaceRef);
+    if (!source || !names.includes(source.output) || (row.output && row.output!==source.output)) return [];
+    const backend=source.id.startsWith("niri:")?"niri":"hyprland";
+    if (!validWorkspaceRef(source.id,backend)) return [];
+    const active=workspaces.filter(ws=>ws.active===true && names.includes(ws.output));
+    if (new Set(active.map(ws=>ws.output)).size!==active.length) return [];
+    return active.filter(ws=>ws.output!==source.output && validWorkspaceRef(ws.id,backend)
+        && canMoveToWorkspace(row,workspaces,ws.id,caps))
+        .sort((a,b)=>a.output.localeCompare(b.output)).map(ws=>({
+            id:row.id,appId:row.appId,from:source.id,fromOutput:source.output,output:ws.output,
+            workspaceRef:ws.id,sessionEpoch:epoch,label:ws.output+" · "+(ws.name || String(ws.index))
+        }));
+}
+function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
+    if (!choice) return false;
+    const fields=["id","appId","from","fromOutput","output","workspaceRef","sessionEpoch"];
+    return outputMoveChoices(row,workspaces,screens,caps,epoch)
+        .some(candidate=>fields.every(key=>candidate[key]===choice[key]));
+}
+
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
 // BlueZ state; these helpers only validate its records and word them.
 const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
@@ -731,6 +813,22 @@ function lockClockFormat(choice) { return choice === "12h" ? "AP h:mm" : "HH:mm"
 function lockWeatherSummary(data, label, temperature) {
     if (!data || typeof label !== "string" || !label) return "";
     return typeof temperature === "string" && temperature && temperature !== "—" ? label + " · " + temperature : label;
+}
+
+// This metadata only describes generated bindings; it never registers or
+// executes a shortcut. Older profiles still show their original defaults.
+function profileShortcutMap(raw) {
+    const defaults={apps:"Super+A",windows:"Super+W",controls:"Super+C",dock:"Super+D",
+        notifications:"Super+N",island:"Super+I",lock:"Super+L",files:"Super+E",clipboard:"Super+V"};
+    if (typeof raw!=="string" || raw.length>2048 || !raw) return defaults;
+    try {
+        const value=JSON.parse(raw), keys=Object.keys(defaults);
+        if (!value || typeof value!=="object" || Array.isArray(value) || Object.keys(value).length!==keys.length) return defaults;
+        if (!keys.every(key=>Object.prototype.hasOwnProperty.call(value,key) && typeof value[key]==="string"
+                && (Object.values(defaults).includes(value[key]) || /^Super\+Ctrl\+[A-Z]$/.test(value[key])))) return defaults;
+        if (new Set(keys.map(key=>value[key])).size!==keys.length) return defaults;
+        return Object.fromEntries(keys.map(key=>[key,value[key]]));
+    } catch (_) { return defaults; }
 }
 
 // Staging never invents a setting. Omit unchanged options (including an

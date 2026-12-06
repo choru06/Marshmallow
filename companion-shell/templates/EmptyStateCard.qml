@@ -32,9 +32,11 @@ Item {
     signal action()
 
     property real reveal: 1
-    readonly property real shown: Math.max(0, Math.min(1, reveal))
+    property real effectProgress: 1
+    readonly property real shown: Math.max(0, Math.min(1, effectProgress))
     // The line and the button trail the mascot a little.
     readonly property real trailing: Math.max(0, Math.min(1.2, reveal * 1.35 - 0.35))
+    readonly property real trailingEffect: Math.max(0, Math.min(1, effectProgress * 1.35 - 0.35))
     property bool motionReady: false
     readonly property real travel: Math.min(Design.travel, motion.travel)
 
@@ -52,16 +54,21 @@ Item {
     }
     function settle() {
         entry.stop();
+        fadeEntry.stop();
         reveal = 1;
+        effectProgress = 1;
     }
     function playEntry() {
-        entry.stop();
-        if (!animateEntry || !visible || motion.duration("enter") <= 0) {
-            reveal = 1;
-            return;
+        settle();
+        if (!animateEntry || !visible) return;
+        if (motion.spatial && motion.duration("enter") > 0) {
+            reveal = 0;
+            entry.restart();
         }
-        reveal = 0;
-        entry.restart();
+        if (motion.fade && motion.duration("fade") > 0) {
+            effectProgress = 0;
+            fadeEntry.restart();
+        }
     }
     NumberAnimation {
         id: entry
@@ -72,6 +79,15 @@ Item {
         duration: motion.duration("enter")
         easing.type: motion.easing("enter")
         easing.bezierCurve: motion.bezierCurve("enter")
+    }
+    NumberAnimation {
+        id: fadeEntry
+        target: empty
+        property: "effectProgress"
+        from: 0
+        to: 1
+        duration: motion.duration("fade")
+        easing.bezierCurve: motion.fadeCurve(true)
     }
     Component.onCompleted: {
         motionReady = true;
@@ -129,7 +145,7 @@ Item {
             font.family: empty.theme.fontFamily
             font.variableAxes: empty.theme.fontAxes(Font.Normal)
             font.pixelSize: empty.theme.typeScale.body
-            opacity: motion.fade ? Math.min(1, empty.trailing) : 1
+            opacity: motion.fade ? empty.trailingEffect : 1
             transform: Translate { y: motion.spatial ? (1 - empty.trailing) * empty.travel : 0 }
             Accessible.ignored: true
         }
@@ -145,7 +161,7 @@ Item {
             strong: true
             symbol: empty.actionSymbol
             text: empty.actionText
-            opacity: !enabled ? 0.48 : motion.fade ? Math.min(1, empty.trailing) : 1
+            opacity: !enabled ? 0.48 : motion.fade ? empty.trailingEffect : 1
             transform: [
                 Scale {
                     origin.x: recover.width / 2

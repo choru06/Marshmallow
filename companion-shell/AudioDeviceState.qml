@@ -43,19 +43,15 @@ QtObject {
     // A no-op click on the observed current device must not abandon an
     // in-flight request. New non-current choices replace only their direction.
     function liveNodes() {
-        return Pipewire.ready === true && Pipewire.nodes ? (Pipewire.nodes.values || []) : [];
-    }
-    function liveDevices(sink) {
-        return Logic.hardwareDevices(liveNodes(), sink);
+        return Pipewire.ready && Pipewire.nodes ? Pipewire.nodes.values || [] : [];
     }
     function observedDefault(sink) {
         return sink ? Pipewire.defaultAudioSink : Pipewire.defaultAudioSource;
     }
     function select(sink, node) {
-        if (!ready || !node || !Number.isInteger(node.id)) return false;
-        // Numeric IDs may be reused after unplug. Check the live graph, not
-        // a row or an ID from an earlier snapshot.
-        if (!liveDevices(sink).includes(node)) return false;
+        if (!Pipewire.ready || !node || !Number.isInteger(node.id)) return false;
+        const list = Logic.hardwareDevices(liveNodes(), sink);
+        if (!Logic.liveNode(list, node)) return false;
         const current = observedDefault(sink);
         const pending = pendingFor(sink);
         if (current === node || (pending && pending.node === node)) return false;
@@ -84,15 +80,17 @@ QtObject {
     function check(sink) {
         const pending = pendingFor(sink);
         if (!pending) return;
-        if (!ready) {
+        if (!Pipewire.ready) {
             fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
             return;
         }
-        if (!pending.node || !liveDevices(sink).includes(pending.node)) {
+        const list = Logic.hardwareDevices(liveNodes(), sink);
+        if (!Logic.liveNode(list, pending.node)) {
             fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
             return;
         }
-        if (observedDefault(sink) === pending.node) clear(sink);
+        const current = observedDefault(sink);
+        if (current === pending.node) clear(sink);
     }
     function expired(sink) {
         check(sink);
@@ -118,21 +116,18 @@ QtObject {
 
     // App streams and the chosen microphone. A node must be bound before its
     // volume can be read or set; volumes above 100% are left alone until moved.
-    function canWrite(node) {
-        if (!node || node.ready !== true || !node.audio) return false;
-        const live = liveNodes();
-        if (!live.includes(node)) return false;
-        if (Logic.playbackStreams(live).includes(node)) return true;
-        return !inputRequest && node === observedDefault(false)
-            && node.isStream === false && node.isSink === false;
+    function canAdjustNode(node) {
+        const source = observedDefault(false);
+        return !(inputRequest && node === source)
+            && Logic.adjustableNode(Pipewire.ready, liveNodes(), source, node);
     }
     function setNodeVolume(node, level) {
-        if (!canWrite(node) || !Number.isFinite(level)) return false;
+        if (!canAdjustNode(node) || !Number.isFinite(level)) return false;
         node.audio.volume = Math.max(0, Math.min(100, Math.round(level))) / 100;
         return true;
     }
     function toggleNodeMute(node) {
-        if (!canWrite(node)) return false;
+        if (!canAdjustNode(node)) return false;
         node.audio.muted = node.audio.muted !== true;
         return true;
     }

@@ -44,8 +44,24 @@ Canvas {
         // A throttled resize must paint the old size with its old corner radius.
         rasterRadius = Number.isFinite(cornerRadius) ? Math.max(0, cornerRadius) : 0;
         rasterSize = Qt.size(Math.max(0, targetWidth), Math.max(0, targetHeight));
-        requestPaint();
+        invalidatePaint();
     }
+    // Hidden surfaces retain their last valid cache but must not enqueue
+    // new paint work. A single refresh reads the latest state on reveal.
+    property bool paintDirty: true
+    function invalidatePaint() {
+        paintDirty = true;
+        if (visible && available && paintTurn && !paintTurn.running) paintTurn.start();
+    }
+    Timer {
+        id: paintTurn
+        interval: 0
+        onTriggered: if (finish.visible && finish.available && finish.paintDirty) {
+            finish.paintDirty = false;
+            finish.requestPaint();
+        }
+    }
+    onAvailableChanged: if (available && visible) invalidatePaint()
     // A one-off size change paints at once. During a resize animation a costly
     // raster follows at most every 90 ms, and once more at the final size.
     property bool resizePending: false
@@ -88,24 +104,26 @@ Canvas {
     onTargetWidthChanged: resized()
     onTargetHeightChanged: resized()
     onCornerRadiusChanged: resized()
-    onFilledChanged: requestPaint()
-    onMaterialChanged: requestPaint()
-    onDecorationChanged: requestPaint()
-    onEffectLayersChanged: requestPaint()
-    onEffectStrengthChanged: requestPaint()
-    onGlossChanged: requestPaint()
-    onTextureChanged: requestPaint()
-    onOrnamentsChanged: requestPaint()
-    onAccentChanged: requestPaint()
-    onTintChanged: requestPaint()
-    onInkChanged: requestPaint()
-    onDarkChanged: requestPaint()
+    onFilledChanged: invalidatePaint()
+    onMaterialChanged: invalidatePaint()
+    onDecorationChanged: invalidatePaint()
+    onEffectLayersChanged: invalidatePaint()
+    onEffectStrengthChanged: invalidatePaint()
+    onGlossChanged: invalidatePaint()
+    onTextureChanged: invalidatePaint()
+    onOrnamentsChanged: invalidatePaint()
+    onAccentChanged: invalidatePaint()
+    onTintChanged: invalidatePaint()
+    onInkChanged: invalidatePaint()
+    onDarkChanged: invalidatePaint()
     onVisibleChanged: {
         if (visible) {
             heldStale = false;
             syncRaster();
         } else {
             resizePaint.stop();
+            if (paintTurn) paintTurn.stop();
+            paintDirty = true;
             resizePending = false;
             heldStale = false;
         }
@@ -118,6 +136,7 @@ Canvas {
     }
 
     onPaint: {
+        if (!visible) { paintDirty = true; return; }
         paintStarted = Date.now();
         const p = getContext("2d");
         p.reset();

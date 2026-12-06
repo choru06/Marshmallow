@@ -3,6 +3,7 @@ import QtQuick
 import QtTest
 import Quickshell
 import "shell" as Shell
+import "shell/NotificationPolicy.js" as Policy
 
 Item {
     id: root
@@ -44,6 +45,8 @@ Item {
         id: notificationCenter
         property var list: []
         property var arrivalOrder: ({})
+        property var readOrder: null
+        function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
@@ -102,6 +105,7 @@ Item {
             Quickshell.clipboardText = "";
             notificationCenter.list = [];
             notificationCenter.arrivalOrder = ({});
+            notificationCenter.readOrder = null;
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -127,6 +131,38 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_mark_read_keeps_notifications_and_limits_app_scope() {
+            const first = root.note(1), second = root.note(2);
+            first.appName = "메일";
+            second.appName = "메신저";
+            notificationCenter.list = [first, second];
+            notificationCenter.arrivalOrder = ({1:1, 2:2});
+            notificationCenter.readOrder = ({});
+            const history = createTemporaryObject(historyComponent, root, {width:260,height:480});
+            verify(history !== null);
+            waitForRendering(history);
+            const mark = findChild(history,"notificationMarkRead");
+            const list = findChild(history,"notificationHistory");
+            tryCompare(mark,"visible",true);
+            verify(mark.width >= 48 && mark.height >= 48);
+            history.selectedApp = "메일";
+            tryCompare(list,"count",1);
+            tryCompare(mark,"text","읽음 처리 · 1개");
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[1],1);
+            verify(notificationCenter.readOrder[2] === undefined);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,2);
+            history.selectedApp = "";
+            tryCompare(mark,"visible",true);
+            mouseClick(mark);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[2],2);
+            compare(list.count,2);
+            compare(root.dismissCalls,0);
+        }
         function test_touch_tracks_finger_then_commits_without_activation() {
             const card = makeCard();
             const seq = touchEvent(card);
@@ -229,15 +265,19 @@ Item {
             mouseClick(expand);
             compare(card.bodyExpanded, true);
             compare(body.maximumLineCount, 24);
+            verify(body.mapToItem(body.parent, 0, 0).y < 0, "the expanding body has an anchored spatial entry");
             tryVerify(() => card.height > collapsed);
             compare(timer.running, false);
             compare(root.defaultCalls, 0);
             tryCompare(card, "expandingBody", false, 2000);
             compare(card.bodyReveal, 1);
+            fuzzyCompare(body.mapToItem(body.parent, 0, 0).y, 0, 0.001);
             notificationTheme.reducedMotion = true;
             compare(card.bodyExpanded, true);
             mouseClick(expand);
             compare(card.bodyExpanded, false);
+            verify(!card.expandingBody, "reduced motion settles immediately");
+            fuzzyCompare(body.mapToItem(body.parent, 0, 0).y, 0, 0.001);
             tryVerify(() => Math.abs(card.height - collapsed) < 1);
             compare(root.defaultCalls, 0);
             compare(swiped.count, 0);
@@ -308,7 +348,7 @@ Item {
             compare(root.actionCalls, 1);
             compare(root.defaultCalls, 0);
             mouseClick(close);
-            compare(closeRequested.count, 1);
+            tryCompare(closeRequested, "count", 1);
             compare(root.defaultCalls, 0);
         }
 
@@ -743,6 +783,47 @@ Item {
             tryVerify(() => toggle.activeFocus);
             compare(root.dismissCalls, 0);
             compare(notificationCenter.list.length, 3);
+        }
+
+        function test_search_and_empty_state_use_shared_motion_and_preserve_rows() {
+            notificationTheme.fades = true;
+            notificationCenter.list = [root.note(1), root.note(2)];
+            const history = createTemporaryObject(historyComponent, root, {height: 480});
+            verify(history !== null);
+            waitForRendering(history);
+            const list = findChild(history, "notificationHistory");
+            list.forceLayout();
+            const kept = list.itemAtIndex(0);
+            verify(kept !== null);
+            const search = findChild(history, "notificationSearchTransition");
+            const slot = findChild(history, "notificationSearchSlot");
+            const field = findChild(history, "notificationSearch");
+            const empty = findChild(history, "notificationEmptyTransition");
+            const layer = findChild(history, "notificationEmptyLayer");
+            history.openSearch();
+            verify(slot.visible && slot.enabled);
+            verify(search.running);
+            tryVerify(() => field.activeFocus);
+            history.closeSearch();
+            verify(!slot.enabled);
+            history.openSearch();
+            verify(slot.enabled);
+            compare(list.itemAtIndex(0), kept);
+            tryCompare(search, "running", false, 2000);
+            field.text = "일치하지 않는 검색어";
+            tryCompare(list, "count", 0);
+            verify(layer.visible);
+            tryCompare(empty, "running", false, 2000);
+            field.text = "";
+            tryCompare(list, "count", 2);
+            notificationTheme.reducedMotion = true;
+            tryCompare(empty, "running", false);
+            verify(!layer.visible);
+            compare(search.poseScale, 1);
+            compare(search.poseY, 0);
+            history.closeSearch();
+            verify(!slot.visible && !slot.enabled);
+            compare(root.dismissCalls, 0);
         }
 
         function test_search_refreshes_after_history_replacement_and_keeps_search_local() {

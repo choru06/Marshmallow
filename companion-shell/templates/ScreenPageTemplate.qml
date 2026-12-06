@@ -115,7 +115,7 @@ FocusScope {
         }
     }
     Behavior on emptyReveal {
-        enabled: !page.snappingMotion && motion.duration("enter") > 0
+        enabled: !page.snappingMotion && motion.spatial && motion.duration("enter") > 0
         NumberAnimation {
             duration: motion.duration("enter")
             easing.type: motion.easing("enter")
@@ -183,7 +183,7 @@ FocusScope {
                 objectName: "pageScroll"
                 anchors.fill: parent
                 contentHeight: bodyColumn.implicitHeight
-                visible: page.emptyReveal < 1
+                visible: !page.empty || page.emptyReveal < 1 || (motion.fade && page.effectProgress < 1)
                 enabled: !page.empty
                 opacity: motion.fade ? 1 - page.effectProgress : 1
                 transform: [
@@ -207,7 +207,7 @@ FocusScope {
                 objectName: "pageEmpty"
                 anchors.fill: parent
                 implicitHeight: page.customEmptyState ? emptySlot.implicitHeight : builtInEmpty.implicitHeight
-                visible: page.emptyReveal > 0
+                visible: page.empty || page.emptyReveal > 0 || (motion.fade && page.effectProgress > 0)
                 enabled: page.empty
                 opacity: motion.fade ? page.effectProgress : 1
                 transform: [
@@ -257,7 +257,7 @@ FocusScope {
                 Layout.fillWidth: true
                 implicitHeight: 1
                 color: page.theme.stroke !== undefined ? page.theme.stroke : page.theme.tint
-                opacity: 1 - confirmArea.shown
+                opacity: motion.fade ? 1 - Math.max(0, Math.min(1, confirmArea.effectProgress)) : (confirmArea.confirming ? 0 : 1)
             }
             InlineConfirmBar {
                 id: confirmArea

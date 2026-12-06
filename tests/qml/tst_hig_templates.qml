@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtQuick.Layouts
+import QtTest
+import "shell" as Shell
+import "shell/templates" as Templates
+
+Item {
+    id: root
+    width: 640
+    height: 700
+    Shell.Config { id: config }
+    Component {
+        id: drawerFixture
+        Shell.TrayDrawer {
+            width: 420
+            height: implicitHeight
+            theme: config
+        }
+    }
+    Component {
+        id: confirmFixture
+        Templates.InlineConfirmBar {
+            width: 420
+            height: implicitHeight
+            theme: config
+            message: "저장한 내용을 지웁니다."
+            confirmText: "지우기"
+            Shell.TouchButton { theme: config; text: "지우기" }
+        }
+    }
+    Component {
+        id: pageFixture
+        Templates.ScreenPageTemplate {
+            width: 420
+            height: 500
+            theme: config
+            emptyMessage: "아직 내용이 없어요"
+            Shell.TouchButton { theme: config; text: "열기" }
+        }
+    }
+    Component {
+        id: emptyFixture
+        Templates.EmptyStateCard {
+            width: 420
+            height: implicitHeight
+            theme: config
+            message: "아직 내용이 없어요"
+            actionText: "새로 만들기"
+        }
+    }
+    TestCase {
+        name: "HigTemplates"
+        when: windowShown
+        function init() {
+            failOnWarning(/.*/);
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: false, fades: true, speed: 0.5,
+                motionDistance: 12, motionStrength: 1}));
+        }
+        function test_disclosure_reversal_keeps_pose_and_disabled_content() {
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const pose = findChild(drawer, "disclosureTransition");
+            const body = findChild(drawer, "disclosureBody");
+            verify(pose !== null && body !== null);
+            drawer.open();
+            tryVerify(() => pose.running && pose.progress > 0);
+            drawer.close(false);
+            verify(!body.enabled);
+            const y = pose.poseY;
+            const scale = pose.poseScale;
+            drawer.open();
+            fuzzyCompare(pose.poseY, y, 0.001);
+            fuzzyCompare(pose.poseScale, scale, 0.001);
+            verify(body.enabled);
+            tryCompare(pose, "running", false, 3000);
+            compare(drawer.reveal, 1);
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: true, fades: true}));
+            drawer.close(false);
+            compare(drawer.reveal, 0);
+            compare(pose.paintScale, 1);
+            compare(pose.paintY, 0);
+            verify(!body.enabled && !body.visible);
+            tryCompare(pose, "running", false, 1000);
+            verify(!drawer.presentationActive);
+        }
+        function test_inline_confirmation_shared_effect_endpoints_and_input() {
+            const bar = createTemporaryObject(confirmFixture, root);
+            const actions = findChild(bar, "confirmActions");
+            const face = findChild(bar, "confirmBar");
+            bar.ask(null);
+            verify(!actions.enabled && face.enabled);
+            tryVerify(() => bar.transition.running && bar.reveal > 0 && bar.reveal < 1);
+            bar.cancelConfirmation();
+            verify(actions.enabled && !face.enabled);
+            const progress = bar.reveal;
+            bar.ask(null);
+            fuzzyCompare(bar.reveal, progress, 0.001);
+            config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: true, fades: true}));
+            compare(bar.reveal, 1);
+            compare(bar.effectProgress, 1);
+            bar.cancelConfirmation();
+            compare(bar.reveal, 0);
+            tryCompare(bar, "effectProgress", 0, 1000);
+            verify(!face.visible && actions.enabled);
+        }
+        function test_tray_loader_survives_close_and_reversal() {
+            const drawer = createTemporaryObject(drawerFixture, root);
+            verify(drawer !== null);
+            const loader = findChild(drawer, "trayDrawerContentLoader");
+            verify(loader !== null);
+            compare(loader.item, null);
+            drawer.open();
+            tryVerify(() => loader.item !== null);
+            tryCompare(drawer, "reveal", 1, 3000);
+            const content = loader.item;
+            drawer.close(false);
+            compare(loader.item, content, "closing must retain the live service");
+            drawer.open();
+            compare(loader.item, content, "reopening must not rebuild the service");
+            tryCompare(drawer, "reveal", 1, 3000);
+            drawer.close(false);
+            tryVerify(() => loader.item === null, 3000);
+        }
+        function test_reduced_motion_snaps_layout_but_keeps_effects_bounded() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: true, fades: true}));
+            const drawer = createTemporaryObject(drawerFixture, root);
+            const confirm = createTemporaryObject(confirmFixture, root);
+            const page = createTemporaryObject(pageFixture, root);
+            verify(drawer !== null && confirm !== null && page !== null);
+            drawer.open();
+            compare(drawer.reveal, 1);
+            confirm.ask(null);
+            compare(confirm.reveal, 1);
+            page.empty = true;
+            compare(page.emptyReveal, 1);
+            tryCompare(page, "effectProgress", 1, 500);
+            drawer.close(false);
+            compare(drawer.reveal, 0);
+            confirm.cancelConfirmation();
+            compare(confirm.reveal, 0);
+            page.empty = false;
+            compare(page.emptyReveal, 0);
+            tryCompare(page, "effectProgress", 0, 500);
+        }
+        function test_empty_card_effect_is_independent_of_spatial_track() {
+            config.applyOptions(config.normalized({animationsEnabled: true,
+                reducedMotion: true, fades: true, speed: 0.5}));
+            const empty = createTemporaryObject(emptyFixture, root);
+            verify(empty !== null);
+            compare(empty.reveal, 1, "no spatial entry under reduced motion");
+            tryCompare(empty, "effectProgress", 1, 500);
+            config.applyOptions(config.normalized({animationsEnabled: false,
+                reducedMotion: false}));
+            empty.playEntry();
+            compare(empty.reveal, 1);
+            compare(empty.effectProgress, 1);
+        }
+    }
+}

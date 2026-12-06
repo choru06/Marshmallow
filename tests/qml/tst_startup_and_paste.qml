@@ -13,6 +13,10 @@ Item {
         property bool animationsEnabled: true
         property bool motionEnabled: true
         property bool reducedMotion: false
+        property real speed: 1
+        property bool fades: true
+        property real motionStrength: 1
+        property real motionDistance: 12
     }
     Component { id: sequence; Shell.StartupReveal { theme: testTheme } }
     Component { id: gate; Shell.ClipboardPasteGate {} }
@@ -22,6 +26,11 @@ Item {
         function init() {
             failOnWarning(/.*/);
             testTheme.reducedMotion = false;
+            testTheme.fades = true;
+            testTheme.motionStrength = 1;
+            testTheme.motionDistance = 12;
+            testTheme.animationsEnabled = true;
+            testTheme.speed = 1;
         }
         function test_startup_finishes_on_input_and_reduced_motion() {
             const reveal = createTemporaryObject(sequence, root);
@@ -35,6 +44,36 @@ Item {
             const reduced = createTemporaryObject(sequence, root);
             verify(reduced.finished);
             compare(reduced.widgets, 1);
+        }
+        function test_startup_respects_fade_and_spatial_policy() {
+            testTheme.fades = false;
+            const reveal = createTemporaryObject(sequence, root);
+            verify(reveal !== null);
+            compare(reveal.widgets, 1);
+            verify(reveal.widgetsScale < 1);
+            verify(reveal.widgetsY !== 0);
+            reveal.finish();
+            compare(reveal.widgetsScale, 1);
+            compare(reveal.widgetsY, 0);
+            testTheme.motionDistance = 0;
+            const still = createTemporaryObject(sequence, root);
+            verify(still.finished);
+            compare(still.widgets, 1);
+            compare(still.widgetsScale, 1);
+            compare(still.widgetsY, 0);
+        }
+        function test_startup_preference_change_settles_every_pose() {
+            testTheme.speed = 0.5;
+            const reveal = createTemporaryObject(sequence, root);
+            verify(reveal !== null);
+            tryVerify(() => reveal.stage >= 1, 2000);
+            testTheme.animationsEnabled = false;
+            verify(reveal.finished);
+            for (const value of [reveal.bar, reveal.dock, reveal.widgets,
+                reveal.barScale, reveal.dockScale, reveal.widgetsScale])
+                compare(value, 1);
+            for (const value of [reveal.barY, reveal.dockY, reveal.widgetsY])
+                compare(value, 0);
         }
         function test_paste_gate_waits_and_fires_only_once() {
             const paste = createTemporaryObject(gate, root);

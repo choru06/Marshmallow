@@ -172,28 +172,30 @@ ColumnLayout {
         required property bool muted
         required property string target
         required property var targetNode
-        property bool heldTarget: false
         property var pressedNode: null
+        property bool held: false
         property bool invalidated: false
-        onTargetNodeChanged: if (heldTarget) invalidated = true
-        onEnabledChanged: if (!enabled && heldTarget) invalidated = true
-        function resetTarget() {
-            heldTarget = false;
-            pressedNode = null;
-            invalidated = false;
-        }
+        property bool pressedMuted: false
+        onTargetNodeChanged: if (held) invalidated = true
+        onMutedChanged: if (held) invalidated = true
+        onEnabledChanged: if (held && !enabled) invalidated = true
+        onVisibleChanged: if (held && !visible) invalidated = true
         onPressed: {
-            heldTarget = true;
             pressedNode = targetNode;
-            invalidated = !pressedNode;
+            pressedMuted = muted;
+            invalidated = false;
+            held = true;
         }
-        onCanceled: resetTarget()
+        function clearPress() {
+            held = false;
+            invalidated = false;
+            pressedNode = null;
+        }
+        onCanceled: clearPress()
         onClicked: {
-            // Keyboard/accessibility clicks can occur without a press.
-            const node = heldTarget ? pressedNode : targetNode;
-            const valid = !invalidated && node === targetNode;
-            resetTarget();
-            if (valid && enabled) audio.toggleNodeMute(node);
+            const valid = enabled && visible && (!held || (!invalidated && pressedNode === targetNode && pressedMuted === muted));
+            clearPress();
+            if (valid) audio.toggleNodeMute(targetNode);
         }
         theme: panel.theme
         plain: !muted
@@ -233,7 +235,7 @@ ColumnLayout {
     }
     Note {
         objectName: "audioOutputOther"
-        visible: audio.ready && !!audio.defaultSink && !audio.outputs.includes(audio.defaultSink)
+        visible: audio.ready && !!audio.defaultSink && !Logic.liveNode(audio.outputs, audio.defaultSink)
         text: visible ? "지금 기본 출력: " + Logic.deviceLabel(audio.defaultSink) + " (목록 밖의 가상 장치)" : ""
     }
     Note {
@@ -275,10 +277,10 @@ ColumnLayout {
             theme: panel.theme
             Layout.fillWidth: true
             adaptiveLabel: true
-            enabled: !audio.inputRequest
-            targetKey: enabled ? panel.micNode : null
             label: "선택한 마이크"
             symbol: "audio-input-microphone"
+            enabled: audio.canAdjustNode(panel.micNode)
+            targetKey: panel.micNode
             level: Math.max(0, Math.min(100, panel.micPercent))
             onSettled: amount => audio.setNodeVolume(panel.micNode, amount)
         }
@@ -286,8 +288,8 @@ ColumnLayout {
             objectName: "selectedMicrophoneMute"
             muted: panel.micMuted
             target: "선택한 마이크"
-            enabled: !audio.inputRequest
-            targetNode: enabled ? panel.micNode : null
+            targetNode: panel.micNode
+            enabled: audio.canAdjustNode(targetNode)
         }
     }
 
@@ -341,17 +343,17 @@ ColumnLayout {
                 theme: panel.theme
                 Layout.fillWidth: true
                 adaptiveLabel: true
-                enabled: stream.percent >= 0
+                enabled: stream.percent >= 0 && audio.canAdjustNode(stream.modelData)
                 targetKey: stream.modelData
                 label: stream.name
                 symbol: ""
-                level: Math.max(0, Math.min(100, stream.percent))
+                level: Math.max(0, stream.percent)
                 Accessible.name: stream.name + " 음량"
                 onSettled: amount => audio.setNodeVolume(stream.modelData, amount)
             }
             MuteButton {
                 objectName: "appVolumeMute_" + stream.modelData.id
-                enabled: stream.percent >= 0
+                enabled: stream.percent >= 0 && audio.canAdjustNode(targetNode)
                 muted: !!stream.modelData.audio && stream.modelData.audio.muted === true
                 target: stream.name
                 targetNode: stream.modelData

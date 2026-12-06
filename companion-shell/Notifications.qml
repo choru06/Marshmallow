@@ -14,6 +14,7 @@ Item {
     readonly property var notes: center ? center.list : []
     property string selectedApp: ""
     property bool searchOpen: false
+    property bool historyReady: false
     readonly property var history: {
         const byKey = Object.create(null);
         const apps = Object.create(null);
@@ -82,6 +83,14 @@ Item {
     }
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp,
         center ? center.arrivalOrder : null)
+    readonly property var unreadTargets: center && typeof center.markRead === "function" && center.readOrder !== null
+        ? clearTargets.filter(target => Policy.isUnread(target.note, center.arrivalOrder, center.readOrder)) : []
+    function markSelectionRead() {
+        if (searchOpen || !unreadTargets.length) return;
+        const targets = unreadTargets.slice();
+        if (markReadButton.activeFocus) searchButton.forceActiveFocus(Qt.TabFocusReason);
+        center.markRead(targets);
+    }
     function clearSelection(targets) {
         if (searchOpen) return;
         // Only dismiss the confirmed history rows, not hidden transient popups
@@ -101,39 +110,83 @@ Item {
         syncRows();
     }
     Keys.onEscapePressed: event => page.handleEscape(event)
-    Component.onCompleted: syncHistory()
+    Component.onCompleted: {
+        syncHistory();
+        historyReady = true;
+        emptyPose.settle();
+    }
     ListModel { id: rows }
     ListModel { id: filters }
+    MotionStyle { id: historyMotion; theme: page.theme; channel: "notifications" }
+    DisclosureMotion {
+        id: searchPose
+        objectName: "notificationSearchTransition"
+        style: historyMotion
+        shown: page.searchOpen
+        reserveOnOpen: true
+    }
+    MotionTransition {
+        id: emptyPose
+        objectName: "notificationEmptyTransition"
+        style: historyMotion
+        shown: page.historyReady && rows.count === 0
+        animateOnCompleted: false
+        entryX: 0
+        entryY: Math.min(8, historyMotion.travel)
+        entryScale: historyMotion.spatial ? 0.96 : 1
+        exitX: 0
+        exitY: entryY
+        exitScale: entryScale
+    }
     implicitHeight: Math.max(searchOpen ? 260 : 190, Math.min(520, list.contentHeight + 60
-        + (filterBar.visible ? filterBar.height + 12 : 0) + (searchBar.visible ? searchBar.implicitHeight + 12 : 0)))
+        + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
+        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0)))
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 12
-        RowLayout {
-            id: searchBar
-            visible: page.searchOpen
+        Item {
+            id: searchSlot
+            objectName: "notificationSearchSlot"
+            // Opening reserves final layout space before focus enters it.
+            // Closing retains the paint while blocking all search input.
+            readonly property real closingProgress: searchPose.progress
             Layout.fillWidth: true
-            spacing: 8
-            ToolField {
-                id: searchField
-                objectName: "notificationSearch"
-                theme: page.theme
-                Layout.minimumWidth: 48
-                maximumLength: 120
-                label: "알림 검색"
-                placeholderText: "알림 검색"
-                onTextChanged: if (page.searchOpen) page.syncRows()
-                Keys.onEscapePressed: event => page.handleEscape(event)
-            }
-            TouchButton {
-                objectName: "notificationClearSearch"
-                theme: page.theme
-                symbol: "dismiss"
-                label: "검색어 지우기"
-                enabled: searchField.text.length > 0
-                Layout.preferredWidth: 48
-                onClicked: page.clearSearch()
+            implicitHeight: searchBar.implicitHeight * searchPose.progress
+            visible: searchPose.paintVisible
+            enabled: page.searchOpen
+            clip: !page.searchOpen
+            RowLayout {
+                id: searchBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                enabled: page.searchOpen
+                opacity: searchPose.paintOpacity
+                transformOrigin: Item.Top
+                scale: searchPose.paintScale
+                transform: Translate { y: searchPose.paintY }
+                spacing: 8
+                ToolField {
+                    id: searchField
+                    objectName: "notificationSearch"
+                    theme: page.theme
+                    Layout.minimumWidth: 48
+                    maximumLength: 120
+                    label: "알림 검색"
+                    placeholderText: "알림 검색"
+                    onTextChanged: if (page.searchOpen) page.syncRows()
+                    Keys.onEscapePressed: event => page.handleEscape(event)
+                }
+                TouchButton {
+                    objectName: "notificationClearSearch"
+                    theme: page.theme
+                    symbol: "dismiss"
+                    label: "검색어 지우기"
+                    enabled: searchField.text.length > 0
+                    Layout.preferredWidth: 48
+                    onClicked: page.clearSearch()
+                }
             }
         }
         Flickable {
@@ -200,58 +253,87 @@ Item {
                 }
             }
         }
-        ListView {
-            id: list
-            objectName: "notificationHistory"
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            spacing: 8
-            // Filtering and clearing can remove rows before offscreen cards finish incubating.
-            cacheBuffer: 0
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            // Layout remains at its final coordinates. ToastCard animates only its
-            // painted surface when a sibling moves, so input never follows a tween.
-            model: rows
-            ScrollIndicator.vertical: ScrollIndicator {}
-            delegate: ToastCard {
-                id: historyCard
-                required property string noteKey
-                width: list.width
-                theme: page.theme
-                center: page.center
-                note: page.noteFor(noteKey)
-                historyCopyEnabled: true
-                when: page.center.age(note, page.stateModel.clock.date)
-                onCloseRequested: historyCard.note.dismiss()
-                onSwiped: historyCard.note.dismiss()
-                // The sheet closes only when the tap opened something in the app.
-                onActivated: if (historyCard.hasDefaultAction) page.stateModel.page = ""
+            ListView {
+                id: list
+                objectName: "notificationHistory"
+                anchors.fill: parent
+                clip: true
+                spacing: 8
+                // Filtering and clearing can remove rows before offscreen cards finish incubating.
+                cacheBuffer: 0
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                // Layout remains at its final coordinates. ToastCard animates only its
+                // painted surface when a sibling moves, so input never follows a tween.
+                model: rows
+                ScrollIndicator.vertical: ScrollIndicator {}
+                delegate: ToastCard {
+                    id: historyCard
+                    required property string noteKey
+                    width: list.width
+                    theme: page.theme
+                    center: page.center
+                    note: page.noteFor(noteKey)
+                    historyCopyEnabled: true
+                    when: (page.center.readOrder && Policy.isUnread(note, page.center.arrivalOrder, page.center.readOrder)
+                        ? "새 알림 · " : "") + page.center.age(note, page.stateModel.clock.date)
+                    onCloseRequested: historyCard.note.dismiss()
+                    onSwiped: historyCard.note.dismiss()
+                    // The sheet closes only when the tap opened something in the app.
+                    onActivated: if (historyCard.hasDefaultAction) page.stateModel.page = ""
+                }
             }
-            Mascot {
-                id: resting
-                visible: list.count === 0 && (!page.searchOpen || list.height >= height + 48)
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(0, parent.height / 2 - height - 8)
-                theme: page.theme
-                mood: "sleep"
+            // The empty state is an overlay, not ListView content: list
+            // delegates, scroll offsets and hit coordinates are untouched.
+            Item {
+                id: emptyLayer
+                objectName: "notificationEmptyLayer"
+                anchors.fill: parent
+                visible: emptyPose.shown || emptyPose.running
+                opacity: emptyPose.fadeAmount
+                transformOrigin: Item.Center
+                scale: historyMotion.spatial ? emptyPose.poseScale : 1
+                transform: Translate { y: historyMotion.spatial ? emptyPose.poseY : 0 }
+                Mascot {
+                    id: resting
+                    visible: !page.searchOpen || list.height >= height + 48
+                    presentationActive: emptyPose.shown
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.max(0, parent.height / 2 - height - 8)
+                    theme: page.theme
+                    mood: "sleep"
+                }
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: resting.visible ? resting.bottom : parent.top
+                    anchors.topMargin: 12
+                    width: Math.max(0, parent.width - 16)
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    objectName: "notificationEmptyMessage"
+                    Accessible.ignored: !emptyPose.shown
+                    text: page.searchOpen && Policy.searchTerms(searchField.text).length
+                        ? "검색 결과가 없습니다." : "새 알림이 없습니다."
+                    color: page.theme.secondary
+                    font.family: page.theme.fontFamily
+                    font.variableAxes: page.theme.fontAxes(Font.Normal)
+                    font.pixelSize: page.theme.typeScale.body
+                }
             }
-            Text {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: resting.visible ? resting.bottom : parent.top
-                anchors.topMargin: 12
-                width: Math.max(0, parent.width - 16)
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                visible: list.count === 0
-                text: page.searchOpen && Policy.searchTerms(searchField.text).length
-                    ? "검색 결과가 없습니다." : "새 알림이 없습니다."
-                color: page.theme.secondary
-                font.family: page.theme.fontFamily
-                font.variableAxes: page.theme.fontAxes(Font.Normal)
-                font.pixelSize: page.theme.typeScale.body
-            }
+        }
+        TouchButton {
+            id: markReadButton
+            objectName: "notificationMarkRead"
+            theme: page.theme
+            Layout.fillWidth: true
+            visible: !page.searchOpen && page.unreadTargets.length > 0
+            text: "읽음 처리 · " + page.unreadTargets.length + "개"
+            label: (page.selectedApp ? "이 앱의 " : "모든 ") + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
+            onClicked: page.markSelectionRead()
         }
         RowLayout {
             Layout.fillWidth: true
