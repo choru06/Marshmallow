@@ -118,6 +118,7 @@ pub struct State {
     pub output: Output,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
     pub popups: PopupManager,
@@ -297,6 +298,7 @@ impl State {
         seat.add_touch();
 
         let _global = output.create_global::<Self>(&dh);
+        dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
@@ -314,6 +316,7 @@ impl State {
             output,
             space,
             stack: Stack::default(),
+            workspace_subscribers: Vec::new(),
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             focus: None,
@@ -355,6 +358,7 @@ impl State {
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();
+        self.refresh_workspace_subscribers();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
         }

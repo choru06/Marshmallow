@@ -68,6 +68,7 @@ pub mod wayfire;
 pub mod kwin;
 pub mod labwc;
 pub mod ext_toplevel;
+mod ext_workspace;
 mod wayland_outputs;
 pub use wayland_outputs::stream_displays;
 

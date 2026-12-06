@@ -13,7 +13,10 @@ function decodeValue(v) {
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
         if (v.sessionEpoch !== undefined && (!Number.isInteger(v.sessionEpoch) || v.sessionEpoch < 1 || v.sessionEpoch > 2147483647)) return null;
-        if (v.backend === "ext-toplevel" && (v.capabilities.length !== 1 || v.capabilities[0] !== "window-list" || v.outputs.length !== 0)) return null;
+        if (v.backend === "ext-toplevel" && (v.outputs.length !== 0
+                || v.capabilities.some(cap => !["window-list","workspace-list","workspace-focus"].includes(cap))
+                || new Set(v.capabilities).size !== v.capabilities.length
+                || (v.capabilities.includes("workspace-focus") && !v.capabilities.includes("workspace-list")))) return null;
         const workspaceRows = decodeWorkspaces(v);
         const displays = decodeDisplays(v);
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
@@ -324,12 +327,13 @@ function mergeDisplayRows(native,wayland) {
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;
     if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
+    if (backend === "ext-toplevel") return /^marshmallow:[1-9]$/.test(id);
     if (backend !== "niri" || !/^niri:(0|[1-9][0-9]{0,19})$/.test(id)) return false;
     const raw = id.slice(5);
     return raw.length < 20 || raw <= "18446744073709551615";
 }
 function decodeWorkspaces(v) {
-    if (!v.capabilities.includes("workspace-list") || !["hyprland","niri"].includes(v.backend)
+    if (!v.capabilities.includes("workspace-list") || !["hyprland","niri","ext-toplevel"].includes(v.backend)
             || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
     const ids = new Set(), outputs = new Set();
     let focused = false;
@@ -338,6 +342,8 @@ function decodeWorkspaces(v) {
         if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
                 || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
                 || (v.backend === "niri" && row.index > 255)
+                || (v.backend === "ext-toplevel" && (row.id !== "marshmallow:" + row.index
+                    || row.name !== String(row.index) || row.output !== null || row.active !== row.focused))
                 || typeof row.name !== "string" || row.name.length > 256
                 || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
                 || typeof row.active !== "boolean" || typeof row.focused !== "boolean"
@@ -348,7 +354,13 @@ function decodeWorkspaces(v) {
         if (row.focused) focused = true;
         rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
     }
+    if (v.backend === "ext-toplevel" && (rows.length !== 9 || !focused)) return null;
     return rows;
+}
+function activeWorkspaceLabel(rows, output) {
+    const row = (rows || []).find(w => w.active && w.output === output)
+        || (rows || []).find(w => w.focused && w.output === null);
+    return row ? (row.name || String(row.index)) : "";
 }
 function orderedWorkspaces(rows, output) {
     return rows.slice().sort((a,b) => Number(b.output === output) - Number(a.output === output)

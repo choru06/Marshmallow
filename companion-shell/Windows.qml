@@ -80,7 +80,8 @@ Item {
     readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업 공간")}].concat(
         workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
     onWorkspaceRowsChanged: {
-        if (workspaceFilter && !workspaceRows.some(row=>row.id===workspaceFilter)) workspaceFilter = "";
+        if (workspaceFilter && (!workspaceRows.some(row=>row.id===workspaceFilter)
+                || workspaceRows.some(row=>row.id.startsWith("marshmallow:")))) workspaceFilter = "";
         else if (motionReady) syncWindows();
     }
     onHasWorkspacesChanged: if (!hasWorkspaces) workspaceFilter = ""
@@ -413,6 +414,8 @@ Item {
                 ComboBox {
                     id: workspaceFilterControl
                     objectName: "windowWorkspaceFilter"
+                    // ext-foreign-toplevel-list does not associate windows with workspaces.
+                    visible: !page.workspaceRows.some(row => row.id.startsWith("marshmallow:"))
                     Layout.maximumWidth: 240
                     model: page.workspaceFilterOptions
                     textRole: "label"
