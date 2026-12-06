@@ -304,7 +304,12 @@ Slider {
         }
         Text {
             id: caption
+            objectName: "levelCaption"
             x: glyph.x + glyph.width + 10
+            // Preserve the numeric reading and the existing natural hit area
+            // for short labels; only long text is constrained.
+            width: Math.min(implicitWidth, Math.max(0, valueLabel.x - x - 8))
+            elide: Text.ElideRight
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.label
             textFormat: Text.PlainText
@@ -316,6 +321,7 @@ Slider {
         }
         Text {
             id: valueLabel
+            objectName: "levelValueLabel"
             anchors.right: parent.right
             anchors.rightMargin: 18
             y: ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2

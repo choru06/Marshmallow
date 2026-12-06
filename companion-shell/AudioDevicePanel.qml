@@ -308,7 +308,7 @@ ColumnLayout {
             required property var modelData
             required property int index
             readonly property int percent: Logic.percent(modelData)
-            readonly property string name: Logic.streamLabel(modelData)
+            readonly property string name: Logic.streamDisplayLabel(modelData, audio.streams)
             readonly property string icon: panel.iconFor(modelData)
             readonly property Item levelBar: appLevel
             objectName: "appVolume_" + modelData.id
