@@ -23,13 +23,14 @@ Item {
     property var markOwner: null
     property var markPreview: null
     property string markKind: "redact"
-    readonly property var markValues: [markLeft.text, markTop.text, markRight.text, markBottom.text]
+    readonly property var markValues: markLeft && markTop && markRight && markBottom
+        ? [markLeft.text, markTop.text, markRight.text, markBottom.text] : []
     readonly property var markedRect: History.markRect(markValues, markPreview)
     function clearMark() {
         markOwner = null;
         markPreview = null;
         markKind = "redact";
-        if (markLeft) {
+        if (markLeft && markTop && markRight && markBottom) {
             markLeft.text = ""; markTop.text = "";
             markRight.text = ""; markBottom.text = "";
         }
@@ -51,7 +52,10 @@ Item {
     }
     function updateMark(x1,y1,x2,y2) {
         const coords = History.dragMark(x1,y1,x2,y2,markImage.width,markImage.height,markPreview);
-        if (!coords) return;
+        if (!coords) {
+            markLeft.text=""; markTop.text=""; markRight.text=""; markBottom.text="";
+            return;
+        }
         markLeft.text=coords[0]; markTop.text=coords[1];
         markRight.text=coords[2]; markBottom.text=coords[3];
     }
@@ -679,9 +683,14 @@ Item {
                         visible: !!panel.selectedCapture
                         enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
                         text: panel.markOwner ? "영역 편집 닫기" : "가리기·강조"
+                        property var pressedTarget
+                        onPressed: pressedTarget = panel.resultTarget()
+                        onCanceled: pressedTarget = undefined
                         onClicked: {
+                            const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                            pressedTarget = undefined;
                             if (panel.markOwner) panel.clearMark();
-                            else panel.requestMark(panel.resultTarget());
+                            else panel.requestMark(target);
                         }
                     }
                     ColumnLayout {
@@ -702,7 +711,7 @@ Item {
                         Item {
                             Layout.alignment: Qt.AlignHCenter
                             Layout.preferredWidth: panel.markPreview
-                                ? Math.min(320, recent.width - 16, 280 * panel.markPreview.width / panel.markPreview.height) : 0
+                                ? Math.max(1, Math.min(320, recent.width - 16, 280 * panel.markPreview.width / panel.markPreview.height)) : 0
                             Layout.preferredHeight: panel.markPreview && width > 0
                                 ? width * panel.markPreview.height / panel.markPreview.width : 0
                             clip: true
@@ -753,6 +762,11 @@ Item {
                             theme: panel.theme
                             text: panel.markPreview ? panel.markPreview.width + " × " + panel.markPreview.height + " px" : ""
                         }
+                        ToolLabel {
+                            theme: panel.theme
+                            visible: markImage.status === Image.Error
+                            text: "미리보기를 표시하지 못했습니다. 영역 편집을 닫고 다시 여세요."
+                        }
                         GridLayout {
                             Layout.fillWidth: true
                             columns: recent.width >= 240 ? 2 : 1
@@ -779,7 +793,7 @@ Item {
                                 id: markRight
                                 theme: panel.theme
                                 objectName: "captureMarkRight"
-                                label: "오른쪽 끝 픽셀"
+                                label: "오른쪽 경계 (미포함)"
                                 placeholderText: label
                                 maximumLength: 8
                                 inputMethodHints: Qt.ImhDigitsOnly
@@ -788,7 +802,7 @@ Item {
                                 id: markBottom
                                 theme: panel.theme
                                 objectName: "captureMarkBottom"
-                                label: "아래쪽 끝 픽셀"
+                                label: "아래쪽 경계 (미포함)"
                                 placeholderText: label
                                 maximumLength: 8
                                 inputMethodHints: Qt.ImhDigitsOnly
@@ -806,7 +820,19 @@ Item {
                             Layout.fillWidth: true
                             enabled: !!panel.markedRect && markImage.status === Image.Ready
                             text: "편집본 저장"
-                            onClicked: panel.saveMark()
+                            property var pressedOwner
+                            property string pressedSelection: ""
+                            onPressed: {
+                                pressedOwner = panel.markOwner;
+                                pressedSelection = panel.markKind + ":" + panel.markValues.join(",");
+                            }
+                            onCanceled: pressedOwner = undefined
+                            onClicked: {
+                                const same = pressedOwner === undefined || (pressedOwner === panel.markOwner
+                                    && pressedSelection === panel.markKind + ":" + panel.markValues.join(","));
+                                pressedOwner = undefined;
+                                if (same) panel.saveMark();
+                            }
                         }
                     }
                     TouchButton {

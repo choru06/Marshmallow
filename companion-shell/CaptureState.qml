@@ -339,7 +339,7 @@ Scope {
     function saveMark(path, kind, values, preview, owner) {
         const entry = lookupCapture(path);
         const rect = History.markRect(values, preview);
-        return !!entry && !!owner && !!rect && ["redact", "outline"].includes(kind)
+        return !!entry && !!owner && !!rect && History.validMarkPreview(preview) && ["redact", "outline"].includes(kind)
             && runResultAction(["edit-copy", entry.path, kind, values.join(","), preview.token], owner);
     }
     function copyLastImage() { return !!lastCapture && copyCaptureImage(lastCapture.path); }
@@ -383,6 +383,9 @@ Scope {
             && result.value.file.includes("-" + opener.editKind + "-")
             && !lookupCapture(result.value.path);
         if (validEdit) {
+            // Notify the requesting panel before inserting the result: insertion
+            // can evict the oldest source or replace the implicit latest selection.
+            if (["redact", "outline"].includes(kind)) markSaved(markOwner, source, result.value);
             recentCaptures = History.remember(recentCaptures, result.value);
             statusText = "편집본을 저장했습니다 · " + result.value.file;
         } else if (result.ok && !edited) {
@@ -396,8 +399,6 @@ Scope {
         opener.editSource = null;
         opener.editKind = "";
         opener.markOwner = null;
-        if (validEdit && ["redact", "outline"].includes(kind))
-            markSaved(markOwner, source, result.value);
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
