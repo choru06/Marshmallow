@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "shell" as Shell
+import "shell/app-icons" as Artwork
 
 Item {
     id: root
@@ -1160,6 +1161,82 @@ Item {
             compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
         }
+        function test_profile_preparation_defers_retry_until_handoff() {
+            scene.taskMonitor = tasks;
+            scene.launchFeedbackTimeout = 1000;
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            let retries = 0;
+            scene.trackLaunch(id, "테스트 앱 3", () => { ++retries; });
+            scene.appLauncher.pendingProfiles = [id];
+            const request = scene.pendingLaunch;
+            // Deliver the timer directly to avoid depending on host scheduling.
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, request);
+            verify(feedback.running);
+            compare(scene.islandNotice, "‘테스트 앱 3’ 여는 중…");
+            scene.retryLaunch(request);
+            compare(retries, 0);
+            scene.appLauncher.pendingProfiles = [];
+            feedback.stop();
+            scene.appLauncher.profileLaunchAccepted("test.app4");
+            verify(!feedback.running, "unrelated handoff does not reset this app's feedback");
+            scene.appLauncher.profileLaunchAccepted(id);
+            verify(feedback.running, "matching handoff starts a fresh observation interval");
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("창을 확인하지 못했습니다"));
+            scene.retryLaunch(request);
+            compare(retries, 1);
+        }
+        function test_unknown_profile_outcome_has_no_retry_and_preserves_other_request() {
+            scene.taskMonitor = tasks;
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            scene.trackLaunch(id, "테스트 앱 3", () => {});
+            scene.appLauncher.pendingProfiles = [id];
+            scene.appLauncher.launchOutcomeUnknown(id, "테스트 앱 3");
+            compare(scene.pendingLaunch, null);
+            verify(!feedback.running);
+            verify(scene.islandNotice.includes("실행 여부를 확인하지 못했습니다"));
+            compare(scene.islandNoticeAction, null);
+            verify(!scene.trackLaunch(id, "테스트 앱 3"), "an old helper is still draining");
+            scene.trackLaunch("test.app4", "테스트 앱 4", () => {});
+            scene.appLauncher.launchOutcomeUnknown(id, "테스트 앱 3");
+            compare(scene.pendingLaunch.desktopId, "test.app4");
+            verify(feedback.running);
+            compare(scene.islandNoticeAction, null);
+        }
+        function test_successful_profile_waits_for_window_before_offering_retry() {
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            scene.trackLaunch(id, "테스트 앱 3");
+            scene.appLauncher.awaitingProfiles = [id];
+            scene.appLauncher.profileLaunchAccepted(id);
+            verify(scene.islandNotice.includes("창을 기다리는 중"));
+            feedback.stop();
+            feedback.triggered();
+            verify(scene.pendingLaunch !== null);
+            compare(scene.islandNoticeAction, null);
+            verify(feedback.running);
+            scene.appLauncher.awaitingProfiles = [];
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("창을 확인하지 못했습니다"));
+            verify(scene.islandNoticeAction !== null);
+        }
+        function test_duplicate_profile_request_without_local_observation_shows_no_retry() {
+            scene.appLauncher.pendingProfiles = ["test.app3"];
+            verify(!scene.trackLaunch("test.app3", "테스트 앱 3"));
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("실행 준비 중"));
+            compare(scene.islandNoticeAction, null);
+            verify(!part("dockLaunchFeedback").running);
+            scene.appLauncher.pendingProfiles = [];
+        }
         function test_profile_failure_keeps_other_app_feedback() {
             scene.taskMonitor = tasks;
             scene.trackLaunch("test.app3", "테스트 앱 3");
@@ -1190,6 +1267,22 @@ Item {
             compare(testTheme.pinnedApps.length, 8);
             testTheme.pinnedApps = [];
             verify(scene.islandNotice.indexOf("여덟 개") >= 0);
+        }
+        function test_uninstalled_pin_does_not_hold_a_dock_place() {
+            const installed = {};
+            for (let i = 0; i < 10; ++i)
+                if (i !== 3) installed["test.app" + i] = {id: "test.app" + i, name: "테스트 앱 " + i};
+            Artwork.AppIcons.entries = installed;
+            testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2", "test.app3",
+                                    "test.app4", "test.app5", "test.app6", "test.app7"];
+            scene.islandNotice = "";
+            scene.togglePinned(installed["test.app9"]);
+            const pins = testTheme.pinnedApps;
+            Artwork.AppIcons.entries = ({});
+            testTheme.pinnedApps = [];
+            compare(pins, ["test.app0", "test.app1", "test.app2", "test.app4",
+                           "test.app5", "test.app6", "test.app7", "test.app9"]);
+            compare(scene.islandNotice.indexOf("여덟 개"), -1);
         }
     }
 }

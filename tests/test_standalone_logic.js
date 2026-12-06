@@ -430,6 +430,18 @@ test("external storage validates bounded rows and local file URLs", () => {
     assert.equal(context.externalStorageRows({rows:[],truncated:"false"}),null);
 });
 
+test("external storage unmount capability is explicit and only for a mounted local folder", () => {
+    const token = "a".repeat(64);
+    const base = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/user/USB"};
+    const decode = row => context.externalStorageRows({rows:[row],truncated:false}).rows[0];
+    assert.equal(decode({...base,unmountToken:token}).unmountToken,token);
+    for (const patch of [{}, {unmountToken:"bad"}, {unmountToken:null},
+        {unmountToken:token,url:""}, {unmountToken:token,url:"",mounted:false}]) {
+        const row = decode({...base,...patch});
+        assert.equal("unmountToken" in row,false);
+    }
+});
+
 test("window output filtering uses connected screens and never guesses unknown locations", () => {
     const screens=[{name:"DP-1",x:0,y:0,width:1920,height:1080},
         {name:"HDMI-A-1",x:-1280,y:0,width:1280,height:1024}];
@@ -442,6 +454,18 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"HDMI-A-1",["DP-1","HDMI-A-1"]).map(row=>row.id).join(","),"b");
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
+
+test("power profile failures describe power rather than radio connectivity", () => {
+    const value={powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true};
+    for (const error of ["target-unavailable","rejected","unavailable","expired","unconfirmed","other"]) {
+        const result=context.radioResult({version:1,kind:"device-action",service:"power-profiles",ok:false,error,value},"power-profile","power-saver");
+        assert.equal(result.ok,false);
+        assert.ok(result.message.includes("전원 모드"));
+        assert.equal(result.message.includes("무선"),false);
+        assert.equal(result.value.powerProfile,"balanced");
+    }
+});
+
 const btRecord = extra => ({version: 1, kind: "bt-pairing", discovering: true, nearby: [], pairing: null, result: null, ...extra});
 const btRow = {address: "aa:bb:cc:00:00:01", name: "키보드", kind: "keyboard", signal: 3};
 test("bluetooth pairing records are validated and normalized", () => {
@@ -551,4 +575,42 @@ test("lock clock and weather lines", () => {
     assert.equal(context.lockWeatherSummary(null, "맑음", "3°C"), "");
     assert.equal(context.lockWeatherSummary({}, "맑음", "3°C"), "맑음 · 3°C");
     assert.equal(context.lockWeatherSummary({}, "맑음", "—"), "맑음");
+});
+
+test("display draft builds one transaction containing only changed attributes",()=>{
+    const original={name:"DP-1",scale:1,rotation:"normal"};
+    const plain=x=>JSON.parse(JSON.stringify(x));
+    assert.equal(context.displayChange(original,1,"normal"),null);
+    assert.deepEqual(plain(context.displayChange(original,1.5,"90")),{scale:1.5,rotation:"90",args:["--scale","1.5","--rotation","90"]});
+    assert.deepEqual(plain(context.displayChange(original,1,"270")).args,["--rotation","270"]);
+    assert.deepEqual(plain(context.displayChange(original,2,"normal")).args,["--scale","2"]);
+    assert.deepEqual(plain(context.displayChange({...original,scale:0.75},0.75,"180")).args,["--rotation","180"]);
+});
+test("display draft rejects malformed or unsupported changes before starting the worker",()=>{
+    const original={name:"DP-1",scale:1,rotation:"normal"};
+    for(const [row,scale,rotation] of [[null,1.25,"90"],[{...original,scale:NaN},1.25,"90"],
+        [{...original,rotation:"flipped"},1.25,"90"],[original,"1.25","90"],[original,0.75,"90"],
+        [original,1.2,"90"],[original,1.25,"flipped"],[original,Infinity,"90"]])
+        assert.equal(context.displayChange(row,scale,rotation),null);
+});
+
+test("selected window minimize and restore require observed state and capability", () => {
+ const a={...row,minimized:false,minimizable:true};
+ const caps=["window-minimize"];
+ const verbs=r=>Array.from(context.layoutActions(r,caps),x=>x[0]);
+ assert.deepEqual(verbs(a),["minimize"]);
+ assert.deepEqual(verbs({...a,minimized:true}),["restore"]);
+ assert.deepEqual(verbs({...a,minimizable:false}),[]);
+ assert.deepEqual(verbs({...a,minimized:undefined}),[]);
+ assert.deepEqual(Array.from(context.layoutActions(a,[])),[]);
+ const target=context.layoutTarget(a,"minimize",caps);
+ assert.equal(context.layoutTargetMatches(target,a,caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,title:"edited"},caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,id:"0xdef"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,appId:"other"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,minimized:true},caps),false);
+ assert.equal(context.layoutTargetMatches(target,a,[]),false);
+ assert.equal(context.layoutTargetMatches(target,null,caps),false);
+ assert.equal(context.layoutTarget(a,"restore",caps),null);
+ assert.equal(context.layoutTarget(a,"close",["window-close"]),null);
 });

@@ -1,0 +1,86 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
+const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks})");
+
+test("progress counts only tasks marked done and tolerates bad input", () => {
+    const items = [{done: true}, {done: false}, {done: true}, {done: "yes"}, null, {done: false}, {}];
+    const summary = logic.progress(items);
+    assert.equal(summary.done, 2);
+    assert.equal(summary.total, 7);
+    assert.equal(summary.remaining, 5);
+    assert.equal(summary.ratio, 2 / 7);
+    for (const empty of [[], null, undefined, "tasks", 3]) {
+        const none = logic.progress(empty);
+        assert.equal(none.total, 0);
+        assert.equal(none.ratio, 0);
+    }
+});
+
+test("progress label reads done/total and what is left", () => {
+    assert.equal(logic.progressLabel(logic.progress([{done: true}, {done: true}, {done: true},
+        {done: false}, {done: false}, {done: false}, {done: false}])), "3/7 완료 · 남은 4개");
+    assert.equal(logic.progressLabel(logic.progress([{done: true}, {done: true}])), "2/2 완료");
+    assert.equal(logic.progressLabel(logic.progress([{done: false}])), "0/1 완료 · 남은 1개");
+    assert.equal(logic.progressLabel(logic.progress([])), "");
+    assert.equal(logic.progressLabel(null), "");
+});
+
+test("empty message explains the next step only when nothing is shown", () => {
+    assert.equal(logic.emptyMessage(3, 1), "");
+    assert.match(logic.emptyMessage(0, 0), /할 일이 없습니다\. .*추가/);
+    assert.match(logic.emptyMessage(undefined, 0), /할 일이 없습니다/);
+    assert.match(logic.emptyMessage(2, 0), /남은 할 일이 없습니다\. .*전체/);
+});
+
+test("row keys map to edit, delete and movement; modifiers are left alone", () => {
+    const k = logic.keys;
+    assert.equal(logic.rowKeyAction(k.f2, 0), "edit");
+    assert.equal(logic.rowKeyAction(k.returnKey, 0), "edit");
+    assert.equal(logic.rowKeyAction(k.enter, logic.keypadModifier), "edit");
+    assert.equal(logic.rowKeyAction(k.deleteKey, 0), "remove");
+    assert.equal(logic.rowKeyAction(k.up, 0), "previous");
+    assert.equal(logic.rowKeyAction(k.down, logic.keypadModifier), "next");
+    assert.equal(logic.rowKeyAction(k.home, 0), "first");
+    assert.equal(logic.rowKeyAction(k.end, 0), "last");
+    assert.equal(logic.rowKeyAction(0x20, 0), "", "Space stays with the button");
+    assert.equal(logic.rowKeyAction(k.deleteKey, 0x04000000), "", "Ctrl+Delete is not a delete");
+    assert.equal(logic.rowKeyAction(k.down, 0x02000000), "", "Shift+Down is not a move");
+    assert.equal(logic.rowKeyAction(0x41, 0), "");
+});
+
+test("focus movement stays inside the list", () => {
+    assert.equal(logic.focusIndex("next", 0, 3), 1);
+    assert.equal(logic.focusIndex("next", 2, 3), 2);
+    assert.equal(logic.focusIndex("previous", 0, 3), 0);
+    assert.equal(logic.focusIndex("previous", 2, 3), 1);
+    assert.equal(logic.focusIndex("first", 2, 3), 0);
+    assert.equal(logic.focusIndex("last", 0, 3), 2);
+    assert.equal(logic.focusIndex("edit", 0, 3), -1);
+    assert.equal(logic.focusIndex("next", 0, 0), -1);
+    assert.equal(logic.focusIndex("next", 5, 3), -1);
+    assert.equal(logic.focusIndex("next", -1, 3), -1);
+});
+
+
+test("task search matches all normalized terms without changing order or text", () => {
+    const items = [{id:"a",text:"Blender 캐릭터 리깅",done:false},
+        {id:"b",text:"ＢＬＥＮＤＥＲ 렌더링",done:true},
+        {id:"c",text:"캐릭터 텍스처",done:false},
+        {id:"d",text:"캐릭터 BLENDER 리깅",done:false}];
+    const ids = list => Array.from(list, item => item.id);
+    assert.deepEqual(ids(logic.searchTasks(items, "리깅 blender")), ["a","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "ＢＬＥＮＤＥＲ")), ["a","b","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "캐릭터".normalize("NFD"))), ["a","c","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items.filter(item => !item.done), "blender")), ["a","d"]);
+    assert.deepEqual(ids(logic.searchTasks(items, "blender 없는 단어")), []);
+    assert.equal(logic.searchTasks(items, " \t "), items);
+    assert.equal(logic.searchTasks(items, "리깅")[0], items[0]);
+    assert.equal(items[1].text, "ＢＬＥＮＤＥＲ 렌더링");
+    assert.equal(items[1].done, true);
+    assert.deepEqual(ids(logic.searchTasks(null, "blender")), []);
+    assert.deepEqual(ids(logic.searchTasks([null,{id:"x",text:7}], "7")), []);
+});

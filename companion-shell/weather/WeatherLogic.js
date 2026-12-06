@@ -90,8 +90,16 @@ function restoreReading(value, now) {
         wind: optionalNumber(value.wind, 0, 500), updatedAt: value.updatedAt, fetchedAt: value.fetchedAt,
         sourceUnits: "celsius", windUnits: "kmh", snowfallUnits: "cm"};
 }
+// Lone surrogates make encodeURIComponent throw, and a cut by UTF-16 length
+// can split an emoji, so drop broken halves after the cut and trim again.
+function dropLoneSurrogates(text) {
+    return text.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g,
+        function(match) { return match.length === 2 ? match : ""; });
+}
 function safeText(value, length) {
-    return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, length) : "";
+    if (typeof value !== "string") return "";
+    var text = dropLoneSurrogates(value.replace(/[\u0000-\u001f\u007f]/g, "")).trim();
+    return dropLoneSurrogates(text.slice(0, length)).trim();
 }
 function parseLocations(body) {
     var payload = parseBody(body);
@@ -125,4 +133,66 @@ function searchUrl(query) {
     query = safeText(query, 80);
     return query.length >= 2 ? "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(query)
         + "&count=8&language=ko&format=json" : "";
+}
+
+// Display-only helpers for the widget. They read provider state and never
+// decide when or what to request.
+//
+// Which screen the widget shows: "unset" (no location), "off" (location kept
+// but weather use is off), "ready" (a reading, possibly old), "loading",
+// "offline" (the last attempt failed and nothing to show) or "waiting".
+function widgetState(enabled, locationValid, hasReading, loading, error) {
+    if (!locationValid) return "unset";
+    if (!enabled) return "off";
+    if (hasReading) return "ready";
+    if (loading) return "loading";
+    if (error) return "offline";
+    return "waiting";
+}
+// "방금 갱신", "10분 전 갱신", "2시간 전 갱신", "3일 전 갱신". A time well
+// ahead of the clock (the clock moved back) says nothing rather than guess.
+function updatedAgoText(at, now) {
+    if (!finite(at, 0, 4102444800000) || typeof now !== "number" || !Number.isFinite(now)) return "";
+    var elapsed = now - at;
+    if (elapsed < -60 * 1000) return "";
+    var minutes = Math.floor(elapsed / 60000);
+    if (minutes < 1) return "방금 갱신";
+    if (minutes < 60) return minutes + "분 전 갱신";
+    var hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + "시간 전 갱신";
+    return Math.floor(hours / 24) + "일 전 갱신";
+}
+// A temperature as it is read aloud: "3도", "영하 1도", "화씨 37도".
+function spokenTemperature(value, units) {
+    var result = temperature(value, units);
+    if (result === null) return "";
+    var rounded = Math.round(result);
+    var spoken = rounded < 0 ? "영하 " + (-rounded) + "도" : Math.abs(rounded) + "도";
+    return units === "fahrenheit" ? "화씨 " + spoken : spoken;
+}
+// One sentence for a screen reader: "서울, 맑음, 3도, 체감 영하 1도".
+function spokenSummary(place, reading, units) {
+    if (!reading) return "";
+    var parts = [];
+    var name = safeText(place, 160).split(" · ").join(", ");
+    if (name) parts.push(name);
+    parts.push(conditionLabel(reading.code));
+    var now = spokenTemperature(reading.temperature, units);
+    if (now) parts.push(now);
+    var apparent = spokenTemperature(reading.apparent, units);
+    if (apparent) parts.push("체감 " + apparent);
+    return parts.join(", ");
+}
+// The compact card's one extra line, from values already received: feels-like
+// and wind always, rain and snow only when something is falling.
+function detailLine(reading, units) {
+    if (!reading) return "";
+    var parts = [];
+    if (temperature(reading.apparent, units) !== null) parts.push("체감 " + temperatureText(reading.apparent, units));
+    if (finite(reading.wind, 0, 500)) parts.push("바람 " + windText(reading.wind, units));
+    if (finite(reading.precipitation, 0, 1000) && reading.precipitation > 0)
+        parts.push("강수 " + amountText(reading.precipitation, "mm", units));
+    if (finite(reading.snowfall, 0, 1000) && reading.snowfall > 0)
+        parts.push("눈 " + amountText(reading.snowfall, "cm", units));
+    return parts.join(" · ");
 }

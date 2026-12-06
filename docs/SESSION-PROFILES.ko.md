@@ -65,6 +65,10 @@ KWin은 별도 restricted Wayland 권한 등록이 필요할 수 있다. Wayfire
 Niri와 Hyprland는 별도 config로 시작한다. Labwc는 독립 config-dir을 사용한다.
 KWin/Wayfire/Labwc/Hyprland/Niri의 실제 세션 로그인, 포털 및 한글 IME는 미검증이다.
 
+Wayfire 프로필은 기본 제공 플러그인 input-method-v1(text-input-v3 포함, fcitx5 한글 조합용), xdg-activation(앱 사이 포커스 넘기기),
+shortcuts-inhibit(원격·가상 머신 창의 단축키 전달)도 켠다. 중첩 Wayfire 0.11에서 해당 프로토콜이 광고되는 것만 확인했으며,
+실제 한글 조합은 실제 세션에서 확인해야 한다. 이미 만든 프로필은 자동으로 바뀌지 않는다.
+
 ## 제스처 및 키 대안
 
 Wayfire, Labwc, Hyprland, Niri 프로필에는 Super+Shift+A/W/C/D로 앱/창/제어/독을
@@ -178,6 +182,21 @@ https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
 Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
 같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.
 
+
+## 선택형 자동 시작 앱
+
+새 프로필을 생성할 때 `--startup-apps`를 명시하면 로그인 시 실행할 앱을 관리할 수 있다.
+
+    python3 -B companion-shell/standalone/session_profile.py niri --output /tmp/mm-niri-startup --startup-apps
+
+기존 프로필은 자동 변경하지 않는다. 생성된 로그인 스크립트를 검토한 뒤 새 TTY 또는 로그인 매니저에서 실행한다. 제어 센터 → 기기 정보와 문제 해결 → 자동 시작 앱에서 앱을 추가하거나 제외한다. 앱 보관함에서 '자동 시작', '시작 프로그램', 'autostart'를 검색하면 버튼에 초점을 이동한다. 설정을 검색하거나 앱을 선택하는 것만으로 목록을 변경하지 않는다.
+
+- 기본값은 꺼짐이며, 선택 앱 목록은 프로필의 개인 `XDG_CONFIG_HOME/marshmallow-startup-apps.json`에 저장한다. 최대 20개, 표시 가능한 설치 앱 중 처음 300개를 후보로 제시한다. 제거된 앱도 목록에서 제외할 수 있다.
+- 관리형 supervisor의 로그인별 개인 runtime 디렉터리를 사용해 셸 재시작이나 다중 출력에서도 같은 로그인에서 한 번만 실행을 시도한다. 로그인 시 읽은 목록을 고정하며 이후 편집은 다음 로그인부터 적용한다. 실행에 실패한 앱은 같은 로그인에서 자동 재시도하지 않는다.
+- XDG Desktop Entry ID와 GIO의 DesktopAppInfo를 사용한다. 별도 Exec 문자열, 스크립트 경로, 셸 명령을 받지 않는다. 사용자/시스템 XDG Autostart 디렉터리의 기존 항목은 읽거나 변경하거나 실행하지 않는다. 따라서 일반 XDG Autostart 관리자의 대체품은 아니며, 별도로 설정한 외부 자동 시작 서비스와 동일 앱을 등록하지 않아야 한다.
+- Python GObject/GIO가 필요하다. 실행 시도 오류는 셸 로그로 안내하며 실제 창 표시나 앱의 준비 완료를 보장하지 않는다. 현재 실행 중인 앱을 종료하지 않는다. 동시 편집은 잠금과 이전 목록 재검증을 사용한다. 손상된 목록은 자동 초기화하지 않는다.
+
+실기 검증: 해당 프로필에 앱을 추가해 로그아웃/로그인하고 한 번만 시작되는지 확인한다. 셸을 같은 로그인에서 재시작하거나 화면을 추가해도 재실행하지 않아야 한다. 앱을 제외하고 다음 로그인에서 실행되지 않는지, 다른 프로필 및 기존 자동 시작 파일이 보존되는지 확인한다.
 
 ## Hyprland 화면 돋보기
 

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const path=require("node:path");
+const vm=require("node:vm");
+const {test}=require("node:test");
+const logic=vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/WorkspacePresetLogic.js"),"utf8").replace(/^\s*\.pragma library\s*$/m,""),logic);
+const ws=(id,output)=>({id,output});
+const a={id:"niri:100",appId:"blender",workspaceRef:"niri:18446744073709551615"};
+const b={id:"niri:101",appId:"blender",workspaceRef:"niri:2"};
+const first={backend:"niri",sessionEpoch:3,capabilities:["workspace-list","window-move-workspace-ref"],workspaces:[ws(a.workspaceRef,"DP-1"),ws(b.workspaceRef,"DP-2")],windows:[a,b]};
+const plain=x=>JSON.parse(JSON.stringify(x));
+test("captures opaque IDs and restores only changed saved windows",()=>{
+    const p=logic.capture(first);
+    assert.equal(p.entries.length,2);
+    assert.equal(p.entries[0].workspaceRef,a.workspaceRef);
+    assert.equal(p.entries[1].id,b.id);
+    assert.deepEqual(plain(logic.plan(p,first)),[]);
+    const changed={...first,windows:[{...a,workspaceRef:b.workspaceRef},{...b,workspaceRef:a.workspaceRef},{id:"new",appId:"other",workspaceRef:b.workspaceRef}]};
+    assert.deepEqual(plain(logic.plan(p,changed)),plain(p.entries));
+});
+test("rejects unsupported, ambiguous and oversize checkpoints",()=>{
+    for(const s of [null,{...first,sessionEpoch:0},{...first,backend:"kwin"},{...first,capabilities:["workspace-list"]},{...first,windows:[]},{...first,windows:[a,a]},{...first,windows:Array.from({length:17},(_,i)=>({...a,id:"niri:"+i}))}]) assert.equal(logic.capture(s),null);
+    assert.equal(logic.capture({...first,windows:[a,{...b,workspaceRef:"missing"}]}).entries.length,1);
+});
+test("invalidates vanished targets, changed application, output or epoch",()=>{
+    const p=logic.capture(first);
+    for(const s of [null,{...first,sessionEpoch:4},{...first,windows:[a]},{...first,windows:[a,{...b,appId:"other"}]},{...first,windows:[a,{...b,workspaceRef:null}]},{...first,workspaces:[first.workspaces[0]]},{...first,workspaces:[first.workspaces[0],ws(b.workspaceRef,"DP-3")]},{...first,capabilities:[]}]) assert.equal(logic.plan(p,s),null);
+});
+test("checks actual observed destination, not dispatch acceptance",()=>{
+    const p=logic.capture(first);
+    assert.equal(logic.observed(p.entries[0],{...first,windows:[{...a,workspaceRef:b.workspaceRef},b]}),false);
+    assert.equal(logic.observed(p.entries[0],first),true);
+    assert.equal(logic.observed(p.entries[0],{...first,windows:[{...a,appId:"other"},b]}),false);
+});

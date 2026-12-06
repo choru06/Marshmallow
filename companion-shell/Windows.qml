@@ -22,16 +22,39 @@ Item {
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
-    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-minimize","window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
     readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
     readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
         && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
     readonly property var selectedWindow: {
-        if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
-        const id = windowModel.get(list.currentIndex).windowId;
+        const card = list.currentItem;
+        if (!card) return null;
+        const id = card.windowId;
         return (stateModel.windows || []).find(row => String(row.id) === id) || null;
     }
     readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property var workspacePreset: stateModel.standaloneMode === true
+        && typeof stateModel.standaloneWorkspacePreset !== "undefined" ? stateModel.standaloneWorkspacePreset : null
+    function captureLayoutTarget(verb) {
+        if (stateModel.standaloneWindowBusy === true) return null;
+        const target = Standalone.layoutTarget(selectedWindow, verb, layoutCapabilities);
+        if (!target) return null;
+        const monitor = stateModel.taskMonitor || null;
+        return {target:target, monitor:monitor, epoch:monitor ? monitor.observedEpoch : 0};
+    }
+    function dispatchLayoutTarget(captured) {
+        if (!captured || stateModel.standaloneWindowBusy === true) return false;
+        const monitor = stateModel.taskMonitor || null;
+        if (monitor !== captured.monitor || (monitor && monitor.observedEpoch !== captured.epoch)
+                || !Standalone.layoutTargetMatches(captured.target, selectedWindow, layoutCapabilities)) {
+            stateModel.actionMessage = qsTr("선택한 창이나 상태가 바뀌었습니다. 다시 선택하세요.");
+            if (typeof stateModel.showNotice === "function") stateModel.showNotice(stateModel.actionMessage);
+            return false;
+        }
+        stateModel.actionMessage = "";
+        stateModel.runAction(captured.target.verb, captured.target.id);
+        return true;
+    }
     readonly property var workspaceRows: Standalone.orderedWorkspaces(stateModel.standaloneWorkspaces || [],
         stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
     readonly property bool hasWorkspaces: stateModel.standaloneMode === true
@@ -131,6 +154,7 @@ Item {
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
+                    + (presetBar.visible ? presetBar.implicitHeight + 10 : 0)
                     + (outputStrip.visible ? outputStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
@@ -947,6 +971,45 @@ Item {
         }
 
         ColumnLayout {
+            id: presetBar
+            objectName: "windowWorkspacePreset"
+            Layout.fillWidth: true
+            visible: !!page.workspacePreset && page.workspacePreset.supported
+            spacing: 4
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 240 ? 2 : 1
+                uniformCellWidths: true
+                TouchButton {
+                    objectName: "workspacePresetSave"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: qsTr("배치 기억")
+                    label: qsTr("현재 창의 작업 공간 배치 기억")
+                    enabled: !!page.workspacePreset && page.workspacePreset.canSave
+                    onClicked: page.workspacePreset.save()
+                }
+                TouchButton {
+                    objectName: "workspacePresetRestore"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: page.workspacePreset && page.workspacePreset.busy ? qsTr("복원 중단") : qsTr("배치 복원")
+                    label: page.workspacePreset && page.workspacePreset.busy ? text : qsTr("기억한 작업 공간 배치 복원")
+                    enabled: !!page.workspacePreset && (page.workspacePreset.busy || page.workspacePreset.canRestore)
+                    onClicked: {
+                        if (page.workspacePreset.busy) page.workspacePreset.stop();
+                        else page.workspacePreset.restore();
+                    }
+                }
+            }
+            ToolLabel {
+                theme: page.theme
+                text: page.workspacePreset ? page.workspacePreset.message : ""
+                visible: text !== ""
+                Accessible.role: Accessible.StaticText
+            }
+        }
+        ColumnLayout {
             id: layoutBar
             Layout.fillWidth: true
             objectName: "windowLayoutBar"
@@ -996,7 +1059,17 @@ Item {
                         objectName: "windowLayout-" + modelData[0]
                         text: modelData[1]
                         plain: true
-                        onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
+                        enabled: page.stateModel.standaloneWindowBusy !== true && page.selectedWindow !== null
+                        label: text + (page.selectedWindow ? " · " + (page.selectedWindow.title || page.selectedWindow.appId) : "")
+                        property var pressedTarget: null
+                        onPressed: pressedTarget = page.captureLayoutTarget(modelData[0])
+                        onCanceled: pressedTarget = null
+                        onClicked: {
+                            const captured = pressedTarget;
+                            pressedTarget = null;
+                            if (activeFocus && captured) page.focusCard(list.currentIndex, Qt.TabFocusReason);
+                            page.dispatchLayoutTarget(captured);
+                        }
                     }
                 }
             }

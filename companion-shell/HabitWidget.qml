@@ -14,11 +14,40 @@ ColumnLayout {
     readonly property bool achieved: count >= goal
     readonly property bool writable: theme.settingsWritable !== false
     readonly property real progress: Math.min(1, count / goal)
+    readonly property bool countSaving: count !== theme.habitCount
+        || (requestedCount >= 0 && theme.optionsSaving === true)
+    property int requestedCount: -1
+    property string saveError: ""
     spacing: 8
 
     function changeCount(delta) {
         const next = Math.max(0, Math.min(maximumCount, count + delta));
-        if (writable && next !== count) theme.setOption("habitCount", next);
+        if (!writable || next === count) return false;
+        saveError = "";
+        requestedCount = next;
+        if (theme.setOption("habitCount", next) === false) {
+            requestedCount = -1;
+            saveError = "횟수를 저장하지 못했습니다. 다시 시도하세요.";
+            return false;
+        }
+        if (theme.optionsSaving !== true) requestedCount = -1;
+        return true;
+    }
+    Connections {
+        target: widget.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            if (widget.requestedCount < 0) return;
+            // A preceding write can finish while our newer count is queued.
+            if (widget.theme.optionsSaving !== true || snapshot.habitCount === widget.requestedCount)
+                widget.requestedCount = -1;
+        }
+        function onOptionsSaveFailed() {
+            if (widget.requestedCount < 0) return;
+            if (widget.theme.habitCount !== widget.requestedCount)
+                widget.saveError = "횟수를 저장하지 못했습니다. 다시 시도하세요.";
+            widget.requestedCount = -1;
+        }
     }
 
     RowLayout {
@@ -109,5 +138,17 @@ ColumnLayout {
             enabled: widget.writable && widget.count < widget.maximumCount
             onClicked: widget.changeCount(1)
         }
+    }
+    Text {
+        objectName: "widgetHabitSaveStatus"
+        Layout.fillWidth: true
+        visible: text !== ""
+        text: widget.saveError || (widget.countSaving ? "횟수 저장 중…" : "")
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: widget.saveError ? widget.theme.berry : widget.theme.secondary
+        font.family: widget.theme.fontFamily
+        font.pixelSize: widget.theme.typeScale.caption
+        Accessible.role: widget.saveError ? Accessible.AlertMessage : Accessible.StaticText
     }
 }
