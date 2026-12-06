@@ -305,3 +305,25 @@ test('queued native gestures keep their epoch through coalescing and cannot be r
     assert.deepEqual(plain(queue.append(pending, 'brightness', '80', 1, '3:0')), [['brightness','80','3:0']]);
     assert.equal(queue.retiredNative(['brightness','70'], '', false), false);
 });
+
+test('production queue pump discards stale native work before any fallback', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function nextAction()');
+    const end = source.indexOf('\n    }', start);
+    assert.ok(start >= 0 && end > start);
+    const calls = [];
+    const scope = {action:{running:false,mutationToken:0},actionQueue:[['wifi','off','2:0'],['brightness','50']],
+        actionMessage:'',ActionQueue:queue,standaloneMonitor:true,taskMonitor:{radioQueueEpoch:()=> '3:0'},
+        nativeRadio:()=>false,nativeAudio:()=>false,audioConfirm:{token:0},nativeRadioBusy:false,
+        deviceActionBlocked:()=>false,Qt:{callLater(){}},startAction(...args){calls.push(args)}};
+    const pump = new Function('scope','with(scope){'+source.slice(start,end+6)+';return nextAction;}')(scope);
+    pump();
+    assert.deepEqual(calls,[]);
+    assert.deepEqual(scope.actionQueue,[['brightness','50']]);
+    pump();
+    assert.deepEqual(calls,[['brightness','50']]);
+    scope.actionQueue=[['wifi','on','3:0']];
+    scope.nativeRadio=()=>true;
+    pump();
+    assert.deepEqual(calls,[['brightness','50'],['wifi','on']]);
+});
