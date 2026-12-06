@@ -28,6 +28,7 @@ def _sample_with_resources(*, nvidia=False, intel=False):
 
 class ProcessHost(AppHost):
     snapshotChanged = Signal()
+    selectionChanged = Signal()
     busyChanged = Signal()
     queryChanged = Signal()
     stopChanged = Signal()
@@ -44,6 +45,8 @@ class ProcessHost(AppHost):
         self._resource_history = []
         self._identities = {}
         self._generation = 0
+        self._selection = {}
+        self._selection_identity = None
         self._stop = None
         self._stop_pid = None
         self._target = ""
@@ -78,6 +81,7 @@ class ProcessHost(AppHost):
     def setTreeMode(self, enabled):
         if enabled != self._tree_mode and not self._closed and self._stop is None:
             self._tree_mode = enabled
+            self._clear_selection()
             self._generation += 1
             self.snapshotChanged.emit()
 
@@ -101,6 +105,7 @@ class ProcessHost(AppHost):
             self._collapsed.remove(key)
         else:
             self._collapsed.add(key)
+        self._clear_selection()
         self._generation += 1
         self.snapshotChanged.emit()
 
@@ -109,6 +114,7 @@ class ProcessHost(AppHost):
         if self._closed or self._stop is not None or not self._collapsed:
             return
         self._collapsed.clear()
+        self._clear_selection()
         self._generation += 1
         self.snapshotChanged.emit()
 
@@ -121,6 +127,49 @@ class ProcessHost(AppHost):
                      stopAllowed=not row.get("contextOnly", False) and supported() and row["pid"] in self._identities
                      and eligible(self._identities[row["pid"]], uid, {os.getpid()}))
                 for row in rows]
+
+    @Property("QVariantMap", notify=selectionChanged)
+    def selection(self):
+        return self._selection
+
+    def _clear_selection(self):
+        if self._selection:
+            self._selection = {}
+            self._selection_identity = None
+            self.selectionChanged.emit()
+
+    def _visible_selection(self, pid):
+        return next((row for row in self.rows
+                     if row["pid"] == pid and not row.get("contextOnly", False)), {})
+
+    @Slot(int, str)
+    def selectProcess(self, pid, token):
+        if self._closed or self._stop is not None or token != str(self._generation):
+            return
+        row = self._visible_selection(pid)
+        if not row:
+            self._clear_selection()
+            return
+        self._selection = row
+        self._selection_identity = identity_key(self._identities.get(pid))
+        self.selectionChanged.emit()
+
+    def _renew_selection(self):
+        if not self._selection:
+            return
+        pid = self._selection["pid"]
+        # PID alone is never continuity evidence. Keep the full identity in
+        # Python; the view only receives the current snapshot's action token.
+        if (self._selection_identity is None
+                or identity_key(self._identities.get(pid)) != self._selection_identity):
+            self._clear_selection()
+            return
+        row = self._visible_selection(pid)
+        if not row:
+            self._clear_selection()
+            return
+        self._selection = row
+        self.selectionChanged.emit()
 
     @Property(bool, notify=stopChanged)
     def stopPending(self):
@@ -178,6 +227,7 @@ class ProcessHost(AppHost):
         result = request.confirm()
         self._identities.pop(self._stop_pid, None)
         self._stop_pid = None
+        self._clear_selection()
         self._generation += 1
         self._target = ""
         self._stop_message = {
@@ -198,6 +248,7 @@ class ProcessHost(AppHost):
     def sortProcesses(self, order):
         if order in ("memory", "cpu") and order != self._order:
             self._order = order
+            self._clear_selection()
             self._generation += 1
             self.snapshotChanged.emit()
 
@@ -219,6 +270,7 @@ class ProcessHost(AppHost):
         if value == self._query:
             return
         self._query = value
+        self._clear_selection()
         self._generation += 1
         self.queryChanged.emit()
         self.snapshotChanged.emit()
@@ -310,6 +362,7 @@ class ProcessHost(AppHost):
         finally:
             self._future = None
             self._generation += 1
+            self._renew_selection()
             self.busyChanged.emit()
             self.snapshotChanged.emit()
 
@@ -318,6 +371,7 @@ class ProcessHost(AppHost):
         if self._closed:
             return
         self._closed = True
+        self._clear_selection()
         self.cancelStop()
         self._poll.stop()
         self._pool.shutdown(wait=False, cancel_futures=True)

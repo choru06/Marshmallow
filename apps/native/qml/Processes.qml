@@ -9,11 +9,12 @@ MallowWindow {
     title: qsTr("마시멜로 작업 관리자")
     width: 600
     height: 680
-    property int selectedPid: -1
-    property string selectedToken: ""
-    property string selectedName: ""
-    property bool selectedStopAllowed: false
-    property bool selectedGpuAllowed: false
+    readonly property var selectedProcess: root.host.selection
+    readonly property int selectedPid: typeof selectedProcess.pid === "number" ? selectedProcess.pid : -1
+    readonly property string selectedToken: selectedProcess.selectionToken || ""
+    readonly property string selectedName: selectedProcess.name || ""
+    readonly property bool selectedStopAllowed: selectedProcess.stopAllowed === true
+    readonly property bool selectedGpuAllowed: selectedProcess.gpuDetailAllowed === true
     property bool liveRefresh: false
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
@@ -35,11 +36,6 @@ MallowWindow {
     Connections {
         target: root.host
         function onSnapshotChanged() {
-            root.selectedPid = -1
-            root.selectedToken = ""
-            root.selectedName = ""
-            root.selectedStopAllowed = false
-            root.selectedGpuAllowed = false
             if (root.host.failed)
                 root.liveRefresh = false
         }
@@ -279,20 +275,7 @@ MallowWindow {
                 }
                 onClicked: {
                     processes.currentIndex = index
-                    if (item.contextOnly) {
-                        root.selectedPid = -1
-                        root.selectedToken = ""
-                        root.selectedName = ""
-                        root.selectedStopAllowed = false
-            root.selectedGpuAllowed = false
-                        processes.forceActiveFocus()
-                        return
-                    }
-                    root.selectedPid = modelData.pid
-                    root.selectedToken = modelData.selectionToken
-                    root.selectedName = modelData.name
-                    root.selectedStopAllowed = modelData.stopAllowed
-                    root.selectedGpuAllowed = modelData.gpuDetailAllowed
+                    root.host.selectProcess(modelData.pid, modelData.selectionToken)
                     processes.forceActiveFocus()
                 }
             }
@@ -330,7 +313,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             enabled: root.selectedStopAllowed && !root.host.busy && !root.host.stopPending
-            text: qsTr("선택한 프로세스 종료…")
+            text: root.selectedPid > 0 ? qsTr("PID %1 종료…").arg(root.selectedPid) : qsTr("선택한 프로세스 종료…")
             Accessible.description: root.selectedPid > 0 ? root.selectedName + " (PID " + root.selectedPid + ")" : qsTr("종료할 프로세스를 먼저 선택하세요.")
             onClicked: if (root.host.prepareStop(root.selectedPid, root.selectedToken)) stopDialog.open()
         }
