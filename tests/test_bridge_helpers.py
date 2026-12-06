@@ -561,7 +561,7 @@ printf '%s\n' \
             with self.subTest(args=args):
                 reply, calls = self.bridge(tools, *args, env={"LC_ALL": "C.UTF-8"})
                 self.assertEqual(reply, {"ok": True, "value": {"wifiList": expected}})
-                self.assertEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+                self.assertCountEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         reply, calls = self.bridge({}, "wifi-list")
         self.assertEqual(reply, {"ok": True, "value": {"wifiList": []}})
@@ -587,6 +587,50 @@ esac'''
         self.assertEqual(rows["Home"]["disconnectId"], first + "@7")
         for name in ("Duplicate", "Saved", "Incomplete"):
             self.assertNotIn("disconnectId", rows[name])
+
+    def test_wifi_list_reads_overlap_without_changing_timeout_or_rescan(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_wifi_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+        profile = ["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"]
+        signal = ["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"]
+        def read(args, *, timeout=4):
+            # Both readers must start before either can finish. Unlike a
+            # wall-clock benchmark, this fails even on a fast serial runner.
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return ""
+            return "Home:802-11-wireless:no" if args == profile else "Home:80"
+        with patch.object(bridge, "output", side_effect=read) as output:
+            self.assertEqual(bridge.wifi_list(), [{"name": "Home", "active": False}])
+        from unittest.mock import call
+        output.assert_has_calls([call(profile), call(signal, timeout=1)], any_order=True)
+        self.assertEqual(output.call_count, 2)
+
+    def test_wifi_list_rejects_repeated_disconnect_identity_across_names(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_identity", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        uuid = "11111111-1111-1111-1111-111111111111"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        listing = "\n".join([
+            f"A:802-11-wireless:yes:{uuid}:{path}7",
+            f"B:802-11-wireless:yes:{uuid}:{path}7",
+            f"C:802-11-wireless:yes:{uuid}:{path}8",
+            f"D:802-11-wireless:yes:{uuid}:{path}9",
+            f"D:802-11-wireless:yes:{uuid}:{path}9",
+            "E:802-11-wireless:yes",
+        ])
+        def read(args, *, timeout=4):
+            return listing if "connection" in args else ""
+        with patch.object(bridge, "output", side_effect=read):
+            rows = bridge.wifi_list()
+        self.assertEqual([row["name"] for row in rows], list("ABCDE"))
+        self.assertEqual([row.get("disconnectId") for row in rows],
+                         [None, None, uuid + "@8", None, None])
 
     def test_wifi_profiles_prioritize_visible_signal_and_fall_back(self):
         profiles = "'Offline:802-11-wireless:no' 'Weak:802-11-wireless:no' " \
@@ -624,11 +668,11 @@ esac
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
             "wifiList": [{"name": args[1], "active": True}]
         }})
-        self.assertEqual(calls, ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
-                                 "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                 "nmcli -t -f CONNECTIVITY general status",
-                                 "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
-                                 "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        self.assertEqual(calls[:4], ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
+                                     "nmcli -t -f TYPE,STATE,CONNECTION device",
+                                     "nmcli -t -f CONNECTIVITY general status"])
+        self.assertCountEqual(calls[4:], ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
                 reply, _ = self.bridge(tools, *args, env=env)
