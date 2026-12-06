@@ -308,6 +308,18 @@ Item {
     property string btPairingNotice: ""
     property string btForgetAddress: ""
     property string btForgetName: ""
+    readonly property var btPaired: device ? device.btDevices : undefined
+    readonly property var btSummary: Standalone.btPairedSummary(btPaired)
+    readonly property bool btFresh: stateModel.deviceState?.stale !== true
+    readonly property bool btRowsEditable: btFresh && stateModel.deviceState?.mutationBusy !== true
+        && !btSession
+    function changePairedBt(candidate) {
+        if (!radioDrawer.expanded || radioDrawer.isWifi || !radioDrawer.radioOn || !btRowsEditable) return false;
+        const target = Standalone.btPairedTarget(btPaired, candidate);
+        if (!target || !radioDrawer.shownBtRows.some(row => row.address === target.address)) return false;
+        stateModel.runAction(target.connected ? "bt-disconnect" : "bt-connect", target.address);
+        return true;
+    }
     function btAction(verb, arg) {
         if (!btPairingAvailable) return false;
         btPairingNotice = "";
@@ -342,6 +354,7 @@ Item {
     // pairing still waiting on a person is cancelled rather than left open.
     function endBtSession() {
         radioDrawer.btNearbyOpen = false;
+        radioDrawer.btStateFilter = "";
         btForgetAddress = "";
         btPairingNotice = "";
         if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
@@ -1884,7 +1897,9 @@ Item {
                     drawerLabel: "페어링된 블루투스 기기"
                     text: "블루투스"
                     on: !!controls.bluetooth && controls.bluetooth.enabled === true
-                    status: on ? "켜짐" : "꺼짐"
+                    status: !on ? "꺼짐" : !controls.btFresh || !controls.btSummary ? "켜짐"
+                        : controls.btSummary.connected > 0 ? qsTr("%1개 연결됨").arg(controls.btSummary.connected)
+                        : qsTr("켜짐 · 연결 안 됨")
                 }
                 ToggleTile {
                     objectName: "dndToggle"
@@ -1973,6 +1988,13 @@ Item {
                     nearbyMessage = "";
                 }
                 property bool btNearbyOpen: false
+                property string btStateFilter: ""
+                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter)
+                readonly property var btStateChoices: [
+                    {id:"",label: controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
+                    {id:"connected",label: controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
+                    {id:"disconnected",label: controls.btSummary ? qsTr("연결 안 됨 · %1개").arg(controls.btSummary.disconnected) : qsTr("연결 안 됨")}
+                ]
                 onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
                 onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
                 onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
@@ -2016,6 +2038,43 @@ Item {
                         status: discovering ? "찾는 중…" : ""
                         label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
                         onClicked: controls.toggleBtDiscovery()
+                    }
+                    ToolChoice {
+                        id: btStateChoice
+                        objectName: "btPairedStateFilter"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && !!controls.btSummary
+                            && (controls.btSummary.total > 1 || radioDrawer.btStateFilter !== "")
+                        enabled: controls.btRowsEditable
+                        label: qsTr("페어링된 블루투스 기기 연결 상태")
+                        model: radioDrawer.btStateChoices
+                        currentIndex: radioDrawer.btStateChoices.findIndex(option => option.id === radioDrawer.btStateFilter)
+                        onModelChanged: currentIndex = Qt.binding(() => radioDrawer.btStateChoices.findIndex(option => option.id === radioDrawer.btStateFilter))
+                        onActivated: index => {
+                            if (enabled && index >= 0 && index < radioDrawer.btStateChoices.length)
+                                radioDrawer.btStateFilter = radioDrawer.btStateChoices[index].id;
+                            currentIndex = Qt.binding(() => radioDrawer.btStateChoices.findIndex(option => option.id === radioDrawer.btStateFilter));
+                        }
+                    }
+                    ToolLabel {
+                        objectName: "btPairedFilterEmpty"
+                        theme: controls.theme
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.btStateFilter !== ""
+                            && !!controls.btSummary && radioDrawer.shownBtRows.length === 0 && controls.btFresh
+                        text: qsTr("이 상태의 기기가 없습니다. 다른 조건을 선택하세요.")
+                    }
+                    ToolLabel {
+                        objectName: "btPairedStale"
+                        theme: controls.theme
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && !controls.btFresh
+                        text: qsTr("기기 상태를 다시 확인하는 중입니다.")
                     }
                     ColumnLayout {
                         objectName: "wifiNearbyFilters"
@@ -2139,7 +2198,7 @@ Item {
                             width: radioList.width
                             spacing: 0
                             Repeater {
-                                model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
+                                model: radioDrawer.radioOn ? (radioDrawer.isWifi ? radioDrawer.entries || [] : radioDrawer.shownBtRows) : []
                                 RowLayout {
                                     id: entryRow
                                     required property var modelData
@@ -2153,12 +2212,30 @@ Item {
                                         && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
                                     current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
                                     status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
-                                    readonly property var batteryPercent: radioDrawer.isWifi ? null : Standalone.bluetoothBatteryPercent(modelData)
-                                    detail: batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent)
+                                    readonly property var batteryPercent: radioDrawer.isWifi || !controls.btFresh ? null : Standalone.bluetoothBatteryPercent(modelData)
+                                    readonly property string deviceKind: radioDrawer.isWifi || !controls.btFresh ? "" : Standalone.btPairedKind(modelData)
+                                    readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData)
+                                    symbol: deviceKind ? Standalone.btKindSymbol(deviceKind) : ""
+                                    detail: [deviceKind ? Standalone.btKindLabel(deviceKind) : "",
+                                        batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent),
+                                        duplicateName ? modelData.address : ""].filter(Boolean).join(" · ")
+                                    label: radioDrawer.isWifi ? text : (current ? qsTr("%1 연결 해제") : qsTr("%1 연결"))
+                                        .arg(text) + (duplicateName ? " · " + modelData.address : "")
+                                    enabled: radioDrawer.isWifi || controls.btRowsEditable
+                                    property var pressedBtTarget: null
+                                    onPressed: if (!radioDrawer.isWifi) pressedBtTarget = modelData
+                                    onCanceled: pressedBtTarget = null
                                     onClicked: {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
-                                        } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                                        } else {
+                                            const target = pressedBtTarget || modelData;
+                                            pressedBtTarget = null;
+                                            if (radioDrawer.btStateFilter !== "") {
+                                                btStateChoice.forceActiveFocus(Qt.TabFocusReason);
+                                            }
+                                            controls.changePairedBt(target);
+                                        }
                                     }
                                 }
                                 ActionButton {
@@ -2188,7 +2265,7 @@ Item {
                                 ActionButton {
                                     objectName: "btForget_" + entryRow.modelData.address
                                     visible: controls.btPairingShown
-                                    enabled: !controls.btSession
+                                    enabled: controls.btRowsEditable
                                     plain: true
                                     symbol: "dismiss"
                                     text: ""
