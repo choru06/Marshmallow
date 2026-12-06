@@ -1,0 +1,118 @@
+"""Read-only Markdown preview with a resource-free HTML boundary."""
+from html import escape
+from html.parser import HTMLParser
+import re
+
+from .notes_store import MAX_BODY, NotesError
+
+# Qt owns Markdown parsing. Only these structural elements and literal style
+# values may cross into the QML rich text renderer. No URLs or arbitrary CSS.
+TAGS = frozenset("p div span h1 h2 h3 h4 h5 h6 ul ol li blockquote pre code b strong i em u s strike del table thead tbody tr th td br hr".split())
+VOID = frozenset(("br", "hr"))
+SKIP = frozenset("script style iframe object svg math template audio video".split())
+MAX_HTML = 512 * 1024
+# Qt's Markdown reader slows quadratically with the number of list items, and
+# it runs on the GUI thread: 2,000 bullet lines parse in well under a second,
+# 16,000 take several seconds. Longer notes stay readable in the editor.
+MAX_PREVIEW_LINES = 2000
+
+
+def _safe_style(style, fixed_font):
+    result = []
+    for declaration in style.split(";"):
+        key, _, value = declaration.partition(":")
+        key, value = key.strip().lower(), value.strip()
+        if key == "font-weight" and value in ("bold", "600", "700", "800", "900"):
+            value = "bold"
+        elif key == "font-style" and value == "italic":
+            pass
+        elif key == "font-size" and value in ("large", "x-large", "xx-large", "medium", "small"):
+            pass
+        elif key == "text-decoration" and value in ("underline", "line-through", "line-through underline", "underline line-through"):
+            pass
+        elif key == "white-space" and value in ("pre", "pre-wrap"):
+            pass
+        elif key == "font-family" and value.strip("\"'") in ("monospace", fixed_font) and value:
+            value = "monospace"
+        elif key in ("margin-left", "margin-top", "margin-bottom") and re.fullmatch(r"[0-9]{1,2}px", value):
+            if int(value[:-2]) > (72 if key == "margin-left" else 24):
+                continue
+        elif key == "-qt-block-indent" and value in ("0", "1", "2", "3", "4", "5", "6"):
+            pass
+        else:
+            continue
+        result.append(f"{key}:{value}")
+    return ";".join(result)
+
+
+class _PreviewHTML(HTMLParser):
+    def __init__(self, fixed_font):
+        super().__init__(convert_charrefs=True)
+        self.fixed_font = fixed_font
+        self.in_body = False
+        self.skip = []
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "body":
+            self.in_body = True
+        elif not self.in_body:
+            return
+        elif tag in SKIP:
+            self.skip.append(tag)
+        elif self.skip:
+            return
+        elif tag == "img":
+            alt = dict(attrs).get("alt") or ""
+            self.parts.append(escape(f"[이미지: {alt}]" if alt else "[이미지]", quote=False))
+        elif tag in TAGS:
+            style = _safe_style(dict(attrs).get("style") or "", self.fixed_font)
+            self.parts.append(f'<{tag} style="{style}">' if style else f"<{tag}>")
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            self.in_body = False
+        elif not self.in_body:
+            return
+        elif self.skip:
+            if tag == self.skip[-1]:
+                self.skip.pop()
+        elif tag in TAGS and tag not in VOID:
+            self.parts.append(f"</{tag}>")
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_data(self, data):
+        if self.in_body and not self.skip:
+            self.parts.append(escape(data, quote=False))
+
+
+def safe_preview_html(source, fixed_font="monospace"):
+    if len(source) > MAX_HTML:
+        raise NotesError("preview-limit")
+    parser = _PreviewHTML(fixed_font)
+    parser.feed(source)
+    parser.close()
+    return "".join(parser.parts)
+
+
+def render_preview(body):
+    """Parse with Qt's native Markdown reader, without laying out resources."""
+    if type(body) is not str or len(body) > MAX_BODY or body.count("\n") >= MAX_PREVIEW_LINES:
+        raise NotesError("preview-limit")
+    # Import lazily so the HTML boundary can be tested without Qt.
+    from PySide6.QtCore import QByteArray
+    from PySide6.QtGui import QFontDatabase, QTextDocument
+
+    class OfflineDocument(QTextDocument):
+        def loadResource(self, resource_type, url):
+            return QByteArray()
+
+    document = OfflineDocument()
+    document.setLayoutEnabled(False)
+    features = QTextDocument.MarkdownFeature
+    document.setMarkdown(body, features.MarkdownDialectGitHub | features.MarkdownNoHTML)
+    fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()
+    return safe_preview_html(document.toHtml(), fixed_font)

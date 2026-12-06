@@ -16,6 +16,16 @@ Item {
     readonly property bool draftKept: typeof theme.memoDraft === "string"
     readonly property string displayText: draftKept ? theme.memoDraft : theme.memo
     readonly property string requestedMemo: theme.queuedOptions?.memo ?? theme.pendingOptions?.memo ?? theme.memo
+    readonly property bool retryPending: saveFailed && theme.optionsSaving === true
+        && !!note && requestedMemo === note.text && requestedMemo !== theme.memo
+    readonly property bool canRetry: saveFailed && writable && !closing && !!note
+        && !note.inputMethodComposing && theme.optionsSaving !== true
+    function retrySave(fromKeyboard) {
+        if (!canRetry) return false;
+        if (fromKeyboard) note.forceActiveFocus(Qt.TabFocusReason);
+        note.store(false);
+        return true;
+    }
     function keepDraft(value) {
         if ("memoDraft" in theme) {
             const next = value === theme.memo && value === requestedMemo ? null : value;
@@ -183,10 +193,11 @@ Item {
                 Layout.fillWidth: true
                 // Real save state only; another page's settings message never shows here.
                 text: !page.writable ? "설정 파일을 읽지 못한 상태라 메모를 저장할 수 없습니다. 모양 설정의 ‘설정 파일 복구’를 먼저 진행하세요."
-                    : page.saveFailed ? "메모를 저장하지 못했습니다. 쓴 내용은 남겨 두었고, 계속 쓰거나 다시 열면 다시 저장합니다."
+                    : page.retryPending ? "저장 중…"
+                    : page.saveFailed ? "메모를 저장하지 못했습니다. 쓴 내용은 남겨 두었습니다. 저장 공간과 쓰기 권한을 확인한 뒤 다시 저장하세요."
                     : save.running || page.requestedMemo !== page.theme.memo ? "저장 중…"
                     : note.text !== "" && note.text === page.theme.memo ? "저장됨" : ""
-                readonly property bool alert: !page.writable || page.saveFailed
+                readonly property bool alert: !page.writable || (page.saveFailed && !page.retryPending)
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: alert ? page.theme.berry : page.theme.secondary
@@ -203,6 +214,23 @@ Item {
                 font.family: page.theme.fontFamily
                 font.variableAxes: page.theme.fontAxes(Font.Normal)
                 font.pixelSize: page.theme.typeScale.caption
+            }
+        }
+        // Only mount the action while a retry is relevant, preserving the
+        // compact memo's editing area during ordinary automatic saves.
+        Loader {
+            Layout.fillWidth: true
+            active: page.saveFailed && page.writable
+            visible: active
+            sourceComponent: TouchButton {
+                objectName: "memoRetrySave"
+                theme: page.theme
+                baseHeight: 48
+                accent: enabled
+                enabled: page.canRetry
+                text: page.retryPending ? "저장 중…" : "다시 저장"
+                label: "보관한 메모 다시 저장"
+                onClicked: page.retrySave(activeFocus)
             }
         }
     }

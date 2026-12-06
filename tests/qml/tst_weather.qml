@@ -252,33 +252,65 @@ Item {
             verify(!weather.stale);
             compare(weather.data.temperature, 10);
         }
-        function test_location_change_clears_reading_before_deferred_refresh() {
+        function test_refresh_before_deferred_configure_never_relabels_old_weather() {
             selectSaved();
-            network.respond(0, forecast(0, 30));
-            compare(weather.data.temperature, 30);
+            network.respond(0, forecast(71, 12));
+            verify(weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "12°C");
             config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
                 weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
-            compare(weather.data, null, "the new city must never display the old temperature");
-            compare(network.requests.length, 1, "coordinate updates are still coalesced");
-            verify(weather.refresh(), "manual refresh can start before configure runs");
+            // No event-loop turn: configure() is still queued. The widget
+            // must not display the old temperature under the new name.
+            verify(!weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "—");
+            verify(weather.refresh());
+            compare(network.requests.length, 2);
+            compare(weather.data, null);
             network.respond(1, {error: true}, 503);
+            verify(!weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "—");
             wait(30);
-            compare(weather.data, null, "new-city failure cannot resurrect old data");
+            verify(!weather.dataValid);
             compare(network.requests.length, 2, "deferred configure respects the retry deadline");
             verify(weather.error !== "");
-            verify(!findChild(settings, "weatherStatus").text.startsWith("이전 날씨"));
         }
-        function test_location_round_trip_invalidates_an_in_flight_response() {
+        function test_visibility_refresh_replaces_inflight_request_for_new_location() {
             selectSaved();
-            config.weatherLocationName = "부산";
+            network.respond(0, forecast(0, 12));
+            verify(weather.refresh());
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            verify(weather.refreshIfDue(), "new location is due even if the old one is loading and recent");
+            verify(network.requests[1].aborted);
+            compare(network.requests.length, 3);
+            network.respond(1, forecast(0, 30));
+            verify(!weather.dataValid);
+            wait(30);
+            compare(network.requests.length, 3, "deferred configure does not duplicate the request");
+            network.respond(2, forecast(61, 5));
+            verify(weather.dataValid);
+            compare(findChild(settings, "weatherTemperature").text, "5°C");
+        }
+        function test_location_round_trip_invalidates_old_request_before_configure() {
+            selectSaved();
+            const originalKey = weather.locationKey;
+            // Leave the first Seoul request in flight. Change to Busan and
+            // back without letting the deferred configuration run.
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
             verify(network.requests[0].aborted);
-            config.weatherLocationName = "서울";
-            network.respond(0, forecast(0, 30));
-            compare(weather.data, null, "returning to the same key cannot revive the old request");
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "서울",
+                weatherLatitude: 37.566, weatherLongitude: 126.978, animationsEnabled: false}));
+            compare(weather.locationKey, originalKey);
+            compare(network.requests.length, 1, "intermediate coordinates never send requests");
+            network.respond(0, forecast(71, 30));
+            verify(!weather.dataValid);
+            verify(!weather.loading);
             wait(30);
             compare(network.requests.length, 2);
-            network.respond(1, forecast(61, 5));
-            compare(weather.data.temperature, 5);
+            network.respond(1, forecast(0, 7));
+            verify(weather.dataValid);
+            compare(weather.data.temperature, 7);
         }
         function test_immediate_location_refresh_loads_only_matching_cache() {
             memoryCache.saved = {};

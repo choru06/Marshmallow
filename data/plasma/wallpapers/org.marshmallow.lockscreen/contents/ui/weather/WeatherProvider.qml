@@ -20,7 +20,7 @@ QtObject {
     // load(locationKey) -> reading or null; save(locationKey, reading); save("", null) forgets it.
     property var cache: null
     property var data: null
-    readonly property bool dataValid: data !== null
+    readonly property bool dataValid: enabled && locationValid && loadedLocation === locationKey && data !== null
     property bool loading: false
     property string error: ""
     property var results: []
@@ -32,7 +32,7 @@ QtObject {
     readonly property string attribution: "Open-Meteo · 기상 모델 기반"
     readonly property bool locationValid: locationName.trim() !== "" && Logic.validCoordinates(latitude, longitude)
     readonly property string locationKey: locationValid ? latitude.toFixed(5) + "," + longitude.toFixed(5) + ":" + locationName : ""
-    readonly property bool stale: data !== null && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
+    readonly property bool stale: dataValid && (error !== "" || clockNow - data.fetchedAt > 60 * 60 * 1000 || clockNow - data.updatedAt > 90 * 60 * 1000)
     property double clockNow: Date.now()
     // Automatic refresh cadence. QTimer runs on the monotonic clock, which
     // stops during suspend, so due-ness is judged on the wall clock instead.
@@ -79,9 +79,11 @@ QtObject {
         searchDeadline.stop();
         if (active && typeof active.abort === "function") active.abort();
     }
-    function resetLocation() {
-        // Invalidate the request and reading together before another location
-        // can be shown. Do not start a request for intermediate coordinates.
+    // A manual/visibility refresh can run before the coalesced configure().
+    // Reconcile first; never relabel the old reading with the new location.
+    function invalidateLocation() {
+        // Invalidate the token even when A -> B -> A occurs before configure.
+        // Do not send a request for intermediate coordinates.
         abortForecast();
         resetBackoff();
         lastSuccessAt = 0;
@@ -89,29 +91,27 @@ QtObject {
         error = "";
         loadedLocation = "";
     }
-    function prepareLocation() {
-        if (!enabled || !locationValid) return false;
-        if (loadedLocation !== locationKey) {
-            resetLocation();
-            loadedLocation = locationKey;
-            clockNow = Date.now();
-            data = cachedReading();
+    function reconcileLocation() {
+        const changed = loadedLocation !== locationKey;
+        if (!enabled || !locationValid || changed) {
+            invalidateLocation();
+            if (enabled && locationValid) {
+                loadedLocation = locationKey;
+                clockNow = Date.now();
+                data = cachedReading();
+            }
         }
-        return true;
+        return changed;
     }
     function configure() {
         if (!ready) return;
-        const changed = loadedLocation !== locationKey;
-        if (!prepareLocation()) {
-            resetLocation();
-            return;
-        }
-        // A manual/visibility refresh may have started (or failed) before
-        // the deferred configuration ran. Respect its retry deadline.
-        if (changed || (!data && !nextRetryAt)) refresh();
+        const changed = reconcileLocation();
+        if (enabled && locationValid && (changed || (!data && nextRetryAt === 0))) refresh();
     }
     function refresh() {
-        if (!prepareLocation() || loading) return false;
+        if (!enabled || !locationValid) return false;
+        if (loadedLocation !== locationKey) reconcileLocation();
+        if (loading) return false;
         const key = locationKey;
         const token = ++forecastToken;
         loading = true;
@@ -176,7 +176,9 @@ QtObject {
         const now = Date.now();
         clockNow = now;
         observeWake(now);
-        if (!enabled || !locationValid || loading || !due(now)) return false;
+        if (!enabled || !locationValid) return false;
+        if (loadedLocation !== locationKey) return refresh();
+        if (loading || !due(now)) return false;
         return refresh();
     }
     // Called every minute. A wall-clock gap much longer than the tick means
@@ -251,12 +253,12 @@ QtObject {
     }
     function scheduleConfigure() { if (ready) Qt.callLater(weather.configure); }
     onLocationKeyChanged: {
-        if (ready && loadedLocation !== locationKey) resetLocation();
+        if (ready && loadedLocation !== locationKey) invalidateLocation();
         scheduleConfigure();
     }
     onEnabledChanged: {
         if (!enabled) {
-            resetLocation();
+            invalidateLocation();
             abortSearch();
             results = [];
             searchError = "";

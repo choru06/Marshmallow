@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import "CaptureHistory.js" as History
+import "Format.js" as Format
 
 // Share one instance between screens. Closing a panel never destroys a capture.
 Scope {
@@ -90,7 +91,7 @@ Scope {
             return false;
         }
         if (!supportedModes.includes(selectedMode)
-                || ![0, 3, 5].includes(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
+                || !Format.validCaptureDelay(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
         }
