@@ -83,6 +83,8 @@ function buildIndex(applications) {
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
             latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
+            koreanName: koreanSpelling(nameWords.join("")),
+            koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
             nameInitials: initials(name),
             searchInitials: initials(search),
@@ -142,6 +144,28 @@ function oneTypo(query, word) {
     if (query.length < 5) return false;
     return delta === 1 ? query.slice(at) === word.slice(at + 1)
         : query.slice(at + 1) === word.slice(at);
+}
+
+// Compare decomposed Hangul jamo, not whole syllables: a single vowel or
+// final-consonant mistake can change an entire displayed syllable. Require
+// three syllables to avoid guessing very short names; bound input and index.
+function koreanSpelling(text) {
+    return /^[가-힣]{3,32}$/.test(text) ? text.normalize("NFD") : "";
+}
+
+function recoverKoreanApps(index, query, category) {
+    if (!/^[가-힣]+(?:\s+[가-힣]+)*$/.test(query)) return [];
+    const spelling = koreanSpelling(query.replace(/\s+/g, ""));
+    if (!spelling) return [];
+    const whole = [], words = [];
+    for (const record of index) {
+        if (category && !record.categories.includes(category)) continue;
+        if (record.koreanName && oneTypo(spelling, record.koreanName))
+            whole.push({entry: record.entry, tier: 18});
+        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            words.push({entry: record.entry, tier: 19});
+    }
+    return whole.concat(words).slice(0, 5);
 }
 
 // Only when regular search found nothing: recover a Korean name typed in the
@@ -231,7 +255,9 @@ function ranked(index, text, category, recover = true) {
     const found = [].concat.apply([], groups);
     if (found.length || !recover) return found;
     const forms = recoverNameForms(index, query, category);
-    return forms.length ? forms : recoverApps(index, query, category);
+    if (forms.length) return forms;
+    const korean = recoverKoreanApps(index, query, category);
+    return korean.length ? korean : recoverApps(index, query, category);
 }
 
 function matches(index, text, category) {

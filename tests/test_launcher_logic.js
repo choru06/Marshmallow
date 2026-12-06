@@ -473,3 +473,46 @@ test('device settings navigate to fixed existing controls and respect availabili
         assert.equal(new Set(ids(result)).size,5);
     });
 }
+
+
+test('Korean app names recover a single jamo typo only after ordinary search fails', () => {
+    const index = logic.buildIndex([
+        {id:'blender',name:'블렌더',categories:['Graphics']},
+        {id:'chat',name:'카카오톡',categories:['Network']},
+        {id:'sys',name:'시스템 설정',categories:['Settings']},
+        {id:'paint',name:'컬러 페인트',categories:['Graphics']},
+        {id:'hidden',name:'블랜더',noDisplay:true},
+        {id:'metadata',name:'Other',keywords:['블렌더','게산기']},
+        {id:'calc',name:'계산기',categories:['Utility']}
+    ]);
+    for (const [query,id] of [['블랜더','blender'],['카카옹톡','chat'],
+            ['카카오토','chat'],['시스탬 설정','sys'],['패인트','paint'],
+            ['블랜더'.normalize('NFD'),'blender']]) {
+        const results = logic.ranked(index,query,'');
+        assert.equal(results[0]?.entry.id,id,query);
+        assert.ok(results[0].tier > 1,query);
+        assert.equal(new Set(ids(results.map(result => result.entry))).size,results.length);
+    }
+    assert.deepEqual(ids(logic.matches(index,'게산기','')),['metadata']);
+    assert.deepEqual(ids(logic.matches(index,'블랜더','Network')),[]);
+    assert.deepEqual(ids(logic.ranked(index,'블랜더','',false).map(result => result.entry)),[]);
+    for (const query of ['블렘다','블랜더!','블랜','블랜더 1','블랜더 app','계산키 명령'])
+        assert.deepEqual(ids(logic.matches(index,query,'')),[],query);
+});
+
+test('Korean typo recovery ranks a whole name before a word and remains bounded', () => {
+    const index = logic.buildIndex([
+        {id:'word',name:'가나다 도구'},
+        {id:'whole',name:'가나다'},
+        ...['카','나','다','바','사','아','자'].map((syllable,i) => ({id:'other'+i,name:syllable+'나타'}))
+    ]);
+    const result = logic.ranked(index,'가나타','');
+    assert.equal(result.length,5);
+    assert.equal(result[0].entry.id,'whole');
+    assert.ok(result.every(row => row.tier > 1));
+    assert.equal(new Set(result.map(row => row.entry.id)).size,5);
+    const two = logic.buildIndex([{id:'word',name:'가나다 도구'},{id:'whole',name:'가나다'}]);
+    assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
+    const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
+    assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
+});
