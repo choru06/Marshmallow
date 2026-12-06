@@ -66,3 +66,46 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaises(NotesError) as refused:
                 render_preview(body)
             self.assertEqual(refused.exception.code, "preview-limit")
+
+    def test_preview_line_endings_share_the_same_limit(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from apps.native.notes_preview import MAX_PREVIEW_LINES, render_preview
+        from apps.native.notes_store import MAX_BODY, NotesError
+
+        class Document:
+            MarkdownFeature = SimpleNamespace(MarkdownDialectGitHub=1, MarkdownNoHTML=2)
+            setLayoutEnabled = Mock()
+            setMarkdown = Mock()
+
+            def toHtml(self):
+                return '<body><p>fixture</p></body>'
+
+        qt = {
+            'PySide6.QtCore': SimpleNamespace(QByteArray=bytes),
+            'PySide6.QtGui': SimpleNamespace(QTextDocument=Document, QFontDatabase=SimpleNamespace(
+                SystemFont=SimpleNamespace(FixedFont=0),
+                systemFont=lambda _: SimpleNamespace(family=lambda: 'monospace'))),
+        }
+        with patch.dict(sys.modules, qt):
+            for ending in ('\n', '\r\n', '\r', '\n\r\r\n'):
+                with self.subTest(ending=repr(ending)):
+                    Document.setMarkdown.reset_mock()
+                    breaks = ending.replace('\r\n', '\n').replace('\r', '\n').count('\n')
+                    body = ('- 한글 😀' + ending) * (MAX_PREVIEW_LINES // breaks + 1)
+                    with self.assertRaises(NotesError) as refused:
+                        render_preview(body)
+                    self.assertEqual(refused.exception.code, 'preview-limit')
+                    Document.setMarkdown.assert_not_called()
+            for ending in ('\n', '\r\n', '\r'):
+                with self.subTest(accepted=repr(ending)):
+                    Document.setMarkdown.reset_mock()
+                    body = ('- 한글 😀' + ending) * (MAX_PREVIEW_LINES - 1) + 'tail'
+                    self.assertEqual(render_preview(body), '<p>fixture</p>')
+                    Document.setMarkdown.assert_called_once_with(
+                        ('- 한글 😀\n') * (MAX_PREVIEW_LINES - 1) + 'tail', 3)
+            Document.setMarkdown.reset_mock()
+            with self.assertRaises(NotesError):
+                render_preview('x' * MAX_BODY + '\r\n')
+            Document.setMarkdown.assert_not_called()
