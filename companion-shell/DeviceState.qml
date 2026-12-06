@@ -57,7 +57,10 @@ Scope {
     property string powerProfileMessage: ""
     property var viewers: []
     readonly property bool detailed: viewers.length > 0
-    readonly property bool mutationBusy: mutationToken !== 0
+    // Full CLI snapshots retain an exclusive lease. Native results contain
+    // only one service's fields and may overlap other native services.
+    property var scopedMutations: ({})
+    readonly property bool mutationBusy: mutationToken !== 0 || Object.keys(scopedMutations).length > 0
     property int mutationToken: 0
     property var mutationOwner: null
     property int revision: 0
@@ -80,6 +83,10 @@ Scope {
         // Removing an output also destroys its Process. Release its write lease
         // so the other outputs can continue to refresh and change devices.
         if (mutationOwner === owner) finishMutation(mutationToken, null);
+        for (const key of Object.keys(scopedMutations)) {
+            const lease = scopedMutations[key];
+            if (lease.owner === owner) finishMutation(lease.token, null);
+        }
     }
     function object(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -220,6 +227,52 @@ Scope {
         activeRead = 0;
         Qt.callLater(pump);
     }
+    readonly property var scopedFields: ({
+        audio: ["sound", "mic"],
+        network: ["wifi"],
+        bluetooth: ["bluetooth", "btDevices"],
+        backlight: ["brightness", "brightnessControl"],
+        "power-profiles": ["powerProfile", "powerProfiles"]
+    })
+    function canBeginScopedMutation(scope) {
+        return Object.prototype.hasOwnProperty.call(scopedFields, scope)
+            && mutationToken === 0 && !Object.prototype.hasOwnProperty.call(scopedMutations, scope);
+    }
+    function beginScopedMutation(owner, scope) {
+        if (!canBeginScopedMutation(scope)) return 0;
+        if (activeRead) {
+            pending = true;
+            pendingFull = pendingFull || reader.full;
+        }
+        ++revision;
+        const token = ++serial;
+        const next = Object.assign({}, scopedMutations);
+        next[scope] = {owner: owner, token: token};
+        scopedMutations = next;
+        return token;
+    }
+    function finishScopedMutation(token, result) {
+        const scope = Object.keys(scopedMutations).find(key => scopedMutations[key].token === token);
+        if (!scope) return;
+        const answered = object(result) && typeof result.ok === "boolean";
+        const snapshot = answered ? plainSnapshot(result.value) : null;
+        // A native completion cannot replace another service or consume a
+        // queued full refresh. Reject the entire result on unexpected fields.
+        if (validPartial(snapshot) && Object.keys(snapshot).every(key => scopedFields[scope].includes(key))) {
+            if (value === null) { pending = true; pendingFull = true; }
+            accept(snapshot, false);
+            if (!result.ok && typeof result.message === "string") message = result.message;
+            else if (!stale) message = "";
+        } else {
+            failed();
+            pending = true;
+            pendingFull = true;
+        }
+        const next = Object.assign({}, scopedMutations);
+        delete next[scope];
+        scopedMutations = next;
+        Qt.callLater(pump);
+    }
     function beginMutation(owner) {
         if (mutationBusy) return 0;
         if (activeRead) {
@@ -232,7 +285,8 @@ Scope {
         return mutationToken;
     }
     function finishMutation(token, result) {
-        if (!token || token !== mutationToken) return;
+        if (!token) return;
+        if (token !== mutationToken) { finishScopedMutation(token, result); return; }
         const answered = object(result) && typeof result.ok === "boolean";
         if (answered && result.ok && validSnapshot(result.value, true)) {
             accept(result.value, true);
