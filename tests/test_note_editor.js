@@ -131,9 +131,9 @@ test('replace all uses original nonoverlapping literal matches without recursive
 });
 
 test('replacement preview validates budget and returns only the range and count', () => {
-    assert.deepEqual(replacementPlan('😀한글 한글', '한글', '$&', -1, true),
+    assert.deepEqual({...replacementPlan('😀한글 한글', '한글', '$&', -1, true)},
         {start:2,end:7,count:2});
-    assert.deepEqual(replacementPlan('aaaaa', 'aa', 'x', 2, false),
+    assert.deepEqual({...replacementPlan('aaaaa', 'aa', 'x', 2, false)},
         {start:2,end:4,count:1});
     assert.equal(replacementPlan('aaaaa', 'aa', 'x', 1, false), null);
     assert.equal(replacementPlan('a'.repeat(65536), 'a', 'aa', -1, true), null);
@@ -158,7 +158,7 @@ test('replacement preview and edit agree for every offset and literal query', ()
                     for (let offset = -1; offset <= source.length; offset++) {
                         const plan = replacementPlan(source, query, replacement, offset, all);
                         const edit = replacementEdit(source, query, replacement, offset, all);
-                        assert.deepEqual(plan, edit && {start:edit.start,end:edit.end,count:edit.count});
+                        assert.deepEqual(plan && {...plan}, edit && {start:edit.start,end:edit.end,count:edit.count});
                     }
                 }
             }
