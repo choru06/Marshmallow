@@ -2176,9 +2176,11 @@ Scope {
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: !visible ? "" : "배터리 " + scene.batteryState.percent + "% · "
-                        + (scene.charging ? "전원 연결" : scene.batteryState.critical ? "배터리 매우 부족"
-                            : scene.batteryState.low ? "배터리 부족" : "배터리 사용")
+                    // One sentence with the charging state ("배터리 42%, 충전 중").
+                    Accessible.name: !visible ? "" : scene.batteryState.spokenSummary
+                        || "배터리 " + scene.batteryState.percent + "%, "
+                            + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
+                                : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
                     ShellGlyph {
                         theme: scene.theme
                         tone: scene.charging ? scene.theme.berry : scene.theme.ink
