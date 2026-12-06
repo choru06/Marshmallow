@@ -49,6 +49,10 @@ ColumnLayout {
         readonly property var normalizedText: normalize(text)
         property bool dirty: false
         property bool rejected: false
+        // Undo, import or a preset can replace the saved value; an idle (or
+        // rejected) draft must not keep hiding it. A draft being typed stays.
+        readonly property var savedValue: settings.options[optionKey]
+        onSavedValueChanged: if (!activeFocus) { dirty = false; rejected = false; }
 
         Layout.fillWidth: true
         Layout.minimumHeight: 48

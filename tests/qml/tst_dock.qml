@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "shell" as Shell
+import "shell/app-icons" as Artwork
 
 Item {
     id: root
@@ -1247,6 +1248,22 @@ Item {
             compare(testTheme.pinnedApps.length, 8);
             testTheme.pinnedApps = [];
             verify(scene.islandNotice.indexOf("여덟 개") >= 0);
+        }
+        function test_uninstalled_pin_does_not_hold_a_dock_place() {
+            const installed = {};
+            for (let i = 0; i < 10; ++i)
+                if (i !== 3) installed["test.app" + i] = {id: "test.app" + i, name: "테스트 앱 " + i};
+            Artwork.AppIcons.entries = installed;
+            testTheme.pinnedApps = ["test.app0", "test.app1", "test.app2", "test.app3",
+                                    "test.app4", "test.app5", "test.app6", "test.app7"];
+            scene.islandNotice = "";
+            scene.togglePinned(installed["test.app9"]);
+            const pins = testTheme.pinnedApps;
+            Artwork.AppIcons.entries = ({});
+            testTheme.pinnedApps = [];
+            compare(pins, ["test.app0", "test.app1", "test.app2", "test.app4",
+                           "test.app5", "test.app6", "test.app7", "test.app9"]);
+            compare(scene.islandNotice.indexOf("여덟 개"), -1);
         }
     }
 }

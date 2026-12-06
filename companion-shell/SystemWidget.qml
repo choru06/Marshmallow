@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "SystemMetrics.js" as Metrics
 
 TouchButton {
     id: widget
@@ -25,6 +26,18 @@ TouchButton {
         cpu ? "CPU " + cpu : "",
         memory ? "RAM " + memory : ""
     ].filter(value => value !== "")
+    // About one minute of the existing 3 s samples; no timer of its own.
+    readonly property int historyLimit: 20
+    property var cpuHistory: []
+    property var memoryHistory: []
+    readonly property string trendDescription: [Metrics.trendSummary(cpuHistory, "CPU"),
+        Metrics.trendSummary(memoryHistory, "RAM")].filter(value => value).join(", ")
+    onMetricsChanged: {
+        if (!metrics) return;
+        cpuHistory = Metrics.pushSample(cpuHistory, metrics.cpuPercent, historyLimit);
+        memoryHistory = Metrics.pushSample(memoryHistory, metrics.memPercent, historyLimit);
+    }
+    Accessible.description: trendDescription
     readonly property string usageMessage: !cpu && !memory ? "사용량 정보 없음" : ""
 
     objectName: "widgetSystemControls"
@@ -48,6 +61,37 @@ TouchButton {
                 font.weight: Font.DemiBold
                 font.variableAxes: widget.theme.fontAxes(Font.DemiBold)
                 font.features: ({"tnum": 1})
+            }
+        }
+        Repeater {
+            model: [{name: "cpu", samples: widget.cpuHistory}, {name: "memory", samples: widget.memoryHistory}]
+            // Drawn only when its samples change and while the widget is shown.
+            Canvas {
+                id: spark
+                required property var modelData
+                readonly property var samples: modelData.samples
+                objectName: "systemSparkline_" + modelData.name
+                visible: samples.length >= 2
+                width: 40
+                height: widget.theme.typeScale.control
+                renderStrategy: Canvas.Cooperative
+                onSamplesChanged: if (visible && widget.visible) requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    const context = getContext("2d");
+                    context.reset();
+                    if (samples.length < 2) return;
+                    context.strokeStyle = widget.theme.secondary;
+                    context.lineWidth = 1.5;
+                    context.lineJoin = "round";
+                    context.beginPath();
+                    for (let index = 0; index < samples.length; index++) {
+                        const x = index * (width - 2) / (widget.historyLimit - 1) + 1 + (widget.historyLimit - samples.length) * (width - 2) / (widget.historyLimit - 1);
+                        const y = 1 + (height - 2) * (1 - samples[index] / 100);
+                        if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
+                    }
+                    context.stroke();
+                }
             }
         }
         Text {
