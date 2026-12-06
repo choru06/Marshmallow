@@ -30,7 +30,25 @@ function changeLoop(player, expectedPlayer, observed, modes) {
 // The command belongs to the player, track and visible action at press time.
 // Position ticks are intentionally not part of this snapshot.
 function transportSnapshot(media, action, offset) {
-    if (!media || !media.player || typeof media.trackKey !== "string" || !media.trackKey) return null;
+    if (!media || !media.player) return null;
+    // Player-level actions belong to the displayed player, not its song.
+    // The next target and the current pin intent are part of the visible action.
+    if (["cyclePlayer", "raisePlayer", "togglePlayerSelection"].includes(action)) {
+        if (typeof media[action] !== "function") return null;
+        const players = Array.isArray(media.players) ? media.players : [];
+        if (!players.includes(media.player)) return null;
+        let nextPlayer = null;
+        if (action === "cyclePlayer") {
+            if (players.length < 2) return null;
+            nextPlayer = players[(players.indexOf(media.player) + 1) % players.length];
+            if (!nextPlayer || nextPlayer === media.player) return null;
+        }
+        if (action === "raisePlayer" && media.canRaise !== true) return null;
+        if (action === "togglePlayerSelection" && typeof media.pinned !== "boolean") return null;
+        return {media, player: media.player, trackKey: "", action, playing: null, offset: 0,
+            nextPlayer, pinned: action === "togglePlayerSelection" ? media.pinned : null};
+    }
+    if (typeof media.trackKey !== "string" || !media.trackKey) return null;
     const capability = action === "toggle" ? "canToggle" : action === "previous" ? "canPrevious"
         : action === "next" ? "canNext" : action === "seekBy" ? "canSeek" : "";
     if (!capability || media[capability] !== true || typeof media[action] !== "function") return null;
@@ -41,11 +59,11 @@ function transportSnapshot(media, action, offset) {
 function sameTransport(pressed, current) {
     return !!pressed && !!current && pressed.media === current.media && pressed.player === current.player
         && pressed.trackKey === current.trackKey && pressed.action === current.action
-        && pressed.playing === current.playing && pressed.offset === current.offset;
+        && pressed.playing === current.playing && pressed.offset === current.offset
+        && pressed.nextPlayer === current.nextPlayer && pressed.pinned === current.pinned;
 }
 function applyTransport(pressed, current) {
     if (!sameTransport(pressed, current)) return false;
     if (current.action === "seekBy") return current.media.seekBy(current.offset, current.trackKey) === true;
-    current.media[current.action]();
-    return true;
+    return current.media[current.action]() !== false;
 }

@@ -220,6 +220,33 @@ Item {
             keyClick(Qt.Key_Return);
             compare(first.toggles, 1, "keyboard activation still works");
         }
+        function test_player_management_buttons_do_not_redirect_a_held_press() {
+            Mpris.players.values = [first, second, third];
+            verify(media.selectPlayer(first.dbusName));
+            waitForRendering(card);
+            const swap = findChild(card, "mediaCardPlayerNext");
+            const open = findChild(card, "mediaCardPlayerOpen");
+            const pin = findChild(card, "mediaCardSelectionMode");
+            mousePress(swap);
+            Mpris.players.values = [first, replacement, third];
+            mouseRelease(swap);
+            compare(media.player, first);
+            mousePress(open);
+            verify(media.selectPlayer(third.dbusName));
+            mouseRelease(open);
+            compare(first.raiseCalls, 0);
+            compare(third.raiseCalls, 0);
+            waitForRendering(card);
+            mouseClick(open);
+            compare(third.raiseCalls, 1);
+            mousePress(pin);
+            media.releasePlayer();
+            mouseRelease(pin);
+            verify(!media.pinned);
+            pin.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(media.pinned);
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};

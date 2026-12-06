@@ -243,7 +243,7 @@ Rectangle {
                 font.pixelSize: card.theme.typeScale.caption
                 color: card.theme.secondary
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardPlayerNext"
                 visible: card.playback.playerCount > 1
                 theme: card.theme
@@ -256,9 +256,9 @@ Rectangle {
                 ToolTip.visible: hovered
                 ToolTip.text: label
                 ToolTip.delay: 600
-                onClicked: card.playback.cyclePlayer()
+                transportCommand: "cyclePlayer"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardPlayerOpen"
                 visible: card.playback.canRaise === true
                 theme: card.theme
@@ -268,7 +268,7 @@ Rectangle {
                 plain: true
                 symbol: "apps"
                 label: card.playback.identity + " 열기"
-                onClicked: card.playback.raisePlayer()
+                transportCommand: "raisePlayer"
             }
         }
         // Keep the mode action in its own row: the existing player name and
@@ -356,7 +356,7 @@ Rectangle {
                 }
             }
         }
-        TouchButton {
+        TransportButton {
             id: selectionMode
             objectName: "mediaCardSelectionMode"
             theme: card.theme
@@ -368,7 +368,7 @@ Rectangle {
             accent: card.playback.pinned === true
             Accessible.description: card.playback.pinned === true
                 ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
-            onClicked: card.playback.togglePlayerSelection()
+            transportCommand: "togglePlayerSelection"
         }
         GridLayout {
             id: queueControls

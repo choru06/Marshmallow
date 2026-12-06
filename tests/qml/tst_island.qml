@@ -666,6 +666,23 @@ Item {
             compare(button.activeFocus, true);
             compare(second.toggles, 0, "mode selection does not toggle playback");
         }
+        function test_island_player_switch_does_not_redirect_a_held_press() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            island.expand();
+            waitForRendering(island);
+            const swap = findChild(island, "islandPlayerNext");
+            const guard = findChild(swap, "mediaActionGuard");
+            verify(guard !== null);
+            mousePress(swap);
+            verify(media.selectPlayer(second.dbusName));
+            verify(guard.invalidated);
+            mouseRelease(swap);
+            compare(media.player, second);
+            waitForRendering(island);
+            mouseClick(swap);
+            compare(media.player, first);
+        }
         function test_media_capabilities_disable_unavailable_actions() {
             first.canGoPrevious = false;
             first.canGoNext = false;
