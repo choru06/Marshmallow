@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import "RecentFileView.js" as FileView
+import "ListSync.js" as ListSync
 
 Group {
     id: card
@@ -30,9 +31,25 @@ Group {
     readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
     readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
     readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode, selectedExtension)
+    ListModel { id: fileRows }
+    function syncRows() {
+        if (!fileRows || !Array.isArray(shownRows)) return;
+        const values = Object.create(null);
+        const keys = [];
+        for (const row of shownRows) {
+            keys.push(row.id);
+            const hasMetadata = FileView.validProperties(row, row.id);
+            values[row.id] = {recordName: row.name, recordFolder: row.folder,
+                recordCanOpen: row.canOpen, recordSizeBytes: hasMetadata ? row.sizeBytes : "",
+                recordModifiedMs: hasMetadata ? row.modifiedMs : 0};
+        }
+        ListSync.syncKeyed(fileRows, "recordId", keys, values);
+    }
+    Component.onCompleted: syncRows()
     onShownRowsChanged: {
         expandedId = FileView.retainedExpandedId(shownRows, expandedId);
         retainProperties();
+        syncRows();
     }
     onExpandedIdChanged: retainProperties()
     onCompactChanged: {
@@ -92,9 +109,11 @@ Group {
     }
     function refresh() {
         if (!requested || busy) return;
-        recentRows = [];
+        // Keep the old layout while reading, but never keep stale properties
+        // or allow actions until the new snapshot has been validated.
+        clearProperties();
         const command = metadataMode ? "list-properties" : "list";
-        start(command, [command]);
+        if (!start(command, [command])) recentRows = [];
     }
     function toggleDetails(id) {
         if (!requested || busy || !compact) return;
@@ -157,6 +176,7 @@ Group {
                 return;
             }
             if (!result.ok || !result.value) {
+                if (kind === "list" || kind === "list-properties") card.recentRows = [];
                 card.message = result.message || "최근 파일을 확인하지 못했습니다. 다시 시도하세요.";
                 return;
             }
@@ -164,6 +184,7 @@ Group {
                 if ((kind === "list-properties") !== card.metadataMode) return;
                 if (!card.validRows(result.value.rows)
                         || (card.metadataMode && !FileView.validMetadataRows(result.value.rows))) {
+                    card.recentRows = [];
                     card.message = "최근 파일 기록을 확인하지 못했습니다.";
                     return;
                 }
@@ -314,51 +335,58 @@ Group {
         }
         Repeater {
             id: fileRepeater
-            model: card.shownRows
+            model: fileRows
             ColumnLayout {
                 id: entry
-                required property var modelData
+                required property string recordId
+                required property string recordName
+                required property string recordFolder
+                required property bool recordCanOpen
+                required property string recordSizeBytes
+                required property double recordModifiedMs
+                readonly property var record: ({id: recordId, name: recordName, folder: recordFolder,
+                    canOpen: recordCanOpen, sizeBytes: recordSizeBytes, modifiedMs: recordModifiedMs})
                 readonly property alias fileControl: openFile
                 readonly property alias folderControl: openFolder
                 readonly property alias disclosureControl: disclosure
-                readonly property bool detailsVisible: !card.compact || card.expandedId === modelData.id
+                readonly property bool detailsVisible: !card.compact || card.expandedId === recordId
                 Layout.fillWidth: true
                 spacing: 4
                 TouchButton {
                     id: disclosure
-                    objectName: "recentDetails_" + entry.modelData.id
+                    objectName: "recentDetails_" + entry.record.id
                     theme: card.theme
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     visible: card.compact
                     enabled: !card.busy
                     accent: entry.detailsVisible
-                    text: (entry.detailsVisible ? "▾ " : "▸ ") + entry.modelData.name
-                    label: entry.modelData.name + (entry.detailsVisible ? " 상세 접기" : " 상세 펼치기")
-                    Accessible.description: entry.modelData.folder
-                    onClicked: card.toggleDetails(entry.modelData.id)
+                    text: (entry.detailsVisible ? "▾ " : "▸ ") + entry.record.name
+                    label: entry.record.name + (entry.detailsVisible ? " 상세 접기" : " 상세 펼치기")
+                    Accessible.description: entry.record.folder
+                    onClicked: card.toggleDetails(entry.record.id)
                 }
                 ToolLabel {
                     theme: card.theme
                     heading: true
                     visible: !card.compact
-                    text: entry.modelData.name
+                    text: entry.record.name
                 }
                 ToolLabel {
                     theme: card.theme
                     visible: entry.detailsVisible
-                    text: entry.modelData.folder
+                    text: entry.record.folder
                     maximumLineCount: 2
                     elide: Text.ElideRight
-                    Accessible.name: entry.modelData.folder
+                    Accessible.name: entry.record.folder
                 }
                 ToolLabel {
-                    objectName: "recentSortMetric_" + entry.modelData.id
+                    objectName: "recentSortMetric_" + entry.record.id
                     theme: card.theme
-                    visible: card.metadataMode && FileView.validProperties(entry.modelData, entry.modelData.id)
+                    visible: card.metadataMode && FileView.validProperties(entry.record, entry.record.id)
                     text: visible ? (card.sortMode.startsWith("size-")
-                        ? "크기: " + FileView.formatSize(entry.modelData.sizeBytes)
-                        : "수정 시각: " + Qt.formatDateTime(new Date(entry.modelData.modifiedMs), "yyyy-MM-dd hh:mm:ss")) : ""
+                        ? "크기: " + FileView.formatSize(entry.record.sizeBytes)
+                        : "수정 시각: " + Qt.formatDateTime(new Date(entry.record.modifiedMs), "yyyy-MM-dd hh:mm:ss")) : ""
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -368,57 +396,57 @@ Group {
                     rowSpacing: 4
                     TouchButton {
                         id: openFile
-                        objectName: "recentOpen_" + entry.modelData.id
+                        objectName: "recentOpen_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
-                        visible: entry.modelData.canOpen
+                        visible: entry.record.canOpen
                         enabled: !card.busy
                         text: "파일 열기"
-                        label: entry.modelData.name + " 열기"
-                        onClicked: card.select(entry.modelData.id, "file")
+                        label: entry.record.name + " 열기"
+                        onClicked: card.select(entry.record.id, "file")
                     }
                     TouchButton {
                         id: openFolder
-                        objectName: "recentFolder_" + entry.modelData.id
+                        objectName: "recentFolder_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
                         enabled: !card.busy
                         text: "폴더 열기"
-                        label: entry.modelData.name + "의 폴더 열기"
-                        onClicked: card.select(entry.modelData.id, "folder")
+                        label: entry.record.name + "의 폴더 열기"
+                        onClicked: card.select(entry.record.id, "folder")
                     }
                     TouchButton {
-                        objectName: "recentCopyName_" + entry.modelData.id
+                        objectName: "recentCopyName_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
-                        enabled: !card.busy && FileView.copyValue(entry.modelData, "name") !== null
+                        enabled: !card.busy && FileView.copyValue(entry.record, "name") !== null
                         text: "파일명 복사"
-                        label: entry.modelData.name + " 파일명 복사"
-                        onClicked: card.copyRecord(entry.modelData.id, "name")
+                        label: entry.record.name + " 파일명 복사"
+                        onClicked: card.copyRecord(entry.record.id, "name")
                     }
                     TouchButton {
-                        objectName: "recentCopyPath_" + entry.modelData.id
+                        objectName: "recentCopyPath_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
-                        enabled: !card.busy && FileView.copyValue(entry.modelData, "path") !== null
+                        enabled: !card.busy && FileView.copyValue(entry.record, "path") !== null
                         text: "경로 복사"
-                        label: entry.modelData.name + " 전체 경로 복사"
-                        onClicked: card.copyRecord(entry.modelData.id, "path")
+                        label: entry.record.name + " 전체 경로 복사"
+                        onClicked: card.copyRecord(entry.record.id, "path")
                     }
                     TouchButton {
-                        objectName: "recentProperties_" + entry.modelData.id
+                        objectName: "recentProperties_" + entry.record.id
                         theme: card.theme
                         Layout.fillWidth: true
                         enabled: !card.busy
-                        text: card.propertiesId === entry.modelData.id && card.fileProperties ? "속성 다시 확인" : "속성 확인"
-                        label: entry.modelData.name + " 파일 속성 확인"
-                        onClicked: card.inspect(entry.modelData.id)
+                        text: card.propertiesId === entry.record.id && card.fileProperties ? "속성 다시 확인" : "속성 확인"
+                        label: entry.record.name + " 파일 속성 확인"
+                        onClicked: card.inspect(entry.record.id)
                     }
                 }
                 ToolLabel {
-                    objectName: "recentPropertiesText_" + entry.modelData.id
+                    objectName: "recentPropertiesText_" + entry.record.id
                     theme: card.theme
-                    visible: entry.detailsVisible && card.propertiesId === entry.modelData.id && card.fileProperties !== null
+                    visible: entry.detailsVisible && card.propertiesId === entry.record.id && card.fileProperties !== null
                     text: visible ? "크기: " + FileView.formatSize(card.fileProperties.sizeBytes)
                         + "\n수정 시각: " + Qt.formatDateTime(new Date(card.fileProperties.modifiedMs), "yyyy-MM-dd hh:mm:ss") : ""
                     Accessible.role: Accessible.StaticText
