@@ -234,6 +234,22 @@ def spawn_opener(command):
     return child
 
 
+def handoff_opener(command):
+    """Observe immediate rejection; do not wait for or kill the opened app."""
+    child = spawn_opener(command)
+    expires = time.monotonic() + OPEN_HANDOFF_GRACE
+    while True:
+        finished, status = os.waitpid(child, os.WNOHANG)
+        if finished:
+            if os.waitstatus_to_exitcode(status) != 0:
+                raise OSError("The desktop opener rejected the request")
+            return
+        remaining = expires - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.02, remaining))
+
+
 def open_result(kind, filename):
     if kind not in ("file", "folder") or not FILENAME.fullmatch(filename):
         raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
@@ -266,18 +282,7 @@ def open_target(kind, target):
         # xdg-open may stay alive for as long as the application it launches.
         # Transfer this explicit request to an independent session and release
         # every pipe before replying, so leaving the shell does not close it.
-        child = spawn_opener([opener, destination.as_uri()])
-        expires = time.monotonic() + OPEN_HANDOFF_GRACE
-        while True:
-            finished, status = os.waitpid(child, os.WNOHANG)
-            if finished:
-                if os.waitstatus_to_exitcode(status) != 0:
-                    raise OSError("The desktop opener rejected the request")
-                break
-            remaining = expires - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(0.02, remaining))
+        handoff_opener([opener, destination.as_uri()])
     except OSError as error:
         raise CaptureError("open-failed", "열지 못했습니다. 경로를 복사해 파일 관리자에서 열어 주세요.") from error
     # Success means that the request was handed off, not that a viewer finished.
