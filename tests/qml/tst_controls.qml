@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 import "../../companion-shell/standalone" as Standalone
 
@@ -184,6 +185,8 @@ Item {
             scene.sessionExtras = null;
             findChild(controls, "controlsScroller").contentY = 0;
             controls.diagnosticRows = [];
+            controls.diagnosticReport = "";
+            controls.diagnosticAccept = false;
             controls.diagnosticMessage = "";
             // A saved-network or nearby join left pending by an earlier case
             // would otherwise disable every Wi-Fi row in the next one.
@@ -1683,6 +1686,28 @@ Item {
             verify(controls.diagnosticRows.some(row=>row.label==="시스템 트레이" && row.value==="외부 서비스 사용 중"));
             verify(controls.diagnosticRows.some(row=>row.label==="Fcitx5 현재 입력기" && row.value==="hangul"));
             verify(controls.diagnosticMessage.includes("관측"));
+            const copy=findChild(controls,"standaloneDiagnosticsCopy");
+            tryVerify(()=>copy.enabled && copy.width>=48 && copy.height>=48);
+            Quickshell.clipboardText="기존 클립보드";
+            activate("standaloneDiagnosticsCopy");
+            verify(Quickshell.clipboardText.includes("컴포지터: niri"));
+            verify(!Quickshell.clipboardText.includes("hangul"));
+            verify(!Quickshell.clipboardText.includes("keyboard-us"));
+            verify(controls.diagnosticMessage.includes("복사"));
+            activate("standaloneDiagnosticsRefresh");
+            verify(!copy.enabled);
+            verify(!controls.copyDiagnostics());
+            controls.infoExpanded=false;
+            compare(controls.diagnosticReport,"");
+            controls.infoExpanded=true;
+            activate("standaloneDiagnosticsToggle");
+            // The old request cannot become the new opening's report.
+            finishRequest(request,value);
+            compare(controls.diagnosticReport,"");
+            verify(!copy.enabled);
+            activate("standaloneDiagnosticsRefresh");
+            finishRequest(request,value);
+            verify(copy.enabled);
             activate("standaloneDiagnosticsToggle");
             verify(!controls.diagnosticsExpanded);
             compare(scene.actions.length,0);

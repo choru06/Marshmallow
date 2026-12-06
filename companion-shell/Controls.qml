@@ -711,6 +711,7 @@ Item {
         storageAccept = false;
         storageSpace = null;
         storageMessage = "";
+        diagnosticsExpanded = false;
     }
     function refreshStorage() {
         if (!infoExpanded || storageRequest.running) return;
@@ -847,26 +848,48 @@ Item {
     property bool diagnosticsExpanded: false
     property var diagnosticRows: []
     property string diagnosticMessage: ""
+    property string diagnosticReport: ""
+    property bool diagnosticAccept: false
+    readonly property bool diagnosticCopyReady: visible && infoExpanded && diagnosticsExpanded
+        && stateModel.standaloneMode === true && !diagnosticsRequest.running && diagnosticReport !== ""
+    onDiagnosticsExpandedChanged: if (!diagnosticsExpanded) {
+        diagnosticAccept = false;
+        diagnosticRows = [];
+        diagnosticReport = "";
+        diagnosticMessage = "";
+    }
     function refreshDiagnostics() {
-        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || diagnosticsRequest.running) return;
+        if (stateModel.standaloneMode !== true || !diagnosticsExpanded || !infoExpanded) return;
         diagnosticRows=[];
+        diagnosticReport="";
+        if (diagnosticsRequest.running) {
+            diagnosticMessage=qsTr("이전 점검이 끝나면 다시 확인하세요.");
+            return;
+        }
         diagnosticMessage=qsTr("확인하는 중입니다.");
-        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"]))
+        diagnosticAccept=true;
+        if (!diagnosticsRequest.start(["python3","-B",Quickshell.shellPath("standalone/session_diagnostics.py"),"--bridge"])) {
+            diagnosticAccept=false;
             diagnosticMessage=qsTr("점검을 시작하지 못했습니다.");
+        }
+    }
+    function copyDiagnostics() {
+        if (!diagnosticCopyReady) return false;
+        Quickshell.clipboardText = diagnosticReport;
+        diagnosticMessage=qsTr("개인 정보가 제외된 점검 결과를 복사했습니다.");
+        return true;
     }
     BridgeProcess {
         id: diagnosticsRequest
         objectName: "standaloneDiagnosticRequest"
         onFinished: result => {
-            if (!controls.diagnosticsExpanded || controls.stateModel.standaloneMode !== true) return;
+            if (!controls.diagnosticAccept || !controls.diagnosticsExpanded || !controls.infoExpanded
+                    || controls.stateModel.standaloneMode !== true) return;
+            controls.diagnosticAccept=false;
             const rows=result.ok ? Standalone.diagnosticRows(result.value) : null;
             const owners = result.ok && result.value && result.value.ownership;
-            if (rows && owners) {
-                const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
-                for (const [name, label] of [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]])
-                    rows.push({label:label, value:labels[owners[name]] || labels.unknown});
-            }
-            controls.diagnosticRows=rows || [];
+            controls.diagnosticRows=rows ? rows.concat(owners ? Standalone.diagnosticOwnershipRows(owners) : []) : [];
+            controls.diagnosticReport=rows ? Standalone.diagnosticReport(result.value) : "";
             controls.diagnosticMessage=rows ? qsTr("지금 관측된 상태입니다. 실제 동작까지 보장하지는 않습니다.")
                 : qsTr("점검에 실패했습니다. 다시 확인하세요.");
         }
@@ -4395,6 +4418,15 @@ Item {
                                     font.pixelSize:controls.theme.typeScale.caption
                                 }
                             }
+                        }
+                        ActionButton {
+                            objectName:"standaloneDiagnosticsCopy"
+                            Layout.fillWidth:true
+                            text:qsTr("점검 결과 복사")
+                            plain:true
+                            enabled:controls.diagnosticCopyReady
+                            Accessible.description:qsTr("개인 경로와 입력기 이름을 제외한 연결 상태를 복사합니다.")
+                            onClicked:controls.copyDiagnostics()
                         }
                         ActionButton {
                             objectName:"standaloneDiagnosticsRefresh"
