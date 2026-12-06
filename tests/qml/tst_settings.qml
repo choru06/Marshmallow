@@ -667,12 +667,17 @@ TestCase {
         compare(status.text, "사진을 골라 주세요.");
         verify(artwork.visible);
         // A local photo, given as a file URL, is saved as a plain path and covers the artwork.
+        verify(config.setOption("reducedMotion", false));
+        store.finishSave();
         page.editPath(Qt.resolvedUrl("../../art/Lockscreen-Landscape.png").toString());
         verify(page.usePath());
         verify(config.editingOptions.wallpaperMediaPath.startsWith("/"));
         tryCompare(preview, "mediaReady", true, 5000);
+        const photo = findChild(page, "nativeWallpaperImage");
+        verify(photo.opacity < 1, "the decoded photo starts fading in");
+        verify(artwork.visible, "the artwork still fills the preview during the fade");
         tryCompare(artwork, "visible", false);
-        compare(findChild(page, "nativeWallpaperImage").fillMode, Image.PreserveAspectCrop);
+        compare(photo.fillMode, Image.PreserveAspectCrop);
         compare(status.text, "Lockscreen-Landscape.png");
         store.finishSave();
         tryCompare(page, "submitting", false);
