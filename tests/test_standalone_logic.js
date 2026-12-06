@@ -614,3 +614,28 @@ test("selected window minimize and restore require observed state and capability
  assert.equal(context.layoutTarget(a,"restore",caps),null);
  assert.equal(context.layoutTarget(a,"close",["window-close"]),null);
 });
+
+
+test("shareable diagnostics excludes user supplied IDs and unrecognized fields",()=>{
+    const value={schema:1,backend:"niri",waylandSocket:true,pipewireSocket:false,managedSession:"ready",
+        services:{portal:"running",fcitx5:"not-running",screensaver:"unknown"},
+        portalVersions:{ScreenCast:5,Screenshot:2,FileChooser:3,GlobalShortcuts:null},
+        imeEnvironment:{GTK_IM_MODULE:"fcitx",QT_IM_MODULE:"unset",XMODIFIERS:"other"},
+        tools:{swaylock:true,grim:true,slurp:false,spectacle:false},
+        ownership:{notifications:"ready",tray:"__proto__",impanel:"external-owner",fcitx5:"unknown"},
+        inputMethods:{current:"private-engine",configured:["private-engine","keyboard-us"]},
+        private:"/home/private-user",note:"private Wi-Fi"};
+    const snapshot=JSON.stringify(value);
+    const report=context.diagnosticReport(value);
+    assert.ok(report.startsWith("마시멜로 연결 상태 점검\n"));
+    assert.ok(report.includes("컴포지터: niri"));
+    assert.ok(report.includes("PipeWire 소켓: 없음"));
+    assert.ok(report.includes("시스템 트레이: 확인할 수 없음"));
+    assert.ok(report.includes("입력 후보창: 외부 서비스 사용 중"));
+    for(const secret of ["private","keyboard-us","__proto__","[object Object]","Fcitx5 현재 입력기"])
+        assert.ok(!report.includes(secret),secret);
+    assert.equal(JSON.stringify(value),snapshot);
+    assert.equal(context.diagnosticReport({...value,backend:"/home/private"}),"");
+    assert.equal(context.diagnosticReport(null),"");
+    assert.ok(context.diagnosticReport({...value,ownership:null}).includes("시스템 트레이: 확인할 수 없음"));
+});

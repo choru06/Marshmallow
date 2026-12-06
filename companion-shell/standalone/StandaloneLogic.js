@@ -190,6 +190,24 @@ function diagnosticRows(v) {
     }
     return rows;
 }
+// Ownership is a fixed status vocabulary, not a bus identity or arbitrary string.
+function diagnosticOwnershipRows(owners) {
+    const labels = {ready:"준비됨", "external-owner":"외부 서비스 사용 중", unavailable:"사용 불가", unknown:"확인할 수 없음"};
+    return [["notifications","알림"],["tray","시스템 트레이"],["impanel","입력 후보창"],["fcitx5","입력기 서비스"]].map(([name,label]) => {
+        const status = owners && owners[name];
+        return {label:label, value:typeof status === "string" && Object.prototype.hasOwnProperty.call(labels,status)
+            ? labels[status] : labels.unknown};
+    });
+}
+// Shared report deliberately omits even validated, user-configurable engine IDs.
+// Only fixed labels and validated observation values are serialized.
+function diagnosticReport(value) {
+    if (!value || typeof value !== "object") return "";
+    const rows = diagnosticRows(Object.assign({},value,{inputMethods:null}));
+    if (!rows) return "";
+    return ["마시멜로 연결 상태 점검", "관측된 상태이며 실제 동작을 보장하지 않습니다."].concat(
+        rows.concat(diagnosticOwnershipRows(value.ownership)).map(row=>row.label+": "+row.value)).join("\n");
+}
 function screenLayout(screens) {
     const rows=[], names=new Set();
     for (const screen of screens || []) {
