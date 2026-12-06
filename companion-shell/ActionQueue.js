@@ -2,7 +2,7 @@
 
 // Consecutive writes to the same setting can share a slot. Relative changes
 // and toggles keep their order, including when the queue is full.
-function append(queue, verb, argument, limit) {
+function append(queue, verb, argument, limit, nativeEpoch) {
     // Session and power-mode choices require an immediate, explicit request.
     if (verb === "session" || verb === "power-profile" || verb === "wifi-disconnect") return null;
     const result = queue.slice();
@@ -10,13 +10,22 @@ function append(queue, verb, argument, limit) {
     const absolute = (action, value) => action === "volume" || action === "mic-volume" || action === "brightness" || action === "set-sink"
         || ((action === "wifi" || action === "bluetooth" || action === "dnd") && ["on", "off"].includes(value))
         || (action === "mic" && ["mute", "unmute"].includes(value));
+    // Retain dispatch provenance when a queued native gesture is coalesced.
+    // Untagged entries preserve the existing CLI queue format.
+    const entry = typeof nativeEpoch === "string" && nativeEpoch !== "" ? [verb, argument, nativeEpoch] : [verb, argument];
     if (latest && latest[0] === verb && absolute(verb, argument) && absolute(verb, latest[1]))
-        result[result.length - 1] = [verb, argument];
+        result[result.length - 1] = entry;
     else if (result.length < limit)
-        result.push([verb, argument]);
+        result.push(entry);
     else
         return null;
     return result;
+}
+
+// A native write queued against a retired service must not be dispatched
+// through a different daemon or silently become a legacy CLI write.
+function retiredNative(entry, epoch, available) {
+    return typeof entry[2] === "string" && (entry[2] !== epoch || !available);
 }
 
 function response(text) {

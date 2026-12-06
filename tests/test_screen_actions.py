@@ -635,6 +635,40 @@ QtObject {
         self.assertFalse(self.daemon.property("running"))
         self.assertEqual(len(value(self.daemon,"writes")),2)
 
+    def test_queued_native_radio_is_not_replayed_after_service_replacement(self):
+        self.advertise_parallel_actions()
+        call(self.a,"runAction","wifi","off")
+        call(self.b,"runAction","wifi","on")
+        queued = value(self.b,"actionQueue")
+        self.assertEqual(queued[0][:2],["wifi","on"])
+        self.assertIsInstance(queued[0][2],str)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":False,"value":None}))
+        # A new owner appears before the first request completes.
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "parallelActions":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        self.reply_radio(False,"unavailable",True)
+        QTest.qWait(10)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_orphaned_radio_request_still_blocks_session_actions(self):
+        self.advertise_parallel_actions()
+        self.b.setProperty("sessionActions",["logout"])
+        call(self.a,"runAction","wifi","off")
+        self.a.deleteLater()
+        self.a = None
+        QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertFalse(call(self.b,"runAction","session","logout"))
+        self.assertEqual(self.worker_b.property("starts"),0)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.reply_radio(True)
+        self.assertTrue(call(self.b,"runAction","session","logout"))
+        self.assertEqual(self.command(self.worker_b),["session","logout"])
+
     def test_native_audio_during_wifi_on_same_and_other_output(self):
         self.enable_native_radios()
         self.a.setProperty("audioState", self.audio)

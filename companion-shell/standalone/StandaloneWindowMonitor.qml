@@ -106,11 +106,22 @@ QtObject {
     // One reply slot per service, but only a daemon advertising the
     // concurrent action contract can receive multiple device writes.
     property bool parallelRadioActions: false
+    property int radioGeneration: 0
+    property var radioServiceEpochs: ({})
     property var radioSlots: ({})
     readonly property bool radioBusy: Object.keys(radioSlots).length > 0
     property string recoveryMessage: ""
     function radioService(verb) {
         return verb === "brightness" ? "backlight" : Logic.radioService(verb);
+    }
+    function radioQueueEpoch(verb) {
+        const service = radioService(verb);
+        return service ? radioGeneration + ":" + (radioServiceEpochs[service] || 0) : "";
+    }
+    function retireRadioService(service) {
+        const next = Object.assign({},radioServiceEpochs);
+        next[service] = (next[service] || 0) + 1;
+        radioServiceEpochs = next;
     }
     function radioBusyFor(verb) {
         if (terminating || windowRecoveryPending) return true;
@@ -210,6 +221,7 @@ QtObject {
         }
     }
     function deferRecovery(message) {
+        if (!windowRecoveryPending) radioGeneration++;
         windowRecoveryPending = true;
         recoveryMessage = message;
         invalidate(message);
@@ -248,6 +260,8 @@ QtObject {
                 if (valid && (v.brightness === null || (Number.isInteger(v.brightness) && v.brightness >= 0 && v.brightness <= 100)) && typeof v.brightnessControl === "boolean") {
                     fields.brightness = v.brightness; fields.brightnessControl = v.brightnessControl;
                 }
+                if (nativeFields.brightnessControl === true && fields.brightnessControl !== true)
+                    retireRadioService("backlight");
             } else if (value.service === "power-capabilities") {
                 delete fields.powerCapabilities;
                 const p = valid && v.powerCapabilities;
@@ -270,6 +284,8 @@ QtObject {
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
         controls[service + "Join"] = service === "network" && !!record && !!record.value && value.value.joinControl === true;
         if (service === "bluetooth") controls.bluetoothPairing = !!record && !!record.value && value.value.pairingControl === true;
+        if ([service, service + "Connection", service + "Join"].some(key => radioControls[key] === true && controls[key] !== true))
+            retireRadioService(service);
         radioControls = controls;
     }
     function canRadio(verb) {
@@ -308,6 +324,7 @@ QtObject {
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
+        radioGeneration++;
         windowRecoveryPending = false;
         recoveryMessage = "";
         parallelRadioActions = false;
@@ -338,6 +355,7 @@ QtObject {
         launchCheck.restart();
     }
     function helperStopped() {
+        radioGeneration++;
         windowRecoveryPending = false;
         recoveryMessage = "";
         parallelRadioActions = false;

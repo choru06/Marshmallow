@@ -206,11 +206,13 @@ test('production session dispatch refuses busy requests in Plasma and standalone
     for (const standaloneMode of [false, true]) {
         const kinds = standaloneMode ? ['lock', 'logout', 'suspend'] : ['lock', 'logout', 'reboot', 'shutdown'];
         for (const kind of kinds) {
-            for (const busy of ['running', 'mutationToken', 'queue', 'shared']) {
+            for (const busy of ['running', 'mutationToken', 'queue', 'shared', ...(standaloneMode ? ['orphan-radio','recovering'] : [])]) {
                 const pending = busy === 'queue' ? [['volume', '65']] : [];
                 const calls = [];
                 const scope = {
-                    standaloneMode, sessionActions: kinds, actionMessage: '', lockRouter: null, page: '', microphoneSelectionBusy: false,
+                    standaloneMode, standaloneMonitor: standaloneMode,
+                    taskMonitor: {radioBusy: busy === 'orphan-radio', windowRecoveryPending: busy === 'recovering', terminating: false},
+                    sessionActions: kinds, actionMessage: '', lockRouter: null, page: '', microphoneSelectionBusy: false,
                     action: {running: busy === 'running', mutationToken: busy === 'mutationToken' ? 1 : 0},
                     actionQueue: pending.slice(), deviceState: {mutationBusy: busy === 'shared'},
                     ActionQueue: queue, deviceActionBlocked: () => false,
@@ -225,6 +227,8 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 // Merely becoming idle must not dispatch a session action.
                 scope.action = {running: false, mutationToken: 0};
                 scope.deviceState.mutationBusy = false;
+                scope.taskMonitor.radioBusy = false;
+                scope.taskMonitor.windowRecoveryPending = false;
                 scope.actionQueue = [];
                 assert.deepEqual(calls, []);
                 assert.equal(run('session', kind), true);
@@ -287,4 +291,17 @@ test('production power profile dispatch rejects contention and rechecks live sup
         assert.equal(run('power-profile','power-saver'),true,reason);
         assert.deepEqual(calls,[['power-profile','power-saver']]);
     }
+});
+
+test('queued native gestures keep their epoch through coalescing and cannot be replayed on a new service', () => {
+    const old = queue.append([], 'brightness', '20', 1, '2:0');
+    assert.deepEqual(plain(old), [['brightness','20','2:0']]);
+    const pending = queue.append(old, 'brightness', '70', 1, '2:0');
+    assert.deepEqual(plain(pending), [['brightness','70','2:0']]);
+    assert.equal(queue.retiredNative(pending[0], '2:0', true), false);
+    assert.equal(queue.retiredNative(pending[0], '2:0', false), true);
+    assert.equal(queue.retiredNative(pending[0], '2:1', true), true);
+    assert.equal(queue.retiredNative(pending[0], '3:0', true), true);
+    assert.deepEqual(plain(queue.append(pending, 'brightness', '80', 1, '3:0')), [['brightness','80','3:0']]);
+    assert.equal(queue.retiredNative(['brightness','70'], '', false), false);
 });

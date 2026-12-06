@@ -176,6 +176,8 @@ Scope {
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
         function onRadioSlotsChanged() { Qt.callLater(scene.nextAction); }
         function onParallelRadioActionsChanged() { Qt.callLater(scene.nextAction); }
+        function onRadioGenerationChanged() { Qt.callLater(scene.nextAction); }
+        function onRadioServiceEpochsChanged() { Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || !scene.nativeRadioTokens[verb]) return;
             scene.finishRadioSlot(verb,result);
@@ -1543,7 +1545,8 @@ Scope {
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.
         if (verb === "session") {
-            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy
+                    || (standaloneMonitor && (taskMonitor.radioBusy || taskMonitor.windowRecoveryPending || taskMonitor.terminating))) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
             }
@@ -1557,6 +1560,13 @@ Scope {
             startAction(verb,arg);
             return true;
         }
+        // Do not accumulate new D-Bus gestures during an uncertain transport
+        // recovery. Native audio still has its independent PipeWire path.
+        if (standaloneMonitor && taskMonitor.radioService(verb)
+                && (taskMonitor.windowRecoveryPending || taskMonitor.terminating)) {
+            actionMessage = "기기 제어 연결을 다시 확인한 뒤 시도하세요.";
+            return false;
+        }
         // PipeWire writes are independently confirmed; do not wait for a
         // native D-Bus radio request on this or another output.
         if (nativeAudio(verb) && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
@@ -1566,7 +1576,8 @@ Scope {
         if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)
                 || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
-            const queued = ActionQueue.append(actionQueue, verb, arg, 8);
+            const epoch = nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "";
+            const queued = ActionQueue.append(actionQueue, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
             else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
             Qt.callLater(nextAction);
@@ -1599,6 +1610,13 @@ Scope {
     function nextAction() {
         if (action.running || actionQueue.length === 0) return;
         const next = actionQueue[0];
+        if (typeof next[2] === "string" && ActionQueue.retiredNative(next,
+                standaloneMonitor ? taskMonitor.radioQueueEpoch(next[0]) : "", nativeRadio(next[0]))) {
+            actionQueue = actionQueue.slice(1);
+            actionMessage = "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
+            Qt.callLater(nextAction);
+            return;
+        }
         if (action.mutationToken && !nativeAudio(next[0])) return;
         if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(next[0]) && !nativeAudio(next[0])) return;
         if (deviceActionBlocked(next[0])) return;
