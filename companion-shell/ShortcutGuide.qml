@@ -46,7 +46,7 @@ Item {
             placeholderText: "동작 또는 키 검색"
             maximumLength: 120
             Layout.minimumWidth: 48
-            onTextChanged: scroller.scrollToTop()
+            onTextChanged: if (scroller) scroller.scrollToTop()
             Keys.onEscapePressed: event => guide.handleEscape(event)
             Keys.onDownPressed: event => {
                 if (inputMethodComposing || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {

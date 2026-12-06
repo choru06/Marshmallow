@@ -48,6 +48,7 @@ Item {
         readonly property var theme: palette
         property bool standaloneMode: true
         property bool profileShortcuts: true
+        property var profileKeymap: ({})
     }
     Shell.ShortcutGuide {
         id: guide
