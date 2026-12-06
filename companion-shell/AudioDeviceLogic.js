@@ -152,3 +152,20 @@ function percent(node) {
     const volume = Number(node.audio.volume);
     return Number.isFinite(volume) && volume >= 0 ? Math.round(volume * 100) : -1;
 }
+
+// A numeric PipeWire id can be reused after hot-unplug. Keep the actual object.
+function liveNode(nodes, node) {
+    if (!node || !nodes) return false;
+    for (let i = 0; i < nodes.length; ++i)
+        if (nodes[i] === node) return true;
+    return false;
+}
+
+// The detailed panel edits only its observed default input (including a
+// virtual default) or a live playback stream, never a recording stream.
+function adjustableNode(ready, nodes, defaultSource, node) {
+    if (ready !== true || !liveNode(nodes, node) || node.ready !== true || !node.audio)
+        return false;
+    return (node === defaultSource && node.isSink === false && node.isStream === false)
+        || playbackStreams([node]).length === 1;
+}
