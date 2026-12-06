@@ -238,6 +238,52 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_sort_keeps_selected_path_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "b.txt").write_text("bbbbbbbb")
+            (path / "c.txt").write_text("cccc")
+            os.utime(path / "a.txt", (100, 100))
+            os.utime(path / "b.txt", (200, 200))
+            os.utime(path / "c.txt", (300, 300))
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(40)
+            self.assertEqual(self.host.order, "name")
+            self.click("fileEntry1")
+            selected = str(path / "a.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesSortSize")
+            self.assertEqual(self.host.order, "size")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "b.txt", "c.txt", "a.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), selected)
+            self.click("filesSortModified")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "c.txt", "b.txt", "a.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            self.click("filesSortName")
+            self.assertEqual(self.host.order, "name")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "a.txt", "b.txt", "c.txt"])
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText(".txt")
+            self.shortcut(Qt.Key.Key_V)
+            self.click("filesSortSize")
+            self.assertEqual([row["name"] for row in self.host.rows], ["b.txt", "c.txt", "a.txt"])
+            self.assertFalse(self.host.sortFiles("invalid"))
+            self.assertEqual(self.host.order, "size")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_process_manager(self):
         calls = []
         def reader():
