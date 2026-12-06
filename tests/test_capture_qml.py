@@ -43,7 +43,7 @@ def variant(value):
 
 def call(obj, method, *args):
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
     return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
                    *[Q_ARG("QVariant", arg) for arg in args]))
 
