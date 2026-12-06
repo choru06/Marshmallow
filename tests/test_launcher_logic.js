@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -515,6 +515,17 @@ test('recent app history compares snapshots and respects the committed and pendi
     assert.equal(logic.recordRecentApp(['a','b','c','d','e','f','g'], 'h').length, 7);
 });
 
+
+test('automatic power mode search only navigates when the setting can be used', () => {
+    for (const word of ['자동 전원 모드','배터리 절전','전원 연결','power policy','battery saver']) {
+        assert.equal(logic.settingMatches(word, {}).some(row => row.id === 'auto-power'), false);
+        const row = logic.settingMatches(word, {autoPower:true}).find(row => row.id === 'auto-power');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'autoPowerModeToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word,{autoPower:true}).some(row=>row.id==='auto-power'));
+    }
+});
 
 test('automatic lock settings are navigation only and require managed standalone support', () => {
     for (const word of ['자동 잠금','화면 잠금','잠금 시간','auto lock','idle lock']) {
