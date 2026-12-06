@@ -95,7 +95,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -499,8 +499,13 @@ Scope {
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
         const pending = theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps) ? theme.editingOptions.pinnedApps : theme.pinnedApps;
-        const pins = (pending || []).slice();
+        let pins = (pending || []).slice();
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
+        // A pin whose app is no longer installed has no dock icon to unpin, so
+        // it must not hold one of the eight places against a visible app.
+        const known = Artwork.AppIcons.entries || {};
+        if (at < 0 && pins.length >= 8 && Object.keys(known).length > 0)
+            pins = pins.filter(id => !!known[String(id).toLowerCase()]);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {

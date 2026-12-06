@@ -12,8 +12,10 @@ ToolPage {
     readonly property var startDate: CivilDate.parseInput(startField.text)
     readonly property var endDate: CivilDate.parseInput(endField.text)
     readonly property var difference: CivilDate.difference(startDate, endDate)
-    readonly property bool weekdaysOnly: countingMode.currentIndex === 1
-    readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate) : difference
+    readonly property bool weekdaysOnly: countingMode.currentValue === "weekdays"
+    readonly property bool inclusivePeriod: countingMode.currentValue === "inclusive"
+    readonly property var periodCount: weekdaysOnly ? CivilDate.weekdaysBetween(startDate, endDate)
+        : inclusivePeriod ? CivilDate.calendarDaysBetween(startDate, endDate) : difference
     readonly property var offset: CivilDate.parseDays(offsetField.text)
     readonly property string offsetUnit: weekdaysOnly ? "weekday" : (offsetUnitChoice.currentValue || "day")
     readonly property string offsetLabel: ({day: "일", weekday: "평일", week: "주", month: "개월", year: "년"})[offsetUnit] || "일"
@@ -49,6 +51,8 @@ ToolPage {
         Accessible.role: Accessible.Heading
     }
     component Input: TextField {
+        // Mark the field that holds the mistake, not only the caption below.
+        property bool invalid: false
         Layout.fillWidth: true
         Layout.preferredHeight: 50
         leftPadding: 12
@@ -65,8 +69,8 @@ ToolPage {
         background: Rectangle {
             color: calculator.theme.card
             radius: 14
-            border.width: parent.activeFocus ? 2 : 1
-            border.color: parent.activeFocus ? calculator.theme.berry : calculator.theme.stroke
+            border.width: parent.activeFocus || parent.invalid ? 2 : 1
+            border.color: parent.activeFocus || parent.invalid ? calculator.theme.berry : calculator.theme.stroke
         }
         // Accept "2026.12.3" while typing; show the canonical form once done.
         onEditingFinished: {
@@ -84,12 +88,18 @@ ToolPage {
             objectName: "dateCountingMode"
             theme: calculator.theme
             label: "날짜 계산 방식"
-            model: [{id: "calendar", label: "모든 날짜"}, {id: "weekdays", label: "평일만 · 월~금"}]
+            model: [{id: "calendar", label: "날짜 차이"}, {id: "weekdays", label: "평일만 · 월~금"},
+                    {id: "inclusive", label: "기간 · 양 끝 포함"}]
         }
         Caption {
             objectName: "dateWeekdayNotice"
             visible: calculator.weekdaysOnly
             text: "토·일만 뺍니다. 공휴일은 포함하고, 양 끝 날짜도 셉니다."
+        }
+        Caption {
+            objectName: "dateInclusiveNotice"
+            visible: calculator.inclusivePeriod
+            text: "시작일과 종료일을 모두 셉니다."
         }
         Caption { text: "기준 날짜" }
         RowLayout {
@@ -98,6 +108,7 @@ ToolPage {
             Input {
                 id: startField
                 objectName: "dateStart"
+                invalid: !calculator.startDate
                 placeholderText: "2026-12-02"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "기준 날짜, 연-월-일"
@@ -116,6 +127,7 @@ ToolPage {
             visible: !calculator.startDate
             text: "날짜를 확인하세요. 예: 2026-12-02"
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Caption { text: "비교 날짜" }
         RowLayout {
@@ -124,6 +136,7 @@ ToolPage {
             Input {
                 id: endField
                 objectName: "dateEnd"
+                invalid: !calculator.endDate
                 placeholderText: "2026-12-09"
                 inputMethodHints: Qt.ImhDate
                 Accessible.name: "비교 날짜, 연-월-일"
@@ -146,6 +159,7 @@ ToolPage {
             visible: !calculator.endDate
             text: "날짜를 확인하세요. 예: 2026-12-09"
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Rectangle {
             Layout.fillWidth: true
@@ -165,6 +179,8 @@ ToolPage {
                     text: calculator.periodCount === null ? "날짜를 확인하세요"
                           : calculator.weekdaysOnly ? "평일 " + Math.abs(calculator.periodCount) + "일"
                               + (calculator.periodCount < 0 ? " · 역순" : "")
+                          : calculator.inclusivePeriod ? "기간 " + Math.abs(calculator.periodCount) + "일"
+                              + (calculator.periodCount < 0 ? " · 역순" : "")
                           : calculator.difference === 0 ? "같은 날짜 · 0일"
                           : Math.abs(calculator.difference) + (calculator.difference > 0 ? "일 뒤" : "일 전")
                 }
@@ -172,7 +188,8 @@ ToolPage {
                     objectName: "dateCopyDifference"
                     theme: calculator.theme
                     Layout.fillWidth: true
-                    text: calculator.weekdaysOnly ? "평일 수 복사" : "일수 복사"
+                    text: calculator.weekdaysOnly ? "평일 수 복사"
+                        : calculator.inclusivePeriod ? "기간 일수 복사" : "일수 복사"
                     label: calculator.periodCount === null ? text : text + ", " + calculator.periodCount
                     enabled: calculator.periodCount !== null
                     onClicked: calculator.copyRequested(String(calculator.periodCount))
@@ -195,6 +212,7 @@ ToolPage {
             Input {
                 id: offsetField
                 objectName: "dateOffset"
+                invalid: calculator.offset === null
                 text: "7"
                 maximumLength: 9
                 inputMethodHints: Qt.ImhFormattedNumbersOnly
@@ -217,6 +235,7 @@ ToolPage {
                 : calculator.offset === null ? calculator.offsetLabel + " 단위는 정수로 입력하세요. 빼려면 -를 붙이세요."
                 : "0001년~9999년 범위를 벗어납니다."
             color: calculator.theme.berry
+            Accessible.role: Accessible.AlertMessage
         }
         Rectangle {
             Layout.fillWidth: true

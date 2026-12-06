@@ -325,6 +325,21 @@ Item {
             mouseClick(button);
             compare(scene.openedPage, "controls");
         }
+        function test_system_sparkline_follows_samples() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            const height = button.height;
+            scene.deviceState = {systemMetrics: {cpuPercent: 20, memPercent: 40}};
+            verify(!findChild(button, "systemSparkline_cpu").visible);
+            compare(button.Accessible.description, "");
+            scene.deviceState = {systemMetrics: {cpuPercent: 150, memPercent: 50}};
+            scene.deviceState = {systemMetrics: {cpuPercent: NaN, memPercent: 45}};
+            compare(button.cpuHistory.length, 2);
+            compare(button.memoryHistory.length, 3);
+            tryVerify(() => findChild(button, "systemSparkline_cpu").visible);
+            compare(button.Accessible.description, "CPU 최근 1분 최저 20%, 최고 100%, RAM 최근 1분 최저 40%, 최고 50%");
+            compare(button.height, height);
+        }
         function test_shortcuts_empty_state_and_single_tap_launch() {
             showCards(["shortcuts"]);
             mouseClick(findChild(board, "widgetShortcutsOpenApps"));
@@ -444,6 +459,10 @@ Item {
             compare(label.text, "D-Day");
             clock.date = new Date(2026, 11, 4, 0, 0);
             compare(label.text, "D+1");
+            theme.ddayTitle = "수능";
+            theme.ddayDate = "2026-12-24";
+            compare(findChild(button, "widgetDdayDetail").text, "2026년 12월 24일 목요일 · 약 3주 남음");
+            verify(button.label.startsWith("수능까지 20일 남았습니다"));
             theme.ddayDate = "2026-02-31";
             compare(label.text, "");
             compare(label.font.family, theme.fontFamily);
@@ -474,6 +493,45 @@ Item {
             verify(!achieved.visible);
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
+        }
+        function test_habit_count_save_feedback_and_retry() {
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const count = findChild(card, "widgetHabitCount");
+            const status = findChild(card, "widgetHabitSaveStatus");
+            verify(!status.visible);
+            theme.holdHabitWrites = true;
+            plus.clicked();
+            plus.clicked();
+            compare(count.text, "2 / 2");
+            compare(status.text, "횟수 저장 중…");
+            verify(plus.enabled && minus.enabled);
+            // An older acknowledged snapshot must not clear the latest request.
+            theme.habitCount = 1;
+            theme.optionsSaved({habitCount: 1});
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(false);
+            compare(count.text, "1 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            plus.clicked();
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(true);
+            compare(count.text, "2 / 2");
+            verify(!status.visible);
+            // An unrelated failure cannot be presented as this card's failure.
+            theme.optionsSaveFailed();
+            verify(!status.visible);
+            theme.refuseHabitWrite = true;
+            minus.clicked();
+            compare(count.text, "2 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            theme.refuseHabitWrite = false;
+            theme.holdHabitWrites = false;
+            minus.clicked();
+            compare(count.text, "1 / 2");
+            verify(!status.visible);
         }
         function test_habit_reset_shortcut_and_safe_confirmation() {
             theme.habitCount = 12;
@@ -589,6 +647,68 @@ Item {
             verify(goal.rejected);
             showCards(["habit"]);
             compare(findChild(settings, "widgetDdayDate"), null);
+        }
+        function test_settings_drop_rejected_draft_when_value_changes_elsewhere() {
+            showCards(["dday"]);
+            theme.ddayDate = "2028-02-29";
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            const date = findChild(settings, "widgetDdayDate");
+            const title = findChild(settings, "widgetDdayTitle");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.rejected);
+            title.forceActiveFocus();
+            // Undo, import or a preset restores another date while the draft is idle.
+            theme.setOption("ddayDate", "2030-01-01");
+            tryCompare(date, "text", "2030-01-01");
+            compare(date.rejected, false);
+            // A draft being typed is never overwritten.
+            date.forceActiveFocus();
+            date.selectAll();
+            keyClick("2");
+            theme.setOption("ddayDate", "2031-01-01");
+            compare(date.text, "2");
+        }
+        function test_dday_emphasizes_only_the_day_itself_and_wraps_long_titles() {
+            showCards(["dday"]);
+            const button = findChild(board, "widgetDdayConfigure");
+            const label = findChild(button, "widgetDdayReadout");
+            const title = findChild(button, "widgetDdayTitle");
+            compare(button.accent, false);
+            // Year end and a leap day, crossed by the shared clock at midnight.
+            theme.ddayDate = "2027-01-01";
+            clock.date = new Date(2026, 11, 31, 23, 59, 59);
+            compare(label.text, "D-1");
+            compare(button.accent, false);
+            clock.date = new Date(2027, 0, 1, 0, 0, 0);
+            compare(label.text, "D-Day");
+            compare(button.accent, true);
+            verify(button.background.selected);
+            clock.date = new Date(2027, 0, 2, 0, 0, 0);
+            compare(button.accent, false);
+            theme.ddayDate = "2028-02-29";
+            clock.date = new Date(2028, 1, 28, 23, 59, 59);
+            compare(label.text, "D-1");
+            clock.date = new Date(2028, 1, 29, 0, 0, 0);
+            compare(button.accent, true);
+            clock.date = new Date(2028, 2, 1, 0, 0, 0);
+            compare(label.text, "D+1");
+            compare(button.accent, false);
+            // A long Korean name wraps to two lines, then elides; the readout stays whole.
+            const short = button.height;
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
+            tryCompare(title, "lineCount", 2);
+            compare(title.truncated, false);
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
+            tryCompare(title, "truncated", true);
+            compare(title.lineCount, 2);
+            tryVerify(() => button.height > short);
+            verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
+            compare(label.text, "D+1");
+            compare(label.truncated, false);
+            compare(title.font.family, theme.fontFamily);
         }
     }
     TestCase {

@@ -723,6 +723,17 @@ FocusScope {
             }
         }
     }
+    component MediaRoundButton: RoundButton {
+        id: transport
+        required property string transportCommand
+        property real seconds: 0
+        MediaActionGuard {
+            control: transport
+            media: island.media
+            transportCommand: transport.transportCommand
+            seconds: transport.seconds
+        }
+    }
     component ProgressTrack: Rectangle {
         id: track
         property real progress: 0
@@ -1228,16 +1239,16 @@ FocusScope {
                                 columns: narrow ? 3 : 5
                                 columnSpacing: 8
                                 rowSpacing: 8
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaPrevious"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 0 : 1
                                     symbol: "skip-back"
                                     enabled: !!island.media && island.media.canPrevious === true
                                     Accessible.name: "이전 곡"
-                                    onClicked: island.media.previous()
+                                    transportCommand: "previous"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaToggle"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 1 : 2
@@ -1245,34 +1256,36 @@ FocusScope {
                                     solid: true
                                     enabled: !!island.media && island.media.canToggle === true
                                     Accessible.name: island.media && island.media.playing ? "미디어 일시 정지" : "미디어 재생"
-                                    onClicked: island.media.toggle()
+                                    transportCommand: "toggle"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaNext"
                                     Layout.row: 0
                                     Layout.column: parent.narrow ? 2 : 3
                                     symbol: "skip-next"
                                     enabled: !!island.media && island.media.canNext === true
                                     Accessible.name: "다음 곡"
-                                    onClicked: island.media.next()
+                                    transportCommand: "next"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaSeekBack"
                                     Layout.row: parent.narrow ? 1 : 0
                                     Layout.column: 0
                                     text: "−" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 뒤로 이동"
-                                    onClicked: island.media.seekBy(-island.seekStep, island.media.trackKey)
+                                    transportCommand: "seekBy"
+                                    seconds: -island.seekStep
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandMediaSeekForward"
                                     Layout.row: parent.narrow ? 1 : 0
                                     Layout.column: parent.narrow ? 2 : 4
                                     text: "+" + island.seekStep + "초"
                                     enabled: !!island.media && island.media.canSeek === true
                                     Accessible.name: island.seekStep + "초 앞으로 이동"
-                                    onClicked: island.media.seekBy(island.seekStep, island.media.trackKey)
+                                    transportCommand: "seekBy"
+                                    seconds: island.seekStep
                                 }
                             }
                         }
