@@ -928,6 +928,38 @@ Item {
                 verify(child("worldRuleNotice").visible);
             });
         }
+        function test_world_clock_repeated_hour_choice_and_copy() {
+            withClock(Date.UTC(2026, 10, 1, 12), () => {
+                create(toolsComponent, {width: 600, height: 820});
+                click(child("toolTab_world"));
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                for (let i = 0; i < 10; i++) keyClick(Qt.Key_Down);
+                compare(base.currentValue, "newyork");
+                typeInto("worldTime", "01:30");
+                const choice = child("worldOccurrence");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0);
+                compare(child("worldTime_seoul").text, "14:30");
+                verify(child("worldHeading").text.endsWith("UTC-4"));
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(choice.currentIndex, 1);
+                compare(child("worldTime_newyork").text, "01:30");
+                compare(child("worldTime_seoul").text, "15:30");
+                verify(child("worldHeading").text.endsWith("UTC-5"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.startsWith("기준 시각: UTC-5\n"));
+                sampleState.clock.date = new Date(Date.UTC(2026, 10, 1, 12, 1));
+                compare(choice.currentIndex, 1, "minute tick must not reset choice");
+                typeInto("worldTime", "02:30");
+                verify(!choice.visible);
+                typeInto("worldTime", "01:30");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0, "new input defaults to first occurrence");
+                compare(child("worldTime_seoul").text, "14:30");
+            });
+        }
         function test_world_clock_cities_and_base_city_by_keyboard() {
             withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
                 create(toolsComponent, {width: 300, height: 500});
