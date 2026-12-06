@@ -25,6 +25,7 @@ Item {
         property var standaloneScreens: []
         property var targetScreen: null
         property bool standaloneWindowBusy: false
+        property var taskMonitor: null
         property bool acceptWorkspaceMove: true
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -70,6 +71,7 @@ Item {
             windowState.standaloneScreens = [];
             windowState.targetScreen = null;
             windowState.standaloneWindowBusy = false;
+            windowState.taskMonitor = null;
             windowState.acceptWorkspaceMove = true;
             root.sheetCloses = 0;
         }
@@ -199,6 +201,55 @@ Item {
             compare(lastCall().argument, "b");
             windowState.standaloneWindowCapabilities = ["window-focus"];
             tryCompare(part("windowLayoutBar"), "visible", false);
+        }
+        function test_minimize_restore_selected_window_and_reject_stale_press() {
+            root.width = 320;
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-minimize"];
+            const a = Object.assign(windowRow("a"), {minimized:false,minimizable:true});
+            const b = Object.assign(windowRow("b"), {minimized:false,minimizable:true});
+            open([a,b], "");
+            tryCompare(page, "readOnlyList", false);
+            verify(part("windowLayoutBar").visible);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "b");
+            const minimize = part("windowLayout-minimize");
+            verify(minimize.width >= 48 && minimize.height >= 48);
+            const stale = page.captureLayoutTarget("minimize");
+            verify(stale !== null);
+            verify(page.focusCard(0, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "a");
+            verify(!page.dispatchLayoutTarget(stale));
+            compare(windowState.calls.length,0);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "b");
+            windowState.taskMonitor = ({observedEpoch:1});
+            const previousEpoch = page.captureLayoutTarget("minimize");
+            windowState.taskMonitor = ({observedEpoch:2});
+            verify(!page.dispatchLayoutTarget(previousEpoch));
+            windowState.standaloneWindowBusy = true;
+            tryCompare(part("windowLayout-minimize"), "enabled", false);
+            verify(!page.dispatchLayoutTarget(stale));
+            windowState.standaloneWindowBusy = false;
+            const button = part("windowLayout-minimize");
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(windowState.calls.length,1);
+            compare(lastCall().action,"minimize");
+            compare(lastCall().argument,"b");
+            windowState.windows = [a,Object.assign({},b,{minimized:true})];
+            tryVerify(() => findChild(page,"windowLayout-restore") !== null);
+            verify(!page.dispatchLayoutTarget(page.captureLayoutTarget("minimize")));
+            compare(windowState.calls.length,1);
+            const restore = part("windowLayout-restore");
+            mouseClick(restore);
+            compare(windowState.calls.length,2);
+            compare(lastCall().action,"restore");
+            compare(lastCall().argument,"b");
+            windowState.standaloneWindowCapabilities = ["window-list"];
+            tryCompare(page,"readOnlyList",true);
+            tryCompare(part("windowLayoutBar"),"visible",false);
         }
         function test_monitor_filter_keeps_unknown_windows_in_all_and_resets_on_disconnect() {
             root.width = 320;
