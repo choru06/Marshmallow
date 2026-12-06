@@ -38,6 +38,7 @@ Item {
         property bool recentAppsRecording: true
         property bool savingSettings: false
         property bool settingsWritable: true
+        property bool settingsLoaded: true
         property var pinnedApps: []
         property var editingOptions: null
         property bool styleApps: false
@@ -154,6 +155,7 @@ Item {
             colors.editingOptions = null;
             colors.recentApps = [];
             colors.recentAppsRecording = true;
+            colors.pinnedApps = [];
             colors.savingSettings = false;
             colors.settingsWritable = true;
             model.device = null;
@@ -207,7 +209,7 @@ Item {
             mouseClick(bar.confirmButton);
             tryCompare(colors,"recentAppsRecording",false);
             compare(colors.recentApps.length,0);
-            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            launcher.launch(app("org.kde.kate"));
             compare(colors.recentApps.length,0);
             model.page = "apps";
             colors.savingSettings = true;
@@ -215,18 +217,18 @@ Item {
             colors.savingSettings = false;
             mouseClick(recording);
             tryCompare(colors,"recentAppsRecording",true);
-            launcher.launch({id:"firefox",name:"Firefox"});
+            launcher.launch(app("firefox"));
             compare(colors.recentApps.join(","),"firefox");
         }
         function test_recent_history_pending_privacy_applies_across_launches() {
             colors.recentApps = ["firefox"];
             colors.editingOptions = {recentAppsRecording:false,recentApps:[],pinnedApps:[]};
             tryCompare(launcher,"recentRecording",false);
-            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            launcher.launch(app("org.kde.kate"));
             compare(colors.editingOptions.recentApps.length,0);
             colors.recentAppsRecording = false;
             colors.editingOptions = {recentAppsRecording:true,recentApps:[],pinnedApps:[]};
-            launcher.launch({id:"org.kde.kate",name:"Kate"});
+            launcher.launch(app("org.kde.kate"));
             compare(colors.editingOptions.recentApps.length,0);
         }
         function test_file_place_namespace_uses_fixed_navigation_and_keyboard() {

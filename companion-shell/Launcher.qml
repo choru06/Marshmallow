@@ -236,6 +236,7 @@ ColumnLayout {
     onRecentIdsChanged: if (recentClearTarget && !Logic.sameRecentApps(recentClearTarget,recentIds))
         recentConfirm.cancelConfirmation()
     onRecentRecordingChanged: if (recentClearTarget) recentConfirm.cancelConfirmation()
+    onRecentHistoryWritableChanged: if (!recentHistoryWritable && recentClearTarget) recentConfirm.cancelConfirmation()
     onBrowsingChanged: if (!browsing && recentClearTarget) recentConfirm.cancelConfirmation()
     function requestRecentClear(disable, source) {
         if (!recentHistoryWritable || !recentRecording || (!disable && !recentIds.length)) return;
