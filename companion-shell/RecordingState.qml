@@ -8,6 +8,7 @@ import Quickshell.Io
 Scope {
     id: recording
     property bool allowed: false
+    property bool nativeMode: false
     property string phase: "idle"
     readonly property bool busy: phase !== "idle" || worker.running
     readonly property bool stoppable: busy && phase !== "stopping" && !exitSeen && worker.running
@@ -26,6 +27,7 @@ Scope {
     property int exitStatus: -1
     property int generation: 0
     onAllowedChanged: if (!allowed && busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.")
+    onNativeModeChanged: if (busy) abort("녹화 환경이 바뀌었습니다.")
 
     function start() {
         if (!allowed || busy) return false;
@@ -38,11 +40,11 @@ Scope {
         elapsed=0;
         startedAt=0;
         phase="selecting";
-        message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
-        worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
+        message=nativeMode ? "자체 녹화 요청을 보내고 있습니다." : "녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
+        worker.command=["python3","-B",Quickshell.shellPath(nativeMode ? "native_record.py" : "portal_record.py"),"--shell"];
         worker.running=true;
         startup.restart();
-        preparation.interval=285000;
+        preparation.interval=nativeMode ? 25000 : 285000;
         preparation.restart();
         return true;
     }
@@ -67,20 +69,25 @@ Scope {
         }
         return true;
     }
-    function validPath(path) {
+    function validPath(path, native) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
                 || /[\x00-\x1f\x7f]/.test(path)) return false;
         const parts=path.split("/");
-        return parts.length>=3 && parts.slice(1).every(part=>part && part!=="." && part!=="..")
-            && parts[parts.length-2]==="Recordings"
-            && /^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(parts[parts.length-1]);
+        if (parts.length<3 || !parts.slice(1).every(part=>part && part!=="." && part!=="..")
+                || parts[parts.length-2]!=="Recordings") return false;
+        const filename=parts[parts.length-1];
+        const portal=/^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(filename);
+        const local=/^marshmallow-native-[0-9]{1,20}-[0-9]{9}-[0-9]{1,10}-[0-9]{1,20}\.webm$/.test(filename);
+        return native===undefined ? portal || local : native ? local : portal;
     }
     function accept(line) {
         if (!busy || terminal || aborting || typeof line!=="string" || line.length>8192) return;
         let value;
         try { value=JSON.parse(line); } catch (_) { return; }
         if (!value || Array.isArray(value) || typeof value!=="object") return;
-        if (value.phase==="connecting" && phase==="selecting") {
+        if (nativeMode && value.phase==="selecting" && phase==="selecting") {
+            message="20초 안에 Super+Alt+R(기본 단축키)을 눌러 녹화를 승인하세요. 소리는 녹음하지 않습니다.";
+        } else if (value.phase==="connecting" && phase==="selecting") {
             phase="connecting";
             message="녹화 연결 중";
             preparation.interval=30000;
@@ -95,7 +102,7 @@ Scope {
             preparation.stop();
             message="녹화 영상을 저장하고 있습니다.";
             shutdown.restart();
-        } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path)) {
+        } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path,nativeMode)) {
             terminal={phase:"saved",path:value.path};
         } else if (value.phase==="cancelled") {
             terminal={phase:"cancelled"};
@@ -182,7 +189,7 @@ Scope {
         interval:1000
         repeat:true
         running:recording.phase==="recording"
-        onTriggered: recording.elapsed=Math.min(1800,Math.max(recording.elapsed,
+        onTriggered: recording.elapsed=Math.min(recording.nativeMode ? 60 : 1800,Math.max(recording.elapsed,
             Math.floor((Date.now()-recording.startedAt)/1000)))
     }
     Component.onDestruction: if (worker.running) worker.signal(15)

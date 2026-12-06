@@ -47,6 +47,7 @@ jobs:
           python3 -B tests/test_portal_screenshot.py
           python3 -B tests/test_portal_capture.py
           python3 -B tests/test_portal_record.py
+          python3 -B tests/test_native_record.py
           python3 -B tests/test_kimpanel_bridge.py
           python3 -B tests/test_remote.py
           python3 -B tests/test_system_surfaces.py

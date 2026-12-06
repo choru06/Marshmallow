@@ -254,6 +254,7 @@ ShellRoot {
     }
     RecordingState {
         id: sharedRecording
+        nativeMode: Quickshell.env("MARSHMALLOW_NATIVE_RECORDING") === "1"
         allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
     }
     RemoteState { id: sharedRemote }
