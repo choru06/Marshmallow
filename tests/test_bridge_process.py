@@ -38,7 +38,7 @@ def call(obj, method, *args):
     # Production callers pass JavaScript arrays. A Python list in QVariant is a
     # Qt sequence wrapper, for which Array.isArray correctly returns false.
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
     return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
                    *[Q_ARG("QVariant", arg) for arg in args]))
 
