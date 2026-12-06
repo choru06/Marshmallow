@@ -130,6 +130,44 @@ Item {
             verify(transport.available);
             compare(completed.count, 1);
         }
+        function test_started_child_is_not_reclassified_as_failed_to_start() {
+            verify(transport.run(90, {op: "launch"}));
+            process.started();
+            process.running = false;
+            const probe = findChild(transport, "appLabLaunchCheck");
+            verify(!probe.running);
+            probe.triggered();
+            verify(!transport.available);
+            compare(completed.count, 0);
+            process.stdout.text = '{"ok":true}';
+            process.stdout.streamFinished();
+            process.exited(0, 0);
+            compare(completed.count, 1);
+            verify(completed.signalArguments[0][1].ok);
+            verify(transport.available);
+            // Starting evidence must be scoped to the request.
+            verify(transport.run(91, {op: "launch"}));
+            process.running = false;
+            probe.triggered();
+            compare(completed.count, 2);
+            verify(!completed.signalArguments[1][1].ok);
+            verify(completed.signalArguments[1][1].outcomeUnknown !== true);
+        }
+        function test_output_evidence_prevents_false_start_failure_at_deadline() {
+            verify(transport.run(92, {op: "launch"}));
+            process.stdout.text = '{"ok":true}';
+            process.stdout.streamFinished();
+            process.running = false;
+            findChild(transport, "appLabLaunchCheck").triggered();
+            compare(completed.count, 0);
+            findChild(transport, "appLabDeadline").triggered();
+            compare(completed.count, 1);
+            verify(completed.signalArguments[0][1].outcomeUnknown);
+            verify(!transport.available);
+            process.exited(0, 0);
+            verify(transport.available);
+            compare(completed.count, 1);
+        }
         function test_stream_then_exit_delivers_one_result() {
             transport.run(10, {op: "list"});
             process.stdout.text = JSON.stringify({ok: true, apps: []});

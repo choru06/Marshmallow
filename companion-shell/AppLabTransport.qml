@@ -10,6 +10,7 @@ Scope {
     property string output: ""
     property bool outputFinished: false
     property bool processFinished: false
+    property bool processStarted: false
     property int exitCode: 0
     property int exitStatus: 0
     property bool draining: false
@@ -34,13 +35,14 @@ Scope {
         output = "";
         outputFinished = false;
         processFinished = false;
+        processStarted = false;
         exitCode = 0;
         exitStatus = 0;
         killDeadline.stop();
         drainDeadline.stop();
         process.command = ["python3", Quickshell.shellPath("../apps/lab/cli.py"), "--request", serialized];
         process.running = true;
-        launchCheck.restart();
+        if (!processStarted && !outputFinished) launchCheck.restart();
         deadline.restart();
         return true;
     }
@@ -71,9 +73,9 @@ Scope {
         draining = false;
     }
     function finishFailedStart() {
-        if (!draining || processFinished || process.running) return false;
-        // FailedToStart has neither exited nor EOF. With no live child there
-        // is nothing left to drain, including after the request timed out.
+        if (!draining || processFinished || processStarted || outputFinished || !process || process.running) return false;
+        // A genuine FailedToStart has no started, exited or EOF evidence.
+        // A stopped flag alone is not proof that a child never executed.
         exitCode = -1;
         processFinished = true;
         outputFinished = true;
@@ -81,10 +83,16 @@ Scope {
         finish();
         return true;
     }
+    function acceptStarted(worker) {
+        if (!draining || !worker || worker !== process) return;
+        processStarted = true;
+        launchCheck.stop();
+    }
     function acceptOutput(worker, reply) {
         if (!draining || !worker || worker !== process) return;
         output = reply;
         outputFinished = true;
+        launchCheck.stop();
         finish();
     }
     function acceptExit(worker, code, status) {
@@ -100,8 +108,8 @@ Scope {
     function workerRunningChanged(worker) {
         if (!worker || worker !== process || worker.running || !draining) return;
         // FailedToStart can happen after the initial executable probe.
-        if (!processFinished) launchCheck.restart();
-        else if (!outputFinished && !drainDeadline.running) drainDeadline.restart();
+        if (!processFinished && !processStarted && !outputFinished) launchCheck.restart();
+        else if (processFinished && !outputFinished && !drainDeadline.running) drainDeadline.restart();
     }
     function recoverMissingOutput() {
         // Only a confirmed, stopped child can be retired. A timeout alone is
@@ -138,6 +146,7 @@ Scope {
                 }
                 // Never display the helper's raw paths or tracebacks.
                 stderr: StdioCollector {}
+                onStarted: transport.acceptStarted(worker)
                 onExited: (code, status) => transport.acceptExit(worker, code, status)
                 onRunningChanged: transport.workerRunningChanged(worker)
             }
