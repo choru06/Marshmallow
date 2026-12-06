@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Wayland
 import ".." as Shell
 import "../app-icons" as Artwork
+import "SwitcherLayout.js" as Layout
 
 // Alt+Tab / Super+Tab for the standalone session: KWin's tabbox
 // org.marshmallow.switcher, driven by StandaloneWindowMonitor's live window
@@ -199,7 +200,11 @@ Scope {
             focus: true
             Connections {
                 target: switcher
-                function onShownChanged() { if (switcher.shown) surface.forceActiveFocus(); }
+                function onShownChanged() {
+                    if (!switcher.shown) return;
+                    surface.forceActiveFocus();
+                    strip.queueReveal();
+                }
             }
             Shell.MotionTransition {
                 id: revealPose
@@ -243,14 +248,15 @@ Scope {
                 objectName: "nativeSwitcherPanel"
                 theme: switcher.theme
                 surfaceRole: "panel"
-                readonly property real pad: 16
-                readonly property real cardWidth: 168
-                readonly property real cardHeight: 184
-                readonly property real gap: 12
-                readonly property real maxWidth: Math.max(cardWidth + 2 * pad, window.width - 96)
-                readonly property real stripWidth: Math.max(cardWidth, switcher.rows.length * (cardWidth + gap) - gap)
-                width: switcher.rows.length > 0 ? Math.min(maxWidth, stripWidth + 2 * pad) : Math.min(maxWidth, Math.max(280, note.implicitWidth + 48))
-                height: switcher.rows.length > 0 ? cardHeight + 2 * pad + header.height + 8 : 96
+                readonly property var metrics: Layout.metrics(window.width, window.height,
+                    switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length,
+                    switcher.theme.typeScale.caption)
+                readonly property real pad: metrics.pad
+                readonly property real cardWidth: metrics.cardWidth
+                readonly property real cardHeight: metrics.cardHeight
+                readonly property real gap: metrics.gap
+                width: metrics.panelWidth
+                height: metrics.panelHeight
                 anchors.centerIn: parent
                 radius: Math.min(28, switcher.theme.radius + 8)
                 // Pose and fade straight from the shared transition.
@@ -265,15 +271,17 @@ Scope {
 
                 Text {
                     id: header
-                    visible: switcher.rows.length > 0
+                    objectName: "nativeSwitcherHeader"
+                    visible: switcher.rows.length > 0 && height > 0
                     x: panel.pad + 4
-                    y: panel.pad - 2
-                    width: panel.width - 2 * panel.pad - 8
-                    // A fixed line: reading the effective `visible` or implicit size here
-                    // would loop through the panel's own height.
-                    height: switcher.rows.length > 0 ? Math.ceil((switcher.theme.typeScale.body + 1) * 1.5) : 0
+                    y: panel.pad
+                    width: Math.max(0, panel.width - 2 * panel.pad - 8)
+                    height: panel.metrics.headerHeight
+                    clip: true
                     verticalAlignment: Text.AlignVCenter
-                    text: switcher.currentRow ? switcher.currentRow.title : switcher.message
+                    text: switcher.currentRow
+                        ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · " + switcher.currentRow.title
+                        : switcher.message
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     color: switcher.theme.ink
@@ -290,6 +298,14 @@ Scope {
                     objectName: "nativeSwitcherMessage"
                     visible: switcher.rows.length === 0
                     anchors.centerIn: parent
+                    width: Math.max(0, panel.width - 2 * panel.pad)
+                    height: Math.min(implicitHeight, Math.max(0, panel.height - 2 * panel.pad))
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    clip: true
                     text: switcher.message
                     textFormat: Text.PlainText
                     color: switcher.theme.secondary
@@ -304,8 +320,8 @@ Scope {
                     objectName: "nativeSwitcherStrip"
                     visible: switcher.rows.length > 0
                     x: panel.pad
-                    y: header.y + header.height + 8
-                    width: panel.width - 2 * panel.pad
+                    y: panel.pad + header.height + panel.metrics.headerGap
+                    width: Math.max(0, panel.width - 2 * panel.pad)
                     height: panel.cardHeight
                     orientation: ListView.Horizontal
                     spacing: panel.gap
@@ -318,7 +334,19 @@ Scope {
                     keyNavigationEnabled: false
                     Accessible.role: Accessible.List
                     Accessible.name: "열린 창"
-                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    // Defer until the model and viewport have both settled. The
+                    // same callback is coalesced across selection/geometry changes.
+                    function queueReveal() { Qt.callLater(strip.revealSelection); }
+                    function revealSelection() {
+                        const index = switcher.currentIndex;
+                        if (!switcher.shown || index < 0 || index >= count || width <= 0) return;
+                        cancelFlick();
+                        forceLayout();
+                        positionViewAtIndex(index, ListView.Contain);
+                    }
+                    onCurrentIndexChanged: queueReveal()
+                    onWidthChanged: queueReveal()
+                    onCountChanged: queueReveal()
                     delegate: Item {
                         id: card
                         required property var modelData
@@ -329,6 +357,7 @@ Scope {
                         objectName: "nativeSwitcherCard-" + index
                         Accessible.role: Accessible.ListItem
                         Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
+                            + ", " + (index + 1) + "/" + switcher.rows.length
                         Accessible.selected: selected
                         Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
 
@@ -373,27 +402,35 @@ Scope {
                             antialiasing: true
                         }
                         Column {
+                            objectName: "nativeSwitcherCardContent"
                             anchors.centerIn: parent
-                            width: parent.width - 24
-                            spacing: 10
+                            anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
+                            width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
+                            spacing: panel.metrics.iconGap
                             scale: face.scale
                             Image {
                                 anchors.horizontalCenter: parent.horizontalCenter
-                                source: Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId})
+                                visible: panel.metrics.iconSize > 0
+                                source: panel.metrics.iconSize > 0
+                                    ? Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId}) : ""
                                 sourceSize: Qt.size(128, 128)
-                                width: 72
-                                height: 72
+                                width: panel.metrics.iconSize
+                                height: panel.metrics.iconSize
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 smooth: true
                             }
                             Text {
+                                objectName: "nativeSwitcherCardTitle"
                                 width: parent.width
+                                height: Math.min(implicitHeight, panel.metrics.titleHeight)
+                                clip: true
                                 horizontalAlignment: Text.AlignHCenter
-                                text: card.modelData.title
+                                verticalAlignment: Text.AlignVCenter
+                                text: Layout.cardTitle(card.modelData.title, card.modelData.active, panel.metrics.showBadge)
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
-                                maximumLineCount: 2
+                                maximumLineCount: panel.metrics.titleLines
                                 elide: Text.ElideRight
                                 color: switcher.theme.ink
                                 font.family: switcher.theme.fontFamily
@@ -404,13 +441,13 @@ Scope {
                         // The window already in front.
                         Rectangle {
                             objectName: "nativeSwitcherActive"
-                            visible: card.modelData.active
+                            visible: card.modelData.active && panel.metrics.showBadge
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.margins: 10
                             width: badge.implicitWidth + 14
-                            height: 22
-                            radius: 11
+                            height: panel.metrics.badgeHeight
+                            radius: height / 2
                             color: switcher.theme.berry
                             scale: face.scale
                             Text {
