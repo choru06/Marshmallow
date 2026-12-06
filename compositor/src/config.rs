@@ -89,6 +89,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Allow connected Wayland clients to request moves of other windows.
+    pub workspace_window_control: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -99,6 +101,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            workspace_window_control: false,
             autostart: Vec::new(),
         }
     }
@@ -132,6 +135,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    workspace_window_control: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -191,6 +196,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        workspace_window_control: raw.workspace_window_control,
         autostart,
     })
 }
@@ -435,6 +441,15 @@ mod tests {
         assert_eq!(action_for(&custom, "Ctrl+Alt+Left"), Some(Action::Snap(SnapSide::Left)));
         assert_eq!(action_for(&custom, "Ctrl+Alt+Right"), Some(Action::Snap(SnapSide::Right)));
         assert_eq!(action_for(&custom, "Ctrl+Alt+Down"), Some(Action::RestoreFloating));
+    }
+
+    #[test]
+    fn workspace_window_control_requires_explicit_boolean_opt_in() {
+        assert!(!Config::default().workspace_window_control);
+        assert!(!parse("").unwrap().workspace_window_control);
+        assert!(parse("workspace_window_control = true").unwrap().workspace_window_control);
+        assert!(parse("workspace_window_control = \"true\"").is_err());
+        assert_eq!(action_for(&parse("").unwrap(),"Super+Shift+2"), Some(Action::MoveToWorkspace(2)));
     }
 
     #[test]

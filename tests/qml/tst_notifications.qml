@@ -238,7 +238,8 @@ Item {
             field.text = "회의 ＰＤＦ";
             tryCompare(list,"count",1);
             compare(list.itemAtIndex(0),kept);
-            verify(!mark.visible);
+            verify(mark.visible);
+            compare(mark.text,"검색 결과 읽음 · 1개");
             keyClick(Qt.Key_Escape);
             tryCompare(field,"text","");
             keyClick(Qt.Key_Escape);
@@ -268,6 +269,57 @@ Item {
             compare(notificationCenter.list.length,3);
             compare(root.dismissCalls,0);
         }
+        function test_search_mark_read_is_scoped_and_guards_changed_deliveries() {
+            const first = root.note(1), second = root.note(2), third = root.note(3);
+            first.appName = "메일"; first.summary = "회의 PDF";
+            second.appName = "채팅"; second.summary = "회의 PDF";
+            third.appName = "메일"; third.summary = "다른 소식";
+            notificationCenter.list = [first, second, third];
+            notificationCenter.arrivalOrder = ({1:1,2:2,3:3});
+            notificationCenter.readOrder = ({});
+            const history = createTemporaryObject(historyComponent, root, {width:320,height:540});
+            verify(!!history);
+            waitForRendering(history);
+            const mark = findChild(history,"notificationMarkRead");
+            const field = findChild(history,"notificationSearch");
+            const list = findChild(history,"notificationHistory");
+            history.selectedApp = "메일";
+            history.openSearch();
+            tryCompare(mark,"visible",false);
+            field.text = "회의 ＰＤＦ";
+            tryCompare(mark,"visible",true);
+            tryCompare(mark,"text","검색 결과 읽음 · 1개");
+            tryCompare(list,"count",1);
+            verify(!findChild(history,"notificationClearAll").visible);
+            mousePress(mark);
+            notificationCenter.arrivalOrder = ({1:4,2:2,3:3});
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1] === undefined, "replacement during press is not acknowledged");
+            mouseClick(mark);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[1],4);
+            verify(notificationCenter.readOrder[2] === undefined);
+            verify(notificationCenter.readOrder[3] === undefined);
+            verify(field.activeFocus);
+            compare(list.count,1, "read history remains in ordinary search");
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,3);
+            history.selectedApp = "";
+            tryCompare(mark,"visible",true);
+            history.unreadOnly = true;
+            tryCompare(list,"count",1);
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(list,"count",0);
+            compare(notificationCenter.readOrder[2],2);
+            verify(notificationCenter.readOrder[3] === undefined);
+            verify(field.activeFocus);
+            field.text = " ";
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.list.length,3);
+            compare(root.dismissCalls,0);
+        }
+
         function test_unread_filter_is_not_offered_when_read_state_is_unavailable() {
             notificationCenter.list = [root.note(1)];
             const history = createTemporaryObject(historyComponent, root);
@@ -427,6 +479,84 @@ Item {
             other.body = "새 알림";
             notificationCenter.list = [other];
             verify(!stale.copyContents(), "a stale row must not copy an already replaced notification");
+        }
+        function test_individual_read_preserves_other_deliveries_and_history() {
+            const first = root.note(1), second = root.note(2);
+            first.summary = "회의 PDF";
+            second.summary = "회의 메모";
+            notificationCenter.list = [first, second];
+            notificationCenter.arrivalOrder = ({1:2, 2:1});
+            notificationCenter.readOrder = ({});
+            notificationTheme.motionEnabled = false;
+            const history = createTemporaryObject(historyComponent, root, {width:280,height:750});
+            verify(!!history);
+            waitForRendering(history);
+            const list = findChild(history,"notificationHistory");
+            history.openSearch();
+            const field = findChild(history,"notificationSearch");
+            field.text = "회의";
+            tryCompare(list,"count",2);
+            tryVerify(() => list.itemAtIndex(0) !== null);
+            const row = list.itemAtIndex(0);
+            const mark = findChild(row,"notificationMarkOneRead");
+            verify(!!mark);
+            tryVerify(() => mark.visible && mark.width >= 48 && mark.height >= 48);
+            mousePress(mark);
+            notificationCenter.arrivalOrder = ({1:3, 2:1});
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1] === undefined, "a new delivery during a press must not be acknowledged");
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[1],3);
+            verify(notificationCenter.readOrder[2] === undefined);
+            compare(list.count,2);
+            compare(notificationCenter.list.length,2);
+            compare(root.defaultCalls,0);
+            compare(root.actionCalls,0);
+            compare(root.dismissCalls,0);
+            compare(notificationState.page,"notifications");
+            verify(row.activeFocus);
+
+            history.unreadOnly = true;
+            tryCompare(list,"count",1);
+            tryVerify(() => list.itemAtIndex(0) !== null && list.itemAtIndex(0).note === second);
+            const other = list.itemAtIndex(0);
+            const otherMark = findChild(other,"notificationMarkOneRead");
+            tryVerify(() => !!otherMark && otherMark.visible);
+            otherMark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(list,"count",0);
+            compare(notificationCenter.readOrder[2],1);
+            compare(notificationCenter.list.length,2);
+            compare(root.dismissCalls,0);
+            verify(findChild(history,"notificationUnreadToggle").activeFocus);
+        }
+        function test_individual_read_is_history_only_and_rejects_stale_identity() {
+            const first = root.note(1);
+            notificationCenter.list = [first];
+            notificationCenter.arrivalOrder = ({1:1});
+            notificationCenter.readOrder = ({});
+            const popup = makeCard({floating:true,historyReadEnabled:true});
+            popup.note = first;
+            verify(!findChild(popup,"notificationMarkOneRead").visible);
+            const row = makeCard({historyReadEnabled:true});
+            // Assign the fixture in QML to preserve the delivered object's identity.
+            row.note = first;
+            const mark = findChild(row,"notificationMarkOneRead");
+            tryVerify(() => mark.visible);
+            const old = row.historyReadTarget;
+            row.activationBlocked = true;
+            verify(!row.markHistoryRead(old));
+            row.activationBlocked = false;
+            const replacement = root.note(1);
+            notificationCenter.list = [replacement];
+            row.note = replacement;
+            tryVerify(() => mark.visible);
+            verify(!row.markHistoryRead(old));
+            verify(notificationCenter.readOrder[1] === undefined);
+            notificationCenter.readOrder = null;
+            tryCompare(mark,"visible",false);
         }
         function test_copy_is_history_only_and_does_not_override_swipe_or_empty_content() {
             const value = root.note(94);

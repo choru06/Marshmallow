@@ -124,13 +124,14 @@ Item {
         event.accepted = true;
     }
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp, arrivalOrder)
-    readonly property var unreadTargets: readAvailable
-        ? clearTargets.filter(target => Policy.isUnread(target.note, arrivalOrder, readOrder)) : []
-    function markSelectionRead() {
-        if (searchOpen || !unreadTargets.length) return;
-        const targets = unreadTargets.slice();
+    readonly property var unreadTargets: readAvailable && !(searchOpen && searchField.inputMethodComposing)
+        ? Policy.unreadActionTargets(history.entries, selectedApp, searchOpen,
+            searchOpen ? searchField.text : "", arrivalOrder, readOrder) : []
+    function markSelectionRead(targets) {
+        if (!readAvailable || !targets.length || !Policy.sameClearTargets(targets, unreadTargets)) return;
         if (markReadButton.activeFocus) {
-            if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+            if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
+            else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
             else searchButton.forceActiveFocus(Qt.TabFocusReason);
         }
         center.markRead(targets);
@@ -342,6 +343,7 @@ Item {
                     center: page.center
                     note: page.noteFor(noteKey)
                     historyCopyEnabled: true
+                    historyReadEnabled: page.readAvailable
                     when: (page.center.readOrder && Policy.isUnread(note, page.center.arrivalOrder, page.center.readOrder)
                         ? "새 알림 · " : "") + page.center.age(note, page.stateModel.clock.date)
                     onCloseRequested: historyCard.note.dismiss()
@@ -410,10 +412,20 @@ Item {
             objectName: "notificationMarkRead"
             theme: page.theme
             Layout.fillWidth: true
-            visible: !page.searchOpen && page.unreadTargets.length > 0
-            text: "읽음 처리 · " + page.unreadTargets.length + "개"
-            label: (page.selectedApp ? "이 앱의 " : "모든 ") + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
-            onClicked: page.markSelectionRead()
+            visible: page.unreadTargets.length > 0
+            text: (page.searchOpen ? "검색 결과 읽음" : "읽음 처리") + " · " + page.unreadTargets.length + "개"
+            label: (page.searchOpen ? "검색 결과의 " : page.selectedApp ? "이 앱의 " : "모든 ")
+                + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
+            // Keep the delivery snapshots from press time. A replacement or
+            // newly matching delivery must not be acknowledged by this click.
+            property var pressedTargets: null
+            onPressed: pressedTargets = page.unreadTargets.slice()
+            onCanceled: pressedTargets = null
+            onClicked: {
+                const targets = pressedTargets === null ? page.unreadTargets.slice() : pressedTargets;
+                pressedTargets = null;
+                page.markSelectionRead(targets);
+            }
         }
         RowLayout {
             Layout.fillWidth: true

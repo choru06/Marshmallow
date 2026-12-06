@@ -95,6 +95,44 @@ def search_terms(query):
     return terms
 
 
+def initial_query(term):
+    # NFKC has already converted compatibility jamo to leading jamo.
+    return bool(term) and all('\u1100' <= char <= '\u1112' for char in term)
+
+
+def hangul_initials(name):
+    # Same Unicode arithmetic as LauncherLogic.initials; ignore separators
+    # and non-Hangul characters, retaining literal leading jamo as well.
+    result = []
+    for char in name:
+        if '\uac00' <= char <= '\ud7a3':
+            result.append(chr(0x1100 + (ord(char) - 0xac00) // 588))
+        elif '\u1100' <= char <= '\u1112':
+            result.append(char)
+    return ''.join(result)
+
+
+def initial_rank(name, text, terms):
+    shorthand = [term for term in terms if initial_query(term)]
+    if not shorthand:
+        return None
+    literal = [term for term in terms if not initial_query(term)]
+    if not all(term in text for term in literal):
+        return None
+    if not literal:
+        shorthand = [''.join(shorthand)]
+    initials = hangul_initials(name)
+    # A single consonant only starts a name, matching app search behavior.
+    if not all(initials.startswith(term) if len(term) == 1 else term in initials
+               for term in shorthand):
+        return None
+    if not all(term in name for term in literal):
+        return 8
+    if len(shorthand) == 1 and initials == shorthand[0]:
+        return 5
+    return 6 if initials.startswith(shorthand[0]) else 7
+
+
 def search_rank(target, terms, phrase):
     """Prefer file names over containing folders, without changing file identity."""
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
@@ -108,7 +146,10 @@ def search_rank(target, terms, phrase):
     if all(term in name for term in terms):
         return 3
     text = unicodedata.normalize('NFKC', str(target)).casefold()
-    return 4 if all(term in text for term in terms) else None
+    if all(term in text for term in terms):
+        return 4
+    # Direct name/path matches always outrank shorthand recovery.
+    return initial_rank(name, text, terms)
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):

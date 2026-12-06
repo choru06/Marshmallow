@@ -729,3 +729,41 @@ test("external storage mount capability is explicit and limited to unmounted fil
         assert.equal("mountToken" in decode({...base,...patch}),false);
     assert.equal("unmountToken" in decode({...base,unmountToken:token}),false);
 });
+
+
+test("Marshmallow workspace list is atomic and does not invent window membership", () => {
+    const rows = Array.from({length:9},(_,i)=>({id:"marshmallow:"+(i+1), index:i+1, name:String(i+1), output:null, active:i===1, focused:i===1}));
+    const value = {version:1,backend:"ext-toplevel",ok:true,outputs:[],windows:[{id:"ext-toplevel:1",appId:"editor",output:null,active:false,workspace:null}],capabilities:["window-list","workspace-list","workspace-focus"],workspaces:rows};
+    const decoded = decode(value);
+    assert.equal(decoded.workspaces.length,9);
+    assert.equal(decoded.windows[0].workspaceRef,undefined);
+    assert.equal(context.activeWorkspaceLabel(decoded.workspaces,"nested"),"2");
+    assert.equal(context.canFocusWorkspace(decoded.workspaces,"marshmallow:3",decoded.capabilities),true);
+    assert.equal(context.canFocusWorkspace(decoded.workspaces,"marshmallow:2",decoded.capabilities),false);
+    for (const malformed of [rows.slice(1),rows.map((r,i)=>i===0?{...r,active:true,focused:true}:r),rows.map((r,i)=>i===0?{...r,id:"marshmallow:2"}:r)]) {
+        const result = decode({...value,workspaces:malformed});
+        assert.equal(result.capabilities.includes("workspace-focus"),false);
+        assert.equal(result.workspaces,undefined);
+    }
+    assert.equal(decode({...value,capabilities:[...value.capabilities,"window-focus"]}),null);
+});
+
+test("Marshmallow membership enables exact filtering and opt-in moves only", () => {
+    const workspaces=Array.from({length:9},(_,i)=>({id:"marshmallow:"+(i+1),index:i+1,name:String(i+1),output:null,active:i===0,focused:i===0}));
+    const windows=[{id:"ext-toplevel:1",appId:"editor",output:null,active:false,workspaceRef:"marshmallow:1"},
+        {id:"ext-toplevel:2",appId:"editor",output:null,active:false,workspaceRef:"marshmallow:2"}];
+    const value={version:1,backend:"ext-toplevel",ok:true,outputs:[],windows,workspaces,
+        capabilities:["window-list","workspace-list","workspace-focus","window-workspace-membership"]};
+    const read=decode(value);
+    assert.equal(context.workspaceFilterRows(read.windows,"marshmallow:2")[0].id,"ext-toplevel:2");
+    assert.equal(context.canMoveToWorkspace(read.windows[0],read.workspaces,"marshmallow:2",read.capabilities),false);
+    const writable=decode({...value,capabilities:[...value.capabilities,"window-move-workspace-ref"]});
+    assert.equal(context.canMoveToWorkspace(writable.windows[0],writable.workspaces,"marshmallow:2",writable.capabilities),true);
+    assert.equal(context.canMoveToWorkspace(writable.windows[0],writable.workspaces,"marshmallow:1",writable.capabilities),false);
+    for (const bad of [undefined,"niri:2","marshmallow:10"]) {
+        const decoded=decode({...value,capabilities:[...value.capabilities,"window-move-workspace-ref"],windows:[windows[0],{...windows[1],workspaceRef:bad}]});
+        assert.equal(decoded.capabilities.includes("window-workspace-membership"),false);
+        assert.equal(decoded.capabilities.includes("window-move-workspace-ref"),false);
+        assert.equal(decoded.windows[0].workspaceRef,undefined);
+    }
+});

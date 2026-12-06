@@ -117,3 +117,23 @@ test("both repeated wall times can be chosen without changing other conversions"
         assert.deepEqual(clock.toUtc(...args, true), clock.toUtc(...args, false));
     }
 });
+
+
+test("explicit dates reject rollover and unsupported year boundaries", () => {
+    for (const args of [[2026,2,29,60],[2028,2,30,60],[2026,13,1,60],[2026,1,0,60],
+                        [99,1,1,60],[9999,12,31,60],[2026,1,1,-1],[2026,1,1,1440],
+                        [2026,1,1,0.5],[2026,1,1,"90"]])
+        assert.equal(clock.toUtc("seoul", ...args),null);
+    assert.equal(clock.toUtc("seoul",2028,2,29,0).utcMs,Date.UTC(2028,1,28,15));
+});
+test("future meeting uses the selected date rather than today's offset and includes full dates", () => {
+    const summer=clock.toUtc("newyork",2027,7,1,9*60);
+    const winter=clock.toUtc("newyork",2027,1,1,9*60);
+    assert.equal(clock.localParts("seoul",summer.utcMs).hour,22);
+    assert.equal(clock.localParts("seoul",winter.utcMs).hour,23);
+    const rows=clock.rows(["seoul","newyork"],"seoul",clock.toUtc("seoul",2027,1,1,30).utcMs,true);
+    assert.equal(rows[0].date,"2027년 1월 1일 (금)");
+    assert.equal(rows[1].date,"2026년 12월 31일 (목)");
+    assert.equal(rows[1].day,"전날");
+    assert.ok(clock.summary(rows).includes("2026년 12월 31일"));
+});

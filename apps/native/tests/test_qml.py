@@ -1233,6 +1233,45 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_body_replace_is_literal_bounded_and_unsaved(self):
+        self.load("notes")
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "😀old\nold old")
+        self.app.clipboard().setText("unchanged")
+        self.click("openBodySearch")
+        self.item("bodySearchField").setProperty("text", "old")
+        self.click("toggleBodyReplace")
+        field = self.item("bodyReplaceField")
+        field.setProperty("text", "새")
+        self.click("replaceBodyCurrent")
+        self.assertEqual(body.property("text"), "😀새\nold old")
+        self.assertEqual(body.property("selectedText"), "old")
+        self.click("replaceBodyAll")
+        self.click("cancelButton")
+        self.assertEqual(body.property("text"), "😀새\nold old")
+        self.click("replaceBodyAll")
+        field.setProperty("text", "다른 값")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "😀새\nold old")
+        field.setProperty("text", "새")
+        self.click("replaceBodyAll")
+        self.click("confirmButton")
+        self.assertEqual(body.property("text"), "😀새\n새 새")
+        self.assertTrue(body.property("canUndo"))
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(self.host.listNotes("", False)["value"], [])
+        self.assertEqual(self.app.clipboard().text(), "unchanged")
+        self.click("closeBodySearch")
+        self.assertFalse(self.window.property("replaceOpen"))
+        self.assertEqual(field.property("text"), "")
+        for _ in range(2):
+            if body.property("text") == "😀새\nold old":
+                break
+            self.click("undoNoteBody")
+        self.assertEqual(body.property("text"), "😀새\nold old")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_document_exchange_preserves_draft_and_revision(self):
         from PySide6.QtCore import QUrl
         self.load("notes")

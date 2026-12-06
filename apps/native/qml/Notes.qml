@@ -30,6 +30,11 @@ MallowWindow {
     property bool recoveryReady: false
     property bool recoveredDraft: false
     property bool bodySearchOpen: false
+    property bool replaceOpen: false
+    property var replaceSnapshot: null
+    readonly property bool replaceReady: selected && !noteTrashed && !previewOpen && replaceOpen
+        && bodySearchReady && !replaceField.inputMethodComposing && bodyMatches.length > 0
+        && replaceField.text !== bodySearchField.text
     property bool previewOpen: false
     property string previewHtml: ""
     property var bodyMatches: []
@@ -46,7 +51,7 @@ MallowWindow {
         || backupDialog.visible || exportDialog.visible || importDialog.visible
         || exportDocumentDialog.visible || importDocumentDialog.visible
         || recoveryDialog.visible || discardRecoveryDialog.visible
-        || tagDialog.visible || tagFilterDialog.visible || formatDialog.visible
+        || tagDialog.visible || tagFilterDialog.visible || formatDialog.visible || replaceDialog.visible
     readonly property bool composing: titleField.inputMethodComposing || editor.inputMethodComposing
     readonly property bool dirty: selected && !noteTrashed &&
         (recoveredDraft || composing || titleField.text !== originalTitle || editor.text !== originalBody)
@@ -248,6 +253,7 @@ MallowWindow {
         bodySearchField.selectAll()
     }
     function closeBodySearch(restoreFocus) {
+        closeReplace()
         bodySearchOpen = false
         bodyMatchIndex = -1
         bodyMatches = []
@@ -273,6 +279,72 @@ MallowWindow {
         bodyMatchIndex = next
         const start = bodyMatches[next]
         editor.select(start, start + bodySearchField.text.length)
+    }
+    function openReplace() {
+        if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen) return
+        replaceOpen = true
+        replaceField.forceActiveFocus()
+        replaceField.selectAll()
+    }
+    function closeReplace() {
+        replaceOpen = false
+        replaceSnapshot = null
+        replaceField.clear()
+    }
+    function replaceCurrent() {
+        if (!replaceReady || activeBodyMatch < 0 || dialogOpen) return
+        applyReplacement(editor.text, bodySearchField.text, replaceField.text,
+                         bodyMatches[activeBodyMatch], false)
+    }
+    function askReplaceAll() {
+        if (!replaceReady || dialogOpen) return
+        const edit = NoteEditor.replacementEdit(editor.text, bodySearchField.text, replaceField.text, -1, true)
+        if (!edit) {
+            statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
+            return
+        }
+        replaceSnapshot = {id:noteId, revision:revision, source:editor.text,
+            query:bodySearchField.text, replacement:replaceField.text, count:edit.count}
+        replaceDialog.open()
+    }
+    function confirmReplaceAll() {
+        const snapshot = replaceSnapshot
+        replaceSnapshot = null
+        if (!snapshot || !replaceReady || noteId !== snapshot.id || revision !== snapshot.revision
+                || editor.text !== snapshot.source || bodySearchField.text !== snapshot.query
+                || replaceField.text !== snapshot.replacement) {
+            statusText = qsTr("편집 상태가 변경되었습니다. 다시 확인하세요.")
+            return
+        }
+        applyReplacement(snapshot.source, snapshot.query, snapshot.replacement, -1, true)
+    }
+    function applyReplacement(source, query, replacement, offset, all) {
+        if (!replaceReady || editor.text !== source || bodySearchField.text !== query
+                || replaceField.text !== replacement) return
+        const edit = NoteEditor.replacementEdit(source, query, replacement, offset, all)
+        if (!edit) {
+            statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
+            return
+        }
+        navigating = true
+        try {
+            editor.remove(edit.start, edit.end)
+            if (edit.text.length) editor.insert(edit.start, edit.text)
+            editor.cursorPosition = edit.caret
+        } finally {
+            navigating = false
+            scheduleDraft()
+        }
+        rebuildBodyMatches(false)
+        // Don't immediately select text newly introduced by the replacement.
+        if (!all) {
+            const next = bodyMatches.findIndex(at => at >= edit.caret)
+            if (next >= 0) {
+                bodyMatchIndex = next
+                editor.select(bodyMatches[next], bodyMatches[next] + query.length)
+            }
+        }
+        statusText = qsTr("%1개를 바꿨습니다. 저장 전 변경입니다.").arg(edit.count)
     }
     function beginFormat() {
         if (!selected || noteTrashed || composing || previewOpen || bodySearchOpen) return
@@ -449,6 +521,18 @@ MallowWindow {
             // window from closing.
             clearCheckpoint()
         }
+    }
+    NotesConfirmDialog {
+        id: replaceDialog
+        objectName: "replaceAllDialog"
+        parent: Overlay.overlay
+        width: Math.min(420, parent.width - 32)
+        theme: root.theme
+        title: qsTr("모두 바꾸기")
+        message: root.replaceSnapshot ? qsTr("현재 본문의 일치 항목 %1개를 바꿉니다. 다른 메모는 변경하지 않습니다.").arg(root.replaceSnapshot.count) : ""
+        confirmationText: qsTr("모두 바꾸기")
+        onAccepted: root.confirmReplaceAll()
+        onRejected: root.replaceSnapshot = null
     }
     NotesConfirmDialog {
         id: closeDialog
@@ -1198,6 +1282,63 @@ MallowWindow {
                                 enabled: !bodySearchField.inputMethodComposing && !root.composing
                                 Layout.preferredWidth: 48
                                 onClicked: root.closeBodySearch(true)
+                            }
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "toggleBodyReplace"
+                            visible: root.selected && !root.noteTrashed && root.bodySearchOpen && !root.previewOpen
+                            Layout.fillWidth: true
+                            text: root.replaceOpen ? qsTr("바꾸기 닫기") : qsTr("바꾸기")
+                            enabled: !root.composing && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
+                            onClicked: {
+                                if (root.replaceOpen) {
+                                    bodySearchField.forceActiveFocus()
+                                    root.closeReplace()
+                                } else root.openReplace()
+                            }
+                        }
+                        ColumnLayout {
+                            visible: root.selected && !root.noteTrashed && root.bodySearchOpen && root.replaceOpen && !root.previewOpen
+                            Layout.fillWidth: true
+                            spacing: 4
+                            MallowField {
+                                id: replaceField
+                                objectName: "bodyReplaceField"
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("바꿀 내용 (빈칸은 삭제)")
+                                Accessible.name: qsTr("바꿀 내용, 빈칸은 일치 항목 삭제")
+                                onAccepted: if (root.replaceReady) root.replaceCurrent()
+                                Keys.onEscapePressed: event => {
+                                    if (inputMethodComposing) { event.accepted = false; return }
+                                    bodySearchField.forceActiveFocus()
+                                    root.closeReplace()
+                                    event.accepted = true
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                MallowButton {
+                                    theme: root.theme
+                                    objectName: "replaceBodyCurrent"
+                                    text: qsTr("하나 바꾸기")
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 48
+                                    enabled: root.replaceReady && root.activeBodyMatch >= 0
+                                    onClicked: root.replaceCurrent()
+                                }
+                                MallowButton {
+                                    theme: root.theme
+                                    objectName: "replaceBodyAll"
+                                    text: qsTr("모두 바꾸기")
+                                    Accessible.name: qsTr("일치 항목 %1개 모두 바꾸기").arg(root.bodyMatches.length)
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 48
+                                    enabled: root.replaceReady
+                                    onClicked: root.askReplaceAll()
+                                }
                             }
                         }
                         MallowLabel {

@@ -15,24 +15,94 @@ Item {
         profileShortcuts: stateModel.profileShortcuts === true,
         profileKeymap: stateModel.profileKeymap
     })
-    implicitHeight: Math.min(560, column.implicitHeight)
+    readonly property var shownGroups: Catalog.filterGroups(groups, search.text)
+    readonly property int resultCount: shownGroups.reduce((count, group) => count + group.entries.length, 0)
+    implicitHeight: Math.min(560, searchBar.implicitHeight + 8 + column.implicitHeight)
+
+    function clearSearch() {
+        if (search.inputMethodComposing) Qt.inputMethod.reset();
+        search.forceActiveFocus(Qt.TabFocusReason);
+        search.clear();
+    }
+    function handleEscape(event) {
+        if (search.inputMethodComposing) { event.accepted = false; return; }
+        if (!search.text.length) { event.accepted = false; return; }
+        event.accepted = true;
+        clearSearch();
+    }
+    Keys.onEscapePressed: event => guide.handleEscape(event)
+
+    RowLayout {
+        id: searchBar
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: 8
+        ToolField {
+            id: search
+            objectName: "shortcutSearch"
+            theme: guide.theme
+            label: "단축키 검색"
+            placeholderText: "동작 또는 키 검색"
+            maximumLength: 120
+            Layout.minimumWidth: 48
+            onTextChanged: if (scroller) scroller.scrollToTop()
+            Keys.onEscapePressed: event => guide.handleEscape(event)
+            Keys.onDownPressed: event => {
+                if (inputMethodComposing || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                    event.accepted = false;
+                    return;
+                }
+                const first = sections.itemAt(0);
+                event.accepted = !!first && first.focusFirst();
+            }
+        }
+        TouchButton {
+            objectName: "shortcutClearSearch"
+            theme: guide.theme
+            symbol: "dismiss"
+            label: "검색어 지우기"
+            Layout.preferredWidth: 48
+            enabled: search.text.length > 0
+            onClicked: guide.clearSearch()
+        }
+    }
 
     FocusScrollView {
         id: scroller
         objectName: "shortcutGuideScroll"
-        anchors.fill: parent
+        anchors.top: searchBar.bottom
+        anchors.topMargin: 8
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
         ColumnLayout {
             id: column
             width: scroller.availableWidth
             spacing: 8
+            ToolLabel {
+                objectName: "shortcutSearchResult"
+                theme: guide.theme
+                visible: search.text.trim().length > 0
+                Layout.fillWidth: true
+                text: guide.resultCount ? "단축키 " + guide.resultCount + "개"
+                    : "검색 결과가 없어요. 다른 동작이나 키로 찾아 보세요."
+            }
             Repeater {
-                model: guide.groups
+                id: sections
+                model: guide.shownGroups
                 ColumnLayout {
                     id: section
                     required property var modelData
                     Layout.fillWidth: true
                     Layout.bottomMargin: 8
                     spacing: 8
+                    function focusFirst() {
+                        const first = shortcutRows.itemAt(0);
+                        if (!first) return false;
+                        first.forceActiveFocus(Qt.TabFocusReason);
+                        return true;
+                    }
                     Text {
                         objectName: "shortcutGroupTitle_" + section.modelData.id
                         Layout.fillWidth: true
@@ -51,6 +121,7 @@ Item {
                         objectName: "shortcutGroup_" + section.modelData.id
                         theme: guide.theme
                         Repeater {
+                            id: shortcutRows
                             model: section.modelData.entries
                             Item {
                                 id: row

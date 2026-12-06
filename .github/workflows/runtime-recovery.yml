@@ -61,6 +61,7 @@ jobs:
           python3 -B tests/test_standalone_start.py
           python3 -B tests/test_session_start_guard.py
           python3 -B tests/test_start_guard_launcher.py
+          python3 -B tests/test_recovery_ui_model.py
           python3 -B tests/test_shared_launcher.py
           sh -n companion-shell/standalone/gesture.sh
           sh -n companion-shell/standalone/start.sh
@@ -93,4 +94,5 @@ jobs:
           "$qt_python" -B tests/test_bridge_process.py --require-runtime
           "$qt_python" -B tests/test_screen_actions.py
           "$qt_python" -B tests/test_standalone_monitor.py
+          "$qt_python" -B tests/test_recovery_ui_qml.py
           find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-recovery-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null

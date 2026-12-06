@@ -83,7 +83,20 @@ impl<T: Clone + PartialEq> Stack<T> {
         {
             return false;
         }
+        self.move_to_workspace(item, workspace)
+    }
+
+    /// Explicit relocation preserves minimized state but supersedes a
+    /// show-desktop batch from the old workspace.
+    pub fn move_to_workspace(&mut self, item: &T, workspace: u8) -> bool {
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) {
+            return false;
+        }
         let Some(index) = self.position(item) else { return false; };
+        if self.entries[index].workspace == workspace {
+            return false;
+        }
+        self.desktop_hidden.retain(|other| other != item);
         self.entries[index].workspace = workspace;
         self.raise(item)
     }
@@ -228,6 +241,11 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
+    /// All mapped windows with authoritative workspace membership, including minimized ones.
+    pub fn all_with_workspace(&self) -> impl Iterator<Item = (&T, u8)> {
+        self.entries.iter().map(|entry| (&entry.item, entry.workspace))
+    }
+
     /// Every window, minimized or not, from bottom to top.
     pub fn all(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().map(|entry| &entry.item)
@@ -280,6 +298,31 @@ mod tests {
         assert!(!stack.move_visible_to_workspace(&3, 9));
         stack.switch_workspace(2);
         assert_eq!(visible(&stack), vec![4, 3]);
+    }
+
+    #[test]
+    fn explicit_workspace_relocation_preserves_minimized_and_desktop_batches() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.minimize(&1);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![2, 3]));
+        assert!(stack.move_to_workspace(&2, 2));
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![3]));
+        assert_eq!(visible(&stack), vec![3]);
+        assert!(stack.switch_workspace(2));
+        assert!(visible(&stack).is_empty());
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![]));
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(stack.restore(&2));
+        assert_eq!(visible(&stack), vec![2]);
+        assert!(stack.move_to_workspace(&3, 2));
+        assert_eq!(visible(&stack), vec![2, 3]);
+        assert!(!stack.move_to_workspace(&3, 2));
+        assert!(!stack.move_to_workspace(&9, 1));
+        assert!(!stack.move_to_workspace(&3, 10));
+        let mut membership: Vec<_> = stack.all_with_workspace().map(|(id,ws)| (*id,ws)).collect();
+        membership.sort_unstable();
+        assert_eq!(membership, vec![(1,1),(2,2),(3,2)]);
     }
 
     #[test]

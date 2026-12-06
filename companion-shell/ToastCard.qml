@@ -17,6 +17,24 @@ FocusScope {
     property bool floating: false
     // Only history rows opt in; transient popup geometry stays unchanged.
     property bool historyCopyEnabled: false
+    property bool historyReadEnabled: false
+    // Keep the same delivery identity used for bulk acknowledgement. Never
+    // mark a replacement or a recycled notification ID from an older press.
+    readonly property var historyReadTarget: historyReadEnabled && !floating && note
+        && center && typeof center.markRead === "function" && center.readOrder != null
+        && center.list && center.list.includes(note)
+        && Policy.isUnread(note, center.arrivalOrder, center.readOrder)
+        ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
+                              "", center.arrivalOrder)[0] : null
+    function markHistoryRead(target) {
+        if (!visible || !historyReadTarget || dismissing || activationBlocked || swipe.active
+                || !Policy.sameClearTarget(target, historyReadTarget)) return false;
+        // The button disappears after acknowledgement. Leave focus on the
+        // card; the unread-only list restores it to its filter on removal.
+        if (markOneRead.activeFocus) visual.forceActiveFocus(Qt.TabFocusReason);
+        center.markRead([target]);
+        return true;
+    }
     readonly property string copyableText: historyCopyEnabled && !floating ? Policy.copyText(note) : ""
     property bool copied: false
     onCopyableTextChanged: copied = false
@@ -516,6 +534,26 @@ FocusScope {
                 text: card.copied ? "복사했습니다" : "내용 복사"
                 label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
                 onClicked: card.copyContents()
+            }
+            TouchButton {
+                id: markOneRead
+                objectName: "notificationMarkOneRead"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: card.historyReadTarget !== null
+                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                plain: true
+                baseHeight: 48
+                text: "읽음 처리"
+                label: "이 알림 읽음 처리"
+                property var pressedTarget: null
+                onPressed: pressedTarget = card.historyReadTarget
+                onCanceled: pressedTarget = null
+                onClicked: {
+                    const target = pressedTarget === null ? card.historyReadTarget : pressedTarget;
+                    pressedTarget = null;
+                    card.markHistoryRead(target);
+                }
             }
             Flow {
                 id: actionFlow
