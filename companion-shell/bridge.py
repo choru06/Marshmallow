@@ -6,6 +6,7 @@ import fcntl
 import gettext
 import configparser
 import importlib.util
+import hashlib
 import json
 import os
 import pwd
@@ -590,14 +591,35 @@ def file_place(place):
 
 
 UDISKS = "org.freedesktop.UDisks2"
+STORAGE_PREFIX = "/org/freedesktop/UDisks2/block_devices/"
+
+
+def storage_digest(parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def storage_identity(path, block, drive_path, drive):
+    """Optional identity evidence; never export raw UUIDs or drive identifiers."""
+    def value(fields, key, signature):
+        item = fields.get(key)
+        return item.get("data") if isinstance(item, dict) and item.get("type") == signature else None
+    block_id = value(block, "Id", "s")
+    fs_uuid = value(block, "IdUUID", "s")
+    drive_id = value(drive, "Id", "s")
+    number = value(block, "DeviceNumber", "t")
+    if not all(isinstance(item, str) and 0 < len(item) <= 1024 for item in (block_id, fs_uuid, drive_id)):
+        return None
+    if type(number) is not int or not 0 < number < 2**64:
+        return None
+    return storage_digest([path, drive_path, block_id, fs_uuid, drive_id, number])
 
 
 def external_storage_rows(objects, username):
-    """Translate a UDisks snapshot into user-facing, read-only filesystem rows."""
+    """Translate a UDisks snapshot into bounded filesystem rows and optional action evidence."""
     if not isinstance(objects, dict) or len(objects) > 4096:
         raise ValueError("Invalid storage snapshot")
     rows = []
-    prefix = "/org/freedesktop/UDisks2/block_devices/"
+    prefix = STORAGE_PREFIX
     roots = (Path("/run/media") / username, Path("/media") / username)
 
     def prop(fields, key, signature):
@@ -649,7 +671,14 @@ def external_storage_rows(objects, username):
             safe = not any(unicodedata.category(ch)[0] == "C" for ch in str(folder))
             if not url and safe and any(root in folder.parents for root in roots):
                 url = folder.as_uri()
-        rows.append({"device": device, "label": label, "mounted": bool(points), "url": url})
+        row = {"device": device, "label": label, "mounted": bool(points), "url": url}
+        identity = storage_identity(path, block, drive_path, drive)
+        if identity is not None:
+            row["storageIdentity"] = identity
+            # Never unmount a multi-mount filesystem or another user's path.
+            if len(points) == 1 and url:
+                row["unmountToken"] = storage_digest([identity, url])
+        rows.append(row)
     rows.sort(key=lambda row: (row["label"].casefold(), row["device"]))
     return {"rows": rows[:32], "truncated": len(rows) > 32}
 
@@ -715,6 +744,33 @@ def open_external_storage(device):
         raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
     return launch_file_manager(row["url"], row["url"], FILE_MANAGER_UNAVAILABLE,
                                ("storage-open-failed", "폴더를 열지 못했습니다. 파일 관리자에서 확인하세요."))
+
+
+def unmount_external_storage(device, token):
+    """Request one ordinary UDisks filesystem unmount, never force or power off."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise BridgeError("storage-device", "지원하지 않는 장치 정보입니다.")
+    row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
+    if not row or row.get("unmountToken") != token or not row.get("storageIdentity"):
+        raise BridgeError("storage-changed", "장치 상태가 바뀌었습니다. 다시 확인하세요.")
+    # A single current user's automount was verified by external_storage_rows.
+    # UDisks/Polkit remain responsible for authorization and busy filesystems.
+    # No force option, no privileged fallback, no retry after a timeout.
+    try:
+        output(["busctl", "--system", "--auto-start=no", "--allow-interactive-authorization=no",
+                "call", UDISKS, STORAGE_PREFIX + device, UDISKS + ".Filesystem",
+                "Unmount", "a{sv}", "1", "auth.no_user_interaction", "b", "true"], timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise BridgeError("storage-unmount-failed", "마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 장치 상태를 다시 확인하세요.") from error
+    # A method reply alone is not proof that this filesystem is unmounted.
+    try:
+        listing = external_storage()
+    except BridgeError as error:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.") from error
+    observed = next((item for item in listing["rows"] if item["device"] == device), None)
+    if not observed or observed.get("storageIdentity") != row["storageIdentity"] or observed["mounted"]:
+        raise BridgeError("storage-unmount-unconfirmed", "마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.")
+    return listing
 
 
 def open_file_manager():
@@ -1561,6 +1617,8 @@ def main(args):
         return open_trash()
     if len(args) == 2 and args[0] == "open-external-storage":
         return open_external_storage(args[1])
+    if len(args) == 3 and args[0] == "unmount-external-storage":
+        return unmount_external_storage(args[1], args[2])
     if args == ["open-file-manager"]:
         return open_file_manager()
     if args == ["status"]:

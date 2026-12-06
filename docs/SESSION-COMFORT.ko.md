@@ -156,3 +156,7 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 ### 검증 범위
 
 `node --test tests/test_night_light.js`(일정·자정·서머타임·일출 계산·명령 검증), `tests/test_settings_schema.js`·`test_settings_migration.js`(스키마), QML `tst_night_light`·`tst_controls`(프로세스 대역으로 시작·조정·종료·재시작 제한·설정 UI)로 확인합니다. 실제 hyprsunset·gammastep·wlsunset과 컴포지터에서의 색 변화, 셸 종료 시 원복은 중첩 Hyprland 또는 실기기에서 따로 확인해야 합니다.
+
+## 외부 저장 장치 마운트 해제
+
+독립 세션의 제어 센터 → 기기 정보 → 외부 저장 장치에서 단일 사용자 자동 마운트 경로와 UDisks의 블록/드라이브 식별 정보가 확인된 파일시스템만 마운트 해제를 제공합니다. 먼저 기기를 선택하고 확인해야 하며, 패널을 닫거나 취소하면 아직 전송하지 않은 요청을 폐기합니다. 기존 UDisks 조회와 busctl을 사용하며, 실제 요청 직전 동일 식별 정보와 마운트 경로인지 비교합니다. 식별 정보는 화면에 표시하거나 저장하지 않고 해시만 일시적으로 전달합니다. UDisks의 일반 Filesystem.Unmount 요청만 사용하며 강제 해제, 인증 우회, 자동 재시도, 전원 차단은 수행하지 않습니다. 요청 뒤 같은 파일시스템이 마운트되지 않았음을 다시 확인해야 완료로 표시합니다. 실패/미확인 시 기존 목록을 폐기하고 재조회를 안내합니다. 파티션 하나의 해제가 물리 장치 전체의 안전한 제거를 뜻하지 않으므로 파일 관리자에서 안전 제거를 계속 안내합니다. 동일 관측값을 가진 장치 교체나 D-Bus 조회와 작업 사이의 비원자적 변경을 완전히 막을 수 없으며 실제 장치 및 권한 검증이 필요합니다. [UDisks Filesystem API](https://storaged.org/udisks/docs/gdbus-org.freedesktop.UDisks2.Filesystem.html)

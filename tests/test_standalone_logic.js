@@ -430,6 +430,18 @@ test("external storage validates bounded rows and local file URLs", () => {
     assert.equal(context.externalStorageRows({rows:[],truncated:"false"}),null);
 });
 
+test("external storage unmount capability is explicit and only for a mounted local folder", () => {
+    const token = "a".repeat(64);
+    const base = {device:"sdb1",label:"USB",mounted:true,url:"file:///run/media/user/USB"};
+    const decode = row => context.externalStorageRows({rows:[row],truncated:false}).rows[0];
+    assert.equal(decode({...base,unmountToken:token}).unmountToken,token);
+    for (const patch of [{}, {unmountToken:"bad"}, {unmountToken:null},
+        {unmountToken:token,url:""}, {unmountToken:token,url:"",mounted:false}]) {
+        const row = decode({...base,...patch});
+        assert.equal("unmountToken" in row,false);
+    }
+});
+
 test("window output filtering uses connected screens and never guesses unknown locations", () => {
     const screens=[{name:"DP-1",x:0,y:0,width:1920,height:1080},
         {name:"HDMI-A-1",x:-1280,y:0,width:1280,height:1024}];
