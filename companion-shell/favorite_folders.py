@@ -56,6 +56,7 @@ def resolve(value):
 SEARCH_SCAN = 4096
 SEARCH_RESULTS = 40
 SEARCH_DEPTH = 16
+SEARCH_ROOTS = 20
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -123,11 +124,10 @@ def search_directory_fd(root_fd, chain):
         os.close(fd)
 
 
-def search_folder(value, query):
+def scan_folder(value, terms, extension, budget):
     # Reuse recent-file relevance and Korean initial matching. A relative
     # path deliberately excludes the selected root and its ancestors.
     from recent_files import search_rank
-    terms, extension = search_terms(query)
     phrase = ' '.join(terms)
     matches = []
     scanned, skipped, limited = 0, 0, False
@@ -136,14 +136,14 @@ def search_folder(value, query):
         # into deep trees. Queue only directories already counted by the scan.
         pending = deque([(root, ())])
         while pending:
-            if scanned >= SEARCH_SCAN:
+            if scanned >= budget:
                 limited = True
                 break
             parent, chain = pending.popleft()
             try:
                 with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                     for entry in entries:
-                        if scanned >= SEARCH_SCAN:
+                        if scanned >= budget:
                             limited = True
                             break
                         scanned += 1
@@ -174,9 +174,55 @@ def search_folder(value, query):
                             skipped += 1
             except (FolderError, OSError):
                 skipped += 1
+    return matches, limited, skipped
+
+
+def search_folder(value, query):
+    terms, extension = search_terms(query)
+    matches, limited, skipped = scan_folder(value, terms, extension, SEARCH_SCAN)
     matches.sort()
     return {'rows': [{'path': path, 'kind': kind} for _, _, path, kind in matches[:SEARCH_RESULTS]],
             'limited': limited or len(matches) > SEARCH_RESULTS, 'skipped': skipped}
+
+
+def search_all(values, query):
+    terms, extension = search_terms(query)
+    if not isinstance(values, (list, tuple)) or not 1 <= len(values) <= SEARCH_ROOTS:
+        raise FolderError('등록된 검색 폴더를 확인하세요.')
+    roots = []
+    for value in values:
+        if str(checked_path(value)) != value or value in roots:
+            raise FolderError('등록된 검색 폴더를 확인하세요.')
+        roots.append(value)
+    # Share one global scan budget. Each root gets its own slice so a large
+    # first folder cannot exhaust the allowance of later projects.
+    base, remainder = divmod(SEARCH_SCAN, len(roots))
+    best = {}
+    limited, skipped, failed = False, 0, 0
+    for index, root in enumerate(roots):
+        budget = base + (index < remainder)
+        if not budget:
+            limited = True
+            continue
+        try:
+            matches, partial, missed = scan_folder(root, terms, extension, budget)
+        except FolderError:
+            failed += 1
+            limited = True
+            continue
+        limited |= partial
+        skipped += missed
+        for rank, name, path, kind in matches:
+            # Keep the best actual match and its originating registered root.
+            # On equal relevance prefer the narrower explicitly saved scope.
+            candidate = (rank, name, path, kind, -len(root), root)
+            if path not in best or candidate < best[path]:
+                best[path] = candidate
+    matches = sorted(best.values())
+    return {'rows': [{'path': path, 'kind': kind, 'root': root}
+                     for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],
+            'limited': limited or len(matches) > SEARCH_RESULTS,
+            'skipped': skipped, 'failedRoots': failed}
 
 
 def resolve_result(value, path, kind):
@@ -212,6 +258,8 @@ def resolve_result(value, path, kind):
 
 
 def main(args):
+    if len(args) >= 3 and args[0] == 'search-all':
+        return search_all(args[2:], args[1])
     if len(args) == 3 and args[0] == 'search':
         return search_folder(args[1], args[2])
     if len(args) == 4 and args[0] == 'resolve-result':

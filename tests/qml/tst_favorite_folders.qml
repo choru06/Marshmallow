@@ -192,6 +192,44 @@ Item {
             tryCompare(other,"activeFocus",true);
             compare(card.searchFolder,"");
         }
+        function test_all_search_routes_each_result_and_invalidates_on_folder_change() {
+            const a="/home/user/A", b="/home/user/B";
+            store.favoriteFolders=[a,b];
+            const choose=findChild(card,"favoriteSearchAll");
+            tryVerify(()=>choose.enabled && choose.width>=48 && choose.height>=48);
+            choose.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const field=findChild(card,"favoriteSearchField");
+            tryCompare(field,"activeFocus",true);
+            field.text="model";
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-4),["search-all","model",a,b]);
+            const hit={path:b+"/Assets/model.blend",kind:"file",root:b};
+            reply({ok:true,value:{rows:[hit],limited:true,skipped:0,failedRoots:1}});
+            compare(card.searchRows.length,1);
+            verify(card.searchMessage.includes("접근하지 못한"));
+            verify(card.openSearchResult(hit.path,hit.kind));
+            compare(worker.command.slice(-4),["resolve-result",b,hit.path,"file"]);
+            reply({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"file:///home/user/B/Assets");
+            opened="";
+            verify(card.openSearchResult(hit.path,hit.kind));
+            store.favoriteFolders=[a];
+            reply({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"");
+            compare(card.searchRows.length,0);
+            verify(!card.searchAll);
+            verify(!card.openSearchResult(hit.path,hit.kind));
+            card.chooseAllSearch();
+            field.text="model";
+            verify(card.submitSearch());
+            reply({ok:true,value:{rows:[hit],limited:false,skipped:0,failedRoots:0}});
+            compare(card.searchRows.length,0);
+            verify(card.submitSearch());
+            card.closeSearch(true);
+            reply({ok:true,value:{rows:[{path:a+"/model.blend",kind:"file",root:a}],limited:false,skipped:0,failedRoots:0}});
+            compare(card.searchRows.length,0);
+        }
         function test_invalid_path_and_closed_add_do_not_write() {
             const input = findChild(card, "favoriteFolderPath");
             input.text = "file:///home/user";

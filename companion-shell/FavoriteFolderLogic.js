@@ -103,3 +103,15 @@ function resultFolder(row) {
     if (row.kind === "folder") return row.path;
     return row.path.slice(0, row.path.lastIndexOf("/")) || "/";
 }
+
+function validAllSearchReply(value, roots) {
+    return Array.isArray(roots) && roots.length > 0 && roots.length <= limit
+        && roots.every(root => !!root && folderPath(root) === root) && new Set(roots).size === roots.length
+        && !!value && Array.isArray(value.rows) && value.rows.length <= 40
+        && typeof value.limited === "boolean" && Number.isSafeInteger(value.skipped)
+        && value.skipped >= 0 && value.skipped <= 8192 + limit
+        && Number.isSafeInteger(value.failedRoots) && value.failedRoots >= 0 && value.failedRoots <= roots.length
+        && (value.failedRoots === 0 || value.limited)
+        && value.rows.every(row => row && roots.includes(row.root) && validSearchResult(row, row.root))
+        && new Set(value.rows.map(row => row.path)).size === value.rows.length;
+}

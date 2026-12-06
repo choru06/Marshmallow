@@ -143,3 +143,19 @@ test('scoped search replies cannot reference another root, hidden or malformed p
     assert.equal(validSearchResult({path:'/a',kind:'folder'},'/'),true);
     assert.equal(validSearchResult({path:root+'/a',kind:'link'},root),false);
 });
+
+test('all search response binds each result to a registered root and rejects duplicate paths', () => {
+    const {validAllSearchReply} = load('FavoriteFolderLogic.js');
+    const roots=['/home/user/A','/home/user/B'];
+    const row={root:roots[1],path:roots[1]+'/model.blend',kind:'file'};
+    const good={rows:[row],limited:false,skipped:0,failedRoots:0};
+    assert.equal(validAllSearchReply(good,roots),true);
+    for (const invalid of [{...good,rows:[{...row,root:'/home/user/C'}]},
+        {...good,rows:[{...row,root:roots[0]}]}, {...good,rows:[row,row]},
+        {...good,rows:[{...row,path:roots[1]+'/.private/file'}]},
+        {...good,failedRoots:1},{...good,failedRoots:3}])
+        assert.equal(validAllSearchReply(invalid,roots),false);
+    assert.equal(validAllSearchReply({...good,limited:true,failedRoots:1},roots),true);
+    assert.equal(validAllSearchReply(good,[roots[0]]),false);
+    assert.equal(validAllSearchReply({...good,rows:[]},['']),false);
+});
