@@ -13,7 +13,7 @@ pub mod winit;
 use std::{path::Path, time::Duration};
 
 use smithay::{
-    backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
+    backend::renderer::gles::GlesRenderbuffer,
     desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
