@@ -363,10 +363,23 @@ function workspaceTarget(text) {
 function layoutActions(row,caps) {
     if (!row) return [];
     const choices=[];
+    if (typeof row.minimized === "boolean") choices.push([row.minimized?"restore":"minimize",row.minimized?"창 복원":"최소화"]);
     if (typeof row.maximized === "boolean" && row.fullscreen !== true) choices.push([row.maximized?"unmaximize":"maximize",row.maximized?"크기 복원":"최대화"]);
     if (typeof row.fullscreen === "boolean") choices.push([row.fullscreen?"unfullscreen":"fullscreen",row.fullscreen?"전체화면 해제":"전체화면"]);
     if (row.fullscreen !== true && row.minimized !== true) choices.push(["snap-left","왼쪽 절반"],["snap-right","오른쪽 절반"]);
     return choices.filter(choice=>canWindowAction(row,choice[0],caps));
+}
+
+// Capture the explicit layout verb and window identity at press time, never
+// dispatch a different selection or reverse a state that has since changed.
+function layoutTarget(row, verb, caps) {
+    if (!row || typeof row.id !== "string" || !row.id || typeof row.appId !== "string"
+            || !layoutActions(row,caps).some(choice=>choice[0]===verb)) return null;
+    return {id:row.id,appId:row.appId,verb:verb};
+}
+function layoutTargetMatches(target, row, caps) {
+    return !!target && !!row && target.id===row.id && target.appId===row.appId
+        && layoutActions(row,caps).some(choice=>choice[0]===target.verb);
 }
 
 // Semantic actions are idempotent (show, never toggle). The compositor owns
