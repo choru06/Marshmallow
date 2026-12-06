@@ -2842,7 +2842,7 @@ Item {
                             ? controls.recording.phase === "stopping" ? "종료 중"
                                 : controls.recording.phase === "selecting" ? (controls.recording.nativeMode ? "요청 취소" : "선택 취소") : "녹화 중지"
                             : "녹화 시작"
-                        enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed)
+                        enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed && !controls.recording.resultBusy)
                         strong: true
                         property var pressedIntent
                         function intent() {
@@ -2861,24 +2861,10 @@ Item {
                             else target.target.start();
                         }
                     }
-                    GridLayout {
+                    RecordingResults {
+                        theme: controls.theme
+                        recording: controls.recording
                         Layout.fillWidth: true
-                        visible: !!controls.recording && controls.recording.lastPath !== ""
-                        columns: width >= 260 ? 2 : 1
-                        TouchButton {
-                            theme: controls.theme
-                            Layout.fillWidth: true
-                            text: "저장 폴더"
-                            enabled: !!controls.recording && !controls.recording.busy
-                            onClicked: controls.recording.openFolder()
-                        }
-                        TouchButton {
-                            theme: controls.theme
-                            Layout.fillWidth: true
-                            text: "영상 경로 복사"
-                            enabled: !!controls.recording && !controls.recording.busy
-                            onClicked: controls.recording.copyPath()
-                        }
                     }
                 }
             }

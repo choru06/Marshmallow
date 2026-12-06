@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "CaptureHistory.js" as History
 
 // One recording lease across every output. No restart or automatic retries.
 Scope {
@@ -16,6 +17,13 @@ Scope {
         : phase === "stopping" ? "녹화 종료 중" : busy ? "녹화 준비" : ""
     property string message: ""
     property string lastPath: ""
+    property var recentRecordings: []
+    readonly property bool resultBusy: resultWorker.running
+    property var resultTarget: null
+    property string resultKind: ""
+    property var resultInfo: null
+    property int resultEpoch: 0
+    property int resultTicket: 0
     property int elapsed: 0
     property double startedAt: 0
     readonly property string elapsedLabel: String(Math.floor(elapsed / 60)).padStart(2, "0")
@@ -26,12 +34,17 @@ Scope {
     property int exitCode: -1
     property int exitStatus: -1
     property int generation: 0
-    onAllowedChanged: if (!allowed && busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.")
+    onAllowedChanged: if (!allowed) {
+        resultEpoch++;
+        resultInfo=null;
+        if (busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
+    }
     onNativeModeChanged: if (busy) abort("녹화 환경이 바뀌었습니다.")
 
     function start() {
-        if (!allowed || busy) return false;
+        if (!allowed || busy || resultBusy) return false;
         generation++;
+        resultInfo=null;
         terminal=null;
         aborting=false;
         exitSeen=false;
@@ -122,6 +135,7 @@ Scope {
         if (!aborting) {
             if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
                 lastPath=terminal.path;
+                recentRecordings=History.remember(recentRecordings, {path:lastPath, savedAt:Date.now()});
                 message="녹화 영상을 저장했습니다.";
             } else if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="cancelled") {
                 message="녹화를 취소했습니다.";
@@ -134,16 +148,65 @@ Scope {
         phase="idle";
         startedAt=0;
     }
-    function openFolder() {
-        if (busy || !validPath(lastPath)) return false;
-        Quickshell.execDetached(["xdg-open", lastPath.slice(0,lastPath.lastIndexOf("/"))]);
+    function lookupRecording(path) {
+        return validPath(path) ? History.find(recentRecordings,path) : null;
+    }
+    function canUseResult(path) {
+        return allowed && !busy && !resultBusy && !!lookupRecording(path);
+    }
+    function openFolder(path) {
+        const target=path===undefined ? lastPath : path;
+        if (!canUseResult(target)) return false;
+        Quickshell.execDetached(["xdg-open", target.slice(0,target.lastIndexOf("/"))]);
         return true;
     }
-    function copyPath() {
-        if (busy || !validPath(lastPath)) return false;
-        Quickshell.clipboardText=lastPath;
+    function copyPath(path) {
+        const target=path===undefined ? lastPath : path;
+        if (!canUseResult(target)) return false;
+        Quickshell.clipboardText=target;
         message="영상 경로를 복사했습니다.";
         return true;
+    }
+    function runResult(kind,path) {
+        if (!["inspect","play"].includes(kind) || !canUseResult(path)) return false;
+        resultTarget=lookupRecording(path);
+        resultKind=kind;
+        resultTicket=resultEpoch;
+        if (kind==="inspect") resultInfo=null;
+        if (!resultWorker.start(["python3","-B",Quickshell.shellPath("recording_result.py"),kind,path])) {
+            resultTarget=null;
+            resultKind="";
+            return false;
+        }
+        message=kind==="inspect" ? "영상 정보를 확인하고 있습니다." : "재생기를 열고 있습니다.";
+        return true;
+    }
+    function finishResult(result) {
+        const target=resultTarget, kind=resultKind, ticket=resultTicket;
+        resultTarget=null;
+        resultKind="";
+        if (!allowed || ticket!==resultEpoch || !target || lookupRecording(target.path)!==target) return;
+        const value=result && result.ok===true ? result.value : null;
+        if (value && value.path===target.path) {
+            if (kind==="inspect" && Number.isSafeInteger(value.bytes) && value.bytes>4
+                    && value.bytes<=2147483648 && (value.duration===null
+                        || (Number.isFinite(value.duration) && value.duration>0 && value.duration<=1801))) {
+                resultInfo={target:target,bytes:value.bytes,duration:value.duration};
+                message="영상 정보를 확인했습니다.";
+                return;
+            }
+            if (kind==="play" && value.requested===true) {
+                message="재생 요청을 전달했습니다.";
+                return;
+            }
+        }
+        message="녹화 파일 또는 기본 재생기를 확인하세요.";
+    }
+    BridgeProcess {
+        id: resultWorker
+        objectName: "recordingResultWorker"
+        timeoutMs: 10000
+        onFinished: result => recording.finishResult(result)
     }
     Process {
         id: worker

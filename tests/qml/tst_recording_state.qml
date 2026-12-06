@@ -19,6 +19,8 @@ Item {
             recording.allowed=true;
             recording.nativeMode=false;
             recording.lastPath="";
+            recording.recentRecordings=[];
+            recording.resultInfo=null;
         }
         function cleanup() {
             if (recording.busy) {
@@ -26,6 +28,53 @@ Item {
                 worker().exited(1,0);
                 tryCompare(recording,"phase","idle");
             }
+        }
+        function savedPath(i) {
+            return "/tmp/Recordings/marshmallow-20261207-123456-"+String(i).padStart(32,"0")+".webm";
+        }
+        function save(path) {
+            verify(recording.start());
+            line({phase:"connecting"});
+            line({phase:"stopping"});
+            line({phase:"saved",path:path});
+            finish(0,0);
+        }
+        function resultProcess() {
+            return findChild(findChild(recording,"recordingResultWorker"),"bridgeWorker");
+        }
+        function finishResult(value) {
+            const process=resultProcess();
+            process.stdout.text=JSON.stringify(value);
+            process.stdout.streamFinished();
+            process.running=false;
+            process.exited(0,0);
+            tryCompare(recording,"resultBusy",false);
+        }
+        function test_history_is_bounded_and_result_actions_are_scoped() {
+            for (let i=0;i<9;i++) save(savedPath(i));
+            compare(recording.recentRecordings.length,8);
+            compare(recording.recentRecordings[0].path,savedPath(8));
+            verify(!recording.runResult("play",savedPath(0)));
+            verify(!recording.runResult("play","/tmp/invalid.webm"));
+            verify(recording.runResult("inspect",savedPath(1)));
+            verify(!recording.start());
+            verify(!recording.runResult("play",savedPath(8)));
+            compare(resultProcess().command.slice(-2),["inspect",savedPath(1)]);
+            finishResult({ok:true,value:{path:savedPath(1),bytes:1024,duration:1.25}});
+            compare(recording.resultInfo.bytes,1024);
+            compare(recording.resultInfo.duration,1.25);
+            verify(recording.runResult("play",savedPath(8)));
+            finishResult({ok:true,value:{path:savedPath(1),requested:true}});
+            verify(recording.message.includes("확인하세요"));
+        }
+        function test_late_metadata_after_lock_is_discarded() {
+            save(savedPath(1));
+            verify(recording.runResult("inspect",savedPath(1)));
+            recording.allowed=false;
+            recording.allowed=true;
+            finishResult({ok:true,value:{path:savedPath(1),bytes:1024,duration:1.0}});
+            compare(recording.resultInfo,null);
+            compare(recording.recentRecordings.length,1);
         }
         function test_native_request_uses_approval_and_native_result_path() {
             recording.nativeMode=true;
