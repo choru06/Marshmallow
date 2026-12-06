@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT
+import QtQuick
+import QtTest
+import "shell" as Shell
+
+Item {
+    id: root
+    width: 360
+    height: 760
+    EverydayTheme { id: sampleTheme }
+    QtObject {
+        id: store
+        property var favoriteFolders: []
+        property bool settingsLoaded: true
+        property bool settingsWritable: true
+        property bool savingSettings: false
+        property var pending: null
+        signal optionsSaved(var snapshot)
+        signal optionsSaveFailed()
+        function setOptions(values) {
+            if (!settingsWritable || savingSettings) return false;
+            pending = values.favoriteFolders;
+            savingSettings = true;
+            return true;
+        }
+        function finish(ok) {
+            savingSettings = false;
+            if (ok) {
+                favoriteFolders = pending;
+                optionsSaved({favoriteFolders: favoriteFolders});
+            } else optionsSaveFailed();
+            pending = null;
+        }
+    }
+    Component {
+        id: component
+        Shell.FavoriteFoldersCard { theme: sampleTheme; settings: store; width: 300 }
+    }
+    TestCase {
+        name: "FavoriteFolders"
+        when: windowShown
+        property var card
+        property var worker
+        property var request
+        property string opened
+        function init() {
+            failOnWarning(/.*/);
+            store.favoriteFolders = [];
+            store.pending = null;
+            store.savingSettings = false;
+            store.settingsWritable = true;
+            opened = "";
+            card = createTemporaryObject(component, root);
+            verify(card !== null);
+            card.openUri = uri => { opened = uri; return true; };
+            request = findChild(card, "favoriteFoldersRequest");
+            worker = findChild(request, "bridgeWorker");
+            card.requested = true;
+        }
+        function reply(payload) {
+            worker.stdout.text = JSON.stringify(payload);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryCompare(request, "running", false);
+        }
+        function test_add_save_failure_retry_and_remove() {
+            const input = findChild(card, "favoriteFolderPath");
+            const add = findChild(card, "favoriteFolderAdd");
+            tryVerify(() => add.width >= 48 && add.height >= 48);
+            input.text = "/home/user/작업";
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-2), ["validate", "/home/user/작업"]);
+            reply({ok:true,value:{path:"/home/user/작업"}});
+            verify(store.savingSettings);
+            compare(card.folders.length, 0);
+            store.finish(false);
+            compare(card.folders.length, 0);
+            compare(input.text, "/home/user/작업");
+            verify(card.message.includes("이전"));
+            add.clicked();
+            reply({ok:true,value:{path:"/home/user/작업"}});
+            store.finish(true);
+            compare(card.folders, ["/home/user/작업"]);
+            compare(input.text, "");
+            const remove = findChild(card, "favoriteFolderRemove_0");
+            verify(remove !== null);
+            tryVerify(() => remove.width >= 48 && remove.height >= 48);
+            remove.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(card.folders.length, 1);
+            store.finish(true);
+            compare(card.folders.length, 0);
+        }
+        function test_open_only_matches_selected_path_and_drops_closed_reply() {
+            store.favoriteFolders = ["/home/user/Work #"];
+            card.select("/not-saved");
+            verify(!request.running);
+            card.select(store.favoriteFolders[0]);
+            compare(worker.command.slice(-2), ["resolve", "/home/user/Work #"]);
+            reply({ok:true,value:{uri:"file:///home/user/other"}});
+            compare(opened, "");
+            card.select(store.favoriteFolders[0]);
+            reply({ok:true,value:{uri:"file:///home/user/Work%20%23"}});
+            compare(opened, "file:///home/user/Work%20%23");
+            opened = "";
+            card.select(store.favoriteFolders[0]);
+            card.requested = false;
+            card.requested = true;
+            reply({ok:true,value:{uri:"file:///home/user/Work%20%23"}});
+            compare(opened, "");
+            compare(card.folders.length, 1);
+        }
+        function test_invalid_path_and_closed_add_do_not_write() {
+            const input = findChild(card, "favoriteFolderPath");
+            input.text = "file:///home/user";
+            card.add();
+            verify(!request.running);
+            input.text = "/home/user";
+            card.add();
+            verify(request.running);
+            card.requested = false;
+            reply({ok:true,value:{path:"/home/user"}});
+            verify(!store.savingSettings);
+            compare(store.favoriteFolders.length, 0);
+            compare(input.text, "");
+        }
+    }
+}
