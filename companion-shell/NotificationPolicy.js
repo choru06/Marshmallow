@@ -151,3 +151,27 @@ function searchTerms(query) {
 function matchesSearch(index, terms) {
     return terms.every(term => index.includes(term));
 }
+
+// Read acknowledgements belong to a delivery, not to the reusable D-Bus ID.
+function isUnread(note, order, readOrder) {
+    if (!note || note.transient) return false;
+    const revision = order && order[note.id];
+    return Number.isFinite(revision) && revision > 0
+        && (!readOrder || readOrder[note.id] !== revision);
+}
+function unreadCount(notes, order, readOrder) {
+    return notes.filter(note => isUnread(note, order, readOrder)).length;
+}
+function markRead(notes, order, readOrder, targets) {
+    let next = readOrder;
+    for (const target of targets) {
+        const note = notes.find(item => noteKey(item) === target.key);
+        if (!isUnread(note, order, next)) continue;
+        const current = {key: noteKey(note), app: target.app, note: note,
+            revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};
+        if (!sameClearTarget(target, current)) continue;
+        if (next === readOrder) next = Object.assign(Object.create(null), readOrder);
+        next[note.id] = current.revision;
+    }
+    return next;
+}
