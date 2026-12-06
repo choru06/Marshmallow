@@ -587,6 +587,28 @@ Item {
             compare(opened,"");
             compare(copied,"");
         }
+        function test_image_preview_decodes_local_thumbnail_and_clears_on_refresh() {
+            card.requested = true;
+            const first = {id:key, name:"texture.png", folder:"/home/user/Work", canOpen:true};
+            reply({ok:true,value:{rows:[first]}});
+            tryCompare(card,"busy",false);
+            card.togglePreview(key);
+            compare(worker.command.slice(-2),["preview",key]);
+            reply({ok:true,value:{id:key,kind:"image",width:2,height:1,
+                png:"iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGP8z8Dwn4GBgQEADQUCAOAHawIAAAAASUVORK5CYII="}});
+            tryCompare(card,"busy",false);
+            const thumbnail = findChild(card,"recentPreviewImage_" + key);
+            tryVerify(() => thumbnail.visible);
+            tryCompare(thumbnail,"status",Image.Ready);
+            card.refresh();
+            verify(card.previewValue === null);
+            compare(card.previewId,"");
+            verify(!thumbnail.visible);
+            compare(String(thumbnail.source),"");
+            reply({ok:true,value:{rows:[first]}});
+            tryCompare(card,"busy",false);
+            compare(opened,"");
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});
