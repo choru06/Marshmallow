@@ -1427,7 +1427,7 @@ Item {
             const mount = findChild(controls,"externalStorageMount-0");
             verify(mount.visible && mount.width>=48 && mount.height>=48);
             verify(!request.running);
-            controls.mountExternalStorage({...row,mountToken:"a".repeat(64)});
+            controls.mountExternalStorage(Object.assign({}, row, {mountToken: "a".repeat(64)}));
             verify(!request.running);
             activate("externalStorageMount-0");
             compare(worker.command.slice(-3),["mount-external-storage","sdb1",token]);
