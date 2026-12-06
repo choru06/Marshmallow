@@ -585,6 +585,7 @@ Group {
                         theme: card.theme
                         text: !previewPanel.visible ? "" : card.previewError || (!previewPanel.value ? "미리보는 중…"
                             : previewPanel.value.kind === "text" ? (previewPanel.value.truncated ? "파일 앞부분" : "텍스트 미리보기")
+                            : previewPanel.value.kind === "pdf" ? "첫 페이지"
                             : previewPanel.value.width + " × " + previewPanel.value.height + " px")
                         Accessible.role: card.previewError ? Accessible.AlertMessage : Accessible.StaticText
                     }
@@ -600,7 +601,7 @@ Group {
                     Image {
                         id: thumbnail
                         objectName: "recentPreviewImage_" + entry.record.id
-                        visible: !!previewPanel.value && previewPanel.value.kind === "image"
+                        visible: !!previewPanel.value && ["image", "pdf"].includes(previewPanel.value.kind)
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         Layout.preferredHeight: 200
@@ -611,7 +612,8 @@ Group {
                         cache: false
                         asynchronous: true
                         Accessible.role: Accessible.Graphic
-                        Accessible.name: entry.record.name + " 미리보기"
+                        Accessible.name: entry.record.name + (previewPanel.value && previewPanel.value.kind === "pdf"
+                            ? " 첫 페이지 미리보기" : " 미리보기")
                     }
                     ToolLabel {
                         theme: card.theme

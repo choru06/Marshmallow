@@ -274,6 +274,51 @@ def image_preview(stream, suffix):
         raise RecentError('이미지를 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
 
 
+def limit_pdf_renderer():
+    # The CLI helper is single-threaded. Bound the child before executing
+    # Poppler, without changing limits for the shell or the Python parent.
+    import resource
+    for key, limit in ((resource.RLIMIT_AS, 512 * 1024 * 1024),
+                       (resource.RLIMIT_CPU, 2),
+                       (resource.RLIMIT_FSIZE, 512 * 1024),
+                       (resource.RLIMIT_CORE, 0)):
+        soft, hard = resource.getrlimit(key)
+        bound = min([limit] + [value for value in (soft, hard) if value != resource.RLIM_INFINITY])
+        resource.setrlimit(key, (bound, bound))
+
+
+def pdf_preview(stream):
+    import base64
+    import struct
+    import tempfile
+    if os.pread(stream.fileno(), 5, 0) != b'%PDF-':
+        raise RecentError('PDF 형식을 확인할 수 없습니다. 파일을 직접 여세요.')
+    os.lseek(stream.fileno(), 0, os.SEEK_SET)
+    try:
+        # Pass the already validated descriptor as stdin, never a path or
+        # command from the document. Limit output even before reading it.
+        with tempfile.TemporaryFile() as output:
+            subprocess.run(['pdftoppm', '-f', '1', '-l', '1', '-scale-to', '320',
+                            '-singlefile', '-png', '-'], stdin=stream, stdout=output,
+                           stderr=subprocess.DEVNULL, check=True, timeout=3,
+                           preexec_fn=limit_pdf_renderer)
+            output.seek(0)
+            data = output.read(512 * 1024 + 1)
+    except FileNotFoundError as error:
+        raise RecentError('PDF 미리보기 도구가 없습니다. 파일을 직접 여세요.') from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RecentError('PDF를 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
+    if (not 33 <= len(data) <= 512 * 1024
+            or not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
+            or not data.endswith(b'\x00\x00\x00\x00IEND\xaeB`\x82')):
+        raise RecentError('PDF 미리보기를 확인하지 못했습니다. 파일을 직접 여세요.')
+    width, height = struct.unpack('>II', data[16:24])
+    if not (1 <= width <= 320 and 1 <= height <= 320):
+        raise RecentError('PDF 미리보기 크기를 확인하지 못했습니다. 파일을 직접 여세요.')
+    return {'kind': 'pdf', 'png': base64.b64encode(data).decode('ascii'),
+            'width': width, 'height': height}
+
+
 def preview(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
@@ -283,7 +328,8 @@ def preview(path, key):
         suffix = target.suffix.casefold()
         text_kind = suffix in ('.txt', '.md', '.csv', '.log')
         image_kind = suffix in ('.png', '.jpg', '.jpeg', '.webp')
-        if not row['canOpen'] or not (text_kind or image_kind):
+        pdf_kind = suffix == '.pdf'
+        if not row['canOpen'] or not (text_kind or image_kind or pdf_kind):
             raise RecentError('이 파일은 미리 볼 수 없습니다. 파일을 직접 여세요.')
         try:
             before = target.lstat()
@@ -296,7 +342,14 @@ def preview(path, key):
                     raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
                 if image_kind and before.st_size > 16 * 1024 * 1024:
                     raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
-                value = text_preview(stream) if text_kind else image_preview(stream, suffix)
+                if pdf_kind and before.st_size > 16 * 1024 * 1024:
+                    raise RecentError('PDF가 너무 큽니다. 파일을 직접 여세요.')
+                if text_kind:
+                    value = text_preview(stream)
+                elif pdf_kind:
+                    value = pdf_preview(stream)
+                else:
+                    value = image_preview(stream, suffix)
                 if (preview_signature(os.fstat(stream.fileno())) != signature
                         or preview_signature(target.lstat()) != signature):
                     raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')

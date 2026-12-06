@@ -348,6 +348,99 @@ class RecentFilesTests(unittest.TestCase):
             with self.assertRaises(recent.RecentError):
                 recent.preview(self.db, key)
 
+    @staticmethod
+    def sample_pdf():
+        # Two different page sizes make accidentally rendering page 2 detectable.
+        objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
+                   b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+                   b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 5 0 R >>',
+                   b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 400] /Contents 5 0 R >>',
+                   b'<< /Length 0 >>\nstream\nendstream']
+        data = b'%PDF-1.4\n'
+        offsets = []
+        for index, obj in enumerate(objects, 1):
+            offsets.append(len(data))
+            data += f'{index} 0 obj\n'.encode() + obj + b'\nendobj\n'
+        xref = len(data)
+        data += b'xref\n0 6\n0000000000 65535 f \n'
+        data += b''.join(f'{offset:010d} 00000 n \n'.encode() for offset in offsets)
+        return data + f'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+    def test_pdf_preview_renders_only_first_page_and_preserves_file(self):
+        import base64
+        import shutil
+        import struct
+        if not shutil.which('pdftoppm'):
+            self.skipTest('optional Poppler renderer is not installed')
+        target = self.file('계약서 #.PDF')
+        original = self.sample_pdf()
+        target.write_bytes(original)
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        result = recent.preview(self.db, key)
+        self.assertEqual(result['id'], key)
+        self.assertEqual((result['kind'], result['width'], result['height']), ('pdf', 240, 320))
+        data = base64.b64decode(result['png'], validate=True)
+        self.assertLessEqual(len(data), 512 * 1024)
+        self.assertEqual(struct.unpack('>II', data[16:24]), (240, 320))
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_pdf_preview_rejects_invalid_oversized_private_and_executable_files(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        with patch('subprocess.run') as render:
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.write_bytes(self.sample_pdf())
+            with target.open('r+b') as stream:
+                stream.truncate(16 * 1024 * 1024 + 1)
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.write_bytes(self.sample_pdf())
+            target.chmod(0o700)
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            target.chmod(0o600)
+            self.write(self.bookmark(target.as_uri()), self.bookmark(target.as_uri(), extra='<private/>'))
+            with self.assertRaises(recent.RecentError):
+                recent.preview(self.db, key)
+            render.assert_not_called()
+
+    def test_pdf_preview_reports_renderer_errors_without_retry_or_open(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        target.write_bytes(self.sample_pdf())
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for error in (FileNotFoundError(), recent.subprocess.TimeoutExpired('pdftoppm', 3),
+                      recent.subprocess.CalledProcessError(1, 'pdftoppm')):
+            with patch('subprocess.run', side_effect=error) as render:
+                with self.assertRaises(recent.RecentError):
+                    recent.preview(self.db, key)
+                render.assert_called_once()
+
+    def test_pdf_preview_rejects_bad_renderer_output_and_file_changes(self):
+        from unittest.mock import patch
+        target = self.file('document.pdf')
+        target.write_bytes(self.sample_pdf())
+        self.write(self.bookmark(target.as_uri()))
+        key = recent.list_recent(self.db)[0]['id']
+        for output in (b'', b'x' * (512 * 1024 + 1)):
+            def render(*args, **kwargs):
+                kwargs['stdout'].write(output)
+            with patch('subprocess.run', side_effect=render):
+                with self.assertRaises(recent.RecentError):
+                    recent.preview(self.db, key)
+        def change_file(stream):
+            with target.open('ab') as changed:
+                changed.write(b'\n')
+            return {'kind': 'pdf', 'width': 1, 'height': 1, 'png': 'fixture'}
+        with patch.object(recent, 'pdf_preview', side_effect=change_file):
+            with self.assertRaisesRegex(recent.RecentError, '파일 상태가 바뀌었습니다'):
+                recent.preview(self.db, key)
+
     def test_preview_image_is_bounded_png_without_original_metadata(self):
         try:
             from PIL import Image, PngImagePlugin
