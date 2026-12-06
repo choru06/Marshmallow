@@ -16,6 +16,8 @@ usage: marshmallow-compositor [options]
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write unlocked output to a new PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
+  --record PATH              experimental native WebM capture to a new file
+  --record-for SECONDS       required recording duration (integer 1–60)
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -37,6 +39,8 @@ pub struct Options {
     pub exit_after: Option<Duration>,
     pub screenshot: Option<PathBuf>,
     pub screenshot_after: Duration,
+    pub record: Option<PathBuf>,
+    pub record_for: Option<u32>,
 }
 
 impl Default for Options {
@@ -51,6 +55,8 @@ impl Default for Options {
             exit_after: None,
             screenshot: None,
             screenshot_after: Duration::from_secs(3),
+            record: None,
+            record_for: None,
         }
     }
 }
@@ -128,8 +134,21 @@ where
             "--exit-after" => options.exit_after = Some(seconds(&value(&arg)?)?),
             "--screenshot" => options.screenshot = Some(PathBuf::from(value(&arg)?)),
             "--screenshot-after" => options.screenshot_after = seconds(&value(&arg)?)?,
+            "--record" => options.record = Some(PathBuf::from(value(&arg)?)),
+            "--record-for" => {
+                let duration = value(&arg)?.parse::<u32>().ok()
+                    .filter(|seconds| (1..=crate::recording::MAX_SECONDS).contains(seconds))
+                    .ok_or_else(|| "--record-for needs an integer from 1 to 60".to_owned())?;
+                options.record_for = Some(duration);
+            }
             other => return Err(format!("unknown option {other:?}")),
         }
+    }
+    if options.record.is_some() != options.record_for.is_some() {
+        return Err("--record and --record-for must be used together".into());
+    }
+    if options.record.is_some() && options.screenshot.is_some() {
+        return Err("--record cannot be combined with --screenshot".into());
     }
     Ok(Command::Run(options))
 }
@@ -148,6 +167,23 @@ mod tests {
     #[test]
     fn no_arguments_give_defaults() {
         assert_eq!(run(&[]), Ok(Options::default()));
+    }
+
+    #[test]
+    fn recording_requires_explicit_path_and_bounded_duration() {
+        let options = run(&["--record", "test.webm", "--record-for", "60"]).unwrap();
+        assert_eq!(options.record, Some(PathBuf::from("test.webm")));
+        assert_eq!(options.record_for, Some(60));
+        for args in [
+            vec!["--record", "test.webm"],
+            vec!["--record-for", "1"],
+            vec!["--record", "test.webm", "--record-for", "0"],
+            vec!["--record", "test.webm", "--record-for", "61"],
+            vec!["--record", "test.webm", "--record-for", "1.5"],
+            vec!["--record", "test.webm", "--record-for", "1", "--screenshot", "test.png"],
+        ] {
+            assert!(run(&args).is_err());
+        }
     }
 
     #[test]

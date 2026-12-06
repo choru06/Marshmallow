@@ -727,6 +727,71 @@ fn screenshot_refuses_locked_session() {
 }
 
 #[test]
+fn native_recording_produces_a_playable_video() {
+    let dir = std::env::temp_dir().join(format!("mm-compositor-record-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).expect("recording dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let path = dir.join("shot.webm");
+    let path_arg = path.to_string_lossy().into_owned();
+    let compositor = Compositor::start(&["--record", &path_arg, "--record-for", "2", "--exit-after", "8"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "recorded window");
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
+    queue.roundtrip(&mut client).expect("roundtrip");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "recording was not published");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let probe = Command::new("ffprobe").args([
+        "-v", "error", "-select_streams", "v:0", "-count_frames",
+        "-show_entries", "stream=codec_name,width,height,nb_read_frames",
+        "-of", "default=noprint_wrappers=1", &path_arg,
+    ]).output().expect("ffprobe");
+    assert!(probe.status.success());
+    let output = String::from_utf8(probe.stdout).expect("probe output");
+    assert!(output.contains("codec_name=vp8"));
+    assert!(output.contains("width=1280"));
+    assert!(output.contains("height=800"));
+    assert!(output.contains("nb_read_frames=30"));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    drop(compositor);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn native_recording_is_discarded_on_lock_even_after_unlock() {
+    let dir = std::env::temp_dir().join(format!("mm-compositor-record-lock-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).expect("recording dir");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+    let path = dir.join("shot.webm");
+    let path_arg = path.to_string_lossy().into_owned();
+    let mut compositor = Compositor::start(&["--record", &path_arg, "--record-for", "4", "--exit-after", "6"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut client).expect("unlock");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(status) = compositor.child.try_wait().expect("wait for compositor") {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline, "compositor did not exit");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("screenshot dir");

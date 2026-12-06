@@ -9,6 +9,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod render;
+mod recording;
 mod shell;
 mod spawn;
 mod state;
@@ -133,6 +134,18 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         spawn::spawn(argv, &state.socket_name);
     }
 
+    if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
+        state.begin_recording(path, seconds)?;
+        info!(path = %path.display(), seconds, "experimental native recording requested");
+        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
+            if state.tick_recording() {
+                TimeoutAction::ToDuration(Duration::from_millis(20))
+            } else {
+                TimeoutAction::Drop
+            }
+        })?;
+    }
+
     info!(
         backend = state.backend.seat_name(),
         socket = ?state.socket_name,
@@ -144,6 +157,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             state.backend.schedule_redraw();
         }
     })?;
+    // Drop an unfinished lease before compositor exit; it cannot publish.
+    if let Some(mut recording) = state.recording.take() {
+        // Kill the child and give the worker a bounded cleanup window.
+        recording.discard();
+    }
     info!("compositor stopped");
     Ok(())
 }
