@@ -99,3 +99,27 @@ python3 -B tests/shell_components.py --require-runtime --suite launcher --suite 
 실제 장치에서는 동일한 카탈로그와 화면 조건에서 앱 보관함의 첫 개방과 반복 개방,
 설정·제어 센터·독의 표시 지연을 별도로 측정하고 p50/p95 및 냉/온 캐시를 구분한다.
 전체 셸 로딩 100배 개선 여부는 이 실측 없이는 판정하지 않는다.
+
+## 공통 모션 레시피 및 화면 로딩 측정
+
+Config는 여섯 모션 채널의 해석 결과를 바인딩으로 공유한다. 설정과 채널이 달라지면
+해당 값을 다시 평가하며, 미리 보기·외부 테마는 기존 resolver를 이용한다.
+모션 설정의 숫자·선택 정의도 사전 인덱싱하여 매번 배열을 탐색하지 않는다.
+모션 시간과 가속도, 접근성 옵션, 재질을 변경하지 않는다.
+
+```sh
+node --test tests/test_hig_motion.js
+node tests/benchmark_motion_profiles.js
+python3 -B tests/shell_components.py --require-runtime --suite motion
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20
+```
+
+JS 벤치마크는 타임라인 레시피를 여섯 채널, 12,000회 해석하는 합성 작업과
+6회 해석한 뒤 재사용하는 작업을 비교한다. 실제 UI 수치가 아니다.
+가상 KWin smoke의 `MM-LATENCY` JSON은 셸 시작 명령부터 IPC 대상 등록까지,
+각 페이지의 첫 요청 및 앱 보관함·제어 센터·모양 설정·모션 설정의 반복 요청부터
+`pageState` 준비 응답까지의 시간(ms), 원시 샘플 및 nearest-rank p50/p95를 기록한다.
+기존 격리 테스트 환경을 이용하며 IPC 실행 및 100ms 폴링 오차를 포함한다.
+첫 요청은 같은 세션 안에서의 첫 호출이며 콜드 부팅/첫 화면 페인트가 아니다.
+실패한 측정은 누락시키고 complete=false를 출력하며 전체 smoke는 실패한다.
+물리 장치의 독립 Wayland 세션에서 첫 페인트·입력 준비·렌더링을 별도 계측해야 한다.

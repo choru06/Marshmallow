@@ -293,8 +293,19 @@ function known(list, id, fallback) {
     return list.some(function(item) { return item.id === id; }) ? id : fallback;
 }
 
+// The declarative definitions are static. Recipe resolution repeatedly reads
+// them for every surface, so avoid scanning all 161 controls for each value.
+var controlDefinitions = Object.create(null);
+var choiceDefinitions = Object.create(null);
+controls.forEach(function(item) { controlDefinitions[item.key] = item; });
+choices.forEach(function(item) { choiceDefinitions[item.key] = item; });
+
 function definition(key) {
-    return controls.find(function(item) { return item.key === key; });
+    return typeof key === "string" ? controlDefinitions[key] : undefined;
+}
+
+function choiceDefinition(key) {
+    return typeof key === "string" ? choiceDefinitions[key] : undefined;
 }
 
 function normalizeOverrides(input) {
@@ -370,7 +381,7 @@ function value(settings, key) {
     }
     var custom = record(settings.motionOverrides) ? settings.motionOverrides : {};
     if (key === "ambientEnabled") return custom.ambientEnabled !== false;
-    var choice = choices.find(function(item) { return item.key === key; });
+    var choice = choiceDefinition(key);
     return choice ? known(choice.options, custom[key], "auto") : undefined;
 }
 
@@ -429,7 +440,7 @@ function importRecipe(text) {
         if (d) return typeof candidate === "number" && Number.isFinite(candidate) && candidate >= d.min && candidate <= d.max
             && (!/^timeline(?:X|Y|Scale|Rotation|Opacity)?Count$/.test(key) || Number.isInteger(candidate));
         if (key === "ambientEnabled") return typeof candidate === "boolean";
-        var c = choices.find(function(item) { return item.key === key; });
+        var c = choiceDefinition(key);
         return !!c && c.options.some(function(item) { return item.id === candidate; });
     }
     for (var key of ["speed", "motionStrength", "motionDistance"])

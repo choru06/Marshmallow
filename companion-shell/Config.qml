@@ -160,6 +160,26 @@ Scope {
     property var motionOverrides: ({})
     property var motionRecipes: []
     readonly property bool motionCustomized: Motion.customized(config)
+
+    // Every button, sheet, widget and output uses the same committed theme.
+    // Share a read-only recipe per channel instead of resolving it for every
+    // MotionStyle. These bindings retain dependencies on all motion settings.
+    readonly property var motionControlsProfile: Motion.resolve(config, "controls")
+    readonly property var motionDockProfile: Motion.resolve(config, "dock")
+    readonly property var motionSheetProfile: Motion.resolve(config, "sheet")
+    readonly property var motionLauncherProfile: Motion.resolve(config, "launcher")
+    readonly property var motionNotificationsProfile: Motion.resolve(config, "notifications")
+    readonly property var motionAmbientProfile: Motion.resolve(config, "ambient")
+    function resolveMotionProfile(channel) {
+        switch (Motion.normalizeChannel(channel)) {
+        case "dock": return motionDockProfile;
+        case "sheet": return motionSheetProfile;
+        case "launcher": return motionLauncherProfile;
+        case "notifications": return motionNotificationsProfile;
+        case "ambient": return motionAmbientProfile;
+        default: return motionControlsProfile;
+        }
+    }
     // Includes the brief store reload after a failed write; optionsSaving
     // below keeps its original meaning of "a snapshot awaits the disk".
     readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || recoveringStore
