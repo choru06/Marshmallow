@@ -1025,6 +1025,53 @@ Item {
                 compare(child("worldTime_seoul").text, "14:30");
             });
         }
+        function test_world_clock_explicit_date_and_year_crossing() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent,{width:600,height:820});
+                click(child("toolTab_world"));
+                typeInto("worldDate","2027-01-01");
+                verify(child("worldTimeError").visible);
+                verify(!child("worldCopy").enabled);
+                typeInto("worldTime","00:30");
+                compare(child("worldHeading").text,"서울 2027-01-01 00:30 기준");
+                compare(child("worldTime_newyork").text,"10:30");
+                verify(child("worldRow_newyork").Accessible.name.includes("2026년 12월 31일"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("2026년 12월 31일"));
+                sampleState.clock.date = new Date(Date.UTC(2026,11,7,0,30));
+                compare(child("worldHeading").text,"서울 2027-01-01 00:30 기준");
+                typeInto("worldDate","2027-07-01");
+                compare(child("worldTime_newyork").text,"11:30");
+                typeInto("worldDate","2027-02-29");
+                verify(child("worldTimeError").visible);
+                verify(!child("worldCopy").enabled);
+                verify(findChild(widget,"worldRow_seoul") === null);
+                click(child("worldUseNow"));
+                compare(child("worldDate").text,"");
+                compare(child("worldTime").text,"");
+                compare(child("worldHeading").text,"지금");
+                compare(child("worldTime_seoul").text,"09:30");
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                for (let i = 0; i < 10; i++) keyClick(Qt.Key_Down);
+                compare(base.currentValue,"newyork");
+                typeInto("worldDate","2027-11-07");
+                typeInto("worldTime","01:30");
+                const occurrence = child("worldOccurrence");
+                tryVerify(() => occurrence.visible);
+                compare(child("worldTime_seoul").text,"14:30");
+                occurrence.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(child("worldTime_seoul").text,"15:30");
+                sampleState.clock.date = new Date(Date.UTC(2026,11,8,0,30));
+                compare(occurrence.currentIndex,1);
+                typeInto("worldDate","2027-11-08");
+                verify(!occurrence.visible);
+                typeInto("worldDate","2027-11-07");
+                tryVerify(() => occurrence.visible);
+                compare(occurrence.currentIndex,0);
+            });
+        }
         function test_world_clock_cities_and_base_city_by_keyboard() {
             withClock(Date.UTC(2026, 11, 6, 0, 30), () => {
                 create(toolsComponent, {width: 300, height: 500});

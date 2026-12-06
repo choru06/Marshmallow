@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "WorldClock.js" as WorldClock
+import "CivilDate.js" as CivilDate
 
 // Current time in chosen cities, or one typed time converted to each of them.
 // The minute clock is bound from the shell; this page adds no timer.
@@ -15,21 +16,26 @@ ToolPage {
     property var selected: WorldClock.defaultSelection.slice()
     signal copyRequested(string text)
 
-    readonly property bool typed: timeField.text.trim() !== ""
+    readonly property bool dateTyped: dateField.text.trim() !== ""
+    readonly property bool typed: timeField.text.trim() !== "" || dateTyped
     readonly property var typedMinutes: WorldClock.parseTime(timeField.text)
     readonly property var baseToday: WorldClock.localParts(baseId, now.getTime())
+    readonly property var conversionDate: dateTyped ? CivilDate.parseInput(dateField.text) : baseToday
+    readonly property bool dateValid: !!conversionDate && conversionDate.year >= 1900 && conversionDate.year <= 9998
     // Keep the explicit choice across minute ticks, not different input.
     property bool preferLater: false
-    readonly property string conversionKey: typed && typedMinutes !== null && baseToday
-        ? [baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes].join(":") : ""
+    readonly property string conversionKey: typed && typedMinutes !== null && dateValid
+        ? [baseId, conversionDate.year, conversionDate.month, conversionDate.day, typedMinutes].join(":") : ""
     onConversionKeyChanged: preferLater = false
-    readonly property var conversion: typed && typedMinutes !== null && baseToday
-        ? WorldClock.toUtc(baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes, preferLater) : null
+    readonly property var conversion: typed && typedMinutes !== null && dateValid
+        && !timeField.inputMethodComposing && !dateField.inputMethodComposing
+        ? WorldClock.toUtc(baseId, conversionDate.year, conversionDate.month, conversionDate.day, typedMinutes, preferLater) : null
     readonly property bool repeatedTime: !!conversion && conversion.repeated === true
-    readonly property bool valid: !typed || conversion !== null
+    readonly property bool valid: !timeField.inputMethodComposing && !dateField.inputMethodComposing
+        && (!typed || conversion !== null)
     readonly property real instant: conversion ? conversion.utcMs : now.getTime()
     readonly property var shownIds: [baseId].concat(selected.filter(id => id !== baseId))
-    readonly property var rows: valid ? WorldClock.rows(shownIds, baseId, instant) : []
+    readonly property var rows: valid ? WorldClock.rows(shownIds, baseId, instant, dateTyped) : []
 
     function toggle(id) {
         const next = selected.filter(other => other !== id);
@@ -47,6 +53,16 @@ ToolPage {
         currentIndex: WorldClock.cities.findIndex(c => c.id === tool.baseId)
         onActivated: index => tool.baseId = WorldClock.cities[index].id
     }
+    ToolField {
+        id: dateField
+        objectName: "worldDate"
+        theme: tool.theme
+        Layout.fillWidth: true
+        label: "기준 도시 날짜, 비우면 오늘"
+        placeholderText: "오늘 · 예: 2027-07-01"
+        inputMethodHints: Qt.ImhPreferNumbers
+        Accessible.description: "1900년부터 9998년까지, 연-월-일"
+    }
     RowLayout {
         Layout.fillWidth: true
         spacing: 8
@@ -58,7 +74,7 @@ ToolPage {
             maximumLength: 16
             placeholderText: "지금 · 예: 14:30"
             inputMethodHints: Qt.ImhPreferNumbers
-            Accessible.description: "기준 도시의 오늘 시각, 24시간 또는 오전·오후"
+            Accessible.description: "선택한 기준 도시 날짜의 시각, 24시간 또는 오전·오후"
             background: Rectangle {
                 radius: 14
                 color: tool.theme.card
@@ -70,16 +86,18 @@ ToolPage {
             objectName: "worldUseNow"
             theme: tool.theme
             text: "지금"
-            label: "변환할 시각 지우고 지금 시각 보기"
-            enabled: tool.typed
-            onClicked: { timeField.clear(); timeField.forceActiveFocus(); }
+            label: "변환할 날짜와 시각 지우고 지금 시각 보기"
+            enabled: tool.typed && !timeField.inputMethodComposing && !dateField.inputMethodComposing
+            onClicked: { dateField.clear(); timeField.clear(); timeField.forceActiveFocus(); }
         }
     }
     ToolLabel {
         objectName: "worldTimeError"
         theme: tool.theme
         visible: !tool.valid
-        text: "시각을 확인하세요. 예: 14:30, 오후 2:30"
+        text: dateField.inputMethodComposing || timeField.inputMethodComposing ? "입력 중…"
+            : !tool.dateValid ? "날짜를 확인하세요. 예: 2027-07-01 (1900~9998년)"
+            : "시각을 확인하세요. 예: 14:30, 오후 2:30"
         color: tool.theme.berry
         Accessible.role: Accessible.AlertMessage
     }
@@ -125,9 +143,10 @@ ToolPage {
                 heading: true
                 objectName: "worldHeading"
                 text: !tool.typed ? "지금"
-                    : !tool.valid ? "시각을 확인하세요"
-                    : WorldClock.city(tool.baseId).name + " 오늘 "
-                        + WorldClock.formatTime(WorldClock.localParts(tool.baseId, tool.instant)) + " 기준"
+                    : !tool.valid ? "날짜와 시각을 확인하세요"
+                    : WorldClock.city(tool.baseId).name + " "
+                        + (tool.dateTyped ? CivilDate.formatIso(WorldClock.localParts(tool.baseId, tool.instant)) : "오늘")
+                        + " " + WorldClock.formatTime(WorldClock.localParts(tool.baseId, tool.instant)) + " 기준"
                         + (tool.repeatedTime ? " · " + WorldClock.formatOffset(WorldClock.offsetAt(tool.baseId, tool.instant)) : "")
                 Accessible.role: Accessible.Heading
             }

@@ -113,8 +113,14 @@ function localParts(cityId, utcMs) {
 function toUtc(cityId, year, month, day, minutes, preferLater) {
     const c = city(cityId);
     if (!c) return null;
+    // Date.UTC silently rolls over invalid dates and treats years 0–99
+    // specially. Bound the rule model and validate before conversion.
+    if (!Number.isInteger(year) || year < 1900 || year > 9998
+            || !Number.isInteger(month) || !Number.isInteger(day)
+            || !Number.isInteger(minutes) || minutes < 0 || minutes >= 1440) return null;
     const wall = Date.UTC(year, month - 1, day, 0, minutes);
-    if (!isFinite(wall)) return null;
+    const check = new Date(wall);
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) return null;
     const candidates = [wall - c.base * MINUTE];
     if (c.dst) candidates.unshift(wall - (c.base + 60) * MINUTE);
     const matches = candidates.filter(candidate =>
@@ -196,7 +202,7 @@ function parseTime(text) {
 }
 
 // One row per selected city for an instant, compared with the base city.
-function rows(cityIds, baseId, utcMs) {
+function rows(cityIds, baseId, utcMs, includeYear = false) {
     const baseParts = localParts(baseId, utcMs);
     if (!baseParts) return [];
     const result = [];
@@ -205,7 +211,8 @@ function rows(cityIds, baseId, utcMs) {
         if (!c) continue;
         const parts = localParts(c.id, utcMs);
         result.push({
-            id: c.id, name: c.name, time: formatTime(parts), date: formatDate(parts),
+            id: c.id, name: c.name, time: formatTime(parts),
+            date: (includeYear ? parts.year + "년 " : "") + formatDate(parts),
             offset: formatOffset(parts.offset), summer: isSummerTime(c.id, utcMs),
             difference: c.id === baseId ? "기준" : differenceLabel(parts.offset - baseParts.offset),
             day: dayRelation(parts, baseParts)
