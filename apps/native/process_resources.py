@@ -1,0 +1,142 @@
+"""Read-only host resource counters and optional AMDGPU sysfs metrics."""
+import os
+import re
+from .process_gpu import pci_key, query_nvidia
+from pathlib import Path
+
+MAX_GPUS = 16
+MAX_HISTORY = 60
+MAX_VALUE = 2**53 - 1
+
+
+def _read(path, limit):
+    try:
+        with path.open('rb') as stream:
+            raw = stream.read(limit + 1)
+        return raw.decode('ascii') if len(raw) <= limit else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def parse_cpu(text):
+    fields = (text or '').split()
+    if not 5 <= len(fields) <= 11 or fields[0] != 'cpu':
+        return None
+    if any(not re.fullmatch(r'[0-9]{1,20}', v) for v in fields[1:]):
+        return None
+    values = tuple(map(int, fields[1:9]))
+    return values + (0,) * (8 - len(values))
+
+
+def read_cpu(root=Path('/proc')):
+    try:
+        with (root/'stat').open('rb') as stream:
+            line = stream.readline(1025)
+        return parse_cpu(line.decode('ascii')) if len(line) <= 1024 else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def cpu_usage(before, after):
+    if before is None or after is None or len(before) != 8 or len(after) != 8:
+        return None
+    delta = [b-a for a, b in zip(before, after)]
+    total = sum(delta)
+    if min(delta) < 0 or total <= 0:
+        return None
+    return round(100 * (total-delta[3]-delta[4]) / total, 1)
+
+
+def parse_memory(text):
+    values = {}
+    for line in (text or '').splitlines():
+        key = line.partition(':')[0]
+        if key not in ('MemTotal', 'MemAvailable'):
+            continue
+        match = re.fullmatch(r'(MemTotal|MemAvailable):\s+([0-9]{1,13})\s+kB\s*', line)
+        if not match or key in values:
+            return None
+        values[key] = int(match[2]) * 1024
+    total, available = values.get('MemTotal', 0), values.get('MemAvailable', -1)
+    if not 0 < total <= MAX_VALUE or not 0 <= available <= total:
+        return None
+    return {'totalBytes': total, 'usedBytes': total-available,
+            'percent': round(100*(total-available)/total, 1)}
+
+
+def _number(path, limit):
+    text = (_read(path, 128) or '').strip()
+    if not re.fullmatch(r'[0-9]{1,16}', text):
+        return None
+    value = int(text)
+    return value if value <= limit else None
+
+
+def _hex(path):
+    text = (_read(path, 32) or '').strip().lower()
+    return text if re.fullmatch(r'0x[0-9a-f]{4}', text) else ''
+
+
+def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False):
+    try:
+        cards = []
+        with os.scandir(root) as entries:
+            for i, entry in enumerate(entries):
+                if i >= 4096:
+                    return {'status': 'limited', 'devices': []}
+                if re.fullmatch(r'card[0-9]{1,6}', entry.name):
+                    cards.append(entry.name)
+    except OSError:
+        return {'status': 'unavailable', 'devices': []}
+    devices = []
+    nvidia_rows = None
+    for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
+        device = root/card/'device'
+        vendor, product = _hex(device/'vendor'), _hex(device/'device')
+        try:
+            driver = Path(os.readlink(device/'driver')).name
+        except OSError:
+            driver = ''
+        busy = used = total = clock = None
+        if vendor == '0x1002' and driver == 'amdgpu':
+            busy = _number(device/'gpu_busy_percent', 100)
+            used = _number(device/'mem_info_vram_used', MAX_VALUE)
+            total = _number(device/'mem_info_vram_total', MAX_VALUE)
+            if total is None or total == 0 or used is None or used > total:
+                used = total = None
+        elif vendor == '0x10de' and driver == 'nvidia' and nvidia:
+            if nvidia_rows is None:
+                nvidia_rows = query_nvidia()
+            try:
+                key = pci_key(device.resolve(strict=True).name)
+            except (OSError, RuntimeError):
+                key = None
+            busy, used, total = nvidia_rows.get(key, (None, None, None))
+        elif vendor == '0x8086' and driver == 'i915':
+            clock = _number(root/card/'gt'/'gt0'/'rps_act_freq_mhz', 10000)
+            if clock is None:
+                clock = _number(root/card/'gt_act_freq_mhz', 10000)
+        elif vendor == '0x8086' and driver == 'xe':
+            clock = _number(device/'tile0'/'gt0'/'freq0'/'act_freq', 10000)
+        devices.append({'card': card, 'vendor': vendor, 'device': product,
+                        'clockMHz': clock,
+                        'busyPercent': busy, 'vramUsedBytes': used, 'vramTotalBytes': total})
+    return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
+            'devices': devices}
+
+
+def read_resources(before, proc_root=Path('/proc'), drm_root=Path('/sys/class/drm'), *, nvidia=False):
+    return {'cpuPercent': cpu_usage(before, read_cpu(proc_root)),
+            'memory': parse_memory(_read(proc_root/'meminfo', 65536)),
+            'gpu': read_gpus(drm_root, nvidia=nvidia)}
+
+
+def append_history(history, resources, stamp):
+    history = list(history)
+    if history and stamp <= history[-1]['stamp']:
+        history = []
+    if history and stamp - history[-1]['stamp'] > 5:
+        history.append({'stamp': stamp-0.001, 'cpu': None, 'memory': None})
+    history.append({'stamp': stamp, 'cpu': resources.get('cpuPercent'),
+                    'memory': (resources.get('memory') or {}).get('percent')})
+    return history[-MAX_HISTORY:]

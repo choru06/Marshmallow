@@ -18,8 +18,14 @@ ToolPage {
     readonly property bool typed: timeField.text.trim() !== ""
     readonly property var typedMinutes: WorldClock.parseTime(timeField.text)
     readonly property var baseToday: WorldClock.localParts(baseId, now.getTime())
+    // Keep the explicit choice across minute ticks, not different input.
+    property bool preferLater: false
+    readonly property string conversionKey: typed && typedMinutes !== null && baseToday
+        ? [baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes].join(":") : ""
+    onConversionKeyChanged: preferLater = false
     readonly property var conversion: typed && typedMinutes !== null && baseToday
-        ? WorldClock.toUtc(baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes) : null
+        ? WorldClock.toUtc(baseId, baseToday.year, baseToday.month, baseToday.day, typedMinutes, preferLater) : null
+    readonly property bool repeatedTime: !!conversion && conversion.repeated === true
     readonly property bool valid: !typed || conversion !== null
     readonly property real instant: conversion ? conversion.utcMs : now.getTime()
     readonly property var shownIds: [baseId].concat(selected.filter(id => id !== baseId))
@@ -84,6 +90,24 @@ ToolPage {
         text: "서머타임으로 건너뛴 시각이라 한 시간 뒤로 계산했습니다."
     }
 
+    ToolLabel {
+        objectName: "worldRepeatedNotice"
+        theme: tool.theme
+        visible: tool.repeatedTime
+        text: "서머타임 종료로 같은 시각이 두 번 나타납니다. 어느 시각인지 선택하세요."
+    }
+    ToolChoice {
+        objectName: "worldOccurrence"
+        theme: tool.theme
+        visible: tool.repeatedTime
+        enabled: visible
+        label: "반복 시각 선택"
+        model: [{id: "earlier", label: "첫 번째 · 서머타임"},
+                {id: "later", label: "두 번째 · 표준시"}]
+        currentIndex: tool.preferLater ? 1 : 0
+        onActivated: index => tool.preferLater = index === 1
+    }
+
     Rectangle {
         Layout.fillWidth: true
         implicitHeight: resultContent.implicitHeight + 24
@@ -104,6 +128,7 @@ ToolPage {
                     : !tool.valid ? "시각을 확인하세요"
                     : WorldClock.city(tool.baseId).name + " 오늘 "
                         + WorldClock.formatTime(WorldClock.localParts(tool.baseId, tool.instant)) + " 기준"
+                        + (tool.repeatedTime ? " · " + WorldClock.formatOffset(WorldClock.offsetAt(tool.baseId, tool.instant)) : "")
                 Accessible.role: Accessible.Heading
             }
             Repeater {
@@ -152,7 +177,12 @@ ToolPage {
                 text: "복사"
                 label: "도시별 시각 복사"
                 enabled: tool.rows.length > 0
-                onClicked: tool.copyRequested(WorldClock.summary(tool.rows))
+                onClicked: {
+                    const summary = WorldClock.summary(tool.rows);
+                    tool.copyRequested(tool.repeatedTime
+                        ? "기준 시각: " + WorldClock.formatOffset(WorldClock.offsetAt(tool.baseId, tool.instant)) + "\n" + summary
+                        : summary);
+                }
             }
         }
     }

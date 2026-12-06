@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 import Quickshell.Services.Notifications
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
@@ -14,6 +15,24 @@ FocusScope {
     required property var center
     required property var note
     property bool floating: false
+    // Only history rows opt in; transient popup geometry stays unchanged.
+    property bool historyCopyEnabled: false
+    readonly property string copyableText: historyCopyEnabled && !floating ? Policy.copyText(note) : ""
+    property bool copied: false
+    onCopyableTextChanged: copied = false
+    function copyContents() {
+        if (!historyCopyEnabled || floating || !copyableText || dismissing || activationBlocked || swipe.active
+                || !center || !center.list || !center.list.includes(note)) return false;
+        Quickshell.clipboardText = copyableText;
+        copied = true;
+        copyFeedback.restart();
+        return true;
+    }
+    Timer {
+        id: copyFeedback
+        interval: 2000
+        onTriggered: card.copied = false
+    }
     // Popup owners pause the reading window while the card is clipped or scrolling.
     property bool expiryPaused: false
     // NotifyCenter advances the delivery revision even when replaces_id keeps
@@ -39,6 +58,7 @@ FocusScope {
         else bodyPose.settle();
     }
     onNoteChanged: {
+        copied = false;
         bodyExpanded = false;
         if (bodyPose) bodyPose.settle();
     }
@@ -300,7 +320,7 @@ FocusScope {
         opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
+        Accessible.name: [card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
         Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
             : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()
@@ -483,6 +503,19 @@ FocusScope {
                 Accessible.checkable: true
                 Accessible.checked: card.bodyExpanded
                 onClicked: card.toggleBody()
+            }
+            TouchButton {
+                objectName: "notificationCopyText"
+                theme: card.theme
+                Layout.fillWidth: true
+                visible: card.copyableText !== ""
+                enabled: !card.dismissing && !card.activationBlocked && !swipe.active
+                plain: true
+                baseHeight: 48
+                symbol: "edit-copy"
+                text: card.copied ? "복사했습니다" : "내용 복사"
+                label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
+                onClicked: card.copyContents()
             }
             Flow {
                 id: actionFlow

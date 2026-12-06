@@ -83,6 +83,14 @@ Item {
     }
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp,
         center ? center.arrivalOrder : null)
+    readonly property var unreadTargets: center && typeof center.markRead === "function" && center.readOrder !== null
+        ? clearTargets.filter(target => Policy.isUnread(target.note, center.arrivalOrder, center.readOrder)) : []
+    function markSelectionRead() {
+        if (searchOpen || !unreadTargets.length) return;
+        const targets = unreadTargets.slice();
+        if (markReadButton.activeFocus) searchButton.forceActiveFocus(Qt.TabFocusReason);
+        center.markRead(targets);
+    }
     function clearSelection(targets) {
         if (searchOpen) return;
         // Only dismiss the confirmed history rows, not hidden transient popups
@@ -131,7 +139,8 @@ Item {
         exitScale: entryScale
     }
     implicitHeight: Math.max(searchOpen ? 260 : 190, Math.min(520, list.contentHeight + 60
-        + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)))
+        + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
+        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0)))
 
     ColumnLayout {
         anchors.fill: parent
@@ -269,7 +278,9 @@ Item {
                     theme: page.theme
                     center: page.center
                     note: page.noteFor(noteKey)
-                    when: page.center.age(note, page.stateModel.clock.date)
+                    historyCopyEnabled: true
+                    when: (page.center.readOrder && Policy.isUnread(note, page.center.arrivalOrder, page.center.readOrder)
+                        ? "새 알림 · " : "") + page.center.age(note, page.stateModel.clock.date)
                     onCloseRequested: historyCard.note.dismiss()
                     onSwiped: historyCard.note.dismiss()
                     // The sheet closes only when the tap opened something in the app.
@@ -313,6 +324,16 @@ Item {
                     font.pixelSize: page.theme.typeScale.body
                 }
             }
+        }
+        TouchButton {
+            id: markReadButton
+            objectName: "notificationMarkRead"
+            theme: page.theme
+            Layout.fillWidth: true
+            visible: !page.searchOpen && page.unreadTargets.length > 0
+            text: "읽음 처리 · " + page.unreadTargets.length + "개"
+            label: (page.selectedApp ? "이 앱의 " : "모든 ") + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
+            onClicked: page.markSelectionRead()
         }
         RowLayout {
             Layout.fillWidth: true

@@ -403,12 +403,15 @@ class CalculatorHost(AppHost):
 
 
 
-def make_host(app_name, *args, ai_demo=False, notes_path=None, **kwargs):
+def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, **kwargs):
     if app_name == "calculator":
         return CalculatorHost(*args, ai_demo=ai_demo, **kwargs)
     if app_name == "notes":
         from .notes_host import NotesHost
         return NotesHost(*args, notes_path=notes_path, **kwargs)
+    if app_name == "processes":
+        from .process_host import ProcessHost
+        return ProcessHost(*args, process_reader=process_reader, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")
@@ -417,7 +420,7 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, **kwargs):
 def create_engine(app_name, host):
     """No global context property or shell dependency. Load after attaching diagnostics."""
     directory = Path(__file__).resolve().parent / "qml"
-    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml"}[app_name]
+    filename = {"calculator": "Calculator.qml", "gallery": "Gallery.qml", "notes": "Notes.qml", "processes": "Processes.qml"}[app_name]
     engine = QQmlApplicationEngine()
     engine.addImportPath(str(directory))
     engine.setInitialProperties({"host": host})

@@ -20,7 +20,7 @@ Item {
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     // Read the shared, validated source rather than caching a device snapshot.
-    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    readonly property var batteryReading: BatteryLogic.presentation(stateModel.batteryState?.reading)
     function batteryStateLabel(reading) {
         if (!reading) return "";
         switch (reading.state) {
@@ -35,7 +35,7 @@ Item {
     }
     function batteryEstimateLabel(reading) {
         if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        const minutes = reading.minutes;
         if (!minutes) return "";
         const hours = Math.floor(minutes / 60), rest = minutes % 60;
         const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
@@ -647,8 +647,28 @@ Item {
     // Disclosures. "더 보기" keeps its state while the shell runs; device
     // information always opens closed.
     property bool moreExpanded: false
+    property bool accessibilityExpanded: false
+    readonly property var accessibilityOptions: theme.editingOptions || ({})
+    readonly property bool accessibilityAvailable: typeof theme.setOption === "function"
+        && typeof accessibilityOptions.textScale === "number"
+        && typeof accessibilityOptions.highContrast === "boolean"
+        && typeof accessibilityOptions.reduceTransparency === "boolean"
+        && typeof accessibilityOptions.reducedMotion === "boolean"
+        && typeof accessibilityOptions.animationsEnabled === "boolean"
+    readonly property bool accessibilityWritable: accessibilityAvailable && theme.settingsWritable !== false
+    function setAccessibilityOption(key,value) {
+        if (!accessibilityExpanded || !visible || !accessibilityWritable) return false;
+        if (key === "textScale") {
+            if (![0.9,1,1.15,1.3].includes(value)) return false;
+        } else if (!["highContrast","reduceTransparency","reducedMotion"].includes(key)
+                || typeof value !== "boolean"
+                || (key === "reducedMotion" && !accessibilityOptions.animationsEnabled)) return false;
+        return theme.setOption(key,value);
+    }
     property bool infoExpanded: false
+    property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool systemTimeExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -871,7 +891,10 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        startupAppsExpanded = false;
         recentFilesExpanded = false;
+        systemTimeExpanded = false;
+        accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
@@ -1393,7 +1416,12 @@ Item {
     }
     function shortcutNote(id) {
         switch (id) {
-        case "notifications": return stateModel.notify ? (stateModel.notify.count ? stateModel.notify.count + "개" : "없음") : "";
+        case "notifications": {
+            const notify = stateModel.notify;
+            if (!notify) return "";
+            const unread = typeof notify.unreadCount === "number" ? notify.unreadCount : notify.count;
+            return unread ? "새 " + unread + "개" : notify.count ? "기록 " + notify.count + "개" : "없음";
+        }
         case "memo": return theme.memo.trim().split("\n")[0].slice(0, 18);
         case "tasks":
             const count = (theme.tasks || []).filter(task => !task.done).length;
@@ -1948,6 +1976,30 @@ Item {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
                                         } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                                    }
+                                }
+                                ActionButton {
+                                    readonly property string targetId: typeof entryRow.modelData.disconnectId === "string"
+                                        ? entryRow.modelData.disconnectId : ""
+                                    objectName: "wifiDisconnect_" + targetId
+                                    visible: radioDrawer.isWifi && controls.stateModel.standaloneMode === true
+                                        && controls.wifiState === "connected" && entryRow.modelData.active === true
+                                        && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}@[1-9][0-9]{0,19}$/.test(targetId)
+                                    enabled: visible && radioDrawer.expanded && controls.wifiConnecting === ""
+                                        && controls.nearbyJoining === "" && !nearbyScan.running
+                                        && controls.stateModel.deviceState?.mutationBusy !== true
+                                        && controls.stateModel.deviceState?.stale !== true
+                                    plain: true
+                                    text: controls.stateModel.wifiDisconnecting === targetId ? "해제 중…" : "연결 해제"
+                                    label: entryRow.modelData.name + " Wi-Fi 연결 해제"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.minimumWidth: implicitWidth
+                                    onClicked: {
+                                        if (!enabled || !radioDrawer.entries?.some(row => row.active === true
+                                                && row.disconnectId === targetId)) return;
+                                        // The active row can disappear as soon as the state is published.
+                                        controls.focusControl("wifiSettings");
+                                        controls.stateModel.runAction("wifi-disconnect", targetId);
                                     }
                                 }
                                 ActionButton {
@@ -2843,20 +2895,62 @@ Item {
                 }
             }
 
-            // One power mode control and one keep-awake row, whatever the backend.
+            // Keep the current battery reading, power mode and keep-awake together.
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
+                visible: controls.batteryReading !== null || controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     spacing: 8
-                    RowLayout {
+                    ColumnLayout {
+                        objectName: "batteryInfoGroup"
+                        visible: controls.batteryReading !== null
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.weight: Font.DemiBold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    GridLayout {
+                        id: powerModeRow
+                        objectName: "powerModeRow"
                         visible: controls.powerOptions.length > 0
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: width >= powerModeLabel.implicitWidth + powerModeTrack.implicitWidth + 10 ? 2 : 1
+                        columnSpacing: 10
+                        rowSpacing: 4
                         Text {
+                            id: powerModeLabel
+                            Layout.fillWidth: powerModeRow.columns === 1
                             text: "전원 모드"
                             textFormat: Text.PlainText
                             font.family: controls.theme.fontFamily
@@ -2867,6 +2961,7 @@ Item {
                             Accessible.ignored: true
                         }
                         Segmented {
+                            id: powerModeTrack
                             objectName: "powerModeControl"
                             theme: controls.theme
                             Layout.fillWidth: true
@@ -3117,6 +3212,114 @@ Item {
             }
 
             DisclosureRow {
+                id: accessibilityToggle
+                objectName: "quickAccessibilityToggle"
+                visible: controls.accessibilityAvailable
+                text: qsTr("접근성")
+                label: controls.accessibilityExpanded ? qsTr("접근성 접기") : qsTr("접근성 열기")
+                symbol: "configure"
+                expanded: controls.accessibilityExpanded
+                onClicked: controls.accessibilityExpanded = !controls.accessibilityExpanded
+            }
+            Reveal {
+                objectName: "quickAccessibilitySection"
+                expanded: controls.accessibilityExpanded && accessibilityToggle.visible
+                opener: () => { controls.accessibilityExpanded = true; }
+                Group {
+                    theme: controls.theme
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            text: qsTr("마시멜로 셸의 화면과 움직임을 조절합니다.")
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                        ListRow {
+                            objectName: "quickHighContrast"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("고대비 모드")
+                            current: controls.accessibilityOptions.highContrast === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("highContrast", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReduceTransparency"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("투명도 줄이기")
+                            current: controls.accessibilityOptions.reduceTransparency === true
+                            enabled: controls.accessibilityWritable
+                            onClicked: controls.setAccessibilityOption("reduceTransparency", !current)
+                        }
+                        ListRow {
+                            objectName: "quickReducedMotion"
+                            theme: controls.theme
+                            toggle: true
+                            text: qsTr("움직임 줄이기")
+                            note: controls.accessibilityOptions.animationsEnabled === false ? qsTr("애니메이션 꺼짐") : qsTr("페이드만 사용")
+                            current: controls.accessibilityOptions.reducedMotion === true
+                            enabled: controls.accessibilityWritable && controls.accessibilityOptions.animationsEnabled === true
+                            onClicked: controls.setAccessibilityOption("reducedMotion", !current)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 12
+                            Layout.rightMargin: 12
+                            text: qsTr("글자 크기 · %1%").arg(Math.round((controls.accessibilityOptions.textScale || 1) * 100))
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.Heading
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            columns: width >= 320 ? 4 : 2
+                            uniformCellWidths: true
+                            Repeater {
+                                model: [0.9,1,1.15,1.3]
+                                ActionButton {
+                                    required property real modelData
+                                    objectName: "quickTextScale-" + Math.round(modelData * 100)
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: Math.round(modelData * 100) + "%"
+                                    label: qsTr("글자 크기 %1%").arg(Math.round(modelData * 100))
+                                    accent: controls.accessibilityOptions.textScale === modelData
+                                    Accessible.role: Accessible.RadioButton
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    enabled: controls.accessibilityWritable
+                                    onClicked: if (!accent) controls.setAccessibilityOption("textScale",modelData)
+                                }
+                            }
+                        }
+                        Text {
+                            objectName: "quickAccessibilitySaveStatus"
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            visible: text !== ""
+                            text: controls.theme.settingsWritable === false ? qsTr("설정을 저장할 수 없습니다. 모양 설정에서 복구하세요.")
+                                : controls.theme.savingSettings === true ? qsTr("저장 중…")
+                                : controls.theme.saveStatus === "failed" ? qsTr("저장 실패. 다시 시도하세요.") : ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                    }
+                }
+            }
+
+            DisclosureRow {
                 id: favoriteFoldersToggle
                 objectName: "favoriteFoldersToggle"
                 text: qsTr("즐겨찾는 폴더")
@@ -3149,6 +3352,26 @@ Item {
                 RecentFilesCard {
                     theme: controls.theme
                     requested: controls.visible && controls.recentFilesExpanded
+                }
+            }
+
+            DisclosureRow {
+                id: systemTimeToggle
+                objectName: "systemTimeToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("날짜와 시간")
+                label: text
+                symbol: "calendar"
+                expanded: controls.systemTimeExpanded
+                onClicked: controls.systemTimeExpanded = !controls.systemTimeExpanded
+            }
+            Reveal {
+                expanded: controls.systemTimeExpanded && systemTimeToggle.visible
+                opener: () => { controls.systemTimeExpanded = true; }
+                SystemTimeCard {
+                    objectName: "systemTimeCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.systemTimeExpanded && systemTimeToggle.visible
                 }
             }
 
@@ -3405,41 +3628,169 @@ Item {
                     }
                 }
 
-                Group {
-                    objectName: "batteryInfoGroup"
-                    theme: controls.theme
-                    visible: controls.batteryReading !== null
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.margins: 12
-                        spacing: 6
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTr("배터리")
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
+                DisclosureRow {
+                    id: startupToggle
+                    objectName: "startupAppsToggle"
+                    visible: controls.stateModel.startupAppsAvailable === true
+                    text: qsTr("자동 시작 앱")
+                    label: text
+                    symbol: "apps"
+                    expanded: controls.startupAppsExpanded
+                    onClicked: controls.startupAppsExpanded = !controls.startupAppsExpanded
+                }
+                Reveal {
+                    expanded: controls.startupAppsExpanded && startupToggle.visible && controls.infoExpanded
+                    opener: () => { controls.startupAppsExpanded = true; }
+                    Group {
+                        id: startupCard
+                        objectName: "startupAppsCard"
+                        theme: controls.theme
+                        readonly property bool requested: controls.visible && controls.infoExpanded && controls.startupAppsExpanded && startupToggle.visible
+                        property int generation: 0
+                        property var snapshot: null
+                        property string choice: ""
+                        property string message: ""
+                        function validRow(row) {
+                            return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                                && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                                && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
                         }
-                        Text {
-                            objectName: "batteryInfoStatus"
-                            Layout.fillWidth: true
-                            text: controls.batteryReading
-                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            wrapMode: Text.Wrap
+                        function valid(value) {
+                            if (!value || !Array.isArray(value.selected) || value.selected.length > 20
+                                    || !Array.isArray(value.apps) || value.apps.length > 300 || typeof value.truncated !== "boolean"
+                                    || !value.selected.every(row => validRow(row) && typeof row.available === "boolean")
+                                    || !value.apps.every(validRow)) return false;
+                            const ids = value.selected.concat(value.apps).map(row => row.id);
+                            return new Set(ids).size === ids.length;
                         }
-                        Text {
-                            objectName: "batteryInfoEstimate"
+                        function start(kind, key) {
+                            if (!requested || startupRequest.running) return false;
+                            const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps"];
+                            let expected = [];
+                            if (kind !== "list") {
+                                if (!snapshot || !["add", "remove"].includes(kind)) return false;
+                                expected = snapshot.selected.map(row => row.id);
+                                if (kind === "add" && (expected.length >= 20 || !snapshot.apps.some(row => row.id === key))) return false;
+                                if (kind === "remove" && !expected.includes(key)) return false;
+                                args.push(kind, key, JSON.stringify(expected));
+                            }
+                            startupRequest.generation = generation;
+                            startupRequest.kind = kind;
+                            startupRequest.expected = kind === "add" ? expected.concat([key])
+                                : kind === "remove" ? expected.filter(id => id !== key) : [];
+                            choice = "";
+                            message = qsTr("확인하는 중입니다.");
+                            if (startupRequest.start(args)) return true;
+                            snapshot = null;
+                            message = qsTr("요청을 시작하지 못했습니다. 다시 시도하세요.");
+                            return false;
+                        }
+                        onRequestedChanged: {
+                            generation++;
+                            snapshot = null;
+                            choice = "";
+                            message = "";
+                            if (requested && !startupRequest.running) start("list", "");
+                        }
+                        BridgeProcess {
+                            id: startupRequest
+                            objectName: "startupAppsRequest"
+                            timeoutMs: 10000
+                            property int generation: -1
+                            property string kind: ""
+                            property var expected: []
+                            onFinished: result => {
+                                if (!startupCard.requested) return;
+                                if (generation !== startupCard.generation) {
+                                    Qt.callLater(() => startupCard.start("list", ""));
+                                    return;
+                                }
+                                if (!result.ok || !startupCard.valid(result.value)
+                                        || (kind !== "list" && JSON.stringify(result.value.selected.map(row => row.id)) !== JSON.stringify(expected))) {
+                                    startupCard.snapshot = null;
+                                    startupCard.message = result.message || qsTr("자동 시작 목록을 확인하지 못했습니다. 새로 고침하세요.");
+                                    return;
+                                }
+                                startupCard.snapshot = result.value;
+                                startupCard.message = kind !== "list" ? qsTr("저장했습니다. 다음 로그인부터 적용됩니다.") : "";
+                            }
+                        }
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: controls.batteryEstimateLabel(controls.batteryReading)
-                            visible: text !== ""
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                            wrapMode: Text.Wrap
+                            Layout.margins: 12
+                            spacing: 8
+                            ToolLabel {
+                                theme: controls.theme
+                                text: qsTr("이 프로필로 다음 로그인할 때 선택한 앱을 한 번 실행합니다. 지금 실행 중인 앱은 닫지 않습니다.")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                heading: true
+                                text: startupCard.snapshot ? qsTr("자동 시작 앱 %1/20").arg(startupCard.snapshot.selected.length) : qsTr("자동 시작 앱")
+                            }
+                            Repeater {
+                                model: startupCard.snapshot ? startupCard.snapshot.selected : []
+                                ColumnLayout {
+                                    id: startupRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        text: startupRow.modelData.label + " (" + startupRow.modelData.id + ")"
+                                    }
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        visible: !startupRow.modelData.available
+                                        text: qsTr("설치된 앱을 찾을 수 없습니다.")
+                                    }
+                                    TouchButton {
+                                        objectName: "startupRemove_" + startupRow.modelData.id
+                                        theme: controls.theme
+                                        Layout.fillWidth: true
+                                        text: qsTr("자동 시작에서 제외")
+                                        label: startupRow.modelData.label + " · " + text
+                                        enabled: startupCard.requested && !startupRequest.running
+                                        onClicked: startupCard.start("remove", startupRow.modelData.id)
+                                    }
+                                }
+                            }
+                            ToolChoice {
+                                objectName: "startupAppChoice"
+                                theme: controls.theme
+                                label: qsTr("자동 시작에 추가할 앱")
+                                model: [{id:"", label:qsTr("앱 선택")}].concat(startupCard.snapshot
+                                    ? startupCard.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                                currentIndex: Math.max(0, model.findIndex(row => row.id === startupCard.choice))
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && !startupRequest.running
+                                onActivated: startupCard.choice = currentValue
+                            }
+                            TouchButton {
+                                objectName: "startupAppAdd"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("자동 시작에 추가")
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && startupCard.choice !== "" && !startupRequest.running
+                                onClicked: startupCard.start("add", startupCard.choice)
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: !!startupCard.snapshot && startupCard.snapshot.truncated
+                                text: qsTr("설치된 앱 중 처음 300개를 표시합니다.")
+                            }
+                            TouchButton {
+                                objectName: "startupAppsRefresh"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("새로 고침")
+                                enabled: startupCard.requested && !startupRequest.running
+                                onClicked: startupCard.start("list", "")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: startupCard.message !== ""
+                                text: startupCard.message
+                                Accessible.role: Accessible.AlertMessage
+                            }
                         }
                     }
                 }

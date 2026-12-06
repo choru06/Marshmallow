@@ -82,6 +82,13 @@ function cleanText(text) {
         });
 }
 
+// Copy the same plain text the card displays, including the full body
+// rather than its visually elided lines. Never copy markup or action URLs.
+function copyText(note) {
+    if (!note) return "";
+    return [cleanText(note.summary), cleanText(note.body)].filter(text => text.trim().length > 0).join("\n");
+}
+
 function noteKey(note) {
     return note && note.id !== undefined && note.id !== null ? String(note.id) : "";
 }
@@ -143,4 +150,28 @@ function searchTerms(query) {
 
 function matchesSearch(index, terms) {
     return terms.every(term => index.includes(term));
+}
+
+// Read acknowledgements belong to a delivery, not to the reusable D-Bus ID.
+function isUnread(note, order, readOrder) {
+    if (!note || note.transient) return false;
+    const revision = order && order[note.id];
+    return Number.isFinite(revision) && revision > 0
+        && (!readOrder || readOrder[note.id] !== revision);
+}
+function unreadCount(notes, order, readOrder) {
+    return notes.filter(note => isUnread(note, order, readOrder)).length;
+}
+function markRead(notes, order, readOrder, targets) {
+    let next = readOrder;
+    for (const target of targets) {
+        const note = notes.find(item => noteKey(item) === target.key);
+        if (!isUnread(note, order, next)) continue;
+        const current = {key: noteKey(note), app: target.app, note: note,
+            revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};
+        if (!sameClearTarget(target, current)) continue;
+        if (next === readOrder) next = Object.assign(Object.create(null), readOrder);
+        next[note.id] = current.revision;
+    }
+    return next;
 }

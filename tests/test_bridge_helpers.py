@@ -152,6 +152,38 @@ class BridgeHelperTests(unittest.TestCase):
         reply, _ = self.bridge({}, "file-place", "downloads")
         self.assertEqual(reply["error"], "place-unavailable")
 
+
+    def test_literal_folder_path_is_confined_to_home_and_read_only(self):
+        spec = importlib.util.spec_from_file_location("bridge_folder", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            home.mkdir()
+            outside = root / "outside"
+            outside.mkdir()
+            target = home / "Work" / "블렌더 #1 %20"
+            target.mkdir(parents=True)
+            (home / "file").write_text("untouched")
+            (home / "escape").symlink_to(outside, target_is_directory=True)
+            (home / "alias").symlink_to(target, target_is_directory=True)
+            with patch.object(bridge.Path, "home", return_value=home):
+                for value in ("~/Work/블렌더 #1 %20", str(target), "~/alias"):
+                    self.assertEqual(bridge.main(["file-folder", value]), {"url": target.as_uri()})
+                self.assertEqual(bridge.main(["file-folder", "~/"]), {"url": home.as_uri()})
+                for value in ("~/missing", "~/file", "~/escape", str(outside), str(home)+"-other",
+                              "~/work/블렌더 #1 %20", "~/Work/%2e%2e"):
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["file-folder", value])
+                for value in ("../outside", "~/../outside", "~/Work/../file", "file:///tmp", "~other/a",
+                              "//etc", "~/a//b", "~/a\\b", "~/a\nb", "~/a\u202eb", "~/a\0b"):
+                    with self.assertRaises(bridge.BridgeError) as failed:
+                        bridge.main(["file-folder", value])
+                    self.assertEqual(failed.exception.code, "place-invalid")
+            self.assertFalse((home / "missing").exists())
+            self.assertEqual((home / "file").read_text(), "untouched")
+
     def test_external_storage_only_reads_visible_external_filesystems(self):
         spec = importlib.util.spec_from_file_location("bridge_external_storage", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
@@ -401,7 +433,7 @@ class BridgeHelperTests(unittest.TestCase):
     def test_wifi_profiles_decode_nmcli_escapes_and_sort_active_first(self):
         tools = {"nmcli": r"""
 [ "$LC_ALL" = C ] || exit 1
-[ "$*" = '-t -f NAME,TYPE,ACTIVE connection show' ] || exit 1
+[ "$*" = '-t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show' ] || exit 1
 printf '%s\n' \
     'Studio:802-11-wireless:no' 'alpha:802-11-wireless:no' \
     '집\:5G\\mesh:802-11-wireless:yes' 'Studio:802-11-wireless:yes' \
@@ -414,11 +446,32 @@ printf '%s\n' \
             with self.subTest(args=args):
                 reply, calls = self.bridge(tools, *args, env={"LC_ALL": "C.UTF-8"})
                 self.assertEqual(reply, {"ok": True, "value": {"wifiList": expected}})
-                self.assertEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE connection show",
+                self.assertEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         reply, calls = self.bridge({}, "wifi-list")
         self.assertEqual(reply, {"ok": True, "value": {"wifiList": []}})
         self.assertEqual(calls, [])
+
+    def test_wifi_list_offers_disconnect_only_for_unambiguous_active_profiles(self):
+        first = "11111111-1111-1111-1111-111111111111"
+        second = "22222222-2222-2222-2222-222222222222"
+        third = "33333333-3333-3333-3333-333333333333"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        body = f'''case "$*" in
+"-t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show") printf '%s\\n' \
+    'Home:802-11-wireless:yes:{first}:{path}7' \
+    'Duplicate:802-11-wireless:yes:{second}:{path}8' \
+    'Duplicate:802-11-wireless:yes:{third}:{path}9' \
+    'Saved:802-11-wireless:no:{third}:--' \
+    'Incomplete:802-11-wireless:yes:{third}:--';;
+*) exit 1;;
+esac'''
+        reply, _ = self.bridge({"nmcli": body}, "wifi-list")
+        self.assertTrue(reply["ok"], reply)
+        rows = {row["name"]: row for row in reply["value"]["wifiList"]}
+        self.assertEqual(rows["Home"]["disconnectId"], first + "@7")
+        for name in ("Duplicate", "Saved", "Incomplete"):
+            self.assertNotIn("disconnectId", rows[name])
 
     def test_wifi_profiles_prioritize_visible_signal_and_fall_back(self):
         profiles = "'Offline:802-11-wireless:no' 'Weak:802-11-wireless:no' " \
@@ -428,7 +481,7 @@ printf '%s\n' \
                      "exit 1", "exit 0"):
             with self.subTest(scan=scan):
                 body = f'''case "$*" in
-"-t -f NAME,TYPE,ACTIVE connection show") printf '%s\\n' {profiles};;
+"-t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show") printf '%s\\n' {profiles};;
 "-t -f SSID,SIGNAL device wifi list --rescan no") {scan};;
 *) exit 1;;
 esac'''
@@ -459,7 +512,7 @@ esac
         self.assertEqual(calls, ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
                                  "nmcli -t -f TYPE,STATE,CONNECTION device",
                                  "nmcli -t -f CONNECTIVITY general status",
-                                 "nmcli -t -f NAME,TYPE,ACTIVE connection show",
+                                 "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
                                  "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):

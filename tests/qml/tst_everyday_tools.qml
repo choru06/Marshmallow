@@ -267,6 +267,46 @@ Item {
             compare(input.text, "");
             compare(child("textCountResult").valid, false);
         }
+        function test_text_count_selection_keeps_total_and_copies_selected_count() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const total = child("textCountResult");
+            const selection = child("textSelectionResult");
+            const selectedText = "한글\n👨‍👩‍👧‍👦";
+            const original = "앞 " + selectedText + " 끝";
+            input.text = original;
+            compare(total.value, "8자");
+            verify(!selection.visible);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            input.select(2, 2 + selectedText.length);
+            tryVerify(() => selection.visible && selection.valid);
+            compare(selection.value, "4자");
+            verify(selection.detail.includes("공백 제외 3자"));
+            verify(selection.detail.includes("단어 2개"));
+            verify(selection.detail.includes("2줄"));
+            verify(selection.detail.includes("32바이트"));
+            compare(total.value, "8자");
+            const selectedCopy = findChild(selection, "copyResult");
+            click(selectedCopy);
+            compare(Quickshell.clipboardText, "4");
+            compare(input.text, original);
+            compare(input.selectionStart, 2);
+            compare(input.selectionEnd, 2 + selectedText.length);
+            compare(total.value, "8자");
+            click(findChild(total, "copyResult"));
+            compare(Quickshell.clipboardText, "8");
+            input.forceActiveFocus(Qt.TabFocusReason);
+            input.deselect();
+            verify(!selection.visible && !selection.valid);
+            compare(total.value, "8자");
+            input.cursorPosition = 0;
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            tryVerify(() => selection.visible);
+            compare(selection.value, "1자");
+            input.text = "";
+            verify(!selection.visible && !total.valid);
+        }
         function test_text_count_clear_undo_and_new_input_invalidates_restore() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));
@@ -951,6 +991,38 @@ Item {
                 verify(!child("worldTimeError").visible);
                 compare(child("worldTime_seoul").text, "09:31");
                 verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_repeated_hour_choice_and_copy() {
+            withClock(Date.UTC(2026, 10, 1, 12), () => {
+                create(toolsComponent, {width: 600, height: 820});
+                click(child("toolTab_world"));
+                const base = child("worldBaseCity");
+                base.forceActiveFocus(Qt.TabFocusReason);
+                for (let i = 0; i < 10; i++) keyClick(Qt.Key_Down);
+                compare(base.currentValue, "newyork");
+                typeInto("worldTime", "01:30");
+                const choice = child("worldOccurrence");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0);
+                compare(child("worldTime_seoul").text, "14:30");
+                verify(child("worldHeading").text.endsWith("UTC-4"));
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Down);
+                compare(choice.currentIndex, 1);
+                compare(child("worldTime_newyork").text, "01:30");
+                compare(child("worldTime_seoul").text, "15:30");
+                verify(child("worldHeading").text.endsWith("UTC-5"));
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.startsWith("기준 시각: UTC-5\n"));
+                sampleState.clock.date = new Date(Date.UTC(2026, 10, 1, 12, 1));
+                compare(choice.currentIndex, 1, "minute tick must not reset choice");
+                typeInto("worldTime", "02:30");
+                verify(!choice.visible);
+                typeInto("worldTime", "01:30");
+                tryVerify(() => choice.visible);
+                compare(choice.currentIndex, 0, "new input defaults to first occurrence");
+                compare(child("worldTime_seoul").text, "14:30");
             });
         }
         function test_world_clock_cities_and_base_city_by_keyboard() {

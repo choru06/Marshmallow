@@ -253,11 +253,53 @@ class BridgeProtocolTests(unittest.TestCase):
                 bridge.main(["session", "lock"])
             self.assertEqual(error.exception.code, "lock-unconfirmed")
 
+    def test_disconnect_wifi_validates_exact_activation_and_confirms_removal(self):
+        target = "11111111-1111-1111-1111-111111111111"
+        other = "22222222-2222-2222-2222-222222222222"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        token = target + "@7"
+        remaining = f"{other}:802-3-ethernet:{path}8\n"
+        active = f"{target}:802-11-wireless:{path}7\n" + remaining
+        rejoined = f"{target}:802-11-wireless:{path}9\n" + remaining
+        listing = ["nmcli", "-t", "-f", "UUID,TYPE,ACTIVE-PATH", "connection", "show", "--active"]
+        command = ["nmcli", "--wait", "8", "connection", "down", "apath", path + "7"]
+        radio = {"enabled": True, "state": "disconnected", "name": ""}
+        saved = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output", side_effect=[active, "", remaining]) as run, \
+                patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=saved):
+            self.assertEqual(bridge.main(["wifi-disconnect", token]), {"wifi": radio, "wifiList": saved})
+            self.assertEqual([call.args[0] for call in run.call_args_list], [listing, command, listing])
+
+        for observed in (remaining, rejoined, f"{target}:802-3-ethernet:{path}7\n",
+                         active + f"{target}:802-11-wireless:{path}9\n",
+                         active + f"{other}:802-11-wireless:{path}7\n", "invalid\n"):
+            with self.subTest(observed=observed), patch.object(bridge, "output", return_value=observed) as run:
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", token])
+                run.assert_called_once_with(listing)
+
+        for after in (active, rejoined, "invalid\n", OSError("read failed")):
+            with self.subTest(after=after), patch.object(bridge, "output", side_effect=[active, "", after]) as run:
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["wifi-disconnect", token])
+                self.assertEqual(error.exception.code, "wifi-disconnect-unconfirmed")
+                self.assertEqual(run.call_count, 3)
+
+        with patch.object(bridge, "output", side_effect=[active, subprocess.TimeoutExpired(command, 10)]) as run:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["wifi-disconnect", token])
+            self.assertEqual(run.call_count, 2, "never retry a disconnect")
+
     def test_invalid_connection_targets_never_reach_a_device_tool(self):
         with patch.object(bridge, "output") as output:
             for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):
                 with self.subTest(name=name), self.assertRaisesRegex(bridge.BridgeError, "Wi-Fi"):
                     bridge.main(["wifi-connect", name])
+            uuid = "11111111-1111-1111-1111-111111111111"
+            for target in ("", "--help", "Home", uuid, uuid + "@0", uuid + "@07", uuid + "@٧", uuid + "@7\n", None):
+                with self.subTest(target=target), self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", target])
             for address in ("", "01:23:45:67:89:0G", "01:23:45:67:89:AB\n", "--help", "001122334455", None):
                 for verb in ("bt-connect", "bt-disconnect"):
                     with self.subTest(verb=verb, address=address), self.assertRaisesRegex(bridge.BridgeError, "블루투스"):
@@ -315,6 +357,91 @@ class BridgeProtocolTests(unittest.TestCase):
                 with self.assertRaises(bridge.BridgeError):
                     bridge.main(["settings", "kcm_keys"])
                 launch.assert_not_called()
+
+    def test_startup_apps_are_profile_local_and_launch_once_per_login(self):
+        launches = []
+        class App:
+            def __init__(self, key, show=True, works=True):
+                self.key, self.show, self.works = key, show, works
+            def get_id(self): return self.key
+            def should_show(self): return self.show
+            def get_display_name(self): return self.key
+            def get_executable(self): return "fixture"
+            def launch(self, files, context):
+                launches.append(self.key)
+                return self.works
+        a, b, hidden = App("a.desktop"), App("b.desktop", works=False), App("hidden.desktop", show=False)
+        apps = {app.key:app for app in (a,b,hidden)}
+        class Provider:
+            class AppInfo:
+                @staticmethod
+                def get_all(): return list(apps.values())
+            class DesktopAppInfo:
+                @staticmethod
+                def new(key): return apps.get(key)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / "config"
+            config.mkdir(mode=0o700)
+            session = root / "mm-session-first"
+            session.mkdir(mode=0o700)
+            other = root / "other"
+            other.mkdir(mode=0o700)
+            unrelated = config / "autostart"
+            unrelated.mkdir()
+            (unrelated / "existing.desktop").write_text("unchanged")
+            env = {"MARSHMALLOW_STANDALONE":"1", "MARSHMALLOW_STARTUP_APPS":"1",
+                   "XDG_CONFIG_HOME":str(config), "MARSHMALLOW_SESSION_CONTROL":str(session / "control")}
+            with patch.dict(os.environ, env, clear=True), patch.object(bridge, "managed_session_request", return_value=True), \
+                    patch.object(bridge, "startup_api", return_value=Provider):
+                self.assertEqual(bridge.main(["startup-apps"])["selected"], [])
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["startup-apps","add","a.desktop","[]"])
+                self.assertEqual(error.exception.code, "startup-not-ready")
+                self.assertEqual(bridge.main(["startup-apps-run"])["failed"], [])
+                self.assertEqual(launches, [])
+                self.assertEqual(bridge.main(["startup-apps","add","a.desktop","[]"])["selected"][0]["id"], "a.desktop")
+                for key, expected in (("b.desktop","[]"),("hidden.desktop",'["a.desktop"]'),("../bad.desktop",'["a.desktop"]')):
+                    with self.assertRaises(bridge.BridgeError):
+                        bridge.main(["startup-apps","add",key,expected])
+                bridge.main(["startup-apps","add","b.desktop",'["a.desktop"]'])
+                self.assertTrue(bridge.main(["startup-apps-run"])["alreadyStarted"])
+                self.assertEqual(launches, [], "edits never run in the current login")
+                # A new supervisor directory represents a new login.
+                second = root / "mm-session-second"
+                second.mkdir(mode=0o700)
+                os.environ["MARSHMALLOW_SESSION_CONTROL"] = str(second / "control")
+                self.assertEqual(bridge.main(["startup-apps-run"])["failed"], ["b.desktop"])
+                self.assertEqual(launches, ["a.desktop","b.desktop"])
+                self.assertTrue(bridge.main(["startup-apps-run"])["alreadyStarted"])
+                self.assertEqual(launches, ["a.desktop","b.desktop"])
+                del apps["b.desktop"]
+                self.assertFalse(bridge.main(["startup-apps"])["selected"][1]["available"])
+                bridge.main(["startup-apps","remove","b.desktop",'["a.desktop","b.desktop"]'])
+                self.assertEqual(json.loads((config / "marshmallow-startup-apps.json").read_text()), ["a.desktop"])
+                self.assertEqual((config / "marshmallow-startup-apps.json").stat().st_mode & 0o777, 0o600)
+                self.assertEqual((unrelated / "existing.desktop").read_text(), "unchanged")
+                os.environ["XDG_CONFIG_HOME"] = str(other)
+                self.assertEqual(bridge.main(["startup-apps"])["selected"], [])
+                os.environ["MARSHMALLOW_STARTUP_APPS"] = "0"
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["startup-apps"])
+
+    def test_startup_apps_reject_corrupt_and_linked_storage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp)
+            target = config / "marshmallow-startup-apps.json"
+            target.write_text('["a.desktop","a.desktop"]')
+            target.chmod(0o600)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.startup_read(config)
+            target.unlink()
+            sentinel = config / "sentinel"
+            sentinel.write_text("untouched")
+            target.symlink_to(sentinel)
+            with self.assertRaises(OSError):
+                bridge.startup_read(config)
+            self.assertEqual(sentinel.read_text(), "untouched")
 
     def test_plasma_session_actions_follow_xdg_data_dirs_rules(self):
         # XDG: an empty XDG_DATA_DIRS means the default, and relative entries are
@@ -601,6 +728,109 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual(reply["error"], "plasma-panel")
         self.assertFalse(reply["ok"])
         self.assertIn("시스템 트레이", reply["message"])
+
+
+class TimeSettingsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.tmp.name, "MARSHMALLOW_STANDALONE": "1"}, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.zone, self.ntp, self.can, self.sync = "UTC", "yes", "yes", "no"
+        self.zones = "UTC\nAsia/Seoul\nAmerica/New_York\n"
+        self.writes = []
+        self.observe = True
+        self.deny = False
+        self.mock = patch.object(bridge, "output", side_effect=self.reply)
+        self.mock.start()
+        self.addCleanup(self.mock.stop)
+
+    def reply(self, args, **kwargs):
+        if "show" in args:
+            return f"Timezone={self.zone}\nCanNTP={self.can}\nNTP={self.ntp}\nNTPSynchronized={self.sync}\n"
+        if args[-1] == "list-timezones":
+            return self.zones
+        self.assertEqual(args[0:2], ["timedatectl", "--no-ask-password"])
+        self.writes.append(args[-2:])
+        if self.deny:
+            raise subprocess.CalledProcessError(1, args)
+        if self.observe:
+            if args[-2] == "set-timezone":
+                self.zone = args[-1]
+            elif args[-2] == "set-ntp":
+                self.ntp = "yes" if args[-1] == "true" else "no"
+        return ""
+
+    def test_reads_and_distinguishes_enabled_from_synchronized(self):
+        result = bridge.main(["time-settings"])
+        self.assertEqual(result, {"zone":"UTC", "canNtp":True, "ntp":True, "synchronized":False,
+                                  "zones":["America/New_York", "Asia/Seoul", "UTC"]})
+        self.assertEqual(self.writes, [])
+
+    def test_set_zone_and_ntp_only_after_revalidation(self):
+        self.assertEqual(bridge.main(["time-settings", "zone", "Asia/Seoul", "UTC"])["zone"], "Asia/Seoul")
+        self.assertFalse(bridge.main(["time-settings", "ntp", "off", "on"])["ntp"])
+        self.assertEqual(self.writes, [["set-timezone", "Asia/Seoul"], ["set-ntp", "false"]])
+
+    def test_bad_zone_stale_request_and_unsupported_ntp_do_not_write(self):
+        for requested, expected in (("--help", "UTC"), ("Europe/Paris", "UTC"), ("Asia/Seoul", "America/New_York")):
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", requested, expected)
+        self.can = "no"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("ntp", "off", "on")
+        self.assertEqual(self.writes, [])
+
+    def test_denied_or_unconfirmed_change_is_not_success(self):
+        self.deny = True
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-write")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+        self.deny = False
+        self.observe = False
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(error.exception.code, "time-unconfirmed")
+        self.assertEqual(error.exception.value["zone"], "UTC")
+
+    def test_bad_status_and_catalog_fail_closed(self):
+        self.ntp = "unknown"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.ntp = "yes"
+        self.zones += "--help\n"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings()
+        self.assertEqual(self.writes, [])
+
+    def test_shared_runtime_lock_and_link_are_refused(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "marshmallow-time-settings.lock"
+        with lock.open("wb") as stream:
+            lock.chmod(0o600)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        lock.unlink()
+        target = Path(self.tmp.name) / "sentinel"
+        target.write_text("unchanged")
+        lock.symlink_to(target)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(target.read_text(), "unchanged")
+        self.assertEqual(self.writes, [])
+
+    def test_plasma_and_missing_runtime_are_not_allowed_to_write(self):
+        os.environ["MARSHMALLOW_STANDALONE"] = "0"
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        os.environ["MARSHMALLOW_STANDALONE"] = "1"
+        del os.environ["XDG_RUNTIME_DIR"]
+        with self.assertRaises(bridge.BridgeError):
+            bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertEqual(self.writes, [])
 
 
 if __name__ == "__main__":
