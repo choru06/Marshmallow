@@ -117,6 +117,35 @@ impl SizeLimits {
     }
 }
 
+/// Two complementary halves of the current usable area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapSide {
+    Left,
+    Right,
+}
+
+/// A strict split: do not overlap the other half or violate client size hints.
+/// The right half gets the spare pixel when the width is odd.
+pub fn snap_rect(
+    usable: Rectangle<i32, Logical>,
+    side: SnapSide,
+    limits: SizeLimits,
+) -> Option<Rectangle<i32, Logical>> {
+    if usable.size.w < 2 || usable.size.h < 1 {
+        return None;
+    }
+    let left = usable.size.w / 2;
+    let (x, width) = match side {
+        SnapSide::Left => (usable.loc.x, left),
+        SnapSide::Right => (usable.loc.x + left, usable.size.w - left),
+    };
+    let size = limits.clamp(width, usable.size.h);
+    if size.w != width || size.h != usable.size.h {
+        return None;
+    }
+    Some(Rectangle::new((x, usable.loc.y).into(), size))
+}
+
 /// Rectangle produced by dragging `edges` of `initial` by `delta`, keeping the
 /// opposite edges fixed and honouring the client's size limits.
 pub fn resize_rect(
@@ -190,6 +219,31 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn snap_halves_cover_odd_width_and_respect_exclusive_zones() {
+        let area = rect(24, 40, 1001, 700);
+        let limits = SizeLimits::default();
+        assert_eq!(snap_rect(area, SnapSide::Left, limits), Some(rect(24, 40, 500, 700)));
+        assert_eq!(snap_rect(area, SnapSide::Right, limits), Some(rect(524, 40, 501, 700)));
+    }
+
+    #[test]
+    fn snap_rejects_invalid_area_or_incompatible_client_limits() {
+        assert_eq!(snap_rect(rect(0, 0, 1, 600), SnapSide::Left, SizeLimits::default()), None);
+        assert_eq!(snap_rect(rect(0, 0, 1000, 0), SnapSide::Right, SizeLimits::default()), None);
+        let limits = SizeLimits { min: (501, 200).into(), max: (0, 0).into() };
+        assert_eq!(snap_rect(rect(0, 0, 1000, 600), SnapSide::Left, limits), None);
+        let limits = SizeLimits { min: (100, 100).into(), max: (0, 500).into() };
+        assert_eq!(snap_rect(rect(0, 0, 1000, 600), SnapSide::Right, limits), None);
+    }
+
+    #[test]
+    fn snap_recomputes_after_output_resize() {
+        let limits = SizeLimits::default();
+        assert_eq!(snap_rect(rect(-20, 30, 800, 500), SnapSide::Right, limits), Some(rect(380, 30, 400, 500)));
+        assert_eq!(snap_rect(rect(-20, 60, 1200, 900), SnapSide::Right, limits), Some(rect(580, 60, 600, 900)));
     }
 
     #[test]
