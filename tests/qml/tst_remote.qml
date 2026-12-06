@@ -115,11 +115,14 @@ Item {
             return item;
         }
 
-        function finish(worker, reply, code) {
+        function finish(request, reply, code) {
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker !== null);
             worker.stdout.text = JSON.stringify(reply);
             worker.stdout.streamFinished();
             worker.running = false;
             worker.exited(code || 0, 0);
+            tryCompare(request, "running", false);
         }
 
         function probeResult(profiles) {
@@ -415,6 +418,59 @@ Item {
             tryCompare(state, "phase", "idle", 2000);
             verify(state.errorMessage.includes("다시"));
         }
+        function test_probe_and_management_failed_start_release_busy_and_can_retry() {
+            const state = createRemote();
+            const probe = findChild(state, "remoteProbeProcess");
+            const probeWorker = findChild(probe, "bridgeWorker");
+            probeWorker.running = false; // FailedToStart: no exit or EOF
+            tryCompare(state, "loading", false, 2000);
+            verify(state.probeError.includes("다시 시도"));
+            verify(state.refresh());
+            finish(probe, {ok:true,value:probeResult(mockRemote.profiles)});
+            verify(state.available);
+            const manage = findChild(state, "remoteManageProcess");
+            const worker = findChild(manage, "bridgeWorker");
+            verify(state.saveProfile(mockRemote.profiles[0], "fixture-only", true));
+            verify(!state.deleteProfile(mockRemote.profiles[0].id));
+            worker.running = false;
+            tryCompare(state, "saving", false, 2000);
+            verify(state.errorMessage.includes("다시 시도"));
+            compare(Object.keys(worker.environment).length, 0);
+            verify(state.deleteProfile(mockRemote.profiles[0].id));
+            compare(Object.keys(worker.environment).length, 0);
+            finish(manage, {ok:true,value:probeResult([])});
+            compare(state.profiles.length, 0);
+            verify(!state.saving);
+        }
+        function test_probe_and_management_wait_for_delayed_stdout() {
+            const state = createRemote();
+            const probe = findChild(state, "remoteProbeProcess");
+            const worker = findChild(probe, "bridgeWorker");
+            worker.running = false;
+            worker.exited(0, 0);
+            wait(30);
+            verify(state.loading);
+            verify(!state.refresh());
+            worker.stdout.text = JSON.stringify({ok:true,value:probeResult(mockRemote.profiles)});
+            worker.stdout.streamFinished();
+            tryCompare(state, "loading", false);
+            verify(state.available);
+            verify(state.saveProfile(mockRemote.profiles[0], "fixture-only", true));
+            const manage = findChild(state, "remoteManageProcess");
+            const manager = findChild(manage, "bridgeWorker");
+            manager.running = false;
+            manager.exited(0, 0);
+            wait(30);
+            verify(state.saving);
+            verify(!state.clearSecret(mockRemote.profiles[0].server));
+            const saved = probeResult(mockRemote.profiles);
+            saved.savedId = mockRemote.profiles[0].id;
+            manager.stdout.text = JSON.stringify({ok:true,value:saved});
+            manager.stdout.streamFinished();
+            tryCompare(state, "saving", false);
+            compare(state.statusText, "프로필을 저장했습니다.");
+            compare(Object.keys(manager.environment).length, 0);
+        }
         function test_probe_failure_shows_retry_until_a_successful_probe() {
             const state = createRemote();
             create(panelComponent, {remoteState: state});
@@ -452,12 +508,11 @@ Item {
 
             state.errorMessage = "";
             child("remoteScroller").contentY = 0;
+            const manage = findChild(state, "remoteManageProcess");
+            verify(state.saveProfile(mockRemote.profiles[0], "", false));
             state.phase = "connecting";
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
             verify(probe.running);
-            const manage = findChild(state, "remoteManageProcess");
-            manage.action = "save";
-            state.saving = true;
             const saved = Object.assign({}, mockRemote.profiles[0], {id: "new-id"});
             const result = probeResult([saved]);
             result.savedId = saved.id;
