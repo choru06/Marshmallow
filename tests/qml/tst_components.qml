@@ -8,6 +8,10 @@ Item {
     width: 480
     height: 640
 
+    FontLoader {
+        id: koreanFixture
+        source: Qt.resolvedUrl("NanumSquareRoundR.ttf")
+    }
     QtObject {
         id: theme
         property color card: "#fff0f0"
@@ -206,17 +210,28 @@ Item {
             adjust.value = 1;
         }
         function test_stacked_adjust_row_wraps_a_long_title() {
-            adjust.width = 300;
-            adjust.title = "아주 긴 한글 조절 항목 이름이 두 줄로 넘어갑니다";
-            wait(20);
-            const title = findChild(adjust, "speedTitle");
-            verify(adjust.stacked);
-            verify(title.lineCount >= 2, "wrapped, not cut off");
-            const slider = findChild(adjust, "speedSlider");
-            verify(slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5, "the slider stays below the title");
-            adjust.title = "속도";
-            adjust.width = 400;
-            wait(20);
+            tryCompare(koreanFixture, "status", FontLoader.Ready);
+            const oldFamily = theme.fontFamily;
+            const oldTitle = adjust.title;
+            const oldWidth = adjust.width;
+            try {
+                theme.fontFamily = koreanFixture.name;
+                adjust.width = 300;
+                adjust.title = "아주 긴 한글 조절 항목 이름이 두 줄로 넘어갑니다";
+                const title = findChild(adjust, "speedTitle");
+                tryVerify(() => title.font.family === koreanFixture.name);
+                verify(adjust.stacked);
+                tryCompare(title, "lineCount", 2);
+                compare(title.truncated, false, "wrapped, not cut off");
+                const slider = findChild(adjust, "speedSlider");
+                tryVerify(() => slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5,
+                    500, "the slider stays below the title");
+            } finally {
+                theme.fontFamily = oldFamily;
+                adjust.title = oldTitle;
+                adjust.width = oldWidth;
+                wait(20);
+            }
         }
         function test_palette_suggestions_move_with_arrows_and_show_a_check() {
             const picker = createTemporaryObject(paletteFactory, root, {theme: theme});
