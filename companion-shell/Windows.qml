@@ -6,6 +6,7 @@ import Quickshell
 import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "LauncherLogic.js" as Logic
+import "ListSync.js" as ListSync
 import "standalone/StandaloneLogic.js" as Standalone
 
 Item {
@@ -368,30 +369,32 @@ Item {
             Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames);
         const rows = Standalone.windowAppStateFilterRows(scoped, windowAppFilter, windowStateFilter)
             .filter(row => matchesFilter(row));
+        const selectedId = list.currentIndex >= 0 && list.currentIndex < windowModel.count
+            ? windowModel.get(list.currentIndex).windowId : "";
+        const keys = [];
+        const values = Object.create(null);
+        for (const item of rows) {
+            const id = String(item.id);
+            if (Object.prototype.hasOwnProperty.call(values, id)) continue;
+            keys.push(id);
+            values[id] = {caption: String(item.title || ""),
+                iconName: String(item.icon || ""), appId: String(item.appId || ""),
+                minimized: item.minimized === true, workspaceName: Standalone.workspaceLabel(item,workspaceRows),
+                outputName: Standalone.windowOutputName(item,outputNames)};
+        }
         let lostFocusAt = -1;
+        const wanted = new Set(keys);
         for (let i = windowModel.count - 1; i >= 0; --i) {
-            const id = windowModel.get(i).windowId;
-            if (!rows.some(row => String(row.id) === id)) {
-                const card = cardAt(i);
-                if (card && card.hasKeyboard) lostFocusAt = i;
-                windowModel.remove(i);
-            }
+            if (wanted.has(windowModel.get(i).windowId)) continue;
+            const card = cardAt(i);
+            if (card && card.hasKeyboard) lostFocusAt = i;
         }
-        for (let i = 0; i < rows.length; ++i) {
-            const row = {windowId: String(rows[i].id), caption: String(rows[i].title || ""),
-                         iconName: String(rows[i].icon || ""), appId: String(rows[i].appId || ""),
-                         minimized: rows[i].minimized === true, workspaceName: Standalone.workspaceLabel(rows[i],workspaceRows),
-                         outputName: Standalone.windowOutputName(rows[i],outputNames)};
-            let at = -1;
-            for (let j = i; j < windowModel.count && at < 0; ++j)
-                if (windowModel.get(j).windowId === row.windowId) at = j;
-            if (at < 0) {
-                windowModel.insert(i, row);
-            } else {
-                if (at !== i) windowModel.move(at, i, 1);
-                windowModel.set(i, row);
-            }
-        }
+        // The shared keyed patch minimizes moves and writes only changed roles.
+        // A surviving selection belongs to its window, not its old grid index.
+        ListSync.syncKeyed(windowModel, "windowId", keys, values);
+        const selectedIndex = selectedId ? keys.indexOf(selectedId) : -1;
+        if (selectedIndex >= 0 && list.currentIndex !== selectedIndex)
+            list.currentIndex = selectedIndex;
         // The focused window closed: the keyboard moves to the one that took its place.
         if (lostFocusAt >= 0 && windowModel.count > 0) {
             const reason = focusShown ? Qt.TabFocusReason : Qt.OtherFocusReason;
