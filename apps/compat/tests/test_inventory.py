@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -39,8 +40,54 @@ class InventoryTests(unittest.TestCase):
         result = flatpak_inventory(lambda _: "/usr/bin/flatpak", runner)
         self.assertEqual(result["status"], "snapshot")
         self.assertEqual([a["engine"] for a in result["apps"]], ["flatpak-user", "flatpak-system"])
-        self.assertEqual(calls[0], ("/usr/bin/flatpak", "list", "--app", "--user", "--columns=ref:full"))
-        self.assertEqual(calls[1], ("/usr/bin/flatpak", "list", "--app", "--system", "--columns=ref:full"))
+        self.assertCountEqual(calls, [
+            ("/usr/bin/flatpak", "list", "--app", "--user", "--columns=ref:full"),
+            ("/usr/bin/flatpak", "list", "--app", "--system", "--columns=ref:full")])
+
+    def test_scope_reads_overlap_and_keep_order(self):
+        barrier = threading.Barrier(2)
+        system_finished = threading.Event()
+        calls = []
+        def runner(argv):
+            calls.append(argv)
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return "timeout", ""
+            if "--system" in argv:
+                system_finished.set()
+                return "ok", "app/org.example.System/x86_64/stable\n"
+            if not system_finished.wait(timeout=2):
+                return "timeout", ""
+            return "ok", "app/org.example.User/x86_64/stable\n"
+        result = flatpak_inventory(lambda _: "/usr/bin/flatpak", runner)
+        self.assertEqual(result["status"], "snapshot")
+        self.assertEqual(list(result["sources"]), ["user", "system"])
+        self.assertEqual([app["engine"] for app in result["apps"]], ["flatpak-user", "flatpak-system"])
+        self.assertCountEqual(calls, [("/usr/bin/flatpak", "list", "--app", "--" + scope, "--columns=ref:full")
+                                      for scope in ("user", "system")])
+
+    def test_failed_scope_keeps_other_scope_results(self):
+        for failed in ("user", "system"):
+            with self.subTest(failed=failed):
+                def runner(argv):
+                    if "--" + failed in argv:
+                        return "timeout", ""
+                    return "ok", "app/org.example.App/x86_64/stable\nbad\n"
+                result = flatpak_inventory(lambda _: "/usr/bin/flatpak", runner)
+                other = "system" if failed == "user" else "user"
+                self.assertEqual(result["status"], "partial-or-unavailable")
+                self.assertEqual(result["sources"][failed], {"status": "timeout"})
+                self.assertEqual(result["sources"][other], {"status": "partial", "invalid_count": 1})
+                self.assertEqual([app["engine"] for app in result["apps"]], ["flatpak-" + other])
+
+    def test_no_spawn_as_root_or_missing_command(self):
+        with patch("apps.compat.inventory.os.geteuid", return_value=0), patch("apps.compat.inventory.subprocess.Popen") as spawn:
+            result = flatpak_inventory(lambda _: "/usr/bin/flatpak")
+            self.assertEqual(result["sources"], {"user": {"status": "root-refused"}, "system": {"status": "root-refused"}})
+            self.assertEqual(result["apps"], [])
+            spawn.assert_not_called()
+        self.assertEqual(flatpak_inventory(lambda _: None)["status"], "command-missing")
 
     def test_partial_not_empty_success(self):
         result = flatpak_inventory(lambda _: "/usr/bin/flatpak",
