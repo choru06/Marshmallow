@@ -29,13 +29,18 @@ use wayland_client::{
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
     },
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 use wayland_protocols::{
     ext::{
         foreign_toplevel_list::v1::client::{
             ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
             ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+        },
+        workspace::v1::client::{
+            ext_workspace_manager_v1 as workspace_manager,
+            ext_workspace_group_handle_v1 as workspace_group,
+            ext_workspace_handle_v1 as workspace_handle,
         },
         session_lock::v1::client::{
             ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -53,6 +58,16 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
 };
+
+mod membership_protocol {
+    use wayland_client;
+    pub mod __interfaces {
+        wayland_scanner::generate_interfaces!("../protocols/marshmallow-window-workspace-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../protocols/marshmallow-window-workspace-v1.xml");
+}
+use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -147,6 +162,16 @@ struct Client {
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
+    workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
+    workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
+    workspace_ids: std::collections::BTreeMap<u32, String>,
+    workspace_active: std::collections::BTreeMap<u32, bool>,
+    workspace_committed: Vec<String>,
+    workspace_done: usize,
+    membership_manager: Option<membership::MarshmallowWindowWorkspaceManagerV1>,
+    membership_pending: std::collections::BTreeMap<String,u32>,
+    membership_rows: std::collections::BTreeMap<String,u32>,
+    membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
@@ -214,6 +239,8 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
+            "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
+            "marshmallow_window_workspace_manager_v1" => state.membership_manager = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -316,6 +343,63 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Client {
     }
 }
 
+impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for Client {
+    fn event(state: &mut Self, _: &membership::MarshmallowWindowWorkspaceManagerV1, event: membership::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            membership::Event::Begin { available, can_move } => {
+                assert_eq!(available,1);
+                state.membership_pending.clear();
+                state.membership_can_move = can_move == 1;
+            }
+            membership::Event::Member { identifier, workspace } => {
+                assert!(state.membership_pending.insert(identifier,workspace).is_none());
+            }
+            membership::Event::Done => state.membership_rows = std::mem::take(&mut state.membership_pending),
+        }
+    }
+}
+
+impl Dispatch<workspace_manager::ExtWorkspaceManagerV1, ()> for Client {
+    fn event(state: &mut Self, _: &workspace_manager::ExtWorkspaceManagerV1, event: workspace_manager::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            workspace_manager::Event::Workspace { workspace } => {
+                state.workspace_handles.insert(workspace.id().protocol_id(), workspace);
+            }
+            workspace_manager::Event::Done => {
+                state.workspace_done += 1;
+                state.workspace_committed = state.workspace_active.iter()
+                    .filter_map(|(id, active)| if *active { state.workspace_ids.get(id).cloned() } else { None })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(Client, workspace_manager::ExtWorkspaceManagerV1, [
+        workspace_manager::EVT_WORKSPACE_GROUP_OPCODE => (workspace_group::ExtWorkspaceGroupHandleV1, ()),
+        workspace_manager::EVT_WORKSPACE_OPCODE => (workspace_handle::ExtWorkspaceHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<workspace_handle::ExtWorkspaceHandleV1, ()> for Client {
+    fn event(state: &mut Self, proxy: &workspace_handle::ExtWorkspaceHandleV1, event: workspace_handle::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let key = proxy.id().protocol_id();
+        match event {
+            workspace_handle::Event::Id { id } => { state.workspace_ids.insert(key, id); }
+            workspace_handle::Event::State { state: WEnum::Value(flags) } => {
+                state.workspace_active.insert(key, flags.contains(workspace_handle::State::Active));
+            }
+            _ => {}
+        }
+    }
+}
+impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
+    fn event(_: &mut Self, _: &workspace_group::ExtWorkspaceGroupHandleV1, _: workspace_group::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
@@ -390,6 +474,87 @@ fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &To
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();
+}
+
+#[test]
+fn membership_reports_windows_but_moves_are_disabled_by_default() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "membership window");
+    map_toplevel(&mut queue, &mut client, &window, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "membership", |c| c.membership_rows.len()==1);
+    assert!(!client.membership_can_move);
+    let id = client.membership_rows.keys().next().unwrap().clone();
+    assert_eq!(client.membership_rows[&id],1);
+    let manager = Client::global(&client.membership_manager,"membership manager");
+    manager.move_window(id.clone(),1,2);
+    queue.roundtrip(&mut client).expect("disabled move");
+    assert_eq!(client.membership_rows[&id],1);
+    window.toplevel.destroy();
+    window.xdg_surface.destroy();
+    window.surface.destroy();
+    wait_until(&mut queue, &mut client, "closed membership", |c| c.membership_rows.is_empty());
+}
+
+#[test]
+fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
+    let config = std::env::temp_dir().join(format!("mm-workspace-config-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "workspace_window_control = true\n").expect("write opt-in config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let _ = fs::remove_file(config);
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "same title");
+    map_toplevel(&mut queue, &mut client, &first, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "first membership", |c| c.membership_rows.len()==1);
+    let id = client.membership_rows.keys().next().unwrap().clone();
+    let second = create_toplevel(&client, &qh, "same title");
+    map_toplevel(&mut queue, &mut client, &second, (300,200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "second membership", |c| c.membership_rows.len()==2);
+    assert!(client.membership_can_move);
+    let second_id = client.membership_rows.keys().find(|key| *key != &id).unwrap().clone();
+    let manager = Client::global(&client.membership_manager,"membership manager");
+    manager.move_window(id.clone(),1,2);
+    wait_until(&mut queue, &mut client, "move", |c| c.membership_rows.get(&id)==Some(&2));
+    assert_eq!(client.membership_rows[&second_id],1);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&second.surface));
+    manager.move_window(id.clone(),1,3);
+    queue.roundtrip(&mut client).expect("stale source");
+    assert_eq!(client.membership_rows[&id],2);
+    manager.move_window(id.clone(),2,1);
+    wait_until(&mut queue,&mut client,"return",|c| c.membership_rows.get(&id)==Some(&1));
+    assert_eq!(client.membership_rows[&second_id],1);
+}
+
+#[test]
+fn workspace_activation_commits_atomically_and_updates_both_clients() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let (_observer_connection, mut observer_queue, mut observer) = compositor.connect();
+    wait_until(&mut queue, &mut client, "nine workspaces", |c| c.workspace_ids.len() == 9 && c.workspace_done > 0);
+    wait_until(&mut observer_queue, &mut observer, "observer initial workspaces", |c| c.workspace_done > 0);
+    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "workspace one");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:2").unwrap().0;
+    let two = client.workspace_handles.get(&key).unwrap().clone();
+    let manager = Client::global(&client.workspace_manager, "ext_workspace_manager_v1");
+    two.activate();
+    queue.roundtrip(&mut client).expect("request before commit");
+    assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
+    manager.commit();
+    wait_until(&mut queue, &mut client, "workspace two", |c| c.workspace_committed == ["marshmallow:2"] && c.keyboard_focus.is_none());
+    wait_until(&mut observer_queue, &mut observer, "observer workspace two", |c| c.workspace_committed == ["marshmallow:2"]);
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:1").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    manager.commit();
+    wait_until(&mut queue, &mut client, "workspace one restored", |c| c.workspace_committed == ["marshmallow:1"]
+        && c.keyboard_focus.as_ref() == Some(&window.surface));
 }
 
 #[test]

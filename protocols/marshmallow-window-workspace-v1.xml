@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: MIT -->
+<protocol name="marshmallow_window_workspace_v1">
+  <interface name="marshmallow_window_workspace_manager_v1" version="1">
+    <description summary="numbered workspace membership for existing foreign toplevels">
+      An optional Marshmallow extension to ext-foreign-toplevel-list-v1 and
+      ext-workspace-v1. Identifiers are the foreign toplevel identifiers,
+      never titles or application IDs. All membership events between begin
+      and done replace the previous complete snapshot. Workspace numbers
+      correspond to ext-workspace IDs marshmallow:1 through marshmallow:9.
+      No window metadata is exposed beyond the existing foreign list.
+      A compositor may disable move requests; clients must use the latest
+      complete snapshot and must not assume a request was applied.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="move_window">
+      <description summary="move an existing window without switching workspace">
+        Only effective if the current source still matches expected_source,
+        the destination exists, movement is enabled and compositor input
+        policy permits it. Otherwise ignored. Observe the next snapshot to
+        confirm the change. Never restores a minimized window implicitly.
+      </description>
+      <arg name="identifier" type="string"/>
+      <arg name="expected_source" type="uint"/>
+      <arg name="destination" type="uint"/>
+    </request>
+    <event name="begin">
+      <arg name="available" type="uint"/>
+      <arg name="can_move" type="uint"/>
+    </event>
+    <event name="member">
+      <arg name="identifier" type="string"/>
+      <arg name="workspace" type="uint"/>
+    </event>
+    <event name="done"/>
+  </interface>
+</protocol>

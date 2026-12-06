@@ -79,14 +79,18 @@ Item {
     property string workspaceFilter: ""
     readonly property var workspaceFilterOptions: [{id:"",label:qsTr("모든 작업 공간")}].concat(
         workspaceRows.map(row=>({id:row.id,label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")})))
+    readonly property bool canFilterWorkspaces: hasWorkspaces
+        && (!workspaceRows.some(row=>row.id.startsWith("marshmallow:"))
+            || layoutCapabilities.includes("window-workspace-membership"))
+    onCanFilterWorkspacesChanged: if (!canFilterWorkspaces) workspaceFilter = ""
     onWorkspaceRowsChanged: {
-        if (workspaceFilter && !workspaceRows.some(row=>row.id===workspaceFilter)) workspaceFilter = "";
+        if (workspaceFilter && (!workspaceRows.some(row=>row.id===workspaceFilter) || !canFilterWorkspaces)) workspaceFilter = "";
         else if (motionReady) syncWindows();
     }
     onHasWorkspacesChanged: if (!hasWorkspaces) workspaceFilter = ""
     onWorkspaceFilterChanged: if (motionReady) syncWindows()
     function selectWorkspaceFilter(id) {
-        if (id === "" || (hasWorkspaces && workspaceRows.some(row=>row.id===id))) workspaceFilter = id;
+        if (id === "" || (canFilterWorkspaces && workspaceRows.some(row=>row.id===id))) workspaceFilter = id;
     }
     function focusWorkspace(id) {
         if (stateModel.standaloneWindowBusy === true || !Standalone.canFocusWorkspace(workspaceRows,id,layoutCapabilities)) return;
@@ -413,6 +417,7 @@ Item {
                 ComboBox {
                     id: workspaceFilterControl
                     objectName: "windowWorkspaceFilter"
+                    visible: page.canFilterWorkspaces
                     Layout.maximumWidth: 240
                     model: page.workspaceFilterOptions
                     textRole: "label"
