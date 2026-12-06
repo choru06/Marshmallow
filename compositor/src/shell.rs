@@ -28,6 +28,7 @@ use crate::{
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
         geometry::{fit_size, keep_reachable, place_new_window},
+        stack::DesktopChange,
     },
 };
 
@@ -355,6 +356,23 @@ impl State {
         self.sync_space();
     }
 
+    // A hidden client can still send maximize/fullscreen requests. Update its
+    // remembered position, not Space, until an explicit restore.
+    fn move_or_remember(&mut self, window: &Window, location: Point<i32, Logical>) {
+        if self.stack.is_minimized(window) {
+            with_extra(window, |extra| extra.minimized_at = Some(location));
+        } else {
+            self.space.map_element(window.clone(), location, false);
+        }
+    }
+
+    fn window_geometry_for_restore(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        self.space.element_geometry(window).or_else(|| {
+            with_extra(window, |extra| extra.minimized_at)
+                .map(|location| Rectangle::new(location, window.geometry().size))
+        })
+    }
+
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
         let Some(toplevel) = window.toplevel() else {
             return;
@@ -365,7 +383,7 @@ impl State {
         }
         if maximized {
             let usable = self.usable_area();
-            let current = self.space.element_geometry(window);
+            let current = self.window_geometry_for_restore(window);
             with_extra(window, |extra| {
                 if extra.restore.is_none() {
                     extra.restore = current;
@@ -375,7 +393,7 @@ impl State {
                 state.states.set(xdg_toplevel::State::Maximized);
                 state.size = Some(usable.size);
             });
-            self.space.map_element(window.clone(), usable.loc, false);
+            self.move_or_remember(window, usable.loc);
         } else {
             let restore = with_extra(window, |extra| extra.restore.take());
             toplevel.with_pending_state(|state| {
@@ -383,7 +401,7 @@ impl State {
                 state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
             });
             if let Some(rect) = restore {
-                self.space.map_element(window.clone(), rect.loc, false);
+                self.move_or_remember(window, rect.loc);
             }
         }
         toplevel.send_pending_configure();
@@ -400,7 +418,7 @@ impl State {
         }
         if fullscreen {
             let output = self.output_geometry();
-            let current = self.space.element_geometry(window);
+            let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
             with_extra(window, |extra| {
                 if extra.restore.is_none() {
@@ -414,8 +432,10 @@ impl State {
                 }
                 state.size = Some(output.size);
             });
-            self.space.map_element(window.clone(), output.loc, false);
-            self.stack.raise(window);
+            self.move_or_remember(window, output.loc);
+            if !self.stack.is_minimized(window) {
+                self.stack.raise(window);
+            }
         } else {
             let restore = with_extra(window, |extra| extra.restore.take());
             toplevel.with_pending_state(|state| {
@@ -423,11 +443,42 @@ impl State {
                 state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
             });
             if let Some(rect) = restore {
-                self.space.map_element(window.clone(), rect.loc, false);
+                self.move_or_remember(window, rect.loc);
             }
         }
         toplevel.send_pending_configure();
         self.sync_space();
+        self.update_focus();
+    }
+
+    /// Show the desktop or restore the exact batch hidden by this action.
+    /// Do not interrupt a pointer grab (such as moving or resizing a window).
+    pub fn toggle_desktop(&mut self) {
+        if self.lock.is_locked() || self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+            return;
+        }
+        match self.stack.toggle_desktop() {
+            DesktopChange::Hidden(windows) => {
+                for window in windows {
+                    let location = self.space.element_location(&window);
+                    with_extra(&window, |extra| extra.minimized_at = location);
+                    self.space.unmap_elem(&window);
+                }
+                self.needs_redraw = true;
+            }
+            DesktopChange::Restored(windows) => {
+                let usable = self.usable_area();
+                for window in windows {
+                    let location = with_extra(&window, |extra| extra.minimized_at.take())
+                        .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+                    self.space.map_element(window, location, false);
+                }
+                // Layer exclusive zones or output size may have changed while
+                // the batch was hidden. Keep restored windows reachable.
+                self.refit_windows();
+            }
+        }
+        // Update focus once after the whole batch, preserving layer precedence.
         self.update_focus();
     }
 

@@ -28,6 +28,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    ToggleDesktop,
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -200,6 +201,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "toggle-desktop" => Action::ToggleDesktop,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => return Err(error(&format!("unknown action {other:?}"))),
@@ -265,7 +267,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 9] = [
+    let table: [(&str, Action); 10] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -275,6 +277,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+D", Action::ToggleDesktop),
     ];
     table
         .into_iter()
@@ -337,6 +340,19 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn show_desktop_binding_can_be_reassigned_or_disabled() {
+        assert_eq!(action_for(&Config::default(), "Super+D"), Some(Action::ToggleDesktop));
+        let config = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Ctrl+Alt+D"
+            action = "toggle-desktop"
+            "#).unwrap();
+        assert_eq!(action_for(&config, "Super+D"), None);
+        assert_eq!(action_for(&config, "Ctrl+Alt+D"), Some(Action::ToggleDesktop));
     }
 
     #[test]
