@@ -590,6 +590,31 @@ def file_place(place):
         raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
 
 
+
+def file_folder(value):
+    """Resolve an explicitly entered literal directory confined to HOME.
+
+    No scan, creation, file opening, command interpolation or URI decoding.
+    """
+    if (not isinstance(value, str) or not 0 < len(value) <= 4096
+            or not value.startswith(("~/", "/")) or "//" in value or "\\" in value
+            or ".." in value.split("/")
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159
+                   or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+                   for c in value)):
+        raise BridgeError("place-invalid", "홈 안의 폴더 경로를 입력하세요.")
+    try:
+        home = Path.home().resolve(strict=True)
+        target = home / value[2:] if value.startswith("~/") else Path(value)
+        folder = target.resolve(strict=True)
+        if (not home.is_dir() or not folder.is_relative_to(home)
+                or not folder.is_dir() or not os.access(folder, os.R_OK | os.X_OK)):
+            raise ValueError("not an accessible home directory")
+        return {"url": folder.as_uri()}
+    except (OSError, RuntimeError, ValueError, UnicodeError) as error:
+        raise BridgeError("place-unavailable", "이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.") from error
+
+
 UDISKS = "org.freedesktop.UDisks2"
 STORAGE_PREFIX = "/org/freedesktop/UDisks2/block_devices/"
 
@@ -1761,6 +1786,8 @@ def main(args):
         return desktop_shortcut(args[1])
     if len(args) == 2 and args[0] == "file-place":
         return file_place(args[1])
+    if len(args) == 2 and args[0] == "file-folder":
+        return file_folder(args[1])
     if args == ["capabilities"]:
         return capabilities()
     if args == ["capture-check"]:

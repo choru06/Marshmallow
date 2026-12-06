@@ -403,6 +403,21 @@ test('default app search only navigates to the independent session control', () 
     }
 });
 
+test('folder path namespace preserves case, Unicode and literal percent characters', () => {
+    assert.equal(logic.folderQuery('폴더: ~/Work/Blender #1'), '~/Work/Blender #1');
+    assert.equal(logic.folderQuery('FOLDER: /home/me/Assets/%20'), '/home/me/Assets/%20');
+    assert.equal(logic.folderQuery('폴더： ~/프로젝트/Ａ'), '~/프로젝트/Ａ');
+    assert.equal(logic.folderQuery('폴더: ~/Folder '), '~/Folder ');
+    assert.equal(logic.folderQuery('폴더:'), '');
+    for (const value of ['파일: ~/Work','settings: folder','~/Work','folder'])
+        assert.equal(logic.folderQuery(value),null);
+    for (const value of ['~/Work/Blender #1','/home/me/Assets/%20','~/프로젝트/Ａ','~/Folder '])
+        assert.ok(logic.validFolderPath(value));
+    for (const value of ['', 'relative', '~other/Work','file:///home/me','https://example.com',
+        '~/../etc','~/a/../b','~/a\\b','//etc','~/a//b','~/a\u202eb','~/a\nb','~/a\0b','~/'+'a'.repeat(4096)])
+        assert.equal(logic.validFolderPath(value),false,value);
+});
+
 test('explicit settings browse returns the entire available closed catalog', () => {
     const features={standalone:true,brightness:true,nightLight:true,captureReady:true,modules:[]};
     const all=logic.settingMatches('',features);

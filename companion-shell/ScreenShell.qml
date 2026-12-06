@@ -237,11 +237,15 @@ Scope {
         filePlaceMessage = "";
     }
     function openFilePlace(id) {
-        if (page !== "apps" || filePlaceBusy ||
-            !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
+        if (page !== "apps" || filePlaceBusy || typeof id !== "string") return false;
+        const folder = id.startsWith("folder:") ? id.slice(7) : null;
+        // The bridge independently resolves and confines the literal path.
+        if (folder !== null ? !folder || folder.length > 4096
+                : !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
         filePlacePending = true;
         filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
-        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"file-place",id])) {
+        if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
+                folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id])) {
             filePlacePending = false;
             filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
             return false;
@@ -256,7 +260,7 @@ Scope {
             if (!scene.filePlacePending || scene.page !== "apps") return;
             scene.filePlacePending = false;
             const url = result.ok && result.value && result.value.url;
-            if (typeof url !== "string" || !url.startsWith("file:///")) {
+            if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
                 scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
                 return;
             }
