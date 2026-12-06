@@ -1,0 +1,70 @@
+.pragma library
+// SPDX-License-Identifier: MIT
+// Pure text statistics for the everyday tools. Characters are counted as
+// user-perceived graphemes (Hangul syllables, jamo sequences, emoji ZWJ
+// sequences, flags and combining marks stay one character).
+
+function isExtend(cp) {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF)
+        || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF)
+        || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F)
+        || (cp >= 0x1F3FB && cp <= 0x1F3FF) || (cp >= 0xE0020 && cp <= 0xE007F)
+        || (cp >= 0xE0100 && cp <= 0xE01EF) || cp === 0x200C;
+}
+function isRegional(cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
+function isLeadJamo(cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97F); }
+function isVowelJamo(cp) { return (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6); }
+function isTailJamo(cp) { return (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FB); }
+function isSyllable(cp) { return cp >= 0xAC00 && cp <= 0xD7A3; }
+function isLvSyllable(cp) { return isSyllable(cp) && (cp - 0xAC00) % 28 === 0; }
+
+function codePoints(text) {
+    const out = [];
+    for (const ch of String(text)) out.push(ch.codePointAt(0));
+    return out;
+}
+
+// Simplified UAX #29 extended grapheme clusters, enough for Korean, emoji
+// and combining marks without depending on Intl.Segmenter in QML's engine.
+function graphemes(text) {
+    const cps = codePoints(text);
+    let count = 0, base = -1, last = -1, regionalRun = 0;
+    for (let i = 0; i < cps.length; i++) {
+        const cp = cps[i];
+        let joins = false;
+        if (last < 0) joins = false;
+        else if (last === 0x0D && cp === 0x0A) joins = true;
+        else if (last === 0x0D || last === 0x0A) joins = false;
+        else if (isExtend(cp) || cp === 0x200D) joins = true;
+        else if (last === 0x200D) joins = true;
+        else if (isRegional(cp) && isRegional(base) && regionalRun % 2 === 1) joins = true;
+        else if (isLeadJamo(base) && (isLeadJamo(cp) || isVowelJamo(cp) || isSyllable(cp))) joins = true;
+        else if ((isVowelJamo(base) || isLvSyllable(base)) && (isVowelJamo(cp) || isTailJamo(cp))) joins = true;
+        else if ((isTailJamo(base) || isSyllable(base)) && isTailJamo(cp)) joins = true;
+        if (!joins) { count++; regionalRun = 0; }
+        if (!isExtend(cp) && cp !== 0x200D) {
+            base = cp;
+            if (isRegional(cp)) regionalRun++;
+        }
+        last = cp;
+    }
+    return count;
+}
+
+function utf8Bytes(text) {
+    let bytes = 0;
+    for (const cp of codePoints(text))
+        bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    return bytes;
+}
+
+function count(text) {
+    const value = text === null || text === undefined ? "" : String(text);
+    return {
+        characters: graphemes(value),
+        nonSpace: graphemes(value.replace(/\s+/g, "")),
+        words: value.split(/\s+/).filter(word => word.length > 0).length,
+        lines: value.length === 0 ? 0 : value.split(/\r\n|\r|\n/).length,
+        bytes: utf8Bytes(value)
+    };
+}

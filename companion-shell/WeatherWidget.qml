@@ -9,7 +9,7 @@ ColumnLayout {
     required property var theme
     required property var weather
     property bool compact: false
-    readonly property var reading: weather && weather.enabled ? weather.data : null
+    readonly property var reading: weather && weather.dataValid ? weather.data : null
     readonly property string unit: weather ? weather.units : "celsius"
     readonly property string scene: reading ? WeatherLogic.sceneForCode(reading.code) : "cloudy"
     readonly property bool configured: !!weather && weather.enabled && weather.locationValid

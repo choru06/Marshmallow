@@ -219,6 +219,37 @@ Item {
             typeInto("percentBase", "200"); typeInto("percentAmount", "25");
             compare(child("percentResult").value, "150");
         }
+        function test_text_count_korean_emoji_and_copy() {
+            create(toolsComponent);
+            click(child("toolTab_text"));
+            compare(sampleState.toolTab, "text");
+            const result = child("textCountResult");
+            compare(result.valid, false);
+            compare(findChild(result, "toolResultText").Accessible.role, Accessible.AlertMessage);
+            child("textCountInput").text = "안녕 하세요\n👨‍👩‍👧‍👦";
+            compare(result.valid, true);
+            compare(result.value, "8자");
+            verify(result.detail.indexOf("공백 제외 6자") >= 0, result.detail);
+            verify(result.detail.indexOf("단어 3개") >= 0, result.detail);
+            verify(result.detail.indexOf("2줄") >= 0, result.detail);
+            click(findChild(result, "copyResult"));
+            compare(child("toolsCopyMessage").text, "복사함 · 8");
+        }
+        function test_text_count_keyboard_focus_and_clear() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_A); keyClick(Qt.Key_B);
+            compare(input.text, "ab");
+            keyClick(Qt.Key_Tab);
+            verify(!input.activeFocus, "Tab leaves the text area");
+            const clear = child("textCountClear");
+            verify(clear.width >= 48 && clear.height >= 48);
+            click(clear);
+            compare(input.text, "");
+            compare(child("textCountResult").valid, false);
+        }
         function test_choices_work_with_real_keyboard() {
             create(toolsComponent);
             const category = child("unitCategory");
@@ -616,7 +647,7 @@ Item {
             keyClick(Qt.Key_Right);
             compare(widget.currentTool, "ratio");
             keyClick(Qt.Key_End);
-            compare(widget.currentTool, "date");
+            compare(widget.currentTool, "text");
             keyClick(Qt.Key_Home);
             compare(widget.currentTool, "units");
             compare(child("unitAmount").text, "123");
@@ -663,7 +694,7 @@ Item {
         }
         function test_surface_small_tools_all_tabs_and_escape() {
             create(surfaceComponent, {width: 300, height: 240});
-            for (const tab of ["units", "ratio", "color", "date"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text"]) {
                 click(child("toolTab_" + tab));
                 compare(sampleState.toolTab, tab);
             }
@@ -678,7 +709,7 @@ Item {
         function test_night_and_reduced_motion_all_tools() {
             sampleTheme.isDark = true;
             create(toolsComponent, {width: 300, height: 500});
-            for (const tab of ["units", "ratio", "color", "date"]) {
+            for (const tab of ["units", "ratio", "color", "date", "text"]) {
                 click(child("toolTab_" + tab));
                 waitForRendering(widget);
                 verify(child("toolTab_" + tab).width >= 48);

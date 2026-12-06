@@ -198,6 +198,54 @@ Item {
             compare(card.clearSnapshot, null);
             stop(watcher);
         }
+        function test_clipboard_live_updates_keep_surviving_buttons_and_focus() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "one"});
+            const button = findChild(card, "clipboardCopyEntry");
+            verify(button !== null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            send(watcher, {text: "two"});
+            verify(button.activeFocus);
+            compare(button.text, "one");
+            send(watcher, {text: "one"});
+            verify(button.activeFocus);
+            compare(findChild(card, "clipboardCopyEntry"), button);
+            const search = findChild(card, "clipboardHistorySearch");
+            search.text = "one";
+            compare(findChild(card, "clipboardCopyEntry"), button);
+            verify(button.activeFocus);
+            search.text = "";
+            verify(button.activeFocus);
+            extras.setRecording(false);
+            compare(card.visibleHistory.length, 0);
+            compare(findChild(card, "clipboardCopyEntry"), null);
+            stop(watcher);
+        }
+        function test_duplicate_current_copy_keeps_clear_confirmation() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "older"});
+            send(watcher, {text: "current"});
+            findChild(card, "clipboardClearHistory").clicked();
+            const bar = findChild(card, "clipboardClearConfirmation");
+            const snapshot = card.clearSnapshot;
+            verify(bar.confirming);
+            send(watcher, {text: "current"});
+            verify(bar.confirming);
+            verify(card.clearSnapshot === snapshot);
+            send(watcher, {text: "older"});
+            verify(!bar.confirming);
+            compare(extras.history[0], "older");
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_clipboard_filter_empty_recovery_and_compact_buttons() {
             card = cardComponent.createObject(root, {extras: extras, width: 300,
                 stateModel: {pastePrevious: function(value) {}}});

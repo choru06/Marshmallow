@@ -578,6 +578,35 @@ Item {
             Mpris.players.values = [first];
             compare(media.player, first, "selection recovers when a player disappears");
         }
+        function test_media_transport_does_not_redirect_a_held_button() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            island.expand();
+            wait(30);
+            const next = findChild(island, "islandMediaNext");
+            const forward = findChild(island, "islandMediaSeekForward");
+            const guard = findChild(next, "mediaActionGuard");
+            verify(guard !== null);
+            compare(guard.transportCommand, "next");
+            compare(next.action, null, "the native Qt Button.action remains untouched");
+            mousePress(next);
+            verify(guard.held, "the actual button press was captured");
+            verify(media.selectPlayer(second.dbusName));
+            verify(guard.invalidated);
+            mouseRelease(next);
+            compare(first.nextCalls, 0);
+            compare(second.nextCalls, 0, "the newly selected player must not be skipped");
+            waitForRendering(island);
+            mousePress(forward);
+            second.uniqueId += 1;
+            mouseRelease(forward);
+            compare(second.position, 30, "the replacement track must not be sought");
+            mouseClick(next);
+            compare(second.nextCalls, 1);
+            forward.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(second.position, 40);
+        }
         function test_media_selection_mode_returns_to_automatic() {
             first.playbackState = MprisPlaybackState.Paused;
             Mpris.players.values = [first, second];
