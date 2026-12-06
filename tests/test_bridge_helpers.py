@@ -281,6 +281,59 @@ class BridgeHelperTests(unittest.TestCase):
         reply, calls = self.bridge({},"open-file-manager")
         self.assertEqual(reply["error"],"file-manager-unavailable")
 
+    def test_external_storage_mount_requires_identity_and_observed_user_mount(self):
+        spec = importlib.util.spec_from_file_location("bridge_external_mount", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        service = bridge.UDISKS
+        drive_path = "/org/freedesktop/UDisks2/drives/fixture"
+        path = bridge.STORAGE_PREFIX + "sdb1"
+        def field(kind, value):
+            return {"type":kind,"data":value}
+        drive = {service+".Drive":{"ConnectionBus":field("s","usb"),"Removable":field("b",False),
+                  "MediaAvailable":field("b",True),"Id":field("s","fixture-drive")}}
+        block = {"HintSystem":field("b",False),"HintIgnore":field("b",False),"Drive":field("o",drive_path),
+                 "IdLabel":field("s","USB"),"Id":field("s","fixture-block"),"IdUUID":field("s","fixture-fs"),
+                 "DeviceNumber":field("t",2049)}
+        def listing(points, **override):
+            objects = {drive_path:drive, path:{service+".Block":{**block,**override},
+                       service+".Filesystem":{"MountPoints":field("aay",[list(p.encode())+[0] for p in points])}}}
+            return bridge.external_storage_rows(objects,"test")
+        original = listing([])
+        token = original["rows"][0]["mountToken"]
+        self.assertRegex(token,r"^[a-f0-9]{64}$")
+        self.assertNotIn("fixture-fs",json.dumps(original))
+        mounted = listing(["/run/media/test/USB"])
+        self.assertNotIn("mountToken",mounted["rows"][0])
+        for changed in (mounted, listing([],IdUUID=field("s","other")), listing([],Id=field("s","")),
+                        {"rows":[],"truncated":False}):
+            with patch.object(bridge,"external_storage",return_value=changed), patch.object(bridge,"output") as call:
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.mount_external_storage("sdb1",token)
+                self.assertEqual(caught.exception.code,"storage-changed")
+                call.assert_not_called()
+        with patch.object(bridge,"external_storage",side_effect=[original,mounted]), patch.object(bridge,"output") as call:
+            self.assertEqual(bridge.main(["mount-external-storage","sdb1",token]),mounted)
+            call.assert_called_once_with(["busctl","--system","--auto-start=no","--allow-interactive-authorization=no",
+                "call",service,path,service+".Filesystem","Mount","a{sv}","1","auth.no_user_interaction","b","true"],timeout=20)
+        for observed in (original, listing(["/run/media/other/USB"]), listing(["/run/media/test/USB","/mnt/second"]),
+                         listing(["/run/media/test/USB"],IdUUID=field("s","other")), {"rows":[],"truncated":False}):
+            with patch.object(bridge,"external_storage",side_effect=[original,observed]), patch.object(bridge,"output") as call:
+                with self.assertRaises(bridge.BridgeError) as caught:
+                    bridge.mount_external_storage("sdb1",token)
+                self.assertEqual(caught.exception.code,"storage-mount-unconfirmed")
+                call.assert_called_once()
+        with patch.object(bridge,"external_storage",return_value=original), patch.object(bridge,"output",side_effect=subprocess.TimeoutExpired("busctl",20)) as call:
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.mount_external_storage("sdb1",token)
+            self.assertEqual(caught.exception.code,"storage-mount-failed")
+            call.assert_called_once()
+        with patch.object(bridge,"external_storage") as read, patch.object(bridge,"output") as call:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.mount_external_storage("../sdb1",token)
+            read.assert_not_called()
+            call.assert_not_called()
+
     def test_external_storage_unmount_requires_identity_and_verified_single_user_mount(self):
         spec = importlib.util.spec_from_file_location("bridge_external_unmount", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)

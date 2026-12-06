@@ -1216,22 +1216,22 @@ FocusScope {
                                     color: island.faint
                                     font.pixelSize: 12
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandPlayerNext"
                                     visible: !!island.media && island.media.playerCount > 1
                                     symbol: "swap"
                                     Accessible.name: "다른 플레이어 선택"
-                                    onClicked: island.media.cyclePlayer()
+                                    transportCommand: "cyclePlayer"
                                 }
-                                RoundButton {
+                                MediaRoundButton {
                                     objectName: "islandPlayerOpen"
                                     visible: !!island.media && island.media.canRaise === true
                                     symbol: "apps"
                                     Accessible.name: (island.media ? island.media.identity : "재생기") + " 열기"
-                                    onClicked: island.media.raisePlayer()
+                                    transportCommand: "raisePlayer"
                                 }
                             }
-                            RoundButton {
+                            MediaRoundButton {
                                 objectName: "islandPlayerSelectionMode"
                                 Layout.fillWidth: true
                                 visible: !!island.media && island.media.present === true
@@ -1240,7 +1240,7 @@ FocusScope {
                                 Accessible.name: text
                                 Accessible.description: island.media && island.media.pinned === true
                                     ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."
-                                onClicked: island.media.togglePlayerSelection()
+                                transportCommand: "togglePlayerSelection"
                                 Keys.onReturnPressed: event => {
                                     event.accepted = true;
                                     if (!event.isAutoRepeat && enabled) click();

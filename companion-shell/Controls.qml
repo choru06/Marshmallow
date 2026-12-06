@@ -755,7 +755,8 @@ Item {
     // The confirmation is a panel-local selection, never a queued command.
     property string externalUnmountToken: ""
     property string externalUnmountDevice: ""
-    // "list", "open", "unmount" or "manager".
+    property string externalMountDevice: ""
+    // "list", "open", "mount", "unmount" or "manager".
     property string externalStorageMode: "list"
     Connections {
         target: controls
@@ -764,6 +765,7 @@ Item {
             controls.externalStorageAccept = false;
             controls.externalUnmountToken = "";
             controls.externalUnmountDevice = "";
+            controls.externalMountDevice = "";
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
@@ -776,8 +778,9 @@ Item {
         externalStorageMessage = pending;
         if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            if (mode === "list" || mode === "unmount") externalStorage = null;
+            if (mode === "list" || mode === "unmount" || mode === "mount") externalStorage = null;
             externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : mode === "mount" ? qsTr("장치 연결을 시작하지 못했습니다. 다시 확인하세요.")
                 : mode === "unmount" ? qsTr("마운트 해제를 시작하지 못했습니다. 다시 확인하세요.")
                 : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
@@ -789,6 +792,16 @@ Item {
     // device's automount; the shell never opens or runs the path itself.
     function openExternalStorage(row) {
         if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
+    }
+    function mountExternalStorage(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+                || externalUnmountToken || !externalStorage || !row || !row.mountToken) return;
+        const current = externalStorage.rows.find(item=>item.device === row.device && item.mountToken === row.mountToken);
+        if (!current || current.mounted) return;
+        externalMountDevice = current.device;
+        startExternalStorage("mount", ["mount-external-storage", current.device, current.mountToken],
+            qsTr("장치를 연결하는 중입니다."));
+        Qt.callLater(() => { if (infoExpanded) externalStorageRefresh.forceActiveFocus(Qt.OtherFocusReason); });
     }
     function chooseExternalUnmount(row) {
         if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
@@ -810,10 +823,22 @@ Item {
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: controls.externalStorageMode === "unmount" ? 32000 : 8000
+        timeoutMs: ["mount","unmount"].includes(controls.externalStorageMode) ? 32000 : 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
+            if (controls.externalStorageMode === "mount") {
+                const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+                const confirmed = checked && checked.rows.some(row=>row.device === controls.externalMountDevice
+                    && row.mounted && row.url && row.unmountToken);
+                controls.externalMountDevice = "";
+                controls.externalStorage = confirmed ? checked : null;
+                controls.externalStorageMessage = confirmed ? qsTr("장치 연결을 확인했습니다.")
+                    : result.error === "storage-changed" ? qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.")
+                    : result.error === "storage-mount-failed" ? qsTr("장치를 연결하지 못했습니다. 파일 관리자에서 확인하세요.")
+                    : qsTr("장치 연결 상태를 확인하지 못했습니다. 다시 확인하세요.");
+                return;
+            }
             if (controls.externalStorageMode === "unmount") {
                 const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
                 const confirmed = checked && checked.rows.some(row => row.device === controls.externalUnmountDevice && !row.mounted);
@@ -4317,6 +4342,16 @@ Item {
                                     text: qsTr("폴더 열기")
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
+                                }
+                                ActionButton {
+                                    objectName: "externalStorageMount-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.mountToken && controls.stateModel.standaloneMode === true
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                    plain: true
+                                    text: qsTr("장치 연결")
+                                    label: qsTr("%1 연결").arg(storageRow.modelData.label)
+                                    onClicked: controls.mountExternalStorage(storageRow.modelData)
                                 }
                                 ActionButton {
                                     id: unmountOpener

@@ -557,6 +557,8 @@ function externalStorageRows(value) {
         const normalized = {device:row.device,label:row.label,mounted:row.mounted,url:row.url};
         if (row.mounted && row.url && typeof row.unmountToken === "string" && /^[a-f0-9]{64}$/.test(row.unmountToken))
             normalized.unmountToken = row.unmountToken;
+        if (!row.mounted && typeof row.mountToken === "string" && /^[a-f0-9]{64}$/.test(row.mountToken))
+            normalized.mountToken = row.mountToken;
         rows.push(normalized);
     }
     return {rows:rows,truncated:value.truncated};
