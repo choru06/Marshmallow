@@ -81,6 +81,19 @@ test("a window within one day and an empty window", () => {
     assert.equal(empty.reason, "empty-window");
 });
 
+test("an edge inside the previous ramp eases from the level reached, not the full one", () => {
+    // A one-minute window with a three-minute ramp: the filter only got a
+    // third of the way warm, so easing back must not start from 3000 K.
+    const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 21 * 60, nightLightEndMinute: 21 * 60 + 1, nightLightTemperature: 3000});
+    const reached = logic.evaluate(s, local(2026, 1, 10, 21, 1) - 1, null, 3).temperature;
+    const leaving = logic.evaluate(s, local(2026, 1, 10, 21, 1), null, 3);
+    assert.equal(leaving.wanted, false);
+    assert.equal(leaving.ramping, true);
+    assert.equal(leaving.temperature, reached, "no jump at the edge");
+    assert.ok(logic.evaluate(s, local(2026, 1, 10, 21, 1) + 1.5 * minutes, null, 3).temperature > reached);
+    assert.equal(logic.evaluate(s, local(2026, 1, 10, 21, 4), null, 3).temperature, 6500);
+});
+
 test("the ramp eases in after the start edge and out after the end edge", () => {
     const s = settings({nightLightSchedule: "custom", nightLightStartMinute: 21 * 60, nightLightEndMinute: 7 * 60, nightLightTemperature: 3000});
     const begin = logic.evaluate(s, local(2026, 1, 10, 21), null, 3);

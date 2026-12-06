@@ -23,7 +23,10 @@ function inspectSource(value) {
     const kind = extension === "gif" ? "gif"
         : ["mp4", "webm", "mkv", "mov", "m4v", "ogv"].includes(extension) ? "video" : "";
     if (!kind) return {source: "", kind: "", error: "format"};
-    const source = "file://" + path.split("/").map(encodeURIComponent).join("/");
+    let source = "";
+    // An unpaired UTF-16 surrogate cannot be percent-encoded (URIError).
+    try { source = "file://" + path.split("/").map(encodeURIComponent).join("/"); }
+    catch (_) { return {source: "", kind: "", error: "invalid"}; }
     return {source: source, kind: kind, error: ""};
 }
 

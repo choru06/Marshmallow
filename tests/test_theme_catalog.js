@@ -16,6 +16,18 @@ equal(catalog.decorations.length, 10);
 equal(catalog.effects.length, 6);
 equal(catalog.categories.length, 4);
 equal(catalog.recipes.length, 24, "twenty-four complete recipes");
+const search = (query, entries = catalog.recipes) => catalog.searchRecipes(entries, query);
+check(search("  ") === catalog.recipes, "blank search keeps the original model");
+equal(search("푸딩").map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
+equal(search("하트 푸딩").map(entry => entry.id), ["strawberry-pudding"]);
+equal(search("푸딩 하트").map(entry => entry.id), ["strawberry-pudding"]);
+equal(search("ＣＵＳＴＡＲＤ").map(entry => entry.id), ["custard-pudding"]);
+equal(search("스티커 프리즘").map(entry => entry.id), ["cherry-sticker"]);
+equal(search("보랏빛 반짝별").map(entry => entry.id), ["aurora-glass"]);
+equal(search("유리", catalog.recipes.filter(entry => entry.category === "cozy")), []);
+equal(search("푸딩", catalog.recipes.filter(entry => entry.id === "strawberry-pudding")).map(entry => entry.id), ["strawberry-pudding"]);
+equal(search(".*"), []);
+equal(search("없는테마"), []);
 for (const [key, entries] of [["material", catalog.materials], ["decoration", catalog.decorations]]) {
     equal(new Set(entries.map(entry => entry.id)).size, entries.length, "catalog IDs are unique");
     for (const entry of entries) {
