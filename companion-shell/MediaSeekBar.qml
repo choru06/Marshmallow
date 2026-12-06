@@ -27,6 +27,8 @@ ColumnLayout {
     property real draftPosition: 0
     property string gestureTrack: ""
     property var gestureMedia: null
+    property real paintedPosition: 0
+    property bool paintReady: false
     signal interacted()
     signal controlFocused(var control)
     spacing: 0
@@ -66,9 +68,63 @@ ColumnLayout {
     onCurrentTrackKeyChanged: if (editing) invalidated = true
     onMediaChanged: if (editing) invalidated = true
     onSeekableChanged: if (editing && !seekable) invalidated = true
-    onVisibleChanged: if (!visible && editing) invalidated = true
+    onVisibleChanged: if (!visible) {
+        if (editing) invalidated = true;
+        syncPaintedPosition(true);
+        syncKnob(true);
+    }
     onEnabledChanged: if (!enabled && editing) invalidated = true
 
+    // The fill and knob share one painted position. Actual input and spoken
+    // values continue to use the slider and follow a drag without interpolation.
+    function syncPaintedPosition(immediate) {
+        if (!paintReady) return;
+        const target = seek.position;
+        if (immediate || seek.pressed || !visible || !seekMotion.spatial || !positionMotion.duration) {
+            positionMotion.stop();
+            paintedPosition = target;
+        } else if (!positionMotion.running || positionMotion.to !== target) {
+            positionMotion.stop();
+            if (paintedPosition === target) return;
+            positionMotion.to = target;
+            positionMotion.start();
+        }
+    }
+    function syncKnob(immediate) {
+        if (!paintReady) return;
+        knobMotion.stop();
+        const target = visible && seekMotion.spatial && seek.pressed ? 1.3 : 1;
+        if (immediate || !knobMotion.duration) seek.handle.scale = target;
+        else {
+            knobMotion.to = target;
+            knobMotion.start();
+        }
+    }
+    Component.onCompleted: {
+        paintReady = true;
+        syncPaintedPosition(true);
+    }
+    MotionStyle {
+        id: seekMotion
+        theme: progress.theme
+        channel: "controls"
+        onSignatureChanged: {
+            progress.syncPaintedPosition(true);
+            progress.syncKnob(true);
+        }
+    }
+    NumberAnimation {
+        id: positionMotion
+        target: progress; property: "paintedPosition"
+        duration: seekMotion.duration("press")
+        easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+        id: knobMotion
+        target: seek.handle; property: "scale"
+        duration: seekMotion.duration(seek.pressed ? "press" : "release")
+        easing.bezierCurve: seekMotion.bezierCurve(seek.pressed ? "press" : "release")
+    }
     Slider {
         id: seek
         objectName: "mediaSeekSlider"
@@ -109,7 +165,10 @@ ColumnLayout {
         onPressedChanged: {
             if (pressed) progress.beginEdit();
             else progress.finishEdit();
+            progress.syncPaintedPosition(pressed);
+            progress.syncKnob(false);
         }
+        onPositionChanged: progress.syncPaintedPosition(false)
         onMoved: {
             progress.beginEdit();
             progress.draftPosition = value;
@@ -140,7 +199,8 @@ ColumnLayout {
                 radius: 2
                 color: Qt.rgba(progress.foreground.r, progress.foreground.g, progress.foreground.b, 0.20)
                 Rectangle {
-                    width: seek.position * parent.width
+                    anchors.right: seek.mirrored ? parent.right : undefined
+                    width: progress.paintedPosition * parent.width
                     height: parent.height
                     radius: parent.radius
                     color: progress.foreground
@@ -149,7 +209,8 @@ ColumnLayout {
             }
         }
         handle: Rectangle {
-            x: seek.leftPadding + seek.visualPosition * (seek.availableWidth - width)
+            x: seek.leftPadding + (seek.mirrored ? 1 - progress.paintedPosition : progress.paintedPosition)
+                * (seek.availableWidth - width)
             y: (seek.height - height) / 2
             width: 20
             height: 20

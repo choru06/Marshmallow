@@ -399,6 +399,37 @@ Item {
             first.position = 190;
             tryCompare(slider, "value", 190);
         }
+        function test_external_seek_glides_and_pointer_takes_over_immediately() {
+            const slider = progress.slider;
+            const handle = slider.handle;
+            const start = handle.x;
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            first.position = 180;
+            const target = slider.leftPadding + 0.75 * (slider.availableWidth - handle.width);
+            verify(handle.x < target, "an external seek starts from the previous painted position");
+            tryVerify(() => handle.x > start && handle.x < target);
+            mousePress(slider, sliderX(0.25), slider.height / 2);
+            mouseMove(slider, sliderX(0.5), slider.height / 2);
+            const direct = slider.leftPadding + slider.visualPosition * (slider.availableWidth - handle.width);
+            const painted = handle.x;
+            mouseRelease(slider, sliderX(0.5), slider.height / 2);
+            fuzzyCompare(painted, direct, 0.01, "pointer input bypasses the glide");
+            compare(first.positionWrites, 2, "one external update and one pointer commit");
+        }
+
+        function test_reducing_motion_during_an_external_seek_settles_the_handle() {
+            const slider = progress.slider;
+            const handle = slider.handle;
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            first.position = 180;
+            theme.reducedMotion = true;
+            const target = slider.leftPadding + slider.visualPosition * (slider.availableWidth - handle.width);
+            fuzzyCompare(handle.x, target, 0.01);
+            wait(80);
+            fuzzyCompare(handle.x, target, 0.01);
+        }
         function test_touch_seek_and_keyboard_use_selected_step() {
             const slider = progress.slider;
             const touch = touchEvent(slider);
