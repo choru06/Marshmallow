@@ -122,6 +122,53 @@ Item {
             verify(tasks.pendingAdd !== "");
         }
 
+        function test_calendar_dday_confirmation_and_save_failure() {
+            config.settingsLoaded = true;
+            config.applyOptions(config.normalized({animationsEnabled:false,ddayDate:"2024-02-28",ddayTitle:"납품"}));
+            const first = selectedDay();
+            verify(first.goalDay);
+            verify(first.Accessible.name.includes("디데이 납품"));
+            calendar.select(new Date(2024,1,29,12),false);
+            const button = findChild(calendar,"calendarSetDday");
+            const bar = findChild(calendar,"calendarDdayConfirmation");
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.message.includes("2024-02-28") && bar.message.includes("2024-02-29"));
+            compare(store.writeCount,0);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.ddayDate,"2024-02-28");
+            verify(calendar.askDday());
+            calendar.moveDay(1);
+            verify(!bar.confirming);
+            verify(!calendar.acceptDday());
+            compare(store.writeCount,0);
+            calendar.select(new Date(2024,1,29,12),false);
+            verify(calendar.askDday());
+            bar.accept();
+            compare(config.ddayDate,"2024-02-28");
+            compare(config.currentOptions().ddayDate,"2024-02-29");
+            store.failSave();
+            tryCompare(calendar,"pendingDday","");
+            compare(config.ddayDate,"2024-02-28");
+            verify(calendar.ddayMessage.includes("저장하지 못했습니다"));
+            verify(!selectedDay().goalDay);
+            verify(calendar.askDday());
+            bar.accept();
+            finishWrites();
+            tryCompare(calendar,"pendingDday","");
+            compare(config.ddayDate,"2024-02-29");
+            compare(config.ddayTitle,"납품");
+            verify(selectedDay().goalDay);
+            verify(!button.enabled);
+            compare(config.widgetEnabled.includes("dday"),false);
+            calendar.moveDay(1);
+            config.settingsWritable = false;
+            verify(!calendar.askDday());
+            verify(!button.enabled);
+        }
         function test_calendar_jump_to_typed_date_and_cancel_without_selection() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
