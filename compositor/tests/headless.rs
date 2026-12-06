@@ -475,6 +475,65 @@ fn session_lock_moves_focus_to_lock_surface_and_back() {
 }
 
 #[test]
+fn minimized_window_stays_hidden_after_fullscreen_request() {
+    let dir = std::env::temp_dir().join(format!(
+        "mm-compositor-hidden-fullscreen-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("screenshot dir");
+    let path = dir.join("shot.png");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+
+    let window = create_toplevel(&client, &qh, "visible green");
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "green focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    let hidden = create_toplevel(&client, &qh, "hidden red");
+    map_toplevel(&mut queue, &mut client, &hidden, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "red focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&hidden.surface)
+    });
+    hidden.toplevel.set_minimized();
+    wait_until(&mut queue, &mut client, "green focus after minimize", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+
+    client.xdg_configure = None;
+    hidden.toplevel.set_fullscreen(None);
+    wait_until(&mut queue, &mut client, "hidden fullscreen configure", |c| {
+        c.toplevel_states.contains(&xdg_toplevel::State::Fullscreen)
+            && c.xdg_configure.as_ref().is_some_and(|(surface, _)| surface == &hidden.xdg_surface)
+    });
+    let (surface, serial) = client.xdg_configure.take().expect("fullscreen configure");
+    surface.ack_configure(serial);
+    let buffer = client.buffer(&qh, OUTPUT_SIZE.0, OUTPUT_SIZE.1, 0xff_ff_00_00);
+    hidden.surface.attach(Some(&buffer), 0, 0);
+    hidden.surface.damage_buffer(0, 0, OUTPUT_SIZE.0, OUTPUT_SIZE.1);
+    hidden.surface.commit();
+    queue.roundtrip(&mut client).expect("roundtrip");
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
+    assert!(!path.exists(), "screenshot must be captured after hidden commit");
+
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "screenshot was not written");
+        queue.roundtrip(&mut client).expect("roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    drop(compositor);
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
+    assert_ne!(image.pixel(50, 100), [255, 0, 0, 255], "hidden window must not be mapped");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("screenshot dir");
