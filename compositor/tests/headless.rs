@@ -763,7 +763,12 @@ fn native_recording_control_excludes_portal_and_releases_on_cancel() {
     assert_eq!(line, "cancelled\n");
     line.clear();
     assert_eq!(reader.read_line(&mut line).unwrap(), 0);
-    flock(&peer, FlockOperation::NonBlockingLockExclusive).unwrap();
+    // Socket EOF and dropping the lease descriptor are separate operations.
+    let deadline = Instant::now() + TIMEOUT;
+    while flock(&peer, FlockOperation::NonBlockingLockExclusive).is_err() {
+        assert!(Instant::now() < deadline, "cancelled request retained the lease");
+        thread::sleep(Duration::from_millis(20));
+    }
     assert!(lock_path.exists());
 }
 
