@@ -485,11 +485,32 @@ ColumnLayout {
                             }
                             // The chosen side is a filled badge. An open slot is not marked at all.
                             Rectangle {
+                                id: sideBadge
                                 visible: row.marked
                                 Layout.preferredHeight: 26
                                 Layout.preferredWidth: badge.implicitWidth + 20
                                 radius: 13
                                 color: panel.theme.berry
+                                onVisibleChanged: {
+                                    if (!badgeIn) return;
+                                    badgeIn.stop();
+                                    scale = 1;
+                                    if (visible && statusMotion.spatial) badgeIn.start();
+                                }
+                                Connections {
+                                    target: statusMotion
+                                    function onSignatureChanged() {
+                                        badgeIn.stop();
+                                        sideBadge.scale = 1;
+                                    }
+                                }
+                                NumberAnimation {
+                                    id: badgeIn
+                                    target: sideBadge; property: "scale"
+                                    from: 0.8; to: 1
+                                    duration: statusMotion.duration("enter")
+                                    easing.bezierCurve: statusMotion.bezierCurve("enter")
+                                }
                                 Text {
                                     id: badge
                                     anchors.centerIn: parent
