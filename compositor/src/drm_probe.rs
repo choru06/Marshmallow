@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Stage 1 groundwork: read-only DRM topology and connector/CRTC planning.
+//! The opt-in TEST_ONLY path allocates temporary kernel objects, but never
+//! applies a mode or explicitly acquires DRM master.
+
+use std::{
+    fs::File,
+    io,
+    os::fd::{AsFd, BorrowedFd},
+    path::Path,
+};
+
+use smithay::reexports::drm::{
+    self, buffer::DrmFourcc,
+    control::{atomic::AtomicModeReq, connector, plane, property, AtomicCommitFlags,
+        Device as ControlDevice, ModeFlags, ModeTypeFlags, PlaneType, ResourceHandle},
+    ClientCapability, Device as BasicDevice,
+};
+
+struct ProbeDevice(File);
+
+impl AsFd for ProbeDevice {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl drm::Device for ProbeDevice {}
+impl ControlDevice for ProbeDevice {}
+
+/// Maximum-cardinality matching between connectors and distinct CRTCs.
+/// An augmenting path can move an earlier flexible connector to another CRTC
+/// when a later connector has fewer options. Never assign a CRTC twice.
+/// Candidate indices must refer to the same resource snapshot.
+fn assign_crtcs(candidates: &[Vec<usize>], crtc_count: usize) -> Vec<Option<usize>> {
+    fn augment(
+        connector: usize,
+        candidates: &[Vec<usize>],
+        owners: &mut [Option<usize>],
+        seen: &mut [bool],
+    ) -> bool {
+        for &crtc in &candidates[connector] {
+            if crtc >= owners.len() || seen[crtc] {
+                continue;
+            }
+            seen[crtc] = true;
+            if owners[crtc].is_none()
+                || owners[crtc].is_some_and(|other| augment(other, candidates, owners, seen))
+            {
+                owners[crtc] = Some(connector);
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut owners = vec![None; crtc_count];
+    for connector in 0..candidates.len() {
+        let mut seen = vec![false; crtc_count];
+        augment(connector, candidates, &mut owners, &mut seen);
+    }
+    let mut assigned = vec![None; candidates.len()];
+    for (crtc, owner) in owners.into_iter().enumerate() {
+        if let Some(connector) = owner {
+            assigned[connector] = Some(crtc);
+        }
+    }
+    assigned
+}
+
+/// Convert KMS pixel clock (kHz) and complete scan timings to millihertz.
+/// Avoid integer vrefresh rounding and reject malformed zero timings before
+/// selecting a mode. Interlace and doublescan follow the DRM convention.
+fn refresh_millihertz(clock_khz: u32, htotal: u16, vtotal: u16, interlace: bool, doublescan: bool, vscan: u16) -> Option<u32> {
+    let numerator = u64::from(clock_khz) * 1_000_000 * if interlace { 2 } else { 1 };
+    let denominator = u64::from(htotal) * u64::from(vtotal)
+        * if doublescan { 2 } else { 1 } * u64::from(vscan.max(1));
+    if numerator == 0 || denominator == 0 {
+        return None;
+    }
+    u32::try_from((numerator + denominator / 2) / denominator).ok().filter(|refresh| *refresh > 0)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ModeCandidate {
+    width: u16,
+    height: u16,
+    refresh: u32,
+    preferred: bool,
+    interlace: bool,
+}
+
+impl ModeCandidate {
+    fn from_drm(mode: &drm::control::Mode) -> Option<Self> {
+        let (width, height) = mode.size();
+        let flags = mode.flags();
+        let interlace = flags.contains(ModeFlags::INTERLACE);
+        Some(Self {
+            width,
+            height,
+            refresh: refresh_millihertz(mode.clock(), mode.hsync().2, mode.vsync().2, interlace, flags.contains(ModeFlags::DBLSCAN), mode.vscan())?,
+            preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            interlace,
+        })
+    }
+}
+
+/// Conservative initial modeset policy: progressive first, EDID preferred
+/// mode next, then largest resolution and fastest refresh; ties keep the
+/// original kernel order. Explicit user overrides are a separate policy.
+fn choose_mode(modes: &[ModeCandidate]) -> Option<usize> {
+    let mut best = None;
+    for (index, mode) in modes.iter().enumerate() {
+        if mode.width == 0 || mode.height == 0 || mode.refresh == 0 {
+            continue;
+        }
+        let score = (!mode.interlace, mode.preferred, u32::from(mode.width) * u32::from(mode.height), mode.refresh);
+        if best.as_ref().map_or(true, |(_, previous)| score > *previous) {
+            best = Some((index, score));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// Report a cached KMS topology and a non-binding assignment plan.
+/// A kernel atomic TEST_ONLY commit will still be required before modesetting:
+/// encoder, plane, bandwidth, and other constraints are not captured here.
+pub fn probe(path: &Path) -> io::Result<()> {
+    let device = ProbeDevice(File::open(path)?);
+    let resources = device.resource_handles()?;
+    println!("DRM node: {}", path.display());
+    println!("CRTCs: {}", resources.crtcs().len());
+
+    let mut connected = Vec::new();
+    let mut candidates = Vec::new();
+    for &handle in resources.connectors() {
+        // false: do not force a connector detection cycle.
+        let info = device.get_connector(handle, false)?;
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        println!("{name}: {:?} ({} modes)", info.state(), info.modes().len());
+        if info.state() != connector::State::Connected || info.modes().is_empty() {
+            continue;
+        }
+
+        let mut possible = Vec::new();
+        for &encoder in info.encoders() {
+            let encoder = device.get_encoder(encoder)?;
+            for crtc in resources.filter_crtcs(encoder.possible_crtcs()) {
+                if let Some(index) = resources.crtcs().iter().position(|&value| value == crtc) {
+                    possible.push(index);
+                }
+            }
+        }
+        possible.sort_unstable();
+        possible.dedup();
+        let modes: Vec<_> = info.modes().iter().filter_map(ModeCandidate::from_drm).collect();
+        let selected = choose_mode(&modes);
+        for (index, mode) in modes.iter().enumerate() {
+            let marker = if selected == Some(index) { " [recommended]" } else { "" };
+            println!("  {}x{} @ {}.{:03} Hz{}{}{}", mode.width, mode.height,
+                mode.refresh / 1000, mode.refresh % 1000,
+                if mode.preferred { " preferred" } else { "" },
+                if mode.interlace { " interlaced" } else { "" }, marker);
+        }
+        if selected.is_none() {
+            println!("  no valid mode timings");
+            continue;
+        }
+        println!("  candidate CRTC indices: {possible:?}");
+        connected.push(name);
+        candidates.push(possible);
+    }
+
+    println!("Proposed independent output assignment (not applied):");
+    for (name, assignment) in connected.iter().zip(assign_crtcs(&candidates, resources.crtcs().len())) {
+        match assignment {
+            Some(index) => println!("  {name} -> {:?}", resources.crtcs()[index]),
+            None => println!("  {name} -> no available CRTC"),
+        }
+    }
+    Ok(())
+}
+
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
+}
+
+fn property_handle<H: ResourceHandle>(device: &ProbeDevice, object: H, name: &str) -> io::Result<property::Handle> {
+    for (&id, _) in device.get_properties(object)?.iter() {
+        if device.get_property(id)?.name().to_bytes() == name.as_bytes() {
+            return Ok(id);
+        }
+    }
+    Err(invalid(format!("missing atomic property {name} on object {}", Into::<u32>::into(object))))
+}
+
+fn is_primary(device: &ProbeDevice, handle: plane::Handle) -> io::Result<bool> {
+    for (&id, &value) in device.get_properties(handle)?.iter() {
+        if device.get_property(id)?.name().to_bytes() == b"type" {
+            return Ok(value == PlaneType::Primary as u64);
+        }
+    }
+    Ok(false)
+}
+
+/// Tests a single connector's recommended mode and an XRGB8888 primary
+/// framebuffer against the kernel's atomic constraints. It never applies
+/// the request. The caller needs the normal permissions for atomic KMS;
+/// failure (including lack of DRM master) is reported, not bypassed.
+pub fn test_atomic(path: &Path, name: &str) -> io::Result<()> {
+    let device = ProbeDevice(File::options().read(true).write(true).open(path)?);
+    // Per-file capability negotiation; no explicit DRM master acquisition.
+    device.set_client_capability(ClientCapability::Atomic, true)?;
+    let resources = device.resource_handles()?;
+    let mut target = None;
+    let mut occupied = Vec::new();
+    let mut other_crtcs = Vec::new();
+    for &handle in resources.connectors() {
+        let info = device.get_connector(handle, false)?;
+        let current = match info.current_encoder() {
+            Some(encoder) => device.get_encoder(encoder)?.crtc(),
+            None => None,
+        };
+        if let Some(crtc) = current {
+            occupied.push(crtc);
+        }
+        if format!("{}-{}", info.interface().as_str(), info.interface_id()) == name {
+            target = Some((info, current));
+        } else if let Some(crtc) = current {
+            other_crtcs.push(crtc);
+        }
+    }
+    let (info, current) = target.ok_or_else(|| invalid(format!("unknown connector {name}")))?;
+    if info.state() != connector::State::Connected {
+        return Err(invalid("connector is not connected"));
+    }
+    let valid_modes: Vec<_> = info.modes().iter().filter_map(|mode| {
+        ModeCandidate::from_drm(mode).map(|candidate| (mode, candidate))
+    }).collect();
+    let candidates: Vec<_> = valid_modes.iter().map(|(_, candidate)| *candidate).collect();
+    let index = choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?;
+    let (mode, candidate) = valid_modes[index];
+    // Limit memory allocated by this diagnostic even for malformed EDIDs.
+    if u64::from(candidate.width) * u64::from(candidate.height) > 64 * 1024 * 1024 {
+        return Err(invalid("test framebuffer exceeds the 64-megapixel diagnostic limit"));
+    }
+
+    let mut possible = Vec::new();
+    for &encoder in info.encoders() {
+        possible.extend(resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs()));
+    }
+    // Do not plan to take a CRTC already serving another connector.
+    let mut selected = current.filter(|crtc| possible.contains(crtc) && !other_crtcs.contains(crtc));
+    if selected.is_none() {
+        for &crtc in &possible {
+            if !occupied.contains(&crtc) && device.get_crtc(crtc)?.mode().is_none() {
+                selected = Some(crtc);
+                break;
+            }
+        }
+    }
+    let crtc = selected.ok_or_else(|| invalid("no unshared compatible CRTC"))?;
+    let mut primary = None;
+    for handle in device.plane_handles()? {
+        let plane = device.get_plane(handle)?;
+        if plane.crtc().is_some_and(|owner| owner != crtc)
+            || !resources.filter_crtcs(plane.possible_crtcs()).contains(&crtc)
+            || !plane.formats().contains(&(DrmFourcc::Xrgb8888 as u32))
+            || !is_primary(&device, handle)?
+        {
+            continue;
+        }
+        primary = Some(handle);
+        if plane.crtc() == Some(crtc) {
+            break;
+        }
+    }
+    let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
+    let size = (u32::from(candidate.width), u32::from(candidate.height));
+    let buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
+    let result = (|| {
+        let framebuffer = device.add_framebuffer(&buffer, 24, 32)?;
+        let result = (|| {
+            let blob = device.create_property_blob(mode)?;
+            let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
+            let result = (|| {
+                let mut request = AtomicModeReq::new();
+                add_property(&device, &mut request, info.handle(), "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+                add_property(&device, &mut request, crtc, "MODE_ID", blob)?;
+                add_property(&device, &mut request, crtc, "ACTIVE", property::Value::Boolean(true))?;
+                add_property(&device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
+                add_property(&device, &mut request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+                for (name, value) in [
+                    ("SRC_X", 0), ("SRC_Y", 0),
+                    ("SRC_W", u64::from(size.0) << 16), ("SRC_H", u64::from(size.1) << 16),
+                    ("CRTC_W", u64::from(size.0)), ("CRTC_H", u64::from(size.1)),
+                ] {
+                    add_property(&device, &mut request, plane, name, property::Value::UnsignedRange(value))?;
+                }
+                for name in ["CRTC_X", "CRTC_Y"] {
+                    add_property(&device, &mut request, plane, name, property::Value::SignedRange(0))?;
+                }
+                device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request)
+            })();
+            result.and(device.destroy_property_blob(blob_id))
+        })();
+        result.and(device.destroy_framebuffer(framebuffer))
+    })();
+    result.and(device.destroy_dumb_buffer(buffer))?;
+    println!("Atomic TEST_ONLY passed: {name} {}x{} @ {}.{:03} Hz, {crtc:?}, {plane:?} (not applied)",
+        size.0, size.1, candidate.refresh / 1000, candidate.refresh % 1000);
+    Ok(())
+}
+
+fn add_property<H: ResourceHandle>(
+    device: &ProbeDevice, request: &mut AtomicModeReq, object: H, name: &str, value: property::Value<'_>,
+) -> io::Result<()> {
+    request.add_property(object, property_handle(device, object, name)?, value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fractional_refresh_is_not_rounded_to_integer_hz() {
+        assert_eq!(refresh_millihertz(148_500, 2200, 1125, false, false, 1), Some(60_000));
+        assert_eq!(refresh_millihertz(148_352, 2200, 1125, false, false, 1), Some(59_940));
+        assert_eq!(refresh_millihertz(74_250, 2200, 1125, true, false, 1), Some(60_000));
+        assert_eq!(refresh_millihertz(148_500, 2200, 1125, false, true, 2), Some(15_000));
+        assert_eq!(refresh_millihertz(148_500, 0, 1125, false, false, 1), None);
+    }
+
+    #[test]
+    fn initial_mode_respects_progressive_preferred_and_stable_ties() {
+        let native = ModeCandidate { width: 1920, height: 1080, refresh: 60_000, preferred: true, interlace: false };
+        let high_refresh = ModeCandidate { refresh: 144_000, preferred: false, ..native };
+        let interlaced = ModeCandidate { interlace: true, ..native };
+        let invalid = ModeCandidate { width: 0, ..native };
+        assert_eq!(choose_mode(&[interlaced, high_refresh, native, native]), Some(2));
+        assert_eq!(choose_mode(&[invalid, high_refresh]), Some(1));
+        assert_eq!(choose_mode(&[invalid]), None);
+        assert_eq!(choose_mode(&[ModeCandidate { preferred: false, ..native }, high_refresh]), Some(1));
+    }
+
+    #[test]
+    fn flexible_connector_yields_to_constrained_connector() {
+        assert_eq!(
+            assign_crtcs(&[vec![0, 1], vec![0]], 2),
+            vec![Some(1), Some(0)]
+        );
+    }
+
+    #[test]
+    fn reassigns_along_multiple_edges() {
+        assert_eq!(
+            assign_crtcs(&[vec![0, 1], vec![1, 2], vec![0]], 3),
+            vec![Some(1), Some(2), Some(0)]
+        );
+    }
+
+    #[test]
+    fn scarce_crtcs_are_never_shared() {
+        let assignments = assign_crtcs(&[vec![0], vec![0], vec![0]], 1);
+        assert_eq!(assignments.iter().flatten().count(), 1);
+    }
+
+    #[test]
+    fn empty_and_invalid_candidates_do_not_panic() {
+        assert_eq!(assign_crtcs(&[vec![], vec![3], vec![0, 0]], 1), vec![None, None, Some(0)]);
+        assert_eq!(assign_crtcs(&[vec![0]], 0), vec![None]);
+        assert!(assign_crtcs(&[], 2).is_empty());
+    }
+}
