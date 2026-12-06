@@ -1131,6 +1131,9 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             seen_dirs.add((device, root_info.st_ino))
             direct = 0
             direct_seen = set()
+            groups = []
+            # Account for immediate files before a large subtree can consume
+            # the shared scan budget. Pending groups are bounded by max_entries.
             for name, info in entries(root):
                 if info.st_dev != device:
                     continue
@@ -1140,12 +1143,15 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                     if not storage_group_name(name):
                         partial = True
                         continue
-                    size = directory(root, name, info, 1, set())
-                    if size > 0:
-                        rows.append({"kind": "folder", "name": name, "bytes": size,
-                                     "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
-                if stopped:
+                    groups.append((name, info))
+            for name, info in groups:
+                if stopped or scanned >= max_entries or time.monotonic() >= deadline:
+                    partial = True
                     break
+                size = directory(root, name, info, 1, set())
+                if size > 0:
+                    rows.append({"kind": "folder", "name": name, "bytes": size,
+                                 "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
             if 0 < direct <= 2**53 - 1:
                 rows.append({"kind": "files", "name": "", "bytes": direct,
                              "openToken": storage_group_token(resolved, root_info, "files", "", root_info)})
