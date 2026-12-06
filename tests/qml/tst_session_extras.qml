@@ -423,6 +423,73 @@ Item {
             compare(search.text, "");
             stop(watcher);
         }
+        function test_compact_history_keeps_copy_and_one_action_group_with_exact_identity() {
+            card = cardComponent.createObject(root,{extras:extras,width:300});
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher,{ready:true});
+            send(watcher,{text:"first"});
+            extras.togglePin("first");
+            send(watcher,{text:"second"});
+            Quickshell.clipboardText = "current";
+            const search = findChild(card,"clipboardHistorySearch");
+            const density = findChild(card,"clipboardDensityToggle");
+            function row(value) {
+                let result = null;
+                (function walk(item) {
+                    if (item.objectName === "clipboardRecord" && item.entryText === value) result = item;
+                    for (const child of item.children) walk(child);
+                })(card);
+                return result;
+            }
+            const first = row("first"), second = row("second");
+            verify(first && second);
+            density.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(card.compactHistory);
+            verify(!findChild(first,"clipboardPinEntry").visible);
+            verify(!findChild(second,"clipboardPinEntry").visible);
+            const a = findChild(first,"clipboardEntryActions");
+            const b = findChild(second,"clipboardEntryActions");
+            tryVerify(() => [a,b,first.copyButton,second.copyButton].every(button=>button.width>=48 && button.height>=48));
+            verify(first.copyButton.text.startsWith("★"));
+            a.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(card.actionsValue,"first");
+            verify(findChild(first,"clipboardPinEntry").visible);
+            findChild(first,"clipboardPreviewEntry").clicked();
+            tryCompare(card,"previewValue","first");
+            b.clicked();
+            compare(card.actionsValue,"second");
+            compare(card.previewValue,"");
+            verify(!findChild(first,"clipboardPinEntry").visible);
+            verify(findChild(second,"clipboardPinEntry").visible);
+            compare(Quickshell.clipboardText,"current");
+            send(watcher,{text:"new"});
+            compare(row("second"),second);
+            compare(card.actionsValue,"second");
+            search.text = "first";
+            compare(card.actionsValue,"");
+            search.text = "";
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(first.copyButton,"activeFocus",true);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("new").copyButton,"activeFocus",true);
+            keyClick(Qt.Key_Down);
+            tryCompare(row("second").copyButton,"activeFocus",true);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText,"second");
+            keyClick(Qt.Key_Up);
+            // The exact value can be promoted by the watcher; navigation
+            // always reads the current visible ordering.
+            verify(row("new").copyButton.activeFocus || row("first").copyButton.activeFocus);
+            card.toggleActions("second");
+            extras.setRecording(false);
+            compare(card.actionsValue,"");
+            compare(card.previewValue,"");
+            stop(watcher);
+        }
         function test_clipboard_keyboard_delete_restores_focus() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);
