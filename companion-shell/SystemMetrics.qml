@@ -15,20 +15,26 @@ Item {
     // {cpuPercent, memPercent, memUsedMb, memTotalMb}, or null before a reading.
     property var value: null
     property var previousCpu: null
+    // Emit every actual observation, including unchanged values. The display
+    // property stays deduplicated for consumers that only need the latest value.
+    signal sampled(var reading, double timestamp)
     visible: false
 
     function sample() {
+        if (!active) return;
         cpuFile.reload();
         memoryFile.reload();
         const current = Metrics.parseCpu(cpuFile.text());
         const next = Metrics.reading(previousCpu, current, memoryFile.text());
         previousCpu = current;
         if (JSON.stringify(next) !== JSON.stringify(value)) value = next;
+        sampled(next, Date.now());
     }
     onActiveChanged: {
         // A stale baseline would average over the whole pause.
         previousCpu = null;
         if (active) sample();
+        else value = null;
     }
     Component.onCompleted: if (active) sample()
 

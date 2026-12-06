@@ -7,6 +7,7 @@ import Quickshell.Io
 import "icons/Fluent.js" as Fluent
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
+import "BatteryLogic.js" as BatteryLogic
 import "standalone/StandaloneLogic.js" as Standalone
 
 // The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
@@ -18,6 +19,29 @@ Item {
     readonly property var theme: stateModel.theme
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
+    // Read the shared, validated source rather than caching a device snapshot.
+    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    function batteryStateLabel(reading) {
+        if (!reading) return "";
+        switch (reading.state) {
+        case "charging": return qsTr("충전 중");
+        case "discharging": return qsTr("배터리 사용");
+        case "full": return qsTr("충전 완료");
+        case "empty": return qsTr("배터리 방전");
+        case "pending-charge": return qsTr("충전 대기");
+        case "pending-discharge": return qsTr("방전 대기");
+        default: return reading.plugged ? qsTr("전원 연결") : qsTr("배터리 사용");
+        }
+    }
+    function batteryEstimateLabel(reading) {
+        if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
+        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        if (!minutes) return "";
+        const hours = Math.floor(minutes / 60), rest = minutes % 60;
+        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
+            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
+        return reading.state === "charging" ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
+    }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
     readonly property var liveVolume: stateModel.liveVolume || null
@@ -29,6 +53,8 @@ Item {
     readonly property var privacyState: stateModel.privacyState || null
     readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    // Object identity matters: PipeWire can reuse a node's numeric id.
+    readonly property var microphoneTarget: liveMic && !sourceSelectionBusy ? microphoneState.source ?? null : null
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
     readonly property real micLevel: {
@@ -146,6 +172,13 @@ Item {
         const list = device && Array.isArray(device.wifiList) ? device.wifiList : [];
         return list.some(row => row && row.name === name);
     }
+    // Saved profiles are addressed by name, not by the scanned BSSID or
+    // security kind. A same-name security collision cannot safely identify
+    // which saved profile the user intended from a nearby row.
+    function ambiguousSavedWifi(row) {
+        return savedWifi(row.name) && radioDrawer.nearbyRows.some(item =>
+            item.name === row.name && nearbySecurity(item) !== nearbySecurity(row));
+    }
     function openSecureJoin(row, opener) {
         const kind = nearbySecurity(row);
         if (kind === "enterprise" || kind === "other") {
@@ -242,11 +275,14 @@ Item {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
                 || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
-                    && item.open === row.open && !item.active)) return;
+                    && item.open === row.open && nearbySecurity(item) === nearbySecurity(row) && !item.active)) return;
         if (!row.open) {
             if (secureJoinReady) {
                 // A saved profile is joined by name, never added a second time.
-                if (savedWifi(row.name)) connectWifi(row.name);
+                if (ambiguousSavedWifi(row)) {
+                    closeSecureJoin(false);
+                    radioDrawer.nearbyMessage = "같은 이름에 다른 보안 방식이 있습니다. 저장된 네트워크 목록에서 직접 선택하세요.";
+                } else if (savedWifi(row.name)) connectWifi(row.name);
                 else openSecureJoin(row, opener);
             } else if (radioDrawer.moduleReady) openModule(radioDrawer.module);
             return;
@@ -570,7 +606,13 @@ Item {
         if (idleInhibit) {
             if (idleInhibit.phase === "starting") return "준비 중…";
             if (idleInhibit.phase === "stopping") return "끄는 중…";
-            if (idleInhibit.phase === "active") return idleInhibit.minutes + "분 동안 화면을 켜 둡니다";
+            if (idleInhibit.phase === "active") {
+                const remaining = idleInhibit.remainingMinutes;
+                if (idleInhibit.mode === "screen")
+                    return "화면 유휴 억제 · 약 " + remaining + "분 남음";
+                return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
+                    : "시스템 유휴 억제 · 해제 확인 중";
+            }
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -608,7 +650,37 @@ Item {
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
+    property var storageBreakdown: null
+    property bool breakdownAccept: false
+    property string breakdownMessage: ""
+    function refreshStorageBreakdown() {
+        if (!infoExpanded || !visible || breakdownRequest.running) return false;
+        storageBreakdown = null;
+        breakdownMessage = qsTr("폴더별 용량을 확인하는 중입니다.");
+        breakdownAccept = true;
+        if (breakdownRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"storage-breakdown"])) return true;
+        breakdownAccept = false;
+        breakdownMessage = qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.");
+        return false;
+    }
+    BridgeProcess {
+        id: breakdownRequest
+        objectName: "storageBreakdownRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.visible || !controls.infoExpanded || !controls.breakdownAccept) return;
+            controls.breakdownAccept = false;
+            controls.storageBreakdown = result.ok ? Format.storageBreakdown(result.value) : null;
+            const data = controls.storageBreakdown;
+            controls.breakdownMessage = !data ? qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.")
+                : data.partial ? qsTr("일부 항목만 확인했습니다. 아래 순서는 확인된 용량 기준입니다.")
+                : data.rows.length === 0 ? qsTr("표시할 할당 용량이 없습니다.") : "";
+        }
+    }
     onInfoExpandedChanged: if (!infoExpanded) {
+        breakdownAccept = false;
+        storageBreakdown = null;
+        breakdownMessage = "";
         storageAccept = false;
         storageSpace = null;
         storageMessage = "";
@@ -1865,14 +1937,17 @@ Item {
                                     readonly property string security: controls.nearbySecurity(modelData)
                                     readonly property bool inlineJoin: !modelData.open && controls.secureJoinReady
                                     readonly property bool unsupported: inlineJoin && (security === "enterprise" || security === "other")
+                                    readonly property bool ambiguousSaved: inlineJoin && controls.ambiguousSavedWifi(modelData)
                                     readonly property string kindText: modelData.open ? "암호 없음"
                                         : !inlineJoin ? "보안 설정"
+                                        : ambiguousSaved ? "보안 방식 확인 필요"
                                         : unsupported ? "지원하지 않는 보안"
                                         : controls.savedWifi(modelData.name) ? "저장됨" : "암호 필요"
                                     objectName: "wifiNearby_" + modelData.bssid
                                     text: modelData.name
                                     label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결"
-                                        : !inlineJoin ? " 보안 설정 열기" : unsupported ? " 지원하지 않는 보안 방식"
+                                        : !inlineJoin ? " 보안 설정 열기" : ambiguousSaved ? " 저장된 네트워크 목록에서 선택 필요"
+                                        : unsupported ? " 지원하지 않는 보안 방식"
                                         : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
                                     current: modelData.active
                                     enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
@@ -2268,6 +2343,7 @@ Item {
                 LevelBar {
                     objectName: "micVolumeSlider"
                     theme: controls.theme
+                    targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
@@ -2276,7 +2352,8 @@ Item {
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
                     onSettled: level => {
-                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                        if (visible && enabled && !controls.sourceSelectionBusy)
+                            controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
                 GridLayout {
@@ -2697,6 +2774,22 @@ Item {
                             onClicked: timerCard.timer.cancel()
                         }
                         TimerChip {
+                            id: repeatTimer
+                            objectName: "timerRepeat"
+                            visible: timerCard.finished && timerCard.timer.canRepeat === true
+                            strong: true
+                            text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
+                            label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
+                            onClicked: {
+                                const restoreFocus = activeFocus;
+                                if (timerCard.timer.repeatCompleted() && restoreFocus)
+                                    Qt.callLater(() => {
+                                        if (timerCard.counting && timerPause.visible && timerPause.enabled)
+                                            timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                    });
+                            }
+                        }
+                        TimerChip {
                             objectName: "breakNext"
                             visible: timerCard.finished
                             plain: true
@@ -2747,10 +2840,11 @@ Item {
                         visible: controls.keepAwakeAvailable
                         Layout.fillWidth: true
                         spacing: 6
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 3
                             Text {
+                                Layout.fillWidth: true
                                 text: "화면 켜 두기"
                                 textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
@@ -2765,8 +2859,8 @@ Item {
                                 Layout.fillWidth: true
                                 text: controls.keepAwakeStatus
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.Wrap
+                                Accessible.name: text
                                 font.family: controls.theme.fontFamily
                                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                                 font.pixelSize: controls.theme.typeScale.caption
@@ -3178,6 +3272,20 @@ Item {
                 opener: () => { controls.infoExpanded = true; }
 
                 Group {
+                    objectName: "keyboardShortcutsGroup"
+                    theme: controls.theme
+                    ListRow {
+                        objectName: "openShortcutGuide"
+                        theme: controls.theme
+                        text: "키보드 단축키"
+                        symbol: "input-keyboard"
+                        divider: false
+                        Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
+                        onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                Group {
                     theme: controls.theme
                     visible: controls.hasSystemPages
                     // Keep the actual system settings route, with names people can read.
@@ -3230,6 +3338,45 @@ Item {
                 }
 
                 Group {
+                    objectName: "batteryInfoGroup"
+                    theme: controls.theme
+                    visible: controls.batteryReading !== null
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+
+                Group {
                     objectName: "homeStorageGroup"
                     theme: controls.theme
                     ColumnLayout {
@@ -3277,6 +3424,60 @@ Item {
                             label: qsTr("내 파일 저장 공간 확인")
                             plain: true
                             onClicked: controls.refreshStorage()
+                        }
+                        ActionButton {
+                            objectName: "homeStorageBreakdownRefresh"
+                            Layout.fillWidth: true
+                            enabled: !breakdownRequest.running
+                            text: breakdownRequest.running ? qsTr("폴더별 용량 확인 중…")
+                                : controls.storageBreakdown ? qsTr("폴더별 용량 다시 확인") : qsTr("폴더별 용량 확인")
+                            plain: true
+                            onClicked: controls.refreshStorageBreakdown()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("홈의 같은 파일시스템에서 확인한 일반 파일의 할당 용량 상위 8곳입니다. 삭제 가능한 용량이나 전체 디스크 사용량은 아닙니다.")
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                        }
+                        Text {
+                            objectName: "homeStorageBreakdownMessage"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: controls.breakdownMessage
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: controls.storageBreakdown ? controls.storageBreakdown.rows : []
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                objectName: "homeStorageBreakdownRow-" + index
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.kind === "files" ? qsTr("홈에 직접 있는 파일") : modelData.name
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                    color: controls.theme.ink
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: Format.storageBytes(modelData.bytes)
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    color: controls.theme.secondary
+                                }
+                            }
                         }
                     }
                 }

@@ -9,17 +9,18 @@ ToolPage {
     required property var theme
     signal copyRequested(string text)
     property string mode: "hex"
-    readonly property var foreground: mode === "hex" ? MathTools.color(frontHex.text)
+    readonly property var foreground: mode === "hex" ? MathTools.colorCode(frontHex.text)
         : mode === "rgb" ? MathTools.rgbColor(red.text, green.text, blue.text)
         : MathTools.hslColor(hue.text, saturation.text, lightness.text)
-    readonly property var backgroundColor: MathTools.color(backHex.text)
+    readonly property var backgroundColor: MathTools.colorCode(backHex.text)
     readonly property var rgba: MathTools.rgba(foreground ? foreground.hex : "", opacityField.text)
-    readonly property var result: MathTools.contrast(foreground ? foreground.hex : "", backHex.text, opacityField.text)
+    readonly property var result: MathTools.contrast(foreground ? foreground.hex : "", backgroundColor ? backgroundColor.hex : "", opacityField.text)
     readonly property var suggestion: result.ok && !result.aa
-        ? MathTools.suggestContrast(foreground.hex, backHex.text, opacityField.text) : null
+        ? MathTools.suggestContrast(foreground.hex, backgroundColor.hex, opacityField.text) : null
     readonly property string colorError: mode === "rgb" ? "RGB는 0~255 사이의 정수로 입력하세요."
         : mode === "hsl" ? "H에는 각도, S와 L에는 0~100 사이의 숫자를 입력하세요."
-        : "글자 색은 #RGB 또는 #RRGGBB 형식으로 입력하세요."
+        : "글자 색은 HEX, rgb(), hsl() 형식으로 입력하세요. 불투명도는 별도로 입력합니다."
+    readonly property string backgroundError: "배경 색은 불투명한 HEX, rgb(), hsl() 형식으로 입력하세요."
     function writeForeground(current, next) {
         // Do not replace an invalid edit with a stale, apparently valid color.
         if (next === "hex") frontHex.text = current ? current.hex : "";
@@ -54,22 +55,22 @@ ToolPage {
         objectName: "colorMode"
         theme: tool.theme
         label: "글자 색 입력 방식"
-        model: [{id: "hex", label: "HEX"}, {id: "rgb", label: "RGB"}, {id: "hsl", label: "HSL"}]
+        model: [{id: "hex", label: "HEX·CSS"}, {id: "rgb", label: "RGB"}, {id: "hsl", label: "HSL"}]
         currentIndex: tool.mode === "hex" ? 0 : tool.mode === "rgb" ? 1 : 2
         onActivated: index => tool.switchMode(["hex", "rgb", "hsl"][index])
     }
     ToolLabel {
         theme: tool.theme
-        text: tool.mode === "hex" ? "글자 색 · #RRGGBB" : tool.mode === "rgb" ? "글자 색 · R G B (0~255)" : "글자 색 · H° S% L%"
+        text: tool.mode === "hex" ? "글자 색 · HEX / CSS 코드" : tool.mode === "rgb" ? "글자 색 · R G B (0~255)" : "글자 색 · H° S% L%"
     }
     ToolField {
         id: frontHex
         objectName: "colorForeground"
         visible: tool.mode === "hex"
         theme: tool.theme
-        label: "글자 색 HEX"
+        label: "글자 색 HEX 또는 RGB, HSL 코드"
         text: "#493239"
-        maximumLength: 16
+        maximumLength: 96
         inputMethodHints: Qt.ImhNoPredictiveText
     }
     RowLayout {
@@ -115,9 +116,9 @@ ToolPage {
                 id: backHex
                 objectName: "colorBackground"
                 theme: tool.theme
-                label: "배경 색 HEX"
+                label: "배경 색 HEX 또는 RGB, HSL 코드"
                 text: "#FFF8F8"
-                maximumLength: 16
+                maximumLength: 96
                 inputMethodHints: Qt.ImhNoPredictiveText
             }
         }
@@ -151,7 +152,8 @@ ToolPage {
         objectName: "colorContrast"
         theme: tool.theme
         heading: true
-        text: tool.result.ok ? "대비 " + tool.result.text : !tool.foreground ? tool.colorError : tool.result.error
+        text: tool.result.ok ? "대비 " + tool.result.text : !tool.foreground ? tool.colorError
+            : !tool.backgroundColor ? tool.backgroundError : tool.result.error
     }
     ToolLabel {
         objectName: "colorContrastLevels"

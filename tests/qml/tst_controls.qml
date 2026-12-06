@@ -22,6 +22,7 @@ Item {
         property var shellMedia: sharedMedia
         property var clock: clock
         property var device: null
+        property var batteryState: null
         property var liveVolume: null
         property var audioState: null
         property var privacyState: null
@@ -174,6 +175,7 @@ Item {
             scene.page = "controls";
             scene.actionMessage = "";
             scene.device = null;
+            scene.batteryState = null;
             scene.liveVolume = null;
             scene.audioState = null;
             scene.privacyState = null;
@@ -280,6 +282,28 @@ Item {
             compare(countdown.total, 125);
             verify(!countdown.startSeconds(1), "a stale input cannot replace an active countdown");
             countdown.cancel();
+        }
+        function test_repeat_completed_timer_by_keyboard_on_narrow_sheet() {
+            verify(countdown.startSeconds(125));
+            countdown.tick(countdown.endsAt);
+            tryVerify(() => button("timerRepeat").visible);
+            const repeat = button("timerRepeat");
+            compare(repeat.text, "02:05 다시");
+            verify(repeat.height >= 48);
+            const point = repeat.mapToItem(controls, 0, 0);
+            verify(point.x >= 0 && point.x + repeat.width <= controls.width + 1);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(countdown.running);
+            compare(countdown.total, 125);
+            verify(!countdown.focus && !countdown.rest);
+            verify(!repeat.visible);
+            tryVerify(() => button("timerPause").activeFocus);
+            countdown.cancel();
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            verify(!repeat.visible);
+            verify(button("breakNext").visible);
         }
         function test_completion_confirmation_and_configured_break() {
             countdown.startFocus(5);
@@ -713,6 +737,35 @@ Item {
             compare(scene.actions[scene.actions.length - 1], {action: "wifi-connect", value: "Saved"});
             compare(scene.secureJoins.length, joins);
         }
+        function test_same_name_different_security_does_not_join_saved_profile_by_name() {
+            const personal = {name: "Campus", bssid: "00:11:22:33:44:66", signal: 50, open: false, security: "personal", active: false};
+            const enterprise = {name: "Campus", bssid: "00:11:22:33:44:77", signal: 95, open: false, security: "enterprise", active: false};
+            scene.standaloneMode = true;
+            scene.wifiSecureJoinReady = true;
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: [{name: "Campus", active: false}]};
+            activate("wifiSettings");
+            scanNearby([enterprise, personal]);
+            const first = button("wifiNearby_" + enterprise.bssid);
+            const second = button("wifiNearby_" + personal.bssid);
+            verify(first.status.includes("보안 방식 확인 필요"));
+            verify(second.status.includes("보안 방식 확인 필요"));
+            const before = scene.actions.length;
+            activate("wifiNearby_" + enterprise.bssid);
+            compare(scene.actions.length, before);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            verify(findChild(controls, "wifiNearbyMessage").text.includes("저장된 네트워크 목록"));
+            activate("wifiNearby_" + personal.bssid);
+            compare(scene.actions.length, before);
+            compare(scene.secureJoins.length, 0);
+            // Without a saved profile the distinct personal row still allows
+            // its explicit BSSID-bound password form; enterprise does not.
+            scene.device = {wifi: {enabled: true, name: "", state: "disconnected"}, wifiList: []};
+            activate("wifiNearby_" + enterprise.bssid);
+            verify(!findChild(controls, "wifiSecureJoinForm").visible);
+            activate("wifiNearby_" + personal.bssid);
+            tryVerify(() => findChild(controls, "wifiSecureJoinForm").visible);
+            compare(controls.secureJoinTarget.bssid, personal.bssid);
+        }
         function test_secured_wifi_form_closes_with_the_drawer() {
             const home = {name: "Home", bssid: "00:11:22:33:44:66", signal: 81, open: false, security: "personal", active: false};
             scene.standaloneMode = true;
@@ -1080,9 +1133,20 @@ Item {
             compare(idleLease.mode,"screen");
             verify(!idleLease.start(30));
             verify(!findChild(idleLease,"idleInhibitWorker").running);
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("화면 유휴 억제"));
+            idleLease.tickScreen(idleLease.screenDeadline-60001);
+            compare(idleLease.remainingMinutes,2);
+            idleLease.tickScreen(idleLease.screenDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("약 1분 남음"));
+            const previousTick=idleLease.lastScreenTick;
+            idleLease.tickScreen(previousTick-120000);
+            compare(idleLease.remainingMinutes,1,"backward clock change preserves remaining time");
             idleLease.tickScreen(idleLease.screenDeadline);
             verify(!idleLease.screenRequested);
             compare(idleLease.phase,"idle");
+            compare(idleLease.remainingMinutes,0);
             verify(idleLease.startScreen(30));
             idleLease.screenAvailable=false;
             compare(idleLease.phase,"idle");
@@ -1105,6 +1169,17 @@ Item {
             compare(idleLease.phase,"starting");
             worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
             compare(idleLease.phase,"active");
+            compare(idleLease.remainingMinutes,15);
+            verify(findChild(controls,"keepAwakeStatus").text.includes("시스템 유휴 억제"));
+            idleLease.tickSystem(idleLease.systemDeadline-60000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.lastSystemTick-120000);
+            compare(idleLease.remainingMinutes,1);
+            idleLease.tickSystem(idleLease.systemDeadline);
+            compare(idleLease.remainingMinutes,0);
+            compare(idleLease.phase,"active","local estimate cannot assert the helper released its FD");
+            verify(findChild(controls,"keepAwakeStatus").text.includes("해제 확인 중"));
+            verify(worker.running);
             activate("keepAwakeOff");
             compare(idleLease.phase,"stopping");
             verify(worker.sentSignals.includes(15));
@@ -1122,6 +1197,28 @@ Item {
             worker.running=false;
             tryCompare(idleLease,"phase","idle");
             verify(idleLease.message.includes("사용할 수 없습니다"));
+        }
+        function test_battery_information_uses_shared_reading_and_hides_unknown_time() {
+            controls.width = 240;
+            controls.infoExpanded = true;
+            const group = findChild(controls,"batteryInfoGroup");
+            const status = findChild(controls,"batteryInfoStatus");
+            const estimate = findChild(controls,"batteryInfoEstimate");
+            verify(!group.visible);
+            scene.batteryState = {reading:{present:true,plugged:false,percent:50,state:"discharging",remainingSeconds:3661}};
+            verify(group.visible);
+            compare(status.text,"50% · 배터리 사용");
+            compare(estimate.text,"약 1시간 2분 사용 가능");
+            verify(estimate.visible);
+            scene.batteryState = {reading:{present:true,plugged:true,percent:51,state:"charging",remainingSeconds:60}};
+            compare(status.text,"51% · 충전 중");
+            compare(estimate.text,"완충까지 약 1분");
+            scene.batteryState = {reading:{present:true,plugged:true,percent:100,state:"full"}};
+            compare(status.text,"100% · 충전 완료");
+            verify(!estimate.visible);
+            scene.batteryState = {reading:null};
+            verify(!group.visible);
+            controls.infoExpanded = false;
         }
         function test_home_storage_is_on_demand_and_clears_late_results() {
             controls.width = 240;
@@ -1162,6 +1259,33 @@ Item {
             controls.infoExpanded = false;
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
+        }
+        function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
+            controls.width = 260;
+            controls.height = 380;
+            const request = findChild(controls,"storageBreakdownRequest");
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(!request.running);
+            verify(button.width >= 48 && button.height >= 48);
+            activate("homeStorageBreakdownRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
+            verify(!button.enabled);
+            const result = {rows:[{kind:"folder",name:"Work",bytes:3000000000}],partial:true,scanned:42};
+            finishRequest(request,result);
+            tryVerify(()=>findChild(controls,"homeStorageBreakdownRow-0") !== null);
+            verify(findChild(controls,"homeStorageBreakdownMessage").text.includes("일부"));
+            activate("homeStorageBreakdownRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,result);
+            compare(controls.storageBreakdown,null);
+            compare(controls.breakdownMessage,"");
+            activate("homeStorageBreakdownRefresh");
+            finishRequest(request,{rows:[{kind:"folder",name:"bad",bytes:-1}],partial:false,scanned:1});
+            compare(controls.storageBreakdown,null);
+            verify(controls.breakdownMessage.includes("확인하지 못했습니다"));
         }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
@@ -1929,7 +2053,7 @@ Item {
             tryCompare(bar, "visible", true);
             compare(bar.value, 30);
             verify(bar.stackedLabel);
-            verify(bar.height >= 48 + bar.headerHeight);
+            tryVerify(() => bar.height >= 48 + bar.headerHeight, 1000, "stacked slider settles after its row becomes visible");
             const fill = findChild(bar, "levelFill");
             verify(fill.height >= 48);
             mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
@@ -1953,6 +2077,39 @@ Item {
             tryCompare(bar, "visible", false);
             scene.device = {mic: {available: true, muted: false}};
             verify(!bar.visible, "an older helper with no level must not invent a reading");
+        }
+        function test_microphone_gain_does_not_follow_an_old_gesture_to_a_new_source() {
+            controls.width = 620;
+            scene.audioState = pipewire;
+            // Different nodes may even have the same numeric id after unplug.
+            const first = {id: 10};
+            const second = {id: 10};
+            pipewire.source = first;
+            pipewire.sourceReady = true;
+            pipewire.micPercent = 45;
+            const bar = findChild(controls, "micVolumeSlider");
+            tryVerify(() => bar.visible && bar.enabled);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(bar.value, 50);
+            verify(bar.awaitingEcho);
+            const count = scene.actions.length;
+            pipewire.source = second;
+            compare(bar.value, 45, "same reading on a different source discards the old optimistic value");
+            verify(!bar.awaitingEcho);
+            const y = bar.height - 24;
+            mousePress(bar, bar.width - 20, y);
+            verify(bar.held);
+            pipewire.source = first;
+            pipewire.micPercent = 25;
+            compare(bar.held, false);
+            mouseRelease(bar, bar.width - 20, y);
+            compare(scene.actions.length, count, "the old release must not change the new microphone");
+            compare(bar.value, 25);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions.length, count + 1);
+            compare(scene.actions[count], {action: "mic-volume", value: "30"});
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
@@ -2306,6 +2463,19 @@ Item {
             tryCompare(pull, "activeMotion", false);
             compare(tile.z, 0);
             compare(wrapper.z, 0);
+        }
+        function test_keyboard_shortcut_guide_opens_from_device_info() {
+            controls.infoExpanded = false;
+            wait(20);
+            controls.infoExpanded = true;
+            const row = button("openShortcutGuide");
+            tryVerify(() => row.visible);
+            compare(row.Accessible.name, "키보드 단축키");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "shortcuts");
+            controls.infoExpanded = false;
         }
         function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));

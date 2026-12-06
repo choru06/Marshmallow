@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "CivilDate.js" as CivilDate
+import "DdayText.js" as DdayText
 
 TouchButton {
     id: widget
@@ -15,11 +16,17 @@ TouchButton {
     readonly property string title: theme.ddayTitle.trim() || "목표일"
 
     objectName: "widgetDdayConfigure"
+    // The day itself borrows the selected tint; the readout keeps its berry ink.
+    accent: days === 0
     implicitWidth: 48
     implicitHeight: Math.max(48, implicitContentHeight + topPadding + bottomPadding)
     baseHeight: 48
     plain: days === null
-    label: days === null ? "디데이 날짜 정하기" : title + ", " + theme.ddayDate + ", " + dayLabel + ", 디데이 설정"
+    readonly property string detailText: {
+        const hint = DdayText.weekHint(days);
+        return DdayText.fullDate(target) + (hint ? " · " + hint : "");
+    }
+    label: days === null ? "디데이 날짜 정하기" : DdayText.sentence(title, days) + ", " + DdayText.fullDate(target) + ", 디데이 설정"
     onClicked: configureRequested()
 
     contentItem: RowLayout {
@@ -29,18 +36,25 @@ TouchButton {
             Layout.fillWidth: true
             spacing: 2
             Text {
+                objectName: "widgetDdayTitle"
                 Layout.fillWidth: true
                 text: widget.days === null ? "날짜를 정해 보세요" : widget.title
                 textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 color: widget.theme.ink
                 font.family: widget.theme.fontFamily
                 font.pixelSize: widget.theme.typeScale.control
             }
             Text {
+                objectName: "widgetDdayDetail"
                 visible: widget.days !== null
                 Layout.fillWidth: true
-                text: widget.theme.ddayDate
+                text: widget.detailText
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 color: widget.theme.secondary
                 font.family: widget.theme.fontFamily

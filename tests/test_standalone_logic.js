@@ -569,3 +569,24 @@ test("display draft rejects malformed or unsupported changes before starting the
         [original,1.2,"90"],[original,1.25,"flipped"],[original,Infinity,"90"]])
         assert.equal(context.displayChange(row,scale,rotation),null);
 });
+
+test("selected window minimize and restore require observed state and capability", () => {
+ const a={...row,minimized:false,minimizable:true};
+ const caps=["window-minimize"];
+ const verbs=r=>Array.from(context.layoutActions(r,caps),x=>x[0]);
+ assert.deepEqual(verbs(a),["minimize"]);
+ assert.deepEqual(verbs({...a,minimized:true}),["restore"]);
+ assert.deepEqual(verbs({...a,minimizable:false}),[]);
+ assert.deepEqual(verbs({...a,minimized:undefined}),[]);
+ assert.deepEqual(Array.from(context.layoutActions(a,[])),[]);
+ const target=context.layoutTarget(a,"minimize",caps);
+ assert.equal(context.layoutTargetMatches(target,a,caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,title:"edited"},caps),true);
+ assert.equal(context.layoutTargetMatches(target,{...a,id:"0xdef"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,appId:"other"},caps),false);
+ assert.equal(context.layoutTargetMatches(target,{...a,minimized:true},caps),false);
+ assert.equal(context.layoutTargetMatches(target,a,[]),false);
+ assert.equal(context.layoutTargetMatches(target,null,caps),false);
+ assert.equal(context.layoutTarget(a,"restore",caps),null);
+ assert.equal(context.layoutTarget(a,"close",["window-close"]),null);
+});
