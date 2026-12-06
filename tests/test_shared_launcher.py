@@ -101,6 +101,22 @@ def stop_shells(path):
         self.assertIn('WindowStateLogic.js', result.stderr)
         self.assertEqual(calls, [])
 
+    def test_missing_switcher_layout_fails_before_starting_the_shell(self):
+        # Build the dependency even on the old manifest, then remove it as a
+        # damaged installation would. Test behavior, not just list membership.
+        layout = self.shell / 'standalone/SwitcherLayout.js'
+        layout.touch()
+        result, calls = self.launch('--check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        layout.unlink()
+        for standalone in (True, False):
+            for mode in ('--check', '--dry-run', '--run'):
+                with self.subTest(standalone=standalone, mode=mode):
+                    result, calls = self.launch(mode, standalone=standalone)
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('배포 파일을 읽을 수 없습니다: standalone/SwitcherLayout.js', result.stderr)
+                    self.assertEqual(calls, [], 'must fail before invoking qs or the bridge')
+
     def test_standalone_preflight_requires_daemon(self):
         self.daemon.unlink()
         result, calls = self.launch('--check')
