@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, FocusDirection, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -371,6 +371,36 @@ impl State {
         if self.stack.cycle_visible(reverse) {
             self.sync_space();
             self.update_focus();
+        }
+    }
+
+    /// Search only mapped windows on the active workspace. A fullscreen
+    /// window, an active grab or a focused layer owns the interaction.
+    pub fn directional_focus_target(&self, direction: FocusDirection) -> Option<Window> {
+        if !self.can_toggle_desktop()
+            || self.seat.keyboard_shortcuts_inhibited()
+            || self.top_fullscreen_window().is_some()
+        {
+            return None;
+        }
+        let focused = self.focused_window()?;
+        let origin = self.space.element_geometry(&focused)?;
+        self.stack
+            .visible_bottom_to_top()
+            .rev()
+            .filter(|window| *window != &focused)
+            .filter_map(|window| {
+                let rect = self.space.element_geometry(window)?;
+                Some((window, directional_score(origin, rect, direction)?))
+            })
+            .min_by_key(|(_, score)| *score)
+            .map(|(window, _)| window.clone())
+    }
+
+    pub fn focus_direction(&mut self, direction: FocusDirection) {
+        if let Some(window) = self.directional_focus_target(direction) {
+            self.activate_window(&window);
+            self.refresh_workspace_pointer();
         }
     }
 

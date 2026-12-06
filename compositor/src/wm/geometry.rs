@@ -117,6 +117,56 @@ impl SizeLimits {
     }
 }
 
+/// Spatial keyboard focus, independent of window stacking and snap placement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Lower scores are better: prefer overlapping (or touching) projections on
+/// the perpendicular axis, then Manhattan center distance, then lateral
+/// distance. Only centers strictly in the requested half-plane qualify.
+/// Doubled centers and edges use i64 so odd sizes and negative output
+/// coordinates are exact and even extreme i32 geometries cannot overflow.
+/// The caller supplies candidates in topmost-first order to break exact ties.
+pub fn directional_score(
+    origin: Rectangle<i32, Logical>,
+    candidate: Rectangle<i32, Logical>,
+    direction: FocusDirection,
+) -> Option<(bool, i64, i64)> {
+    if origin.size.w <= 0 || origin.size.h <= 0 || candidate.size.w <= 0 || candidate.size.h <= 0 {
+        return None;
+    }
+    let axes = |rect: Rectangle<i32, Logical>| {
+        let (x, y) = (i64::from(rect.loc.x), i64::from(rect.loc.y));
+        let (w, h) = (i64::from(rect.size.w), i64::from(rect.size.h));
+        (x, y, w, h)
+    };
+    let (x, y, w, h) = axes(origin);
+    let (cx, cy, cw, ch) = axes(candidate);
+    let dx = 2 * (cx - x) + cw - w;
+    let dy = 2 * (cy - y) + ch - h;
+    let (forward, lateral, gap) = match direction {
+        FocusDirection::Left | FocusDirection::Right => (
+            if direction == FocusDirection::Left { -dx } else { dx },
+            dy.abs(),
+            (cy - (y + h)).max(y - (cy + ch)),
+        ),
+        FocusDirection::Up | FocusDirection::Down => (
+            if direction == FocusDirection::Up { -dy } else { dy },
+            dx.abs(),
+            (cx - (x + w)).max(x - (cx + cw)),
+        ),
+    };
+    if forward <= 0 {
+        return None;
+    }
+    Some((gap > 0, forward + lateral, lateral))
+}
+
 /// Half- or quarter-screen placements within the current usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
@@ -344,6 +394,49 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn directional_focus_uses_all_four_directions_and_rejects_same_center() {
+        use FocusDirection::*;
+        let origin = rect(-100, -50, 100, 100);
+        for (direction, target) in [
+            (Left, rect(-200, -50, 100, 100)),
+            (Right, rect(0, -50, 100, 100)),
+            (Up, rect(-100, -150, 100, 100)),
+            (Down, rect(-100, 50, 100, 100)),
+        ] {
+            assert!(directional_score(origin, target, direction).is_some());
+            assert_eq!(directional_score(target, origin, direction), None);
+            assert_eq!(directional_score(origin, origin, direction), None);
+        }
+        assert_eq!(directional_score(origin, rect(10, 0, 0, 100), Right), None);
+    }
+
+    #[test]
+    fn directional_focus_prefers_aligned_then_nearest_and_allows_diagonal_fallback() {
+        use FocusDirection::Right;
+        let origin = rect(0, 0, 100, 100);
+        let aligned = rect(200, 20, 100, 100);
+        let distant = rect(400, 20, 100, 100);
+        let diagonal = rect(110, 200, 100, 100);
+        assert!(directional_score(origin, aligned, Right) < directional_score(origin, distant, Right));
+        assert!(directional_score(origin, distant, Right) < directional_score(origin, diagonal, Right));
+        assert!(directional_score(origin, diagonal, Right).is_some());
+        // Actual projections, not just the center, determine alignment.
+        let tall = rect(120, -200, 100, 250);
+        assert_eq!(directional_score(origin, tall, Right).unwrap().0, false);
+        // Equal scores are left to the caller's topmost-first ordering.
+        assert_eq!(directional_score(origin, rect(200, -20, 100, 100), Right),
+                   directional_score(origin, aligned, Right));
+    }
+
+    #[test]
+    fn directional_focus_handles_extreme_coordinates_without_overflow() {
+        use FocusDirection::Right;
+        let origin = rect(i32::MIN, -50, 100, 100);
+        let target = rect(i32::MAX - 100, -50, 100, 100);
+        assert!(directional_score(origin, target, Right).is_some());
     }
 
     #[test]

@@ -130,6 +130,11 @@ impl State {
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
                 return FilterResult::Forward;
             }
+            if let Action::FocusDirection(direction) = &binding.action {
+                if state.directional_focus_target(*direction).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
@@ -187,6 +192,7 @@ impl State {
                 }
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
+            Action::FocusDirection(direction) => self.focus_direction(direction),
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),

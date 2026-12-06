@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FocusDirection, SnapSide}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,7 @@ pub enum Action {
     ToggleMaximize,
     ToggleFullscreen,
     CycleWindows { reverse: bool },
+    FocusDirection(FocusDirection),
     ToggleDesktop,
     Snap(SnapSide),
     RestoreFloating,
@@ -219,6 +220,10 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
+        "focus-left" => Action::FocusDirection(FocusDirection::Left),
+        "focus-right" => Action::FocusDirection(FocusDirection::Right),
+        "focus-up" => Action::FocusDirection(FocusDirection::Up),
+        "focus-down" => Action::FocusDirection(FocusDirection::Down),
         "toggle-desktop" => Action::ToggleDesktop,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
@@ -304,7 +309,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table: [(&str, Action); 23] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -314,6 +319,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+F", Action::ToggleFullscreen),
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
+        ("Super+Alt+H", Action::FocusDirection(FocusDirection::Left)),
+        ("Super+Alt+J", Action::FocusDirection(FocusDirection::Down)),
+        ("Super+Alt+K", Action::FocusDirection(FocusDirection::Up)),
+        ("Super+Alt+L", Action::FocusDirection(FocusDirection::Right)),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
@@ -397,6 +406,24 @@ mod tests {
             action_for(&config, "Super+Shift+Tab"),
             Some(Action::CycleWindows { reverse: true })
         );
+    }
+
+    #[test]
+    fn directional_focus_bindings_are_configurable_and_do_not_replace_snap() {
+        let config = Config::default();
+        for (keys, action, direction) in [
+            ("Super+Alt+H", "focus-left", FocusDirection::Left),
+            ("Super+Alt+J", "focus-down", FocusDirection::Down),
+            ("Super+Alt+K", "focus-up", FocusDirection::Up),
+            ("Super+Alt+L", "focus-right", FocusDirection::Right),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(Action::FocusDirection(direction)));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::FocusDirection(direction)));
+            assert_eq!(action_for(&custom, keys), None);
+        }
+        assert_eq!(action_for(&config, "Super+Alt+Up"), Some(Action::Snap(SnapSide::Top)));
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
     }
 
     #[test]

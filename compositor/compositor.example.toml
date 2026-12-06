@@ -11,6 +11,7 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Super+Alt+H/J/K/L focus the window to the left/down/up/right.
 # Super+D show desktop / restore the hidden windows.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
