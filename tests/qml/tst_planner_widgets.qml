@@ -994,6 +994,27 @@ Item {
             wait(20);
             compare(findChild(tasks, "tasksCount").visible, false, "an empty list shows no zero counters");
         }
+        function test_task_undo_uses_surviving_neighbour_after_other_screen_edits() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id:"a",text:"첫째",done:false}, {id:"b",text:"둘째",done:true},
+                    {id:"c",text:"셋째",done:false}, {id:"d",text:"넷째",done:false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("b", true);
+            finishWrites();
+            verify(secondScreen.remove("a"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "c,d");
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks,"taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "b,c,d");
+            compare(config.tasks[0].text, "둘째");
+            verify(config.tasks[0].done);
+            compare(tasks.undoStack.length, 0);
+        }
         function test_tasks_never_show_other_pages_messages() {
             root.panel = "tasks";
             config.applyThemeRecipe("grape-jelly");
