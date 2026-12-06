@@ -46,6 +46,11 @@ Item {
         property bool canGoPrevious: true
         property bool canSeek: true
         property bool canRaise: true
+        property bool canControl: true
+        property bool shuffleSupported: false
+        property bool shuffle: false
+        property bool loopSupported: false
+        property int loopState: MprisLoopState.None
         property bool positionSupported: true
         property bool lengthSupported: true
         property real length: 240
@@ -64,6 +69,8 @@ Item {
     }
     Player { id: first; dbusName: "org.mpris.MediaPlayer2.first" }
     Player { id: second; dbusName: "org.mpris.MediaPlayer2.second"; identity: "다른 재생기" }
+    Player { id: third; dbusName: "org.mpris.MediaPlayer2.third"; identity: "세 번째 재생기" }
+    Player { id: replacement; dbusName: "org.mpris.MediaPlayer2.second"; identity: "새 재생기" }
     Shell.MediaState { id: media }
     Shell.MediaSeekBar { id: progress; theme: theme; media: media; x: 20; y: 20; width: 320 }
     Shell.MediaArtwork { id: artwork; theme: theme; x: 380; y: 20; active: false }
@@ -74,16 +81,22 @@ Item {
         when: windowShown
         function init() {
             failOnWarning(/.*/);
+            card.pickerOpen = false;
             Mpris.players.values = [];
             media.preferredPlayer = "";
             media.recentPlayer = "";
             media.lastShown = "";
             media.trackProgress = false;
-            for (const player of [first, second]) {
+            for (const player of [first, second, third, replacement]) {
                 player.playbackState = MprisPlaybackState.Playing;
                 player.uniqueId = 1;
                 player.canSeek = true;
                 player.canRaise = true;
+                player.canControl = true;
+                player.shuffleSupported = false;
+                player.shuffle = false;
+                player.loopSupported = false;
+                player.loopState = MprisLoopState.None;
                 player.canTogglePlaying = true;
                 player.canGoNext = true;
                 player.canGoPrevious = true;
@@ -109,6 +122,99 @@ Item {
         }
         // C27: every output shares one MediaState; each asks for the progress
         // clock on its own, and a card given a MediaState builds no other one.
+        function test_queue_controls_capabilities_keyboard_and_reflow() {
+            const shuffle = findChild(card, "mediaCardShuffle");
+            const repeat = findChild(card, "mediaCardRepeat");
+            verify(!shuffle.visible);
+            verify(!repeat.visible);
+            first.shuffleSupported = true;
+            first.loopSupported = true;
+            card.width = 300;
+            tryVerify(() => shuffle.visible && repeat.visible);
+            verify(shuffle.width >= 48 && shuffle.height >= 48);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            // The narrow card stacks the two buttons on its next layout pass.
+            tryVerify(() => repeat.mapToItem(card, 0, 0).y > shuffle.mapToItem(card, 0, 0).y);
+            shuffle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(first.shuffle, true);
+            compare(shuffle.text, "셔플 켜짐");
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.loopState, MprisLoopState.Playlist);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.Track);
+            keyClick(Qt.Key_Space);
+            compare(first.loopState, MprisLoopState.None);
+            verify(!media.pinned);
+            first.canControl = false;
+            tryVerify(() => !shuffle.visible && !repeat.visible);
+        }
+        function test_queue_gesture_does_not_change_replacement_player() {
+            first.shuffleSupported = true;
+            second.shuffleSupported = true;
+            first.loopSupported = true;
+            second.loopSupported = true;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            const shuffle = findChild(card, "mediaCardShuffle");
+            tryVerify(() => shuffle.visible);
+            mousePress(shuffle);
+            const revision = media.playerRevision;
+            verify(media.selectPlayer(second.dbusName));
+            mouseRelease(shuffle);
+            compare(second.shuffle, false);
+            compare(first.shuffle, false);
+            verify(!media.changeLoop(revision, "none"));
+            compare(second.loopState, MprisLoopState.None);
+            // Switching players relays the card out; click where the button now is.
+            waitForRendering(card);
+            mouseClick(shuffle);
+            compare(second.shuffle, true);
+            // Even a change that returns to the original state invalidates
+            // a held gesture, rather than acting on a stale observation.
+            mousePress(shuffle);
+            second.shuffle = false;
+            second.shuffle = true;
+            mouseRelease(shuffle);
+            compare(second.shuffle, true);
+            verify(media.pinned);
+        }
+        function test_transport_buttons_keep_the_pressed_track_and_player() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            waitForRendering(card);
+            const forward = findChild(card, "mediaCardSeekForward");
+            const toggle = findChild(card, "mediaCardToggle");
+            const guard = findChild(forward, "mediaActionGuard");
+            verify(guard !== null);
+            compare(guard.transportCommand, "seekBy");
+            compare(forward.action, null, "the native Qt Button.action remains untouched");
+            mousePress(forward);
+            verify(guard.held, "the actual button press was captured");
+            first.uniqueId += 1;
+            verify(guard.invalidated);
+            mouseRelease(forward);
+            compare(first.position, 30, "the new track must not be sought");
+            mousePress(toggle);
+            verify(media.selectPlayer(second.dbusName));
+            wait(0);
+            verify(media.selectPlayer(first.dbusName));
+            wait(0);
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "switching away and back invalidates the press");
+            compare(second.toggles, 0);
+            mousePress(toggle);
+            first.playbackState = MprisPlaybackState.Paused;
+            mouseRelease(toggle);
+            compare(first.toggles, 0, "external pause is not reversed by an old press");
+            waitForRendering(card);
+            mouseClick(forward);
+            compare(first.position, 40, "a new gesture uses the current track");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(first.toggles, 1, "keyboard activation still works");
+        }
         function test_shared_media_state_watchers_and_no_private_copy() {
             compare(findChild(card, "ownMediaState").active, false, "the host's MediaState is used");
             const a = {}, b = {};
@@ -468,6 +574,97 @@ Item {
             compare(button.visible, false);
             verify(!media.togglePlayerSelection());
         }
+        function test_direct_player_selection_rejects_replaced_instance() {
+            Mpris.players.values = [first, second, third];
+            verify(media.selectPlayerInstance(third));
+            compare(media.player, third);
+            verify(media.pinned);
+            Mpris.players.values = [first, replacement, third];
+            verify(!media.selectPlayerInstance(second));
+            compare(media.player, third);
+            verify(!media.selectPlayerInstance(null));
+            verify(media.selectPlayerInstance(replacement));
+            compare(media.player, replacement);
+        }
+        function test_direct_picker_keyboard_selects_any_player_and_restores_focus() {
+            Mpris.players.values = [first, second, third];
+            card.width = 232;
+            const opener = findChild(card, "mediaCardPickerToggle");
+            verify(opener.visible);
+            opener.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(card.pickerOpen);
+            const row = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(row && row.visible);
+            verify(row.width >= 48 && row.height >= 48);
+            verify(row.label.includes(third.identity));
+            verify(row.label.includes(third.trackTitle));
+            row.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(media.player, third);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+            keyClick(Qt.Key_Return);
+            findChild(card, "mediaPicker_" + first.dbusName).forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+            compare(media.player, third);
+            findChild(card, "mediaCardSelectionMode").click();
+            verify(!media.pinned);
+        }
+        function test_direct_picker_keeps_rows_on_metadata_and_list_changes() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const row = findChild(card, "mediaPicker_" + third.dbusName);
+            row.forceActiveFocus(Qt.TabFocusReason);
+            const before = third.trackTitle;
+            third.trackTitle = "변경된 곡";
+            verify(row.label.includes("변경된 곡"));
+            Mpris.players.values = [third, first, replacement];
+            compare(findChild(card, "mediaPicker_" + third.dbusName), row);
+            verify(row.activeFocus);
+            third.trackTitle = before;
+            const old = findChild(card, "mediaPicker_" + replacement.dbusName);
+            old.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [third, first, second];
+            tryVerify(() => opener.activeFocus);
+            verify(findChild(card, "mediaPicker_" + second.dbusName) !== old);
+            Mpris.players.values = [first];
+            verify(!card.pickerOpen);
+            verify(!opener.visible);
+        }
+        function test_direct_picker_rotation_keeps_focus_and_visual_order() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const a = findChild(card, "mediaPicker_" + first.dbusName);
+            const b = findChild(card, "mediaPicker_" + second.dbusName);
+            const c = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(a && b && c);
+            const y = item => item.mapToItem(card, 0, 0).y;
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            a.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [second, third, first];
+            tryVerify(() => y(b) < y(c) && y(c) < y(a));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            Mpris.players.values = [first, second, third];
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(media.player, first);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");
@@ -482,6 +679,77 @@ Item {
             Mpris.players.values = [first];
             compare(status.text, "재생 중 · 테스트 재생기");
             compare(swap.visible, false);
+        }
+        function test_seek_bar_keys_spoken_value_focus_ring_and_target() {
+            first.length = 185;
+            first.position = 80;
+            const slider = findChild(progress, "mediaSeekSlider");
+            compare(progress.spokenValue, "1분 20초 / 3분 5초");
+            verify(slider.Accessible.description.indexOf("1분 20초 / 3분 5초") === 0);
+            verify(slider.height >= 48, "seek bar touch target");
+            const ring = findChild(progress, "mediaSeekFocusRing");
+            verify(!ring.visible);
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => ring.visible, 1000, "keyboard focus draws a ring");
+            keyClick(Qt.Key_Right);
+            compare(first.position, 90, "the arrows move by the seek step");
+            keyClick(Qt.Key_End);
+            compare(first.position, 185);
+            keyClick(Qt.Key_Home);
+            compare(first.position, 0);
+            compare(progress.spokenValue, "0초 / 3분 5초");
+            first.canSeek = false;
+            keyClick(Qt.Key_End);
+            compare(first.position, 0, "a player that cannot seek ignores End");
+        }
+        function test_hour_long_and_unknown_length_times() {
+            first.length = 3725;
+            first.position = 300;
+            compare(findChild(progress, "mediaPositionLabel").text, "0:05:00");
+            compare(findChild(progress, "mediaDurationLabel").text, "1:02:05");
+            first.lengthSupported = false;
+            first.position = 4000;
+            compare(progress.durationKnown, false);
+            compare(findChild(progress, "mediaSeekSlider").visible, false, "nothing to scrub on a live stream");
+            compare(findChild(progress, "mediaPositionLabel").text, "1:06:40", "a stream still counts up");
+            compare(findChild(progress, "mediaDurationLabel").text, "--:--");
+            compare(progress.spokenValue, "1시간 6분 40초 / 길이 알 수 없음");
+            verify(!progress.jumpTo(0));
+            compare(first.position, 4000);
+            verify(findChild(card, "mediaCardSeek").visible, "the card shows a stream's elapsed time");
+            first.positionSupported = false;
+            verify(!findChild(card, "mediaCardSeek").visible);
+        }
+        function test_missing_or_broken_artwork_keeps_the_placeholder() {
+            const placeholder = findChild(artwork, "mediaArtworkPlaceholder");
+            artwork.title = "작은 하루";
+            artwork.active = true;
+            verify(placeholder.visible);
+            compare(artwork.Accessible.name, "작은 하루 앨범 표지 없음");
+            ignoreWarning(/.*missing-cover.*/);
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/missing-cover.png").toString();
+            tryCompare(findChild(artwork, "mediaArtworkImage"), "status", Image.Error, 2000);
+            verify(placeholder.visible, "a cover that fails to load shows the placeholder");
+            compare(artwork.showingArtwork, false);
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            tryCompare(artwork, "showingArtwork", true, 2000);
+            verify(!placeholder.visible);
+            compare(artwork.Accessible.name, "작은 하루 앨범 표지");
+            artwork.title = "";
+        }
+        function test_long_title_elides_but_reads_in_full() {
+            const full = "🍡 아주아주긴한글제목이줄바꿈할곳도없이계속이어지는노래🎧🎧🎧 그리고 또 이어지는 부제목 👩‍👩‍👧‍👦 끝";
+            first.trackTitle = full;
+            first.trackArtist = "아주 긴 이름을 가진 마시멜로 합창단과 친구들 🎶 그리고 손님들";
+            card.width = 232;
+            const title = findChild(card, "mediaCardTitle");
+            const artist = findChild(card, "mediaCardArtist");
+            tryVerify(() => title.truncated, 1000, "a long title is elided on a narrow card");
+            verify(title.lineCount <= 2);
+            compare(title.Accessible.name, full);
+            compare(artist.Accessible.name, first.trackArtist);
+            first.trackTitle = "아주 긴 한글 곡 제목으로 작은 화면에서도 제목과 버튼을 확인합니다";
+            first.trackArtist = "마시멜로";
         }
     }
 }

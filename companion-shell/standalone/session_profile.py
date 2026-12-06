@@ -54,7 +54,7 @@ def configs(backend, profile, shell, gesture, hypr_format):
     region = " ".join([*capture, "region"])
     full = " ".join([*capture, "full"])
     if backend == "wayfire":
-        lines = ["[core]", "plugins = ipc ipc-rules autostart command move resize place grid wm-actions decoration animate session-lock",
+        lines = ["[core]", "plugins = ipc ipc-rules autostart command move resize place grid wm-actions decoration animate session-lock input-method-v1 xdg-activation shortcuts-inhibit",
                  "close_top_view = <alt> KEY_F4", "", "[autostart]",
                  "autostart_wf_shell = false", "marshmallow = " + shell, "", "[command]"]
         for key, action in ACTIONS:

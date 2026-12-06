@@ -46,6 +46,9 @@ function capabilities(previous, answer, standalone) {
         // Standalone permissions are revocable. A failed or malformed
         // probe must not leave a stale logout/suspend capability advertised.
         session: standalone ? Array.from(new Set(names(value.session).filter(name=>["lock","logout","suspend"].includes(name)))) : union("session"),
+        // Standalone only, revocable like session: the managed-session suspend
+        // permission that the Marshmallow lock uses without swaylock.
+        nativeSuspend: standalone === true && value.nativeSuspend === true,
         capture: known.capture === true || value.capture === true,
         pairing: known.pairing === true || value.pairing === true,
         windowState: known.windowState === true || value.windowState === true,

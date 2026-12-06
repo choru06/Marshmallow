@@ -64,30 +64,30 @@ for tool in qs python3 busctl; do
     command -v "$tool" >/dev/null || fail "필수 명령을 찾을 수 없습니다: $tool"
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
-for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
+for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
             standalone/NativeSwitcher.qml standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
             shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
-            SquircleSurface.qml StartupReveal.qml \
+            SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
-            AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml \
-            TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
+            AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \
+            TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js ShortcutsNavigation.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
             MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml SheetHandle.qml SwipeGesture.qml gesture.js \
             LauncherLogic.js SettingsLogic.js ActionQueue.js NotificationPolicy.js \
-            Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml MediaCard.qml MediaState.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml \
+            Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
-            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml \
+            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml WorldClock.js WorldClockTool.qml \
+            SplitMath.js SplitTool.qml \
             CaptureState.qml CaptureHistory.js CaptureSurface.qml CapturePanel.qml capture.py RemoteState.qml RemotePanel.qml remote.py doctor.py \
             bridge.py wifi_nearby.py sleep_guard.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
-            recent_files.py RecentFilesCard.qml session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
+            recent_files.py RecentFilesCard.qml RecentFileView.js session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
-            BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js NotifierState.qml PairingPanel.qml ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
-            window-state/KWinWindowFeed.qml window-state/WindowStateLogic.js window-state/windowstate.py window-state/windowstate.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
-            NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
+            BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml \
+            window-state/WindowStateLogic.js \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/LockScreen.qml standalone/LockScreenController.qml standalone/LockSurface.qml standalone/LockRouter.qml standalone/LockScreenSettings.qml standalone/lock_capability.py standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \
@@ -97,14 +97,25 @@ for file in DdayWidget.qml HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml 
             ../apps/run_app.py ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
             ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
             ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
-            ../native-notifications/desktop_history.py \
+            ../art/Strawberry-Portrait.svg ../art/Strawberry-Landscape.svg ../art/Cream-Portrait.svg ../art/Cream-Landscape.svg \
+            ../art/Lavender-Portrait.svg ../art/Lavender-Landscape.svg ../art/Mint-Portrait.svg ../art/Mint-Landscape.svg \
             icons/apps.svg icons/home.svg icons/windows.svg icons/settings.svg icons/search.svg icons/bell.svg \
             icons/wifi.svg icons/bluetooth.svg icons/next.svg icons/back.svg icons/display.svg icons/battery.svg icons/moon.svg icons/pin.svg icons/lock.svg icons/logout.svg \
             icons/restart.svg icons/power.svg icons/play.svg icons/pause.svg icons/skip-next.svg icons/skip-back.svg icons/timer.svg icons/camera.svg icons/edit.svg icons/help.svg \
             icons/columns.svg icons/dismiss.svg icons/grid.svg icons/keyboard.svg icons/list.svg icons/palette.svg \
-            icons/restore.svg icons/speaker.svg icons/microphone.svg icons/sun.svg icons/swap.svg; do
+            icons/restore.svg icons/speaker.svg icons/microphone.svg icons/sun.svg icons/swap.svg icons/night-light.svg; do
     [ -f "$base/$file" ] && [ -r "$base/$file" ] || fail "배포 파일을 읽을 수 없습니다: $file"
 done
+
+# Plasma-only adapters are never required by the independent runtime.
+if [ "${MARSHMALLOW_STANDALONE:-}" != 1 ]; then
+for plasma_file in ClockWindowState.qml window-state/ActiveWindowState.qml window-state/ActiveWindowMonitor.qml window-state/qmldir \
+                   window-state/KWinWindowFeed.qml window-state/windowstate.py window-state/windowstate.js \
+                   NotificationAction.qml notification-center/NotificationCenter.qml notification-center/qmldir notification-center/open_history.py \
+                   ../native-notifications/desktop_history.py; do
+    [ -f "$base/$plasma_file" ] && [ -r "$base/$plasma_file" ] || fail "배포 파일을 읽을 수 없습니다: $plasma_file"
+done
+fi
 
 # The explicit session mode takes precedence over inherited desktop names.
 if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then

@@ -808,6 +808,130 @@ def home_storage():
     return {"total": total, "available": available}
 
 
+def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
+    """Bounded read-only allocated-byte estimate of immediate home groups.
+
+    Use directory descriptors, do not follow symlinks or open file contents.
+    Results are observations, not reclaimable bytes or filesystem totals.
+    """
+    home = Path.home() if home is None else Path(home)
+    if not home.is_absolute() or home == Path("/"):
+        raise BridgeError("storage-unavailable", "홈 폴더를 확인하지 못했습니다.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    deadline = time.monotonic() + seconds
+    scanned = 0
+    partial = False
+    stopped = False
+    seen_dirs = set()
+    rows = []
+
+    def entries(fd):
+        nonlocal scanned, partial, stopped
+        try:
+            with os.scandir(fd) as stream:
+                for entry in stream:
+                    if scanned >= max_entries or time.monotonic() >= deadline:
+                        partial = stopped = True
+                        return
+                    scanned += 1
+                    try:
+                        yield entry.name, entry.stat(follow_symlinks=False)
+                    except OSError:
+                        partial = True
+        except OSError:
+            partial = True
+
+    def allocated(info, seen_files):
+        nonlocal partial
+        identity = (info.st_dev, info.st_ino)
+        if info.st_nlink > 1:
+            if identity in seen_files:
+                return 0
+            seen_files.add(identity)
+        size = info.st_blocks * 512
+        if not 0 <= size <= 2**53 - 1:
+            partial = True
+            return 0
+        return size
+
+    def directory(fd, name, expected, depth, seen_files):
+        nonlocal partial
+        if depth > 24:
+            partial = True
+            return 0
+        child = None
+        try:
+            child = os.open(name, flags, dir_fd=fd)
+            actual = os.fstat(child)
+            identity = (actual.st_dev, actual.st_ino)
+            if identity != (expected.st_dev, expected.st_ino) or identity in seen_dirs:
+                partial = True
+                return 0
+            seen_dirs.add(identity)
+            size = 0
+            for nested, info in entries(child):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    size += allocated(info, seen_files)
+                elif stat.S_ISDIR(info.st_mode):
+                    size += directory(child, nested, info, depth + 1, seen_files)
+                if stopped:
+                    break
+            if size > 2**53 - 1:
+                partial = True
+                return 0
+            return size
+        except OSError:
+            partial = True
+            return 0
+        finally:
+            if child is not None:
+                os.close(child)
+
+    def displayable(name):
+        return (0 < len(name) <= 255 and not any(
+            ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff
+            or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            for c in name))
+
+    try:
+        resolved = home.resolve(strict=True)
+        if resolved == Path("/"):
+            raise ValueError("Refusing filesystem root")
+        root = os.open(resolved, flags)
+        try:
+            info = os.fstat(root)
+            device = info.st_dev
+            seen_dirs.add((device, info.st_ino))
+            direct = 0
+            direct_seen = set()
+            for name, info in entries(root):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    direct += allocated(info, direct_seen)
+                elif stat.S_ISDIR(info.st_mode):
+                    if not displayable(name):
+                        partial = True
+                        continue
+                    size = directory(root, name, info, 1, set())
+                    if size > 0:
+                        rows.append({"kind": "folder", "name": name, "bytes": size})
+                if stopped:
+                    break
+            if 0 < direct <= 2**53 - 1:
+                rows.append({"kind": "files", "name": "", "bytes": direct})
+            elif direct > 2**53 - 1:
+                partial = True
+        finally:
+            os.close(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-unavailable", "폴더별 용량을 확인하지 못했습니다.") from error
+    rows.sort(key=lambda row: (-row["bytes"], row["kind"], row["name"]))
+    return {"rows": rows[:8], "partial": partial, "scanned": scanned}
+
+
 def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
@@ -1141,6 +1265,56 @@ def lock_and_suspend(*colors):
         raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.") from error
 
 
+def native_lock_state():
+    """Ask this shell's Marshmallow lock (standalone/LockRouter.qml) for its state.
+
+    Only "secure" (compositor-confirmed ext-session-lock) counts as locked.
+    A missing shell, a timeout or any other answer is treated as unlocked.
+    """
+    try:
+        result = subprocess.run(["qs", "ipc", "--path", str(SHELL_DIR / "shell.qml"), "call", "marshmallow", "lockState"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    state = result.stdout.strip() if result.returncode == 0 else ""
+    return state if state in ("secure", "pending", "unlocked", "unavailable") else "unavailable"
+
+
+def suspend_after_native_lock():
+    """Suspend only while the shell's native lock is confirmed secure.
+
+    The shell locks first and calls this after WlSessionLock.secure. The lock
+    is rechecked over IPC right before Suspend, like the swaylock child.
+    """
+    if os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin" or not managed_session_request("probe"):
+        raise BridgeError("suspend-unavailable", "관리 세션에서만 잠금 후 절전할 수 있습니다.")
+    endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
+    context = suspend_context()
+    if context is None:
+        raise BridgeError("suspend-unavailable", "현재 세션에서 절전 권한을 확인하지 못했습니다.")
+    try:
+        fd = os.open(endpoint.parent / "suspend.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1 or metadata.st_mode & 0o077:
+                raise ValueError("invalid suspend lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if native_lock_state() != "secure":
+                raise BridgeError("suspend-unconfirmed", "잠금 상태를 확인하지 못해 절전하지 않았습니다.")
+            if not managed_session_request("probe") or suspend_context() != context:
+                raise BridgeError("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.")
+            if native_lock_state() != "secure":
+                raise BridgeError("suspend-unconfirmed", "절전 직전에 잠금 상태를 확인하지 못했습니다.")
+            owner, _ = context
+            output(["busctl", "--system", "--allow-interactive-authorization=no", "--auto-start=no", "call", owner, LOGIN1_PATH, LOGIN1_MANAGER, "Suspend", "b", "false"], timeout=10)
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise BridgeError("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지됩니다.") from error
+
+
 def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
@@ -1150,6 +1324,111 @@ def capture_available():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))
+
+
+# One explicitly selected association per write. Do not silently change other
+# extensions, both browser schemes, or reset a user's MIME configuration.
+DEFAULT_APP_TYPES = frozenset({
+    "x-scheme-handler/https", "x-scheme-handler/http", "x-scheme-handler/mailto",
+    "inode/directory", "application/pdf", "text/plain", "image/jpeg", "image/png",
+    "audio/mpeg", "video/mp4",
+})
+DEFAULT_APP_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop\Z")
+
+
+def default_app_id(app):
+    if app is None:
+        return ""
+    value = app.get_id()
+    if not isinstance(value, str) or not DEFAULT_APP_ID.fullmatch(value):
+        raise BridgeError("association-id", "기본 앱의 식별자를 확인하지 못했습니다.")
+    return value
+
+
+def default_app_row(app):
+    key = default_app_id(app)
+    # Plain text only; discard control/bidi characters in desktop labels.
+    name = app.get_display_name() or key
+    name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cf", "Cs")).strip()[:160]
+    return {"id": key, "label": name or key}
+
+
+def default_app_snapshot(api, mime):
+    scheme = mime.startswith("x-scheme-handler/")
+    current = api.get_default_for_type(mime, scheme)
+    rows, apps = [], {}
+    for app in api.get_recommended_for_type(mime):
+        try:
+            row = default_app_row(app)
+        except BridgeError:
+            continue
+        if row["id"] in apps or not app.should_show() or (scheme and not app.supports_uris()):
+            continue
+        apps[row["id"]] = app
+        rows.append(row)
+    rows.sort(key=lambda row: (row["label"].casefold(), row["id"]))
+    return {"mime": mime, "current": default_app_row(current) if current is not None else None,
+            "apps": rows[:100]}, apps
+
+
+def default_app_api():
+    try:
+        from gi.repository import Gio
+        return Gio.AppInfo
+    except (ImportError, ValueError) as error:
+        raise BridgeError("association-unavailable", "기본 앱 설정에는 GIO와 Python GObject가 필요합니다.") from error
+
+
+def default_app_request(mime, choice=None, expected=None):
+    if mime not in DEFAULT_APP_TYPES:
+        raise BridgeError("association-type", "지원하는 파일 형식을 선택하세요.")
+    api = default_app_api()
+    if choice is None:
+        try:
+            return default_app_snapshot(api, mime)[0]
+        except BridgeError:
+            raise
+        except Exception as error:
+            raise BridgeError("association-unavailable", "기본 앱을 확인하지 못했습니다. 다시 시도하세요.") from error
+    if (not isinstance(choice, str) or not DEFAULT_APP_ID.fullmatch(choice)
+            or not isinstance(expected, str) or (expected and not DEFAULT_APP_ID.fullmatch(expected))):
+        raise BridgeError("association-id", "연결 프로그램을 다시 선택하세요.")
+    # Serialize Marshmallow writes across screens/processes, without locking
+    # or editing the actual mimeapps.list (GIO owns that configuration).
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    try:
+        if not runtime.is_absolute():
+            raise ValueError("missing runtime")
+        info = runtime.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("unsafe runtime")
+        fd = os.open(runtime / "marshmallow-default-apps.lock",
+                     os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("unsafe lock")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            snapshot, apps = default_app_snapshot(api, mime)
+            current = snapshot["current"]
+            if (current["id"] if current else "") != expected or choice not in {row["id"] for row in snapshot["apps"]}:
+                raise BridgeError("association-changed", "기본 앱 또는 후보가 바뀌었습니다. 새로 고침한 뒤 다시 선택하세요.")
+            if choice != expected:
+                if not apps[choice].set_as_default_for_type(mime):
+                    raise BridgeError("association-write", "기본 앱을 변경하지 못했습니다.")
+            result, _ = default_app_snapshot(api, mime)
+            if not result["current"] or result["current"]["id"] != choice:
+                raise BridgeError("association-unconfirmed", "변경 결과를 확인하지 못했습니다. 새로 고침하세요.")
+            return result
+        finally:
+            os.close(fd)
+    except BridgeError:
+        raise
+    except (OSError, ValueError) as error:
+        raise BridgeError("association-unavailable", "기본 앱 설정을 안전하게 변경할 수 없습니다. 다시 시도하세요.") from error
+    except Exception as error:
+        # GLib.Error and other provider failures must not look like success.
+        raise BridgeError("association-write", "기본 앱 변경 결과를 확인하지 못했습니다. 새로 고침하세요.") from error
 
 
 # Profile-local startup selections. Never execute arbitrary commands or scan
@@ -1332,10 +1611,14 @@ def capabilities():
         locker = standalone_locker()
         managed = managed_session_request("probe")
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
-        if managed and locker and suspend_context():
+        # The Marshmallow lock (LockRouter.qml) needs the same managed-session
+        # suspend permission, without swaylock.
+        can_suspend = bool(managed and suspend_context())
+        native_suspend = can_suspend and not kwin
+        if managed and locker and can_suspend:
             session.append("suspend")
         session.extend(power_actions())
-        return {"shortcuts": [], "homeAction": "", "session": session,
+        return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
                 "capture": capture_available(),
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
@@ -1350,7 +1633,9 @@ def capabilities():
         pending.append("shortcuts")
     except ValueError:
         shortcuts = []
-    roots = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":")
+    # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
+    roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    roots = [root for root in roots if os.path.isabs(root)]
     modules = settings_modules()
     notification_module = all((SHELL_DIR / file).is_file() for file in (
         "NotificationAction.qml", "notification-center/NotificationCenter.qml"))
@@ -1425,6 +1710,10 @@ def main(args):
     if args == ["capture-check"]:
         # The capture panel re-checks after an install without the full, slower probe.
         return {"capture": capture_available()}
+    if len(args) == 2 and args[0] == "default-app":
+        return default_app_request(args[1])
+    if len(args) == 4 and args[0] == "set-default-app":
+        return default_app_request(args[1], args[2], args[3])
     if args == ["startup-apps"]:
         return startup_request("list")
     if len(args) == 4 and args[0] == "startup-apps" and args[1] in ("add", "remove"):
@@ -1433,6 +1722,8 @@ def main(args):
         return startup_run()
     if args == ["storage"]:
         return home_storage()
+    if args == ["storage-breakdown"]:
+        return home_storage_breakdown()
     if args == ["external-storage"]:
         return external_storage()
     if args == ["open-trash"]:
@@ -1505,6 +1796,8 @@ def main(args):
         if len(args) in (2, 4) and args[0] == "session" and args[1] in ("lock", "suspend"):
             colors = [lock_color(color) for color in args[2:]]
             return (lock_standalone if args[1] == "lock" else lock_and_suspend)(*colors)
+        if args == ["session", "suspend-locked"]:
+            return suspend_after_native_lock()
         if len(args) == 2 and args[0] == "session" and args[1] in POWER_METHODS:
             method = POWER_METHODS[args[1]]
             context = local_session()

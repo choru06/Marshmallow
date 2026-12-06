@@ -49,6 +49,12 @@ class SessionProfileTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     profile.generate(backend, dest, ROOT)
             self.assertIn("autostart_wf_shell = false", (parent / "wayfire/wayfire.ini").read_text())
+            # Korean input (text-input-v3 through input-method-v1), focus hand-over
+            # between apps and shortcut pass-through come from bundled plugins.
+            plugins = re.search(r"^plugins = (.*)$", (parent / "wayfire/wayfire.ini").read_text(), re.M).group(1).split()
+            for plugin in ("input-method-v1", "xdg-activation", "shortcuts-inhibit"):
+                self.assertIn(plugin, plugins)
+            self.assertEqual(len(plugins), len(set(plugins)))
             self.assertIn("spawn-at-startup", (parent / "niri/niri.kdl").read_text())
             ET.parse(parent / "labwc/labwc/rc.xml")
             self.assertIn("hyprland.start", (parent / "hyprland/hyprland.lua").read_text())

@@ -4,9 +4,17 @@
 
 function pad(value) { return (value < 10 ? "0" : "") + value; }
 
-function hms(total) {
+function hms(total, withHours) {
     var h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
-    return (h > 0 ? h + ":" : "") + pad(m) + ":" + pad(s);
+    return (h > 0 || withHours ? h + ":" : "") + pad(m) + ":" + pad(s);
+}
+
+function wholeSeconds(seconds) {
+    return typeof seconds === "number" && isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+}
+
+function knownLength(seconds) {
+    return typeof seconds === "number" && isFinite(seconds) && seconds > 0;
 }
 
 // A countdown never shows 0:00 while time remains, so it rounds up.
@@ -15,8 +23,31 @@ function countdown(seconds) {
 }
 
 // Elapsed media time shows a second only once it has passed, so it rounds down.
-function elapsed(seconds) {
-    return hms(typeof seconds === "number" && isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0);
+// Beside a track of an hour or more, the position keeps the hour field too
+// ("0:05:00 / 1:02:05"), so both labels have the same shape.
+function elapsed(seconds, length) {
+    return hms(wholeSeconds(seconds), knownLength(length) && Math.floor(length) >= 3600);
+}
+
+// A track length, or a placeholder when the player does not know it (a live
+// stream or a source that has not reported a length yet).
+function mediaLength(seconds) {
+    return knownLength(seconds) ? hms(wholeSeconds(seconds)) : "--:--";
+}
+
+// Media time read aloud: "1시간 2분 5초", "3분", "0초".
+function spokenElapsed(seconds) {
+    var total = wholeSeconds(seconds), parts = [];
+    var h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+    if (h > 0) parts.push(h + "시간");
+    if (m > 0) parts.push(m + "분");
+    if (s > 0 || parts.length === 0) parts.push(s + "초");
+    return parts.join(" ");
+}
+
+// The spoken value of a seek bar: "1분 20초 / 3분 5초".
+function spokenPosition(position, length) {
+    return spokenElapsed(position) + " / " + (knownLength(length) ? spokenElapsed(length) : "길이 알 수 없음");
 }
 
 // The media seek step in seconds, from the setting (5 to 60, default 10).
@@ -38,11 +69,35 @@ function storageBytes(value) {
     if (!Number.isSafeInteger(value) || value < 0) return "";
     const units = ["B", "KB", "MB", "GB", "TB", "PB"];
     let scaled = value, index = 0;
-    while (scaled >= 1000 && index < units.length - 1) {
+    // Compare the one-decimal value that is shown, so 999.95 KB reads 1.0 MB.
+    while ((index === 0 ? scaled : Math.round(scaled * 10) / 10) >= 1000
+            && index < units.length - 1) {
         scaled /= 1000;
         index++;
     }
     return (index === 0 ? String(scaled) : scaled.toFixed(1)) + " " + units[index];
+}
+
+// The breakdown is an estimate, not a filesystem capacity. Reject the whole
+// reply if a row could be misleading or the bounded protocol is violated.
+function storageBreakdown(value) {
+    if (!value || !Array.isArray(value.rows) || value.rows.length > 8
+            || typeof value.partial !== "boolean" || !Number.isInteger(value.scanned)
+            || value.scanned < 0 || value.scanned > 20000) return null;
+    const seen = new Set(), rows = [];
+    let previous = Number.MAX_SAFE_INTEGER;
+    for (const row of value.rows) {
+        if (!row || !["folder","files"].includes(row.kind) || typeof row.name !== "string"
+                || !Number.isSafeInteger(row.bytes) || row.bytes <= 0 || row.bytes > previous) return null;
+        if (row.kind === "files" ? row.name !== "" : (!row.name || row.name.length > 255
+                || row.name === "." || row.name === ".." || /[\/\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return null;
+        const key = row.kind + ":" + row.name;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        previous = row.bytes;
+        rows.push({kind:row.kind,name:row.name,bytes:row.bytes});
+    }
+    return {rows:rows,partial:value.partial,scanned:value.scanned};
 }
 
 // A timer duration is an integer count of seconds, shared by input and state.
@@ -63,4 +118,16 @@ function timerDuration(minutes, seconds) {
     if (m === null || s === null || m > 180 || s > 59) return null;
     const total = m * 60 + s;
     return validTimerSeconds(total) ? total : null;
+}
+
+// Delayed screenshots share the same integer validation at input and launch.
+function validCaptureDelay(seconds) {
+    return Number.isInteger(seconds) && seconds >= 0 && seconds <= 60;
+}
+
+function captureDelay(value) {
+    // An empty edit must not silently become an immediate screenshot.
+    if (typeof value !== "string" || !value.trim()) return null;
+    const seconds = timerPart(value, 2);
+    return validCaptureDelay(seconds) ? seconds : null;
 }
