@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: MIT
+"""Explicit, private managed Wine prefix directories; no resident worker."""
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+
+from .core import CompatError, command, guarded_plan, validate_plan_identity
+
+NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
+MAX_ENTRIES = 4096
+MARKERS = {"drive_c": "directory", "system.reg": "file", "user.reg": "file"}
+
+
+def root_path():
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    if not base.is_absolute():
+        raise CompatError("XDG_DATA_HOME은 절대 경로여야 합니다.")
+    return base / "marshmallow-compat-prefixes"
+
+
+def valid_name(name):
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        raise CompatError("환경 이름은 영문·숫자로 시작하는 1~64자의 영문·숫자·밑줄·하이픈이어야 합니다.")
+    return name
+
+
+def private_directory(fd):
+    info = os.fstat(fd)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise CompatError("Wine 관리 폴더는 현재 사용자가 소유한 0700 디렉터리여야 합니다.")
+    return info
+
+
+def prefix_state(fd):
+    """Empty or layout hints only. Never claims that Wine is ready or idle."""
+    with os.scandir(fd) as items:
+        if next(items, None) is None:
+            return "empty"
+    for name, kind in MARKERS.items():
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "partial-or-unknown"
+        if info.st_uid != os.getuid() or (kind == "directory" and not stat.S_ISDIR(info.st_mode)) \
+                or (kind == "file" and not stat.S_ISREG(info.st_mode)):
+            return "partial-or-unknown"
+    return "layout-present"
+
+
+class PrefixManager:
+    def __init__(self, root=None, lookup=shutil.which):
+        self.root = Path(root) if root is not None else root_path()
+        if not self.root.is_absolute():
+            raise CompatError("관리 경로는 절대 경로여야 합니다.")
+        self.lookup = lookup
+
+    @contextmanager
+    def open_root(self, create=False):
+        fd = None
+        try:
+            if create:
+                self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            except FileNotFoundError:
+                if create:
+                    raise
+                yield None
+                return
+            private_directory(fd)
+            yield fd
+        except OSError as exc:
+            raise CompatError("Wine 관리 폴더 작업을 완료하지 못했습니다.") from exc
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    @staticmethod
+    @contextmanager
+    def open_prefix(root_fd, name):
+        valid_name(name)
+        fd = None
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root_fd)
+            private_directory(fd)
+            yield fd
+        except OSError as exc:
+            raise CompatError("Wine 환경을 열 수 없습니다.") from exc
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    @staticmethod
+    def names(root_fd):
+        names = []
+        with os.scandir(root_fd) as entries:
+            for count, item in enumerate(entries, 1):
+                if count > MAX_ENTRIES:
+                    raise CompatError("Wine 관리 폴더 항목이 너무 많습니다.")
+                if NAME.fullmatch(item.name):
+                    names.append(item.name)
+        return sorted(names, key=lambda name: (name.casefold(), name))
+
+    def checked_path(self, root_fd, fd, name):
+        # Descriptor-relative checks detect ordinary replacement, not all races.
+        path = self.root / name
+        canonical = path.resolve(strict=True)
+        root_info, child_info = os.fstat(root_fd), os.fstat(fd)
+        current_root, current_child = self.root.stat(), canonical.stat()
+        if ((root_info.st_dev, root_info.st_ino) != (current_root.st_dev, current_root.st_ino)
+                or (child_info.st_dev, child_info.st_ino) != (current_child.st_dev, current_child.st_ino)
+                or path.is_symlink() or self.root.is_symlink()):
+            raise CompatError("Wine 관리 경로가 바뀌었습니다. 다시 확인해 주세요.")
+        return str(canonical)
+
+    def list(self):
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                return {"prefixes": [], "invalid_count": 0, "verification": "layout-only"}
+            prefixes, invalid = [], 0
+            for name in self.names(root_fd):
+                try:
+                    with self.open_prefix(root_fd, name) as fd:
+                        prefixes.append({"name": name, "state": prefix_state(fd)})
+                except CompatError:
+                    invalid += 1
+            return {"prefixes": prefixes, "invalid_count": invalid, "verification": "layout-only"}
+
+    def detail(self, name):
+        valid_name(name)
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                return {"name": name, "path": self.checked_path(root_fd, fd, name),
+                        "state": prefix_state(fd), "verification": "layout-only"}
+
+    def create(self, name):
+        valid_name(name)
+        if os.geteuid() == 0:
+            raise CompatError("관리자(root) 계정에서는 Wine 환경을 만들지 않습니다.")
+        with self.open_root(create=True) as root_fd:
+            if len(self.names(root_fd)) >= MAX_ENTRIES:
+                raise CompatError("Wine 환경 수가 한도에 도달했습니다.")
+            try:
+                os.mkdir(name, mode=0o700, dir_fd=root_fd)
+            except FileExistsError as exc:
+                raise CompatError("같은 이름의 환경이 이미 있습니다. 기존 데이터를 보존했습니다.") from exc
+            with self.open_prefix(root_fd, name) as fd:
+                path = self.checked_path(root_fd, fd, name)
+                os.fsync(fd)
+                os.fsync(root_fd)
+                return {"name": name, "path": path, "state": "empty",
+                        "verification": "directory-created"}
+
+    def build_init_plan(self, root_fd, fd, name):
+        if prefix_state(fd) != "empty":
+            raise CompatError("비어 있는 새 환경만 초기화할 수 있습니다. 기존 데이터는 변경하지 않습니다.")
+        path = self.checked_path(root_fd, fd, name)
+        binary = command("wineboot", self.lookup)
+        plan = guarded_plan("wine", "initialize-prefix", (binary, "--init"),
+                            (("WINEPREFIX", path),), prefix=path)
+        validate_plan_identity(plan)
+        return plan
+
+    def plan_init(self, name):
+        valid_name(name)
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                return self.build_init_plan(root_fd, fd, name)
+
+    def initialize(self, name):
+        valid_name(name)
+        if os.geteuid() == 0:
+            raise CompatError("관리자(root) 계정에서는 Wine 환경을 초기화하지 않습니다.")
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                try:
+                    # Locks cooperating Mallow Compat invocations only. Does not
+                    # establish exclusive ownership against Wine or other tools.
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise CompatError("이 환경의 초기화가 이미 진행 중입니다.") from exc
+                plan = self.build_init_plan(root_fd, fd, name)
+                validate_plan_identity(plan)
+                if prefix_state(fd) != "empty" or self.checked_path(root_fd, fd, name) != dict(plan.environment)["WINEPREFIX"]:
+                    raise CompatError("초기화 대상을 다시 확인해 주세요.")
+                env = os.environ.copy()
+                # Let the installed Wine choose its supported default ABI.
+                # Avoid inherited architecture/loader/server/prefix overrides.
+                for key in ("WINEARCH", "WINELOADER", "WINESERVER", "WINEDLLPATH", "WINEDLLOVERRIDES"):
+                    env.pop(key, None)
+                env.update(dict(plan.environment))
+                try:
+                    result = subprocess.run(plan.argv, env=env, shell=False, check=False)
+                except OSError as exc:
+                    raise CompatError("Wine 초기화 명령을 시작하지 못했습니다.") from exc
+                state = prefix_state(fd)
+                return {"name": name, "returncode": result.returncode, "state": state,
+                        "verification": "invocation-returned",
+                        "warning": "초기화 명령 결과와 파일 구조만 확인했습니다. 앱 실행 가능 상태는 미검증입니다."}

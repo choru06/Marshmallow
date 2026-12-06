@@ -73,6 +73,10 @@ plan은 읽기 전용이며 run만 명시적으로 선택한 대상을 실행한
 
 Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 준비되었다고 단정하지 않는다. 명시적으로 조회할 때만 외부 명령을 실행하며 자동 시작·설치·권한 변경·정기 조회는 하지 않는다. [설치 조회 계약](MALLOW-COMPAT-INVENTORY.ko.md) 참조.
 
+## Wine 관리 환경 (Phase 0.4)
+
+`python3 -B -m apps.compat prefix create graphics`로 전용 빈 폴더를 만들고, `prefix plan-init graphics`로 계획을 확인한 뒤 `prefix init graphics`로 명시적 초기화를 요청할 수 있다. `prefix list`와 `prefix detail graphics`는 읽기 전용이며 실제 실행 준비/유휴 여부를 판단하지 않는다. 기존 환경 및 앱 데이터는 그대로 유지한다. [Wine 환경 관리 계약](MALLOW-COMPAT-PREFIXES.ko.md) 참조.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

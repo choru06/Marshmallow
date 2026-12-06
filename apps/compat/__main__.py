@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,prefix,plan,run}."""
 import argparse
 import json
 import sys
@@ -9,6 +9,7 @@ from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
 from .inventory import flatpak_inventory, waydroid_status
+from .prefixes import PrefixManager
 
 
 def main(argv=None):
@@ -22,6 +23,11 @@ def main(argv=None):
     inventory.add_argument("engine", choices=["flatpak", "waydroid"])
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
+    prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
+    prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
+    prefix_sub.add_parser("list")
+    for action in ("create", "detail", "plan-init", "init"):
+        prefix_sub.add_parser(action).add_argument("name")
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
@@ -53,6 +59,22 @@ def main(argv=None):
         if args.action == "inspect":
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))
             return 0
+        if args.action == "prefix":
+            manager = PrefixManager()
+            action = args.prefix_action
+            if action == "list":
+                result = manager.list()
+            elif action == "create":
+                result = manager.create(args.name)
+            elif action == "detail":
+                result = manager.detail(args.name)
+            elif action == "plan-init":
+                result = manager.plan_init(args.name).public()
+            else:
+                result = manager.initialize(args.name)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            code = result.get("returncode", 0)
+            return code if code >= 0 else 128 - code
         if args.action == "catalog":
             store = Catalog()
             action = args.catalog_action
