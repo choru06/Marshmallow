@@ -4,12 +4,13 @@
 swayidle owns the delay inhibitor and re-arms it on resume. Never request
 sleep or unlock, and never terminate a possibly active screen locker.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -179,6 +180,48 @@ def stop_watcher(child):
             child.wait(timeout=2)
 
 
+def wait_watcher(child, parent, stopping):
+    """Wait for shutdown/parent exit (True) or unexpected watcher exit (False)."""
+    with ExitStack() as stack:
+        try:
+            parent_fd = os.pidfd_open(parent)
+            stack.callback(os.close, parent_fd)
+            child_fd = os.pidfd_open(child.pid)
+            stack.callback(os.close, child_fd)
+            read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            stack.callback(os.close, read_fd)
+            stack.callback(os.close, write_fd)
+            poller = select.poll()
+            for fd in (parent_fd, child_fd, read_fd):
+                poller.register(fd, select.POLLIN)
+            # The existing signal handlers set stopping. The wakeup pipe
+            # also breaks a blocking poll if a signal arrives just before it.
+            previous_fd = signal.set_wakeup_fd(write_fd, warn_on_full_buffer=False)
+            stack.callback(signal.set_wakeup_fd, previous_fd)
+        except (AttributeError, OSError, ValueError):
+            # Older Python/Linux or a restricted pidfd syscall: keep the
+            # original polling behavior, after releasing partial setup.
+            pass
+        else:
+            # Recheck the parent after opening its pidfd (it may have exited
+            # during setup) and before entering the unbounded kernel wait.
+            while not stopping() and os.getppid() == parent and child.poll() is None:
+                events = dict(poller.poll())
+                if stopping() or os.getppid() != parent or parent_fd in events:
+                    return True
+                if child_fd in events:
+                    return False
+                if read_fd in events:
+                    try:
+                        os.read(read_fd, 4096)
+                    except BlockingIOError:
+                        pass
+            return stopping() or os.getppid() != parent
+    while not stopping() and os.getppid() == parent and child.poll() is None:
+        time.sleep(.1)
+    return stopping() or os.getppid() != parent
+
+
 def watch():
     if not enabled(os.environ) or not bridge.managed_session_request('probe'):
         return 1
@@ -206,9 +249,7 @@ def watch():
                                           'MARSHMALLOW_GUARD_SESSION': context[1]},
                                      stdin=subprocess.DEVNULL, start_new_session=True)
             try:
-                while not stopping and os.getppid() == parent and child.poll() is None:
-                    time.sleep(.1)
-                return 0 if stopping or os.getppid() != parent else 1
+                return 0 if wait_watcher(child, parent, lambda: stopping) else 1
             finally:
                 stop_watcher(child)
     finally:
