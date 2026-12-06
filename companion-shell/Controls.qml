@@ -2830,7 +2830,8 @@ Item {
                     ToolLabel {
                         theme: controls.theme
                         text: controls.recording && controls.recording.message
-                            ? controls.recording.message : "화면 하나 · 소리 없음"
+                            ? controls.recording.message
+                            : controls.recording && controls.recording.nativeMode ? "자체 화면 · 최대 60초 · 소리 없음" : "화면 하나 · 소리 없음"
                         Accessible.role: Accessible.StaticText
                     }
                     TouchButton {
@@ -2838,7 +2839,8 @@ Item {
                         theme: controls.theme
                         Layout.fillWidth: true
                         text: controls.recording && controls.recording.busy
-                            ? controls.recording.phase === "stopping" ? "종료 중" : controls.recording.phase === "selecting" ? "선택 취소" : "녹화 중지"
+                            ? controls.recording.phase === "stopping" ? "종료 중"
+                                : controls.recording.phase === "selecting" ? (controls.recording.nativeMode ? "요청 취소" : "선택 취소") : "녹화 중지"
                             : "녹화 시작"
                         enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed)
                         strong: true

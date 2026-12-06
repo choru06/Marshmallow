@@ -66,9 +66,11 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 
 Wayland 세션의 터미널에서 저장소 기준 `python3 -B companion-shell/portal_record.py`를 실행하고 Portal의 화면 선택에서 녹화할 기존 모니터 하나를 허용합니다. 권한을 기억하거나 자동 재요청하지 않습니다. 마이크와 시스템 소리는 녹음하지 않으며, 영상은 VP8/WebM, 30fps 요청으로 인코딩합니다. 터미널의 Ctrl+C로 정상 중지하고 저장합니다. 화면 선택 중 Ctrl+C는 요청을 취소합니다.
 
-실행에는 ScreenCast를 지원하는 실행 중인 XDG Desktop Portal 및 컴포지터 백엔드, PipeWire, PyGObject, GStreamer(`gst-launch-1.0`, `pipewiresrc`, `videoconvert`, `videorate`, `vp8enc`, `webmmux`, `filesink`), FFmpeg의 `ffprobe`가 필요합니다. 아직 자체 컴포지터의 ScreenCast 제공은 구현하지 않았습니다. GUI는 명시적 시작 시 의존성을 확인하므로 미설치 상태에서도 버튼이 표시될 수 있습니다. 외부 잠금 감지와 실제 Portal 공유 표시는 세션 백엔드에 따릅니다. 실제 Portal의 공유 표시와 화면 선택 동작은 백엔드에 따릅니다. 실제 녹화·재생 검증 전에는 실험 기능으로 사용하세요.
+실행에는 ScreenCast를 지원하는 실행 중인 XDG Desktop Portal 및 컴포지터 백엔드, PipeWire, PyGObject, GStreamer(`gst-launch-1.0`, `pipewiresrc`, `videoconvert`, `videorate`, `vp8enc`, `webmmux`, `filesink`), FFmpeg의 `ffprobe`가 필요합니다. 아직 자체 컴포지터의 ScreenCast Portal 제공은 구현하지 않았습니다. 아래의 실험적 네이티브 경로는 Portal과 별개입니다. GUI는 명시적 시작 시 의존성을 확인하므로 미설치 상태에서도 버튼이 표시될 수 있습니다. 외부 잠금 감지와 실제 Portal 공유 표시는 세션 백엔드에 따릅니다. 실제 Portal의 공유 표시와 화면 선택 동작은 백엔드에 따릅니다. 실제 녹화·재생 검증 전에는 실험 기능으로 사용하세요.
 
 정상 중지 또는 30분/약 2GiB에 가까운 크기 제한 도달 후 인코더 종료와 첫 영상 패킷을 검사합니다. 정상 결과만 XDG Videos의 `Recordings` (기본 `~/Videos/Recordings`) 아래 새 이름의 0600 WebM으로 공개합니다. 최종 파일은 2GiB를 넘으면 폐기합니다(인코더 버퍼링 중 일시 파일은 그보다 클 수 있음). 권한 회수·Portal 연결 변경·인코더 오류 시 현재 결과를 폐기하며 기존 파일은 덮어쓰지 않습니다. 비정상 강제 종료 시 숨김 임시 파일이 남을 수 있습니다. 영상 전체의 재생 가능 여부나 프레임 품질을 검사하지는 않습니다.
+
+**자체 컴포지터(실험적 opt-in):** 컴포지터를 `--record-control`과 함께 시작하고 해당 독립 셸을 시작하기 전에 `MARSHMALLOW_NATIVE_RECORDING=1`을 지정합니다(컴포지터 PR #388이 필요). 기존 Portal 모드는 그대로 유지되며 자동 전환이나 재시도는 하지 않습니다. 제어 센터에서 녹화 시작을 누르고 요청 안내가 나타나면 기본 Super+Alt+R을 20초 안에 누릅니다. 요청만으로는 녹화하지 않습니다. 사용자 키 설정이나 호스트의 단축키 가로채기에 따라 기본 키가 달라질 수 있습니다. 연결된 단일 출력, 최대 60초, VP8/WebM, 15fps, 소리 없음, 2,073,600픽셀 이하 짝수 크기, FFmpeg libvpx 필요. 승인 대기 중 요청 취소, 녹화 중지 시 경과 길이 저장, 자동 시간 제한, 잠금/연결 단절 시 폐기 정책은 컴포지터가 처리합니다. 정상 저장 경로를 확인하고 기존 저장 폴더/경로 복사를 사용합니다. 경로는 컴포지터가 정하며 기본 `~/Videos/Recordings`입니다. 이미 공개된 영상은 남을 수 있습니다. 같은 UID 프로세스가 요청을 보낼 수 있으므로 신뢰하는 로컬 세션에서만 opt-in 하며 화면의 요청을 직접 확인한 경우에만 승인 키를 누르세요. 외부 Portal 녹화와의 공통 잠금, 실제 터치·키보드·Wayland 통합 검증은 아직 제공하지 않습니다.
 
 구현 참고: [ScreenCast Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), [Session Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html), [GStreamer gst-launch](https://gstreamer.freedesktop.org/documentation/tools/gst-launch.html).
 
