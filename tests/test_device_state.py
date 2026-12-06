@@ -257,18 +257,22 @@ Shell.DeviceState {
     def test_live_skip_list_changes_only_when_provider_presence_changes(self):
         self.initialize()
         spy = QSignalSpy(self.state.liveRadiosChanged)
-        self.state.setProperty("eventFields", {"wifi": {"enabled": True, "name": "one"},
-                                               "sound": {"value": 20, "muted": False}})
+        def events(fields):
+            result = self.engine.evaluate("deviceStateUnderTest.eventFields = JSON.parse("
+                                          + json.dumps(json.dumps(fields)) + ")")
+            self.assertFalse(result.isError(), result.toString())
+        events({"wifi": {"enabled": True, "name": "one"},
+                "sound": {"value": 20, "muted": False}})
         QTest.qWait(10)
         count = spy.count()
         self.assertGreater(count, 0)
         for level in range(21, 31):
-            self.state.setProperty("eventFields", {"wifi": {"enabled": True, "name": "two"},
-                                                   "sound": {"value": level, "muted": False}})
+            events({"wifi": {"enabled": True, "name": "two"},
+                    "sound": {"value": level, "muted": False}})
         QTest.qWait(10)
         self.assertEqual(spy.count(), count)
         self.assertEqual(value(self.state, "liveRadios"), ["wifi", "sound"])
-        self.state.setProperty("eventFields", {"wifi": None})
+        events({"wifi": None})
         QTest.qWait(10)
         self.assertGreater(spy.count(), count)
         self.assertEqual(value(self.state, "liveRadios"), ["wifi"])

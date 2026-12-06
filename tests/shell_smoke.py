@@ -29,7 +29,15 @@ PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppea
 WARNINGS = ("Binding loop detected", "TypeError", "ReferenceError", "Unable to assign", "is not defined")
 
 
-def main():
+def summarize_samples(samples, expected):
+    """Keep partial samples for diagnosis, but label incomplete series."""
+    ordered = sorted(samples)
+    return {"samples": samples, "expected": expected, "complete": len(samples) == expected,
+            "p50": ordered[math.ceil(len(ordered) * 0.50) - 1] if ordered else None,
+            "p95": ordered[math.ceil(len(ordered) * 0.95) - 1] if ordered else None}
+
+
+def main(argv=None):
     # A skip must never look like coverage: CI asks for the runtime explicitly.
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-runtime", action="store_true")
@@ -37,14 +45,29 @@ def main():
                         help="report IPC-observed startup and first/repeated page-open latency")
     parser.add_argument("--latency-repeats", type=int, default=20,
                         help="repeated opens per selected page (2–100)")
-    args = parser.parse_args()
+    parser.add_argument("--latency-poll-ms", type=int, default=20,
+                        help="poll interval for latency observations (10–1000 ms)")
+    args = parser.parse_args(argv)
     if not 2 <= args.latency_repeats <= 100:
         parser.error("--latency-repeats must be 2–100")
+    if not 10 <= args.latency_poll_ms <= 1000:
+        parser.error("--latency-poll-ms must be 10–1000")
     require = args.require_runtime
-    latency = {"startupIpcMs": None, "firstPageMs": {}, "repeatPageMs": {}}
+    poll_seconds = args.latency_poll_ms / 1000 if args.latency_report else 0.1
+    latency = {"schemaVersion": 2, "backend": "software", "compositor": "virtual-kwin",
+               "outputSize": [1280, 800], "pollIntervalMs": round(poll_seconds * 1000),
+               "repeats": args.latency_repeats, "startupIpcMs": None,
+               "firstPageMs": {}, "repeatPageMs": {}}
+
+    def emit_latency(failures, skipped=False):
+        if args.latency_report:
+            print("MM-LATENCY " + json.dumps({"complete": not failures and not skipped,
+                  "skipped": skipped, "failures": failures, **latency}, separators=(",", ":")))
+
     for tool in ("qs", "kwin_wayland", "dbus-daemon"):
         if not shutil.which(tool):
             print(f"{'실패' if require else '건너뜀'}: {tool}을(를) 찾을 수 없습니다.")
+            emit_latency(["missing runtime: " + tool], skipped=not require)
             return int(require)
     work = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
     runtime = Path(tempfile.mkdtemp(prefix="mms-", dir="/tmp"))
@@ -71,7 +94,7 @@ def main():
         while time.monotonic() < end:
             if test():
                 return True
-            time.sleep(0.1)
+            time.sleep(poll_seconds)
         return False
 
     def ipc(*args):
@@ -142,7 +165,12 @@ def main():
         latency["startupIpcMs"] = round((time.monotonic() - startup_at) * 1000, 3)
         for call, page in PAGES:
             ipc("call", target, "closePage")
-            time.sleep(0.5)
+            if args.latency_report:
+                if not wait(lambda: ipc("call", target, "pageLoadState") == ":empty", 5):
+                    failures.append("first page close " + call)
+                    break
+            else:
+                time.sleep(0.5)
             opened_at = time.monotonic()
             ipc("call", target, call)
             expected = page + ":ready" if page else ":empty"
@@ -162,7 +190,7 @@ def main():
                 samples = []
                 for _ in range(args.latency_repeats):
                     ipc("call", target, "closePage")
-                    if not wait(lambda: ipc("call", target, "pageState") == ":empty", 5):
+                    if not wait(lambda: ipc("call", target, "pageLoadState") == ":empty", 5):
                         failures.append("latency close " + page)
                         break
                     opened_at = time.monotonic()
@@ -171,11 +199,7 @@ def main():
                         failures.append("latency open " + page)
                         break
                     samples.append(round((time.monotonic() - opened_at) * 1000, 3))
-                if len(samples) == args.latency_repeats:
-                    ordered = sorted(samples)
-                    latency["repeatPageMs"][page] = {
-                        "samples": samples, "p50": ordered[math.ceil(len(ordered) * 0.50) - 1],
-                        "p95": ordered[math.ceil(len(ordered) * 0.95) - 1]}
+                latency["repeatPageMs"][page] = summarize_samples(samples, args.latency_repeats)
                 if failures:
                     break
         if not failures:
@@ -232,6 +256,10 @@ def main():
         for line in errors[-10:]:
             print(line)
         failures.extend(errors[:1])
+    except (SystemExit, OSError, subprocess.SubprocessError) as exc:
+        # Report startup/IPC failures too, instead of exiting without JSON.
+        failures.append(str(exc))
+        print("실패:", exc)
     finally:
         for proc in reversed(procs):
             proc.terminate()
@@ -242,8 +270,7 @@ def main():
                 proc.kill()
         shutil.rmtree(runtime, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
-    if args.latency_report:
-        print("MM-LATENCY " + json.dumps({"complete": not failures, **latency}, separators=(",", ":")))
+    emit_latency(failures)
     return 1 if failures else 0
 
 

@@ -340,3 +340,24 @@ Component.onCompleted에서 요청한다. 상세 구독/주기적 polling은 유
 deferred deletion 전에 로컬 분석기 실행 요청을 즉시 끈다.
 초기 조회 중복 방지와 창 전환기 즉시 취소 후 재사용 테스트를 추가했다.
 새 head의 CI가 완료되지 않았으므로 실제 통과 여부는 미확인이다.
+
+## 13차: 로딩 벤치마크 관측 품질 및 실패 보고
+
+최신 main 통합으로 12차의 병합 충돌이 해소되었다. 기존 수정은 유지한다.
+`shell_smoke.py --latency-report`의 MM-LATENCY schemaVersion 2는
+runtime 미설치 및 초기 D-Bus/KWin/셸 실행 실패에도 complete:false와
+원인을 기록한다. 일부 반복만 성공해도 samples/expected/complete를
+보존한다. 첫 페이지 호출 및 반복 호출은 모두 pageLoadState의 :empty
+확인 후 시작해 닫기 애니메이션이 섞이지 않도록 한다.
+측정 전용 폴링 기본값은 기존 100ms에서 20ms로 줄이고
+`--latency-poll-ms`(10–1000)를 명시할 수 있다. 일반 smoke는 100ms 유지.
+측정값은 여전히 IPC 왕복 및 스케줄링 비용을 포함하며 첫 화면 페인트가 아니다.
+백엔드(software), 가상 KWin, 출력 크기, 폴링 간격과 반복 수를 보고서에
+포함한다. 이전 schema의 100ms 결과와 직접 배율을 계산하지 않는다.
+
+```sh
+python3 -B tests/test_shell_latency.py
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20 --latency-poll-ms 20
+```
+
+실기기 전체 시작 시간 및 100배 목표는 미검증이다.
