@@ -142,3 +142,26 @@ Loader.Ready 및 itemPage 일치까지 기다린다. 기존 IPC 호환 동작은
 비교하려면 양쪽 리비전에 같은 측정 기준을 사용해야 하며, 구 리비전의 외곽 시트
 준비 응답과 새 리비전의 실제 페이지 준비 응답을 직접 비교하면 안 된다.
 이 응답도 물리 화면에 표시된 첫 프레임을 의미하지 않는다.
+
+## 네이티브 장치 서비스의 초기 응답
+
+데몬은 NetworkManager, BlueZ, UPower, PowerProfiles 읽기를 동시에 시작한다.
+이전에는 네 서비스가 모두 끝난 뒤 고정된 순서로 상태를 전송했지만,
+이제 각 서비스의 읽기 완료 즉시 전송한다. 최대 4초의 서비스별 제한,
+최초 읽기 전 신호 구독, 읽기 후 소유자 재검증, 실패 복구는 그대로 유지한다.
+전체 초기 조회 종료 시간이나 셸 첫 페인트를 4초 단축한다는 의미는 아니다.
+
+활성 D-Bus 서비스 소유자 확인은 NameHasOwner + GetNameOwner 대신
+GetNameOwner 한 번으로 처리한다. 명확한 NameHasNoOwner 오류만 부재로
+인정하고 다른 오류는 기존 실패 경로로 보낸다.
+세션 서비스 상태는 ListNames의 단일 스냅샷에서 허용된 네 이름만 읽으며,
+호출 실패 시 기존 NameHasOwner 조회로 돌아간다. 서비스는 활성화하지 않는다.
+
+```sh
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml initial_readings_do_not_wait_for_slowest_service
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml private_bus_owner_and_session_snapshot_follow_live_names -- --ignored
+```
+
+첫 테스트는 느린 조회를 명시적으로 보류하여 나머지 세 응답이 독립적으로
+도착하는지 검사한다. 두 번째는 격리된 D-Bus에서 소유자 등록/해제와
+허용된 세션 서비스 상태를 검사한다. 물리 장치의 응답 지연은 별도 실측한다.
