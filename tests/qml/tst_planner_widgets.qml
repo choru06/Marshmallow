@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
+import Quickshell
 import "../../companion-shell" as Shell
 
 Item {
@@ -81,6 +82,7 @@ Item {
             secondScreen.message = "";
             entry.clear();
             root.panel = "calendar";
+            Quickshell.clipboardText = "";
             calendar.locale = Qt.locale("en_GB");
             calendar.today = new Date(2024, 1, 28, 12);
             calendar.showToday();
@@ -145,6 +147,8 @@ Item {
             tryVerify(() => !field.visible && selectedDay().activeFocus);
             compareDate(calendar.selectedDate, 2028, 1, 29);
             compare(calendar.monthAnchorDay, 29);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(Quickshell.clipboardText, "2028-02-29", "copy the date selected by direct navigation");
             keyClick(Qt.Key_Right);
             compareDate(calendar.selectedDate, 2028, 2, 1);
             month.forceActiveFocus(Qt.TabFocusReason);
@@ -306,6 +310,49 @@ Item {
             compare(findChild(calendar, "calendarSelectionRow").visible, true);
             compare(findChild(calendar, "calendarToday").visible, true);
             calendarScroll.width = 300;
+        }
+        function test_calendar_relative_day_and_copy_after_selection() {
+            compare(findChild(calendar, "calendarSelectionRow").visible, false);
+            verify(calendar.select(new Date(2024, 2, 1, 12), true));
+            wait(20);
+            const relative = findChild(calendar, "calendarRelativeDay");
+            const copy = findChild(calendar, "calendarCopyDate");
+            compare(relative.text, "2일 후");
+            verify(copy.visible && copy.enabled);
+            verify(copy.width >= 48 && copy.height >= 48);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(Quickshell.clipboardText, "2024-03-01");
+            verify(findChild(calendar, "calendarCopyStatus").text.includes("2024-03-01"));
+            calendar.today = new Date(2024, 2, 2, 0);
+            compare(relative.text, "1일 전");
+            calendar.select(new Date(2024, 1, 29, 12), false);
+            compare(findChild(calendar, "calendarCopyStatus").text, "");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "2024-02-29");
+            calendar.showToday();
+            compare(findChild(calendar, "calendarSelectionRow").visible, false);
+        }
+        function test_calendar_copy_today_and_narrow_layout() {
+            const width = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.select(calendar.today, true);
+                wait(20);
+                const copy = findChild(calendar, "calendarCopyDate");
+                const today = findChild(calendar, "calendarToday");
+                const relative = findChild(calendar, "calendarRelativeDay");
+                compare(relative.text, "오늘");
+                verify(copy.visible && copy.width >= 48 && copy.height >= 48);
+                verify(today.width >= 48 && today.height >= 48);
+                verify(copy.mapToItem(calendar, 0, 0).y > relative.mapToItem(calendar, 0, 0).y);
+                mouseClick(copy);
+                compare(Quickshell.clipboardText, "2024-02-28");
+                mouseClick(today);
+                compare(findChild(calendar, "calendarSelectionRow").visible, false);
+            } finally {
+                calendarScroll.width = width;
+            }
         }
         function test_calendar_clock_ticks_do_not_reselect_or_scroll_same_day() {
             const spy = createTemporaryObject(selectionSpy, root);

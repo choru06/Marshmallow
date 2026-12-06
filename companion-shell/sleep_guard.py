@@ -137,14 +137,22 @@ def native_lock_before_deadline(deadline):
     """
     try:
         state = shell_ipc('lockForSleep', deadline)
-        if state not in ('secure', 'pending'):
-            return None
-        while state == 'pending' and time.monotonic() < deadline:
-            time.sleep(min(.05, max(0, deadline - time.monotonic())))
-            state = shell_ipc('lockState', deadline)
-        return state == 'secure'
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    if state not in ('secure', 'pending'):
+        return None
+    # Once the native locker accepted the request, a failed observation is
+    # not evidence that it stopped. Retry only the read, never another locker.
+    while state == 'pending' and time.monotonic() < deadline:
+        time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            break
+        try:
+            # An empty reply also means the observation was unavailable.
+            state = shell_ipc('lockState', deadline) or 'pending'
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return state == 'secure' and time.monotonic() < deadline
 
 
 def before_sleep(expected):
