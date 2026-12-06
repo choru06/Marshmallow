@@ -61,6 +61,16 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 
 - 캡처 결과를 열거나 이미지로 복사하는 동안에는 다른 화면에서도 새 캡처·기록 지우기·복사 요청을 시작하지 않습니다. 결과 도구가 시간 초과되면 종료를 요청하고 실제 종료를 확인한 뒤 다시 시도할 수 있습니다. 정상 종료 뒤 늦은 결과는 별도로 최대 2초 기다립니다. 실패 상태에 이전 성공 안내를 남기지 않으며 저장한 사진과 최근 기록은 유지합니다.
 
+## 화면 녹화 (독립 세션, 실험적 CLI)
+
+Wayland 세션의 터미널에서 저장소 기준 `python3 -B companion-shell/portal_record.py`를 실행하고 Portal의 화면 선택에서 녹화할 기존 모니터 하나를 허용합니다. 권한을 기억하거나 자동 재요청하지 않습니다. 마이크와 시스템 소리는 녹음하지 않으며, 영상은 VP8/WebM, 30fps 요청으로 인코딩합니다. 터미널의 Ctrl+C로 정상 중지하고 저장합니다. 화면 선택 중 Ctrl+C는 요청을 취소합니다.
+
+실행에는 ScreenCast를 지원하는 실행 중인 XDG Desktop Portal 및 컴포지터 백엔드, PipeWire, PyGObject, GStreamer(`gst-launch-1.0`, `pipewiresrc`, `videoconvert`, `videorate`, `vp8enc`, `webmmux`, `filesink`), FFmpeg의 `ffprobe`가 필요합니다. 아직 자체 컴포지터의 ScreenCast 제공이나 셸 내 녹화 버튼·상단바 상태 표시는 구현하지 않았습니다. 실제 Portal의 공유 표시와 화면 선택 동작은 백엔드에 따릅니다. 실제 녹화·재생 검증 전에는 실험 기능으로 사용하세요.
+
+정상 중지 또는 30분/약 2GiB에 가까운 크기 제한 도달 후 인코더 종료와 첫 영상 패킷을 검사합니다. 정상 결과만 XDG Videos의 `Recordings` (기본 `~/Videos/Recordings`) 아래 새 이름의 0600 WebM으로 공개합니다. 최종 파일은 2GiB를 넘으면 폐기합니다(인코더 버퍼링 중 일시 파일은 그보다 클 수 있음). 권한 회수·Portal 연결 변경·인코더 오류 시 현재 결과를 폐기하며 기존 파일은 덮어쓰지 않습니다. 비정상 강제 종료 시 숨김 임시 파일이 남을 수 있습니다. 영상 전체의 재생 가능 여부나 프레임 품질을 검사하지는 않습니다.
+
+구현 참고: [ScreenCast Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), [Session Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html), [GStreamer gst-launch](https://gstreamer.freedesktop.org/documentation/tools/gst-launch.html).
+
 ## 열린 창에서 찾기
 
 **열린 창 → 창 찾기**에서 창 제목과 앱 이름을 여러 단어로 함께 검색할 수 있습니다. 예를 들어 받은 편지함이 열린 Firefox 창을 `firefox 편지` 또는 `편지 firefox`로 찾고, `받은편지함`처럼 한글 띄어쓰기를 생략해도 찾을 수 있습니다. 초성 및 한·영 입력 상태 보정은 각 검색어에서도 동작합니다. 모든 검색어가 같은 창에 맞아야 하며 현재 화면·작업 공간 필터는 그대로 적용됩니다. 입력만으로 창을 전환하지 않으며, Enter로 현재 결과를 선택하고 Esc로 검색을 닫습니다. 창 제목이나 검색어를 별도로 저장하지 않습니다.
