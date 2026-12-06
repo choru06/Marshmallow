@@ -14,9 +14,10 @@ use smithay::{
             damage::OutputDamageTracker,
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
-                surface::WaylandSurfaceRenderElement, AsRenderElements, Kind, RenderElementStates,
+                surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
+                render_elements, AsRenderElements, Id, Kind, RenderElementStates,
             },
-            Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
+            utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
         },
     },
     desktop::{
@@ -55,6 +56,7 @@ pub struct Scene<'a> {
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
+    pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
 }
 
 impl Scene<'_> {
@@ -67,7 +69,93 @@ impl Scene<'_> {
     }
 }
 
+render_elements! {
+    pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
+    Surface=WaylandSurfaceRenderElement<R>,
+    Preview=SolidColorRenderElement,
+}
+
 type Element<R> = WaylandSurfaceRenderElement<R>;
+
+// Stable identities let the damage tracker invalidate old and new bounds
+// without allocating textures or invalidating the whole output every frame.
+pub struct PreviewPaint {
+    ids: [Id; 9],
+}
+
+impl Default for PreviewPaint {
+    fn default() -> Self {
+        Self { ids: std::array::from_fn(|_| Id::new()) }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewTone {
+    Dark,
+    Light,
+    Fill,
+}
+
+impl PreviewTone {
+    fn color(self) -> Color32F {
+        // Neutral contrast rather than a hard-coded theme accent.
+        // Color32F uses premultiplied RGBA.
+        match self {
+            Self::Dark => Color32F::new(0.0, 0.0, 0.0, 1.0),
+            Self::Light => Color32F::new(1.0, 1.0, 1.0, 1.0),
+            Self::Fill => Color32F::new(0.12, 0.12, 0.12, 0.12),
+        }
+    }
+}
+
+// Two high-contrast 2px outlines and a translucent interior. Every piece
+// stays inside the exact target and does not overlap the other pieces.
+fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>, PreviewTone)> {
+    let mut pieces = Vec::with_capacity(9);
+    let (mut x, mut y, mut w, mut h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+    if w <= 0 || h <= 0 {
+        return pieces;
+    }
+    for tone in [PreviewTone::Dark, PreviewTone::Light] {
+        let t = 2.min(w / 3).min(h / 3);
+        if t == 0 {
+            pieces.push((Rectangle::new((x, y).into(), (w, h).into()), tone));
+            return pieces;
+        }
+        for (px, py, pw, ph) in [(x, y, w, t), (x, y + h - t, w, t),
+                                 (x, y + t, t, h - 2 * t), (x + w - t, y + t, t, h - 2 * t)] {
+            pieces.push((Rectangle::new((px, py).into(), (pw, ph).into()), tone));
+        }
+        x += t;
+        y += t;
+        w -= 2 * t;
+        h -= 2 * t;
+    }
+    if w > 0 && h > 0 {
+        pieces.push((Rectangle::new((x, y).into(), (w, h).into()), PreviewTone::Fill));
+    }
+    pieces
+}
+
+// Round absolute edges so neighbouring pieces meet at fractional scales.
+fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+    let start = rect.loc.to_physical_precise_round(scale);
+    let end = (rect.loc + rect.size.to_point()).to_physical_precise_round(scale);
+    Rectangle::new(start, (end - start).to_size())
+}
+
+impl PreviewPaint {
+    fn elements<R: Renderer + ImportAll>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    where R::TextureId: 'static
+    {
+        preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
+            let geometry = preview_physical_rect(rect, scale);
+            (geometry.size.w > 0 && geometry.size.h > 0).then(|| {
+                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into()
+            })
+        }).collect()
+    }
+}
 
 fn surface_tree<R>(
     renderer: &mut R,
@@ -130,7 +218,7 @@ where
 }
 
 /// Render elements for the whole output, front (topmost) first.
-pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<Element<R>>
+pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll,
     R::TextureId: Clone + Texture + 'static,
@@ -139,10 +227,10 @@ where
     let mut elements = Vec::new();
 
     if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale));
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
     if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale));
+        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
 
     if let Some(lock_surface) = scene.lock {
@@ -153,24 +241,28 @@ where
                 lock_surface.wl_surface(),
                 Point::default(),
                 scale,
-            ));
+            ).into_iter().map(SceneElement::Surface));
         }
         return elements;
     }
 
     let output = scene.output;
-    elements.extend(layer_elements(renderer, output, Layer::Overlay, scale));
+    elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
     if let Some(window) = scene.fullscreen {
-        elements.extend(window_elements(renderer, scene.space, window, scale));
+        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
     }
-    elements.extend(layer_elements(renderer, output, Layer::Top, scale));
+    elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
+    // Above normal windows, below shell overlays, top layers and fullscreen.
+    if let Some((rect, paint)) = scene.snap_preview {
+        elements.extend(paint.elements::<R>(rect, scale));
+    }
     for window in scene.windows.iter().rev() {
         if Some(*window) != scene.fullscreen {
-            elements.extend(window_elements(renderer, scene.space, window, scale));
+            elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
         }
     }
-    elements.extend(layer_elements(renderer, output, Layer::Bottom, scale));
-    elements.extend(layer_elements(renderer, output, Layer::Background, scale));
+    elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));
+    elements.extend(layer_elements(renderer, output, Layer::Background, scale).into_iter().map(SceneElement::Surface));
     elements
 }
 
@@ -328,4 +420,62 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
     let mut writer = encoder.write_header().map_err(|err| encode_err(&err))?;
     writer.write_image_data(rgba).map_err(|err| encode_err(&err))?;
     writer.finish().map_err(|err| encode_err(&err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_pieces_partition_target_without_overlap() {
+        let rect = Rectangle::new((19, 41).into(), (501, 351).into());
+        let pieces = preview_pieces(rect);
+        assert_eq!(pieces.len(), 9);
+        assert_eq!(pieces.iter().map(|(r, _)| r.size.w * r.size.h).sum::<i32>(), 501 * 351);
+        assert_eq!(pieces.last().unwrap().1, PreviewTone::Fill);
+        for (i, (a, _)) in pieces.iter().enumerate() {
+            assert!(a.loc.x >= rect.loc.x && a.loc.y >= rect.loc.y);
+            assert!(a.loc.x + a.size.w <= rect.loc.x + rect.size.w);
+            assert!(a.loc.y + a.size.h <= rect.loc.y + rect.size.h);
+            for (b, _) in &pieces[i + 1..] {
+                assert!(a.loc.x + a.size.w <= b.loc.x || b.loc.x + b.size.w <= a.loc.x
+                    || a.loc.y + a.size.h <= b.loc.y || b.loc.y + b.size.h <= a.loc.y);
+            }
+        }
+    }
+
+    #[test]
+    fn preview_at_fractional_scale_partitions_physical_target() {
+        let paint = PreviewPaint::default();
+        let rect = Rectangle::new((19, 41).into(), (501, 351).into());
+        let scale = Scale::from(1.25);
+        let target = preview_physical_rect(rect, scale);
+        // Round each rectangle's two edges consistently; adjacent parts share
+        // an edge at any fractional scale.
+        let pieces: Vec<_> = preview_pieces(rect).into_iter()
+            .map(|(piece, _)| preview_physical_rect(piece, scale)).collect();
+        assert_eq!(pieces.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), target.size.w * target.size.h);
+        for (i, a) in pieces.iter().enumerate() {
+            assert!(a.loc.x >= target.loc.x && a.loc.y >= target.loc.y);
+            assert!(a.loc.x + a.size.w <= target.loc.x + target.size.w);
+            assert!(a.loc.y + a.size.h <= target.loc.y + target.size.h);
+            for b in &pieces[i + 1..] {
+                assert!(a.loc.x + a.size.w <= b.loc.x || b.loc.x + b.size.w <= a.loc.x
+                    || a.loc.y + a.size.h <= b.loc.y || b.loc.y + b.size.h <= a.loc.y);
+            }
+        }
+        assert_eq!(paint.ids.len(), 9);
+    }
+
+    #[test]
+    fn preview_small_targets_have_no_empty_or_negative_rectangles() {
+        for w in 1..12 {
+            for h in 1..12 {
+                let pieces = preview_pieces(Rectangle::new((0, 0).into(), (w, h).into()));
+                assert!(pieces.len() <= 9);
+                assert!(pieces.iter().all(|(r, _)| r.size.w > 0 && r.size.h > 0));
+                assert_eq!(pieces.iter().map(|(r, _)| r.size.w * r.size.h).sum::<i32>(), w * h);
+            }
+        }
+    }
 }

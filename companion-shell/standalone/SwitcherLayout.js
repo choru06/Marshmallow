@@ -3,7 +3,7 @@
 
 // Keep the familiar desktop card when it fits. Work in logical pixels; only
 // decorations and the optional header yield before the 48px touch target.
-function metrics(width, height, bodySize, controlSize, count, captionSize = 13) {
+function metrics(width, height, bodySize, controlSize, count, captionSize = 13, hasContext = false) {
     const w = Math.max(0, Math.floor(width));
     const h = Math.max(0, Math.floor(height));
     // Even the outer margins must yield if they would steal the minimum hit area.
@@ -31,16 +31,35 @@ function metrics(width, height, bodySize, controlSize, count, captionSize = 13) 
         && contentHeight >= badgeHeight + 4 + 72 + 10 + 2 * line;
     const badgeBand = showBadge ? badgeHeight + 4 : 0;
     const bodyHeight = contentHeight - badgeBand;
-    const candidateIcon = Math.min(72, cardWidth - 2 * cardInset, bodyHeight - 2 * line - 10);
+    // Context is secondary: reserve a separate line only when the title can
+    // still occupy two lines. It may shrink the icon, not the hit target.
+    const contextLine = Math.max(1, Math.ceil(captionSize * 1.5));
+    const contextHeight = hasContext && cardWidth >= 96 && bodyHeight >= 2 * line + 4 + contextLine
+        ? contextLine : 0;
+    const contextGap = contextHeight ? 4 : 0;
+    const titleBodyHeight = Math.max(0, bodyHeight - contextHeight - contextGap);
+    const candidateIcon = Math.min(72, cardWidth - 2 * cardInset, titleBodyHeight - 2 * line - 10);
     const iconSize = candidateIcon >= 24 ? candidateIcon : 0;
     const iconGap = iconSize ? 10 : 0;
-    const titleHeight = Math.min(2 * line, Math.max(0, bodyHeight - iconSize - iconGap));
+    const titleHeight = Math.min(2 * line, Math.max(0, titleBodyHeight - iconSize - iconGap));
     const titleLines = Math.max(1, Math.min(2, Math.floor(titleHeight / line)));
     return {pad, gap, panelWidth, panelHeight, headerHeight, headerGap, cardWidth, cardHeight,
         cardInset, iconSize, iconGap, titleHeight, titleLines,
-        badgeHeight, badgeBand, showBadge};
+        badgeHeight, badgeBand, showBadge, contextHeight, contextGap};
 }
 
 function cardTitle(title, active, showBadge) {
     return active && !showBadge ? "지금 · " + title : title;
+}
+
+
+// Workspace names come from the existing monitor workspace list; an older
+// Hyprland snapshot may expose only a verified numbered workspace instead.
+function windowContext(row, workspaceName) {
+    if (!row) return "";
+    const workspace = typeof workspaceName === "string" && workspaceName.trim() ? workspaceName.trim()
+        : Number.isInteger(row.workspace) && row.workspace >= 1 && row.workspace <= 9999 ? String(row.workspace) : "";
+    const output = typeof row.output === "string" ? row.output.trim() : "";
+    return [row.minimized === true ? "최소화" : "", workspace ? "작업 공간 " + workspace : "", output]
+        .filter(Boolean).join(" · ");
 }

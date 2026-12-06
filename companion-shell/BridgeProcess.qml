@@ -15,8 +15,12 @@ Scope {
     readonly property bool running: active || worker.running
     signal finished(var result)
 
-    function start(command) {
-        if (running || !Array.isArray(command) || !command.length) return false;
+    function start(command) { return startWithEnvironment(command, {}); }
+    // Some helpers take private payloads through their environment, not argv.
+    // Reset it for every accepted request and release it before completion.
+    function startWithEnvironment(command, environment) {
+        if (running || !Array.isArray(command) || !command.length
+                || !environment || typeof environment !== "object" || Array.isArray(environment)) return false;
         active = true;
         timedOut = false;
         worker.reply = "";
@@ -24,6 +28,7 @@ Scope {
         worker.exitDone = false;
         worker.ticket = ++serial;
         worker.command = command;
+        worker.environment = environment;
         worker.running = true;
         launchCheck.restart();
         deadline.restart();
@@ -44,6 +49,7 @@ Scope {
             // exit; never accept an ok:true reply from a failed/crashed helper.
             if (!valid || result.ok || exitStatus !== 0) result = {ok: false, error: "process-exit"};
         } else if (!valid) result = {ok: false, error: "invalid-response"};
+        worker.environment = {};
         active = false;
         finished(result);
     }

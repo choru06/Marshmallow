@@ -6,6 +6,7 @@ import Quickshell.Wayland
 import ".." as Shell
 import "../app-icons" as Artwork
 import "SwitcherLayout.js" as Layout
+import "StandaloneLogic.js" as Standalone
 
 // Alt+Tab / Super+Tab for the standalone session: KWin's tabbox
 // org.marshmallow.switcher, driven by StandaloneWindowMonitor's live window
@@ -78,11 +79,14 @@ Scope {
         if (!canActivate) return [];
         const list = (monitor.windows || []).filter(row => row && row.id !== undefined && row.id !== null && row.id !== "");
         const rank = id => { const at = recent.indexOf(String(id)); return at < 0 ? recent.length : at; };
+        const workspaces = monitor.snapshot && Array.isArray(monitor.snapshot.workspaces)
+            ? monitor.snapshot.workspaces : [];
         return list.map((row, index) => ({row: row, index: index}))
             .sort((a, b) => rank(a.row.id) - rank(b.row.id) || a.index - b.index)
             .map(entry => ({id: String(entry.row.id), title: String(entry.row.title || entry.row.appId || "창"),
                             appId: String(entry.row.appId || ""), icon: String(entry.row.icon || entry.row.appId || ""),
                             active: entry.row.active === true, output: String(entry.row.output || ""),
+                            context: Layout.windowContext(entry.row, Standalone.workspaceLabel(entry.row, workspaces)),
                             revision: presentationRevision}));
     }
     function sameWindow(a, b) {
@@ -250,7 +254,7 @@ Scope {
                 surfaceRole: "panel"
                 readonly property var metrics: Layout.metrics(window.width, window.height,
                     switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length,
-                    switcher.theme.typeScale.caption)
+                    switcher.theme.typeScale.caption, switcher.rows.some(row => row.context !== ""))
                 readonly property real pad: metrics.pad
                 readonly property real cardWidth: metrics.cardWidth
                 readonly property real cardHeight: metrics.cardHeight
@@ -280,7 +284,9 @@ Scope {
                     clip: true
                     verticalAlignment: Text.AlignVCenter
                     text: switcher.currentRow
-                        ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · " + switcher.currentRow.title
+                        ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · "
+                            + (switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
+                            + switcher.currentRow.title
                         : switcher.message
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -357,6 +363,7 @@ Scope {
                         objectName: "nativeSwitcherCard-" + index
                         Accessible.role: Accessible.ListItem
                         Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
+                            + (modelData.context ? ", " + modelData.context : "")
                             + ", " + (index + 1) + "/" + switcher.rows.length
                         Accessible.selected: selected
                         Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
@@ -406,7 +413,7 @@ Scope {
                             anchors.centerIn: parent
                             anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
                             width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
-                            spacing: panel.metrics.iconGap
+                            spacing: 0
                             scale: face.scale
                             Image {
                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -420,6 +427,11 @@ Scope {
                                 asynchronous: true
                                 smooth: true
                             }
+                            Item {
+                                width: 1
+                                height: panel.metrics.iconGap
+                                visible: height > 0
+                            }
                             Text {
                                 objectName: "nativeSwitcherCardTitle"
                                 width: parent.width
@@ -427,7 +439,10 @@ Scope {
                                 clip: true
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
-                                text: Layout.cardTitle(card.modelData.title, card.modelData.active, panel.metrics.showBadge)
+                                text: Layout.cardTitle(
+                                    !panel.metrics.contextHeight && !panel.metrics.headerHeight && card.modelData.context
+                                        ? card.modelData.context + " · " + card.modelData.title : card.modelData.title,
+                                    card.modelData.active, panel.metrics.showBadge)
                                 textFormat: Text.PlainText
                                 wrapMode: Text.Wrap
                                 maximumLineCount: panel.metrics.titleLines
@@ -436,6 +451,28 @@ Scope {
                                 font.family: switcher.theme.fontFamily
                                 font.variableAxes: switcher.theme.fontAxes(card.selected ? Font.Bold : Font.Normal)
                                 font.pixelSize: switcher.theme.typeScale.control
+                            }
+                            Item {
+                                width: 1
+                                height: panel.metrics.contextGap
+                                visible: height > 0 && !!card.modelData.context
+                            }
+                            Text {
+                                objectName: "nativeSwitcherCardContext"
+                                visible: panel.metrics.contextHeight > 0 && !!card.modelData.context
+                                width: parent.width
+                                height: panel.metrics.contextHeight
+                                clip: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                text: card.modelData.context
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: switcher.theme.secondary
+                                font.family: switcher.theme.fontFamily
+                                font.variableAxes: switcher.theme.fontAxes(Font.Normal)
+                                font.pixelSize: switcher.theme.typeScale.caption
+                                Accessible.ignored: true
                             }
                         }
                         // The window already in front.

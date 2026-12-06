@@ -27,7 +27,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -202,6 +202,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
             set_tiled(window, false);
@@ -220,6 +221,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
         self.unmapped.retain(|other| other != window);
@@ -294,6 +296,7 @@ impl State {
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
         }
@@ -318,6 +321,7 @@ impl State {
         }
         let Some(window) = self.focused_window() else { return; };
         if self.stack.move_visible_to_workspace(&window, workspace) {
+            self.clear_drag_snap();
             self.hide_workspace_window(&window);
             self.sync_space();
             self.update_focus();
@@ -364,6 +368,9 @@ impl State {
         }
         debug!(?target, "keyboard focus");
         self.focus = target.clone();
+        if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
+            self.clear_drag_snap();
+        }
 
         let focused_window = match &target {
             Some(FocusTarget::Window(surface)) => Some(surface.clone()),
@@ -479,8 +486,64 @@ impl State {
         with_extra(window, |extra| extra.placement.side().is_some())
     }
 
+    /// A move grab must not remap a window that closed, hid or became fixed.
+    pub fn can_move_floating(&self, window: &Window) -> bool {
+        !self.lock.is_locked()
+            && self.stack.is_visible(window)
+            && self.space.element_location(window).is_some()
+            && !self.is_snapped(window)
+            && !has_state(window, xdg_toplevel::State::Maximized)
+            && !has_state(window, xdg_toplevel::State::Fullscreen)
+    }
+
+    pub fn clear_drag_snap(&mut self) {
+        if self.drag_snap.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    fn clear_drag_snap_for(&mut self, window: &Window) {
+        if self.drag_snap.as_ref().is_some_and(|drag| &drag.window == window) {
+            self.clear_drag_snap();
+        }
+    }
+
+    pub fn drag_snap_candidate(&self, window: &Window) -> Option<(SnapSide, Rectangle<i32, Logical>)> {
+        let drag = self.drag_snap.as_ref()?;
+        if !self.config.drag_snap || &drag.window != window || !self.can_move_floating(window)
+            || self.focused_window().as_ref() != Some(window)
+        {
+            return None;
+        }
+        drag_snap_target(
+            self.output_geometry(), self.usable_area(), drag.start, drag.pointer,
+            window_size_limits(window),
+        )
+    }
+
+    pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
+        let drag = self.drag_snap.as_ref()?;
+        self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)
+    }
+
+    pub fn floating_drag_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        with_extra(window, |extra| extra.placement.original())
+            .map(|rect| self.reachable_restore_rect(window, rect))
+            .or_else(|| self.window_geometry_for_restore(window))
+    }
+
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        if !self.stack.is_visible(window)
+        self.apply_snap(window, side, None);
+    }
+
+    pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
+        if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
+            self.apply_snap(window, side, Some(original));
+        }
+    }
+
+    fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+        if self.lock.is_locked() || !self.stack.is_visible(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
             return;
@@ -495,7 +558,7 @@ impl State {
             return;
         };
         let Some(toplevel) = window.toplevel() else { return; };
-        let current = self.window_geometry_for_restore(window);
+        let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
         set_tiled(window, true);
@@ -552,6 +615,7 @@ impl State {
             return;
         }
         if maximized {
+            self.clear_drag_snap_for(window);
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
             with_extra(window, |extra| extra.placement.enter(current, None));
@@ -585,6 +649,7 @@ impl State {
             return;
         }
         if fullscreen {
+            self.clear_drag_snap_for(window);
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
@@ -655,6 +720,7 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
             return;
         }
