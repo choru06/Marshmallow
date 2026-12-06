@@ -408,6 +408,9 @@ Item {
             card.visible=false;
             compare(card.searchIndex,null);
             card.visible=true;
+            compare(search.text,"");
+            compare(card.searchIndex,null);
+            search.text="foo";
             verify(card.searchIndex !== null);
             search.text="";
             compare(card.searchIndex,null);
