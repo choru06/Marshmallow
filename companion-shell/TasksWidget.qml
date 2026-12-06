@@ -120,7 +120,7 @@ ColumnLayout {
     // Shared settings updates and search change the view, not the identity
     // of surviving task controls. Update just the changed roles and keys.
     function syncRows() {
-        if (!taskRows) return;
+        if (!taskRows || !Array.isArray(shownItems)) return;
         const values = Object.create(null);
         const keys = [];
         for (const item of shownItems) {

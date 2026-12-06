@@ -463,6 +463,10 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
                 tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: false}]}));
             root.panel = "tasks";
+            tryVerify(() => {
+                const row = findChild(tasks, "taskToggle_b");
+                return row && row.visible && row.width >= 48;
+            });
             const first = findChild(tasks, "taskToggle_a");
             const second = findChild(tasks, "taskToggle_b");
             const edit = findChild(tasks, "taskEdit_b");
@@ -486,7 +490,7 @@ Item {
             // Removing a different task must not recreate or refocus b.
             verify(secondScreen.remove("a"));
             finishWrites();
-            verify(findChild(tasks, "taskToggle_a") === null);
+            tryVerify(() => findChild(tasks, "taskToggle_a") === null);
             compare(findChild(tasks, "taskToggle_b"), second);
             verify(second.activeFocus);
             keyClick(Qt.Key_Down);
