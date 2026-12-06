@@ -2312,6 +2312,27 @@ Item {
             verify(findChild(controls, "openDock") === null, "the app bar has its own gesture and key");
             compare(scene.actions.length, 4);
         }
+        function test_shortcuts_show_two_rows_at_normal_width_and_reflow_for_large_type() {
+            scene.notify = {count: 2};
+            controls.width = 368;
+            const grid = findChild(controls, "shellPageShortcuts");
+            tryCompare(grid, "columns", 3);
+            const notifications = button("notificationCenter");
+            const capture = button("captureScreen");
+            compare(button("openTasks").y, notifications.y);
+            verify(capture.y > notifications.y);
+            compare(button("openTips").y, capture.y);
+            verify(notifications.stacked);
+            for (const id of ["notificationCenter", "openMemo", "openTasks", "captureScreen", "appearanceTab", "openTips"]) {
+                const tile = button(id);
+                verify(tile.width >= 48 && tile.height >= 48);
+                verify(tile.mapToItem(controls, tile.width, 0).x <= controls.width);
+            }
+            config.textScale = 1.3;
+            tryCompare(grid, "columns", 2);
+            verify(!notifications.stacked);
+            verify(button("openTips").mapToItem(controls, button("openTips").width, 0).x <= controls.width);
+        }
         function test_shortcut_editor_moves_hides_and_restores() {
             activate("editShortcuts");
             const editor = findChild(controls, "shortcutEditor");
