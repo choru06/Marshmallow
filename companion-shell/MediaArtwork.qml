@@ -20,7 +20,8 @@ Rectangle {
     radius: 14
     color: backgroundColor
     Accessible.role: Accessible.Graphic
-    Accessible.name: title ? title + " 앨범 표지" : "앨범 표지"
+    // A missing or broken cover is announced as missing, not as a picture.
+    Accessible.name: (title ? title + " " : "") + (showingArtwork ? "앨범 표지" : "앨범 표지 없음")
 
     function permittedSource(url, policy) {
         if (policy === "off" || typeof url !== "string" || url.length > 4096) return "";
@@ -37,6 +38,7 @@ Rectangle {
     }
 
     ShellGlyph {
+        objectName: "mediaArtworkPlaceholder"
         anchors.centerIn: parent
         width: 24
         height: 24

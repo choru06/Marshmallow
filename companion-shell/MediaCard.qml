@@ -170,13 +170,18 @@ Rectangle {
                     font.pixelSize: card.theme.typeScale.control
                     color: card.theme.ink
                     Accessible.role: Accessible.StaticText
+                    // The elided line is for the eye; the whole title is read out.
+                    Accessible.name: text
                     ToolTip.visible: titlePointer.hovered && truncated
                     ToolTip.text: text
                     ToolTip.delay: 600
                     HoverHandler { id: titlePointer }
                 }
                 Text {
+                    objectName: "mediaCardArtist"
                     Layout.fillWidth: true
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                     text: card.playback.artist || "아티스트 정보 없음"
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -373,7 +378,8 @@ Rectangle {
             theme: card.theme
             media: card.playback
             Layout.fillWidth: true
-            visible: card.playback.duration > 0 && card.playback.positionSupported === true
+            // A live stream has no length but still shows how long it has played.
+            visible: card.playback.positionSupported === true
         }
         GridLayout {
             readonly property bool narrow: content.width < 272

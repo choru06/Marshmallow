@@ -73,6 +73,7 @@ Item {
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: state }
 
     Component { id: standaloneHandle; Shell.SheetHandle { x: 30; y: 30 } }
+    Component { id: handleSpy; SignalSpy { signalName: "dismissed" } }
     Component {
         id: shadowFixture
         Item {
@@ -316,6 +317,20 @@ Item {
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
         }
+        function test_handle_closes_from_keyboard_and_assistive_press() {
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
+            const spy = createTemporaryObject(handleSpy, root, {target: handle});
+            handle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(spy.count, 1, "Return closes, as the description promises");
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(spy.count, 2, "keypad Enter closes too");
+            keyClick(Qt.Key_Space);
+            compare(spy.count, 3);
+            handle.Accessible.pressAction();
+            compare(spy.count, 4, "one assistive press closes once");
+            compare(handle.Accessible.role, Accessible.Button);
+        }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             waitForRendering(handle);
@@ -459,6 +474,18 @@ Item {
             compare(surface.predictiveVisible, false);
             release(next);
             compare(state.page, "controls");
+        }
+        function test_shortcut_guide_is_a_sub_page_of_controls() {
+            state.openPage("shortcuts");
+            wait(100);
+            compare(findChild(surface, "sheetTitle").text, "키보드 단축키");
+            const loader = findChild(surface, "sheetPage");
+            tryCompare(loader, "status", Loader.Ready);
+            tryVerify(() => findChild(loader.item, "shortcutGuideScroll") !== null);
+            verify(findChild(loader.item, "shortcut_global_apps") !== null);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "controls", "Esc returns to the control center first");
         }
         function test_predictive_back_releases_destination_on_recipe_edit() {
             state.openPage("tips");

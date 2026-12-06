@@ -133,6 +133,7 @@ Item {
         }
         function init() {
             launcher.category = "";
+            launcher.settingsMode = false;
             search.text = "";
             model.page = "apps";
             model.customization = "";
@@ -781,17 +782,47 @@ Item {
             search.text = "설정: 밝기";
             compare(launcher.actions[0].label, "화면 밝기");
         }
+        function test_settings_entry_browses_all_and_keeps_namespace_when_cleared() {
+            fixture.width = 400;
+            fixture.height = 650;
+            const entry = findChild(launcher, "settingsSearchEntry");
+            verify(entry.visible && entry.height >= 48);
+            entry.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(launcher, "settingsSearching", true);
+            verify(launcher.actions.length > 20);
+            verify(!findChild(launcher, "categoryStrip").visible);
+            compare(findChild(launcher, "settingsResultCount").text, "설정 " + launcher.actions.length + "개");
+            search.text = "설정: 최근 파일";
+            compare(launcher.actions[0].label, "최근 파일");
+            model.focusSetting = target => { model.customizationTarget = target; };
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(model.page, "controls");
+            compare(model.customizationTarget, "recentFilesToggle");
+            model.page = "apps";
+            search.text = "settings: no-such-setting";
+            compare(findChild(launcher, "noResultsText").text, "맞는 설정이 없습니다.");
+            keyClick(Qt.Key_Escape);
+            compare(search.text, "");
+            verify(launcher.settingsSearching);
+            verify(launcher.actions.length > 20);
+            keyClick(Qt.Key_Escape);
+            verify(!launcher.settingsSearching);
+            verify(findChild(launcher, "categoryStrip").visible);
+        }
         function test_browsing_settings_scrolls_within_the_sheet() {
             fixture.height = 500;
             search.text = "설정:";
-            compare(launcher.actions.length, 10);
+            verify(launcher.actions.length > 20);
             waitForPolish(launcher);
             const scroll = findChild(launcher, "actionScroll");
             tryVerify(() => scroll.contentHeight > scroll.height);
             verify(scroll.y + scroll.height <= launcher.height + 1);
             search.forceActiveFocus(Qt.TabFocusReason);
-            for (let index = 0; index < 10; index++) keyClick(Qt.Key_Down);
-            const last = findChild(launcher, "quickAction-9");
+            const count = launcher.actions.length;
+            for (let index = 0; index < count; index++) keyClick(Qt.Key_Down);
+            const last = findChild(launcher, "quickAction-" + (count - 1));
             verify(last.activeFocus);
             verify(scroll.contentY > 0, "the focused row is scrolled into view");
         }
@@ -871,7 +902,7 @@ Item {
             compare(launcher.settingsMode, true);
             compare(launcher.settingsSearching, true);
             verify(findChild(launcher, "settingsModeHeader").visible);
-            compare(launcher.actions.length, 10);
+            verify(launcher.actions.length > 20);
             compare(actions.visible, false);
             search.text = "글꼴";
             compare(launcher.actions[0].label, "글꼴");
