@@ -96,6 +96,7 @@ Scope {
     readonly property bool captureReady: capabilityMonitor.state.capture
     property bool calendarOpen: false
     property var captureTool: null
+    property var recordingTool: null
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
@@ -177,6 +178,7 @@ Scope {
         function onWindowsChanged() { scene.refreshWindows(); }
         function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onRadioBusyChanged() { if (!scene.taskMonitor.radioBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
             if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
@@ -1325,18 +1327,33 @@ Scope {
         return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
     function startNativeAudio(verb,arg) {
+        audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
+        if (!audioConfirm.token) return false;
+        actionMessage = "";
         let expected = null;
         try { expected = audioState.requestSound(verb,arg); } catch (_) {}
-        if (!expected) { finishNativeRadio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return; }
+        if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
         audioConfirm.restart();
+        return true;
+    }
+    function finishNativeAudio(result) {
+        const token = audioConfirm.token;
+        audioConfirm.token = 0;
+        deviceState.finishMutation(token, result);
+        if (!result.ok) {
+            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+            actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+        }
+        Qt.callLater(nextAction);
     }
     Timer {
         id: audioConfirm
         interval: 150
         repeat: true
         property var expected: null
+        property int token: 0
         property int attempts: 0
         onTriggered: {
             attempts++;
@@ -1344,7 +1361,7 @@ Scope {
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
-                scene.finishNativeRadio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
+                scene.finishNativeAudio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
                     message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }
         }
@@ -1352,8 +1369,20 @@ Scope {
     function nativeRadio(verb) {
         return standaloneMonitor && taskMonitor.canRadio(verb);
     }
+    function nativeMutationScope(verb) {
+        if (nativeAudio(verb)) return "audio";
+        if (!nativeRadio(verb)) return "";
+        if (verb === "brightness") return "backlight";
+        if (["wifi","wifi-connect","wifi-join-secure"].includes(verb)) return "network";
+        if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
+        return verb === "power-profile" ? "power-profiles" : "";
+    }
     function deviceActionBlocked(verb) {
-        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+        if (!deviceVerbs.includes(verb)) return false;
+        const scope = nativeMutationScope(verb);
+        if (scope === "audio") return !deviceState.canBeginScopedMutation(scope);
+        if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusy;
+        return deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy);
     }
     function finishNativeRadio(result) {
         const token = action.mutationToken;
@@ -1375,10 +1404,10 @@ Scope {
     // must not. A busy shell refuses the join instead of holding it.
     function joinSecureWifi(network, password) {
         if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
-                || deviceState.mutationBusy || taskMonitor.actionBusy) return false;
+                || !deviceState.canBeginScopedMutation("network") || taskMonitor.radioBusy) return false;
         actionMessage = "";
         action.verb = "wifi-join-secure";
-        action.mutationToken = deviceState.beginMutation(scene);
+        action.mutationToken = deviceState.beginScopedMutation(scene, "network");
         if (!action.mutationToken || !taskMonitor.sendWifiJoin(network, password, scene)) {
             const token = action.mutationToken;
             action.mutationToken = 0;
@@ -1505,7 +1534,12 @@ Scope {
             startAction(verb,arg);
             return true;
         }
-        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
+        // PipeWire writes are independently confirmed; do not wait for a
+        // native D-Bus radio request on this or another output.
+        if (nativeAudio(verb) && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
+            return startNativeAudio(verb,arg);
+        if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)
+                || (audioConfirm.token && !nativeRadio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const queued = ActionQueue.append(actionQueue, verb, arg, 8);
             if (queued) actionQueue = queued;
@@ -1517,9 +1551,12 @@ Scope {
     }
     function startAction(verb, arg) {
         actionMessage = "";
-        action.verb = verb;
-        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
         if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
+        action.verb = verb;
+        const scope = nativeMutationScope(verb);
+        action.mutationToken = deviceVerbs.includes(verb)
+            ? (scope ? deviceState.beginScopedMutation(scene,scope) : deviceState.beginMutation(scene)) : 0;
+        if (deviceVerbs.includes(verb) && !action.mutationToken) return;
         if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
             finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
             return;
@@ -1541,8 +1578,10 @@ Scope {
         action.start(command);
     }
     function nextAction() {
-        if (action.running || action.mutationToken || actionQueue.length === 0) return;
+        if (action.running || actionQueue.length === 0) return;
         const next = actionQueue[0];
+        if (action.mutationToken && !nativeAudio(next[0])) return;
+        if (audioConfirm.token && !nativeRadio(next[0]) && !nativeAudio(next[0])) return;
         if (deviceActionBlocked(next[0])) return;
         actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);
@@ -1552,6 +1591,7 @@ Scope {
         function onMutationBusyChanged() {
             if (!scene.deviceState.mutationBusy) Qt.callLater(scene.nextAction);
         }
+        function onScopedMutationsChanged() { Qt.callLater(scene.nextAction); }
     }
     function parse(text) {
         return ActionQueue.response(text);
@@ -2239,12 +2279,22 @@ Scope {
                 transform: Translate { x: statusPull.offset.x; y: statusPull.offset.y }
                 Text {
                     // On a narrow screen the date gives way so the island keeps the centre.
-                    visible: scene.targetScreen.width >= 720
+                    visible: scene.targetScreen.width >= 720 && !(scene.recordingTool && scene.recordingTool.busy)
                     text: Qt.locale("ko_KR").toString(scene.clock.date, "M월 d일 ddd")
                     font.family: scene.theme.fontFamily
                     font.pixelSize: 14
                     font.variableAxes: scene.theme.fontAxes(Font.Normal)
                     color: scene.theme.secondary
+                }
+                Text {
+                    visible: !!scene.recordingTool && scene.recordingTool.busy
+                    text: visible ? scene.recordingTool.statusLabel : ""
+                    font.family: scene.theme.fontFamily
+                    font.pixelSize: 13
+                    font.weight: Font.Bold
+                    font.variableAxes: scene.theme.fontAxes(Font.Bold)
+                    color: scene.theme.berry
+                    Accessible.ignored: true
                 }
                 ShellGlyph {
                     visible: !!scene.device && !!scene.device.wifi && scene.device.wifi.enabled === true && scene.device.wifi.name !== ""
@@ -2352,6 +2402,7 @@ Scope {
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
                 + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
+                + (scene.recordingTool && scene.recordingTool.busy ? ", " + scene.recordingTool.statusLabel : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
                 + (batterySegment.visible ? ", " + batterySegment.statusName : "")

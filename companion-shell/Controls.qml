@@ -18,6 +18,7 @@ Item {
     id: controls
     required property var stateModel
     readonly property var theme: stateModel.theme
+    readonly property var recording: stateModel.recordingTool ?? null
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     // Read the shared, validated source rather than caching a device snapshot.
@@ -700,6 +701,7 @@ Item {
         return theme.setOption(key,value);
     }
     property bool infoExpanded: false
+    property bool inputCheckExpanded: false
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
@@ -768,6 +770,7 @@ Item {
         }
     }
     onInfoExpandedChanged: if (!infoExpanded) {
+        inputCheckExpanded = false;
         breakdownAccept = false;
         storageGroupAccept = false;
         storageBreakdown = null;
@@ -2865,6 +2868,75 @@ Item {
                 }
             }
 
+            Group {
+                objectName: "screenRecordingCard"
+                visible: controls.stateModel.standaloneMode === true && !!controls.recording
+                theme: controls.theme
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 12
+                    spacing: 8
+                    ToolLabel {
+                        theme: controls.theme
+                        heading: true
+                        text: controls.recording && controls.recording.busy
+                            ? controls.recording.statusLabel + (controls.recording.phase === "recording" ? " · " + controls.recording.elapsedLabel : "")
+                            : "화면 녹화"
+                    }
+                    ToolLabel {
+                        theme: controls.theme
+                        text: controls.recording && controls.recording.message
+                            ? controls.recording.message : "화면 하나 · 소리 없음"
+                        Accessible.role: Accessible.StaticText
+                    }
+                    TouchButton {
+                        objectName: "screenRecordingToggle"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        text: controls.recording && controls.recording.busy
+                            ? controls.recording.phase === "stopping" ? "종료 중" : controls.recording.phase === "selecting" ? "선택 취소" : "녹화 중지"
+                            : "녹화 시작"
+                        enabled: !!controls.recording && (controls.recording.busy ? controls.recording.stoppable : controls.recording.allowed)
+                        strong: true
+                        property var pressedIntent
+                        function intent() {
+                            const recording = controls.recording;
+                            return recording ? {target:recording, generation:recording.generation, stop:recording.busy} : null;
+                        }
+                        onPressed: pressedIntent = intent()
+                        onCanceled: pressedIntent = undefined
+                        onClicked: {
+                            const target = pressedIntent === undefined ? intent() : pressedIntent;
+                            pressedIntent = undefined;
+                            const current = intent();
+                            if (!target || !current || target.target !== current.target
+                                    || target.generation !== current.generation || target.stop !== current.stop) return;
+                            if (target.stop) target.target.stop();
+                            else target.target.start();
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        visible: !!controls.recording && controls.recording.lastPath !== ""
+                        columns: width >= 260 ? 2 : 1
+                        TouchButton {
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: "저장 폴더"
+                            enabled: !!controls.recording && !controls.recording.busy
+                            onClicked: controls.recording.openFolder()
+                        }
+                        TouchButton {
+                            theme: controls.theme
+                            Layout.fillWidth: true
+                            text: "영상 경로 복사"
+                            enabled: !!controls.recording && !controls.recording.busy
+                            onClicked: controls.recording.copyPath()
+                        }
+                    }
+                }
+            }
+
             // The same timer is available in the widget board and the island.
             // Idle, it is one slim "타이머 시작" row whose choices open in place;
             // running or finished, it becomes the full card.
@@ -3895,6 +3967,23 @@ Item {
                         divider: false
                         Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
                         onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                DisclosureRow {
+                    objectName: "inputCheckToggle"
+                    text: qsTr("키보드·마우스 테스트")
+                    symbol: "input-keyboard"
+                    expanded: controls.inputCheckExpanded
+                    onClicked: controls.inputCheckExpanded = !controls.inputCheckExpanded
+                }
+                Reveal {
+                    expanded: controls.inputCheckExpanded && controls.infoExpanded
+                    opener: () => { controls.inputCheckExpanded = true; }
+                    InputCheckCard {
+                        objectName: "inputCheckCard"
+                        theme: controls.theme
+                        requested: controls.visible && controls.infoExpanded && controls.inputCheckExpanded
                     }
                 }
 

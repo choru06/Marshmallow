@@ -106,7 +106,12 @@ def safe_preview_html(source, fixed_font="monospace"):
 
 def render_preview(body):
     """Parse with Qt's native Markdown reader, without laying out resources."""
-    if type(body) is not str or len(body) > MAX_BODY or body.count("\n") >= MAX_PREVIEW_LINES:
+    if type(body) is not str or len(body) > MAX_BODY:
+        raise NotesError("preview-limit")
+    # Match document import: CRLF and lone CR are Markdown line endings too.
+    # Normalize only the preview, not the stored note or its size limit.
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
+    if body.count("\n") >= MAX_PREVIEW_LINES:
         raise NotesError("preview-limit")
     # Import lazily so the HTML boundary can be tested without Qt.
     from PySide6.QtCore import QByteArray

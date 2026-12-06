@@ -257,6 +257,10 @@ ShellRoot {
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput
     }
+    RecordingState {
+        id: sharedRecording
+        allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
+    }
     RemoteState { id: sharedRemote }
     SpectrumState { id: spectrumMonitor }
     // One player choice for every output. A missing MPRIS service only hides media.
@@ -494,6 +498,7 @@ ShellRoot {
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
+            recordingTool: sharedRecording
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
             sharedSpectrum: spectrumMonitor
