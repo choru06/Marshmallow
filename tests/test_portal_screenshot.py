@@ -12,7 +12,7 @@ class ScreenshotTests(unittest.TestCase):
         bus.immediate = True
         self.assertEqual(picker.request_screenshot(bus, FakeGio, FakeGLib(bus), lambda: False),
                          Path('/tmp/screen shot.png'))
-        call = bus.calls[-1]
+        call = next(call for call in bus.calls if call[3] == 'Screenshot')
         self.assertEqual((call[2], call[3]), (picker.SCREENSHOT, 'Screenshot'))
         parent, options = call[4].unpack()
         self.assertEqual(parent, '')
@@ -26,7 +26,7 @@ class ScreenshotTests(unittest.TestCase):
             bus.immediate = True
             with self.assertRaises(error):
                 picker.request_screenshot(bus, FakeGio, FakeGLib(bus), lambda: False)
-            self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get', 'Screenshot'])
+            self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get', 'GetNameOwner', 'Screenshot', 'GetNameOwner'])
 
     def test_version_one_is_not_interactive_and_never_submits(self):
         bus = FakeBus()
@@ -43,13 +43,31 @@ class ScreenshotTests(unittest.TestCase):
 
     def test_cancellation_while_waiting_closes_own_request(self):
         bus = FakeBus(None)
-        checks = iter((False, False, True, True))
+        checks = iter((False, False, False, True, True))
         def cancelled():
             return next(checks)
         with self.assertRaises(picker.PortalCancelled):
             picker.request_screenshot(bus, FakeGio, FakeGLib(bus), cancelled)
         self.assertEqual(bus.calls[-1][3], 'Close')
         self.assertEqual(bus.calls[-1][1], bus.path)
+
+    def test_cancellation_during_owner_recheck_never_submits(self):
+        bus = FakeBus()
+        checks = iter((False, True))
+        with self.assertRaises(picker.PortalCancelled):
+            picker.request_screenshot(bus, FakeGio, FakeGLib(bus), lambda: next(checks))
+        self.assertNotIn('Screenshot', [call[3] for call in bus.calls])
+        self.assertIsNone(bus.callback)
+        self.assertIsNone(bus.owner_callback)
+
+    def test_owner_loss_aborts_screenshot_and_closes_original_request(self):
+        bus = FakeBus(None)
+        bus.owner_transition = (':1.7', ':1.8')
+        with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+            picker.request_screenshot(bus, FakeGio, FakeGLib(bus), lambda: False)
+        self.assertEqual(bus.calls[-1][3], 'Close')
+        self.assertEqual(bus.calls[-1][0], ':1.7')
+        self.assertIsNone(bus.owner_callback)
 
     def test_bad_screenshot_uri_is_rejected(self):
         for uri in ('https://example.org/a.png', 'file://remote/tmp/a.png', 'file:///tmp/a%00.png'):

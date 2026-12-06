@@ -24,13 +24,19 @@ class Loop:
         self.bus = bus
 
     def run(self):
-        if self.bus.response is None:
+        if self.bus.owner_transition is not None:
+            self.bus.change_owner(*self.bus.owner_transition)
+            if self.bus.response is not None:
+                self.bus.deliver()
+            if not self.bus.quit_called:
+                self.bus.timer()
+        elif self.bus.response is None:
             self.bus.timer()
         else:
             self.bus.deliver()
 
     def quit(self):
-        pass
+        self.bus.quit_called = True
 
 
 class FakeBus:
@@ -43,6 +49,11 @@ class FakeBus:
         self.immediate = False
         self.open_error = False
         self.closed = False
+        self.owner_callback = None
+        self.owner_transition = None
+        self.owner_after_probe = ':1.7'
+        self.owner_reads = 0
+        self.quit_called = False
 
     def get_unique_name(self):
         return ':1.42'
@@ -50,7 +61,8 @@ class FakeBus:
     def call_sync(self, name, path, interface, method, parameters, reply_type, flags, timeout, cancellable):
         self.calls.append((name, path, interface, method, parameters, flags))
         if method == 'GetNameOwner':
-            return Variant('(s)', (':1.7',))
+            self.owner_reads += 1
+            return Variant('(s)', (':1.7' if self.owner_reads == 1 else self.owner_after_probe,))
         if method == 'Get':
             return Variant('(v)', (self.version,))
         if method in ('OpenFile', 'Screenshot'):
@@ -66,13 +78,25 @@ class FakeBus:
         raise AssertionError(method)
 
     def signal_subscribe(self, name, interface, member, path, arg0, flags, callback, data):
+        if member == 'NameOwnerChanged':
+            assert (name, interface, path, arg0) == (picker.BUS, picker.BUS, picker.BUS_PATH, picker.PORTAL)
+            self.owner_callback = callback
+            return 10
         self.path, self.callback = path, callback
         self.subscribed = (name, interface, member, path)
         return 9
 
     def signal_unsubscribe(self, subscription):
-        assert subscription == 9
-        self.callback = None
+        if subscription == 10:
+            self.owner_callback = None
+        else:
+            assert subscription == 9
+            self.callback = None
+
+    def change_owner(self, old, new):
+        if self.owner_callback is not None:
+            self.owner_callback(self, picker.BUS, picker.BUS_PATH, picker.BUS,
+                                'NameOwnerChanged', Variant('(sss)', (picker.PORTAL, old, new)), None)
 
     def deliver(self):
         self.callback(self, ':1.7', self.path, picker.REQUEST, 'Response', Variant('(ua{sv})', self.response), None)
@@ -117,11 +141,11 @@ class PortalPickerTests(unittest.TestCase):
         bus = FakeBus()
         bus.immediate = True
         self.assertEqual(self.request(bus), Path('/tmp/my photo.png'))
-        self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get', 'OpenFile'])
+        self.assertEqual([call[3] for call in bus.calls], ['GetNameOwner', 'Get', 'GetNameOwner', 'OpenFile', 'GetNameOwner'])
         name, interface, member, path = bus.subscribed
         self.assertEqual((name, interface, member), (':1.7', picker.REQUEST, 'Response'))
         self.assertTrue(path.startswith('/org/freedesktop/portal/desktop/request/1_42/mm_'))
-        options = bus.calls[-1][4].unpack()[2]
+        options = next(call for call in bus.calls if call[3] == 'OpenFile')[4].unpack()[2]
         self.assertFalse(options['multiple'].unpack())
         self.assertTrue(all(call[-1] == 1 for call in bus.calls))
         self.assertIsNone(bus.callback)
@@ -149,6 +173,56 @@ class PortalPickerTests(unittest.TestCase):
             self.assertEqual(bus.calls[-1][1], bus.path)
             self.assertEqual(bus.calls[-1][0], ':1.7')
             self.assertIsNone(bus.callback)
+
+    def test_owner_disappears_while_waiting_without_timeout(self):
+        for new_owner in ('', ':1.8'):
+            with self.subTest(new_owner=new_owner):
+                bus = FakeBus(None)
+                bus.owner_transition = (':1.7', new_owner)
+                with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+                    self.request(bus)
+                self.assertTrue(bus.quit_called)
+                self.assertIsNone(bus.callback)
+                self.assertIsNone(bus.owner_callback)
+                self.assertEqual(bus.calls[-1][3], 'Close')
+                self.assertEqual(bus.calls[-1][0], ':1.7')
+
+    def test_late_response_after_owner_loss_is_rejected(self):
+        bus = FakeBus()
+        bus.owner_transition = (':1.7', ':1.8')
+        with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+            self.request(bus)
+        self.assertIsNone(bus.owner_callback)
+        self.assertEqual([call[3] for call in bus.calls].count('OpenFile'), 1)
+
+    def test_owner_changed_before_submit_does_not_open_or_fallback(self):
+        bus = FakeBus()
+        bus.owner_after_probe = ':1.8'
+        with patch.object(picker, 'portal_select', side_effect=lambda kind: self.request(bus)), \
+             patch.object(picker.subprocess, 'run') as fallback, self.assertRaisesRegex(ValueError, 'Portal service changed'):
+            picker.pick_image('palette')
+        fallback.assert_not_called()
+        self.assertNotIn('OpenFile', [call[3] for call in bus.calls])
+        self.assertNotIn('Close', [call[3] for call in bus.calls])
+        self.assertIsNone(bus.callback)
+        self.assertIsNone(bus.owner_callback)
+
+    def test_owner_changed_before_return_rejects_queued_response(self):
+        bus = FakeBus()
+        original = bus.deliver
+        def deliver():
+            original()
+            bus.owner_after_probe = ':1.8'
+        bus.deliver = deliver
+        with self.assertRaisesRegex(ValueError, 'Portal service changed'):
+            self.request(bus)
+        self.assertIsNone(bus.owner_callback)
+
+    def test_unrelated_owner_transition_does_not_cancel(self):
+        bus = FakeBus()
+        bus.owner_transition = (':1.99', ':1.8')
+        self.assertEqual(self.request(bus), Path('/tmp/my photo.png'))
+        self.assertIsNone(bus.owner_callback)
 
     def test_unavailable_version_does_not_open(self):
         bus = FakeBus()
