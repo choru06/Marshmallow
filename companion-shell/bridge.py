@@ -808,6 +808,130 @@ def home_storage():
     return {"total": total, "available": available}
 
 
+def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
+    """Bounded read-only allocated-byte estimate of immediate home groups.
+
+    Use directory descriptors, do not follow symlinks or open file contents.
+    Results are observations, not reclaimable bytes or filesystem totals.
+    """
+    home = Path.home() if home is None else Path(home)
+    if not home.is_absolute() or home == Path("/"):
+        raise BridgeError("storage-unavailable", "홈 폴더를 확인하지 못했습니다.")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    deadline = time.monotonic() + seconds
+    scanned = 0
+    partial = False
+    stopped = False
+    seen_dirs = set()
+    rows = []
+
+    def entries(fd):
+        nonlocal scanned, partial, stopped
+        try:
+            with os.scandir(fd) as stream:
+                for entry in stream:
+                    if scanned >= max_entries or time.monotonic() >= deadline:
+                        partial = stopped = True
+                        return
+                    scanned += 1
+                    try:
+                        yield entry.name, entry.stat(follow_symlinks=False)
+                    except OSError:
+                        partial = True
+        except OSError:
+            partial = True
+
+    def allocated(info, seen_files):
+        nonlocal partial
+        identity = (info.st_dev, info.st_ino)
+        if info.st_nlink > 1:
+            if identity in seen_files:
+                return 0
+            seen_files.add(identity)
+        size = info.st_blocks * 512
+        if not 0 <= size <= 2**53 - 1:
+            partial = True
+            return 0
+        return size
+
+    def directory(fd, name, expected, depth, seen_files):
+        nonlocal partial
+        if depth > 24:
+            partial = True
+            return 0
+        child = None
+        try:
+            child = os.open(name, flags, dir_fd=fd)
+            actual = os.fstat(child)
+            identity = (actual.st_dev, actual.st_ino)
+            if identity != (expected.st_dev, expected.st_ino) or identity in seen_dirs:
+                partial = True
+                return 0
+            seen_dirs.add(identity)
+            size = 0
+            for nested, info in entries(child):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    size += allocated(info, seen_files)
+                elif stat.S_ISDIR(info.st_mode):
+                    size += directory(child, nested, info, depth + 1, seen_files)
+                if stopped:
+                    break
+            if size > 2**53 - 1:
+                partial = True
+                return 0
+            return size
+        except OSError:
+            partial = True
+            return 0
+        finally:
+            if child is not None:
+                os.close(child)
+
+    def displayable(name):
+        return (0 < len(name) <= 255 and not any(
+            ord(c) < 32 or 127 <= ord(c) <= 159 or 0xd800 <= ord(c) <= 0xdfff
+            or c in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+            for c in name))
+
+    try:
+        resolved = home.resolve(strict=True)
+        if resolved == Path("/"):
+            raise ValueError("Refusing filesystem root")
+        root = os.open(resolved, flags)
+        try:
+            info = os.fstat(root)
+            device = info.st_dev
+            seen_dirs.add((device, info.st_ino))
+            direct = 0
+            direct_seen = set()
+            for name, info in entries(root):
+                if info.st_dev != device:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    direct += allocated(info, direct_seen)
+                elif stat.S_ISDIR(info.st_mode):
+                    if not displayable(name):
+                        partial = True
+                        continue
+                    size = directory(root, name, info, 1, set())
+                    if size > 0:
+                        rows.append({"kind": "folder", "name": name, "bytes": size})
+                if stopped:
+                    break
+            if 0 < direct <= 2**53 - 1:
+                rows.append({"kind": "files", "name": "", "bytes": direct})
+            elif direct > 2**53 - 1:
+                partial = True
+        finally:
+            os.close(root)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise BridgeError("storage-unavailable", "폴더별 용량을 확인하지 못했습니다.") from error
+    rows.sort(key=lambda row: (-row["bytes"], row["kind"], row["name"]))
+    return {"rows": rows[:8], "partial": partial, "scanned": scanned}
+
+
 def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
@@ -1429,6 +1553,8 @@ def main(args):
         return default_app_request(args[1], args[2], args[3])
     if args == ["storage"]:
         return home_storage()
+    if args == ["storage-breakdown"]:
+        return home_storage_breakdown()
     if args == ["external-storage"]:
         return external_storage()
     if args == ["open-trash"]:

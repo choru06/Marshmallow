@@ -88,6 +88,20 @@ test('timer state duration must be an integer between 1 second and 3 hours', () 
         assert.equal(format.validTimerSeconds(value), expected, String(value));
 });
 
+test('folder storage breakdown validates bounded observations and distinct labels', () => {
+    const valid={rows:[{kind:"folder",name:"Work #1",bytes:8192},{kind:"files",name:"",bytes:4096}],partial:true,scanned:42};
+    assert.deepEqual(JSON.parse(JSON.stringify(format.storageBreakdown(valid))),valid);
+    assert.equal(format.storageBreakdown({rows:[],partial:false,scanned:0}).rows.length,0);
+    for(const bad of [null,{...valid,partial:1},{...valid,scanned:20001},{...valid,scanned:-1},
+        {...valid,rows:[...valid.rows,valid.rows[0]]},{...valid,rows:valid.rows.slice().reverse()},
+        {...valid,rows:[{kind:"folder",name:"../outside",bytes:1}]},
+        {...valid,rows:[{kind:"folder",name:"a\u202eb",bytes:1}]},
+        {...valid,rows:[{kind:"files",name:"hidden",bytes:1}]},
+        {...valid,rows:[{kind:"folder",name:"x",bytes:0}]},
+        {...valid,rows:[{kind:"folder",name:"x",bytes:Number.MAX_SAFE_INTEGER+1}]}])
+        assert.equal(format.storageBreakdown(bad),null);
+});
+
 test('capture delay accepts exactly 0 to 60 whole seconds', () => {
     for (let n = 0; n <= 60; n++) {
         assert.equal(format.validCaptureDelay(n), true);
