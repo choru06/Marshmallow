@@ -14,11 +14,11 @@ from .process_drm import sample_client_gpu
 from .process_nvidia import sample_nvidia_process
 
 
-def _sample_with_resources(*, nvidia=False):
+def _sample_with_resources(*, nvidia=False, intel=False):
     before = read_cpu()
     started = time.monotonic()
     result = sample_processes(include_details=True)
-    result["resources"] = read_resources(before, nvidia=nvidia)
+    result["resources"] = read_resources(before, nvidia=nvidia, intel=intel)
     stamp = time.monotonic()
     if stamp - started > 5:
         result["resources"]["cpuPercent"] = None
@@ -265,6 +265,15 @@ class ProcessHost(AppHost):
         if not any(row.get("vendor") == "0x10de" for row in self._resources.get("gpu", {}).get("devices", [])):
             return
         self._start_refresh((lambda: _sample_with_resources(nvidia=True))
+                            if self._reader is _sample_with_resources else self._reader)
+
+    @Slot()
+    def refreshIntel(self):
+        if self._closed or self.busy or self._stop is not None:
+            return
+        if not any(row.get("vendor") == "0x8086" for row in self._resources.get("gpu", {}).get("devices", [])):
+            return
+        self._start_refresh((lambda: _sample_with_resources(intel=True))
                             if self._reader is _sample_with_resources else self._reader)
 
     def _start_refresh(self, reader):

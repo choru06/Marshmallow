@@ -111,6 +111,16 @@ Dialog {
                 Accessible.description: qsTr("드라이버가 절전 중인 GPU를 깨울 수 있습니다.")
                 onClicked: panel.host.refreshNvidia()
             }
+            MallowButton {
+                objectName: "refreshIntel"
+                theme: panel.theme
+                Layout.fillWidth: true
+                visible: (panel.gpu.devices || []).some(row => row.vendor === "0x8086")
+                enabled: !panel.host.busy && !panel.host.stopPending
+                text: qsTr("Intel 상세 1회 조회")
+                Accessible.description: qsTr("드라이버 및 성능 카운터 접근 권한에 따라 일부 정보가 표시되지 않을 수 있습니다.")
+                onClicked: panel.host.refreshIntel()
+            }
             Repeater {
                 model: panel.gpu.devices || []
                 delegate: MallowCard {
@@ -133,6 +143,7 @@ Dialog {
                         MallowLabel {
                             theme: panel.theme
                             Layout.fillWidth: true
+                            visible: deviceCard.modelData.vendor !== "0x8086"
                             text: qsTr("GPU 사용률 %1").arg(panel.percent(deviceCard.modelData.busyPercent))
                         }
                         MallowLabel {
@@ -141,6 +152,14 @@ Dialog {
                             visible: deviceCard.modelData.vendor === "0x8086"
                             text: qsTr("GT0 클럭 %1").arg(typeof deviceCard.modelData.clockMHz === "number"
                                 ? deviceCard.modelData.clockMHz + " MHz" : qsTr("미확인"))
+                        }
+                        MallowLabel {
+                            theme: panel.theme
+                            Layout.fillWidth: true
+                            visible: deviceCard.modelData.vendor === "0x8086"
+                            text: !deviceCard.modelData.intelSampled ? qsTr("엔진별 사용률: 상세 조회 필요")
+                                : (deviceCard.modelData.engines || []).map(e => e.name + ": " + panel.percent(e.percent)).join("\n")
+                                    || qsTr("엔진 사용률 미확인")
                         }
                         MallowLabel {
                             theme: panel.theme
@@ -269,7 +288,7 @@ Dialog {
             MallowLabel {
                 theme: panel.theme
                 Layout.fillWidth: true
-                text: qsTr("AMDGPU와 NVIDIA 상세 1회 조회는 GPU/VRAM 수치를 제공합니다. 일반 갱신 시 NVIDIA 수치는 초기화됩니다. Intel GT0 클럭은 사용률이 아닙니다. 호스트 RAM은 컨테이너 제한과 다를 수 있습니다.")
+                text: qsTr("AMDGPU와 NVIDIA 상세 1회 조회는 GPU/VRAM 수치를 제공합니다. 일반 갱신 시 NVIDIA 수치는 초기화됩니다. Intel 상세는 물리 엔진별 사용률과 전용 VRAM을 조회합니다. 통합 GPU의 공유 RAM은 VRAM으로 합산하지 않습니다. 권한 제한으로 VRAM 0이 실제 값인지 알 수 없으면 미확인으로 표시합니다. 일반 갱신 시 상세 수치는 초기화됩니다. 호스트 RAM은 컨테이너 제한과 다를 수 있습니다.")
             }
         }
     }
