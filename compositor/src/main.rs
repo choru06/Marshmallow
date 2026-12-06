@@ -11,6 +11,7 @@ mod input;
 mod render;
 mod recording;
 mod recording_control;
+mod recording_lease;
 mod shell;
 mod spawn;
 mod state;
@@ -141,7 +142,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
-        state.begin_recording(path, seconds)?;
+        state.begin_recording(path, seconds, recording_lease::RecordingLease::acquire()?)?;
         info!(path = %path.display(), seconds, "experimental native recording requested");
         handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
             let _ = state.tick_recording(|| true);

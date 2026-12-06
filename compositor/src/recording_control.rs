@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{recording::MAX_SECONDS, render::capture_id, state::State};
+use crate::{recording::MAX_SECONDS, recording_lease::RecordingLease, render::capture_id, state::State};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -30,6 +30,7 @@ enum Phase {
 
 struct Lease {
     stream: UnixStream,
+    recording_lease: Option<RecordingLease>,
     phase: Phase,
     deadline: Instant,
 }
@@ -38,7 +39,7 @@ impl Lease {
     fn new(stream: UnixStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self {
-            stream, phase: Phase::Request,
+            stream, recording_lease: None, phase: Phase::Request,
             deadline: Instant::now() + REQUEST_TIMEOUT,
         })
     }
@@ -126,10 +127,14 @@ impl Control {
             lease.reply("cancelled");
             return;
         }
+        let Some(recording_lease) = lease.recording_lease.take() else {
+            lease.reply("error");
+            return;
+        };
         if !lease.reply("connecting") {
             return;
         }
-        let result = Self::destination().and_then(|path| state.begin_recording(&path, MAX_SECONDS));
+        let result = Self::destination().and_then(|path| state.begin_recording(&path, MAX_SECONDS, recording_lease));
         if result.is_err() {
             lease.reply("error");
             return;
@@ -173,6 +178,14 @@ impl Control {
         };
         match (lease.phase, command) {
             (Phase::Request, Some(b'R')) if now < lease.deadline => {
+                match RecordingLease::acquire() {
+                    Ok(recording_lease) => lease.recording_lease = Some(recording_lease),
+                    Err(err) => {
+                        tracing::warn!(%err, "recording lease unavailable");
+                        lease.reply("error");
+                        return;
+                    }
+                }
                 lease.phase = Phase::Consent;
                 lease.deadline = now + CONSENT_TIMEOUT;
                 if !lease.reply("selecting") { return; }

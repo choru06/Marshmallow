@@ -16,13 +16,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::render::{capture_id, CapturedFrame};
+use crate::{recording_lease::RecordingLease, render::{capture_id, CapturedFrame}};
 
 pub const FPS: u32 = 15;
 pub const MAX_SECONDS: u32 = 60;
 const MAX_PIXELS: u64 = 1920 * 1080;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const FINALIZE_TIMEOUT: Duration = Duration::from_secs(20);
+const ENCODER_STALL: Duration = Duration::from_secs(5);
 
 fn error(message: &str) -> io::Error {
     io::Error::other(message)
@@ -220,7 +221,12 @@ fn write_samples(
     Ok(())
 }
 
+fn encoder_stalled(since: Option<Instant>, now: Instant) -> bool {
+    since.is_some_and(|since| now.saturating_duration_since(since) >= ENCODER_STALL)
+}
+
 pub struct Recording {
+    _lease: Arc<RecordingLease>,
     geometry: Geometry,
     schedule: Schedule,
     sender: Option<SyncSender<Sample>>,
@@ -231,14 +237,17 @@ pub struct Recording {
     finished: Arc<AtomicBool>,
     total: Arc<AtomicU32>,
     finalizing: Option<Instant>,
+    in_flight_since: Option<Instant>,
     pub captured: u32,
 }
 
 impl Recording {
-    pub fn start(path: &Path, geometry: Geometry, seconds: u32) -> io::Result<Self> {
+    pub fn start(path: &Path, geometry: Geometry, seconds: u32, lease: RecordingLease) -> io::Result<Self> {
         if !geometry.valid() || !(1..=MAX_SECONDS).contains(&seconds) {
             return Err(error("recording requires even dimensions, at most 1920x1080 pixels and 1–60 seconds"));
         }
+        let lease = Arc::new(lease);
+        let worker_lease = lease.clone();
         let stage = Stage::new(path)?;
         let mut process = Command::new("ffmpeg").args(encoder_args(geometry))
             .stdin(Stdio::piped()).stdout(Stdio::from(stage.file.try_clone()?))
@@ -258,6 +267,8 @@ impl Recording {
         let (worker_child, worker_ready, worker_cancelled, worker_finished) =
             (child.clone(), ready.clone(), cancelled.clone(), finished.clone());
         let worker = thread::Builder::new().name("recording-encoder".into()).spawn(move || {
+            // Keep the lock even if bounded shutdown detaches this worker.
+            let _lease = worker_lease;
             let result = write_samples(&mut input, samples, &worker_total,
                 &worker_ready, &worker_cancelled, &worker_finished);
             drop(input);
@@ -282,15 +293,17 @@ impl Recording {
             }
         };
         Ok(Self {
-            geometry, schedule: Schedule::new(Instant::now(), seconds), sender: Some(sender),
-            child, worker: Some(worker), ready, cancelled, finished, total, finalizing: None, captured: 0,
+            _lease: lease, geometry, schedule: Schedule::new(Instant::now(), seconds), sender: Some(sender),
+            child, worker: Some(worker), ready, cancelled, finished, total, finalizing: None, in_flight_since: None, captured: 0,
         })
     }
 
     pub fn abort(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        let first = !self.cancelled.swap(true, Ordering::AcqRel);
         drop(self.sender.take());
-        kill(&self.child);
+        if first {
+            kill(&self.child);
+        }
     }
 
     /// Normal compositor shutdown must not publish or wait indefinitely
@@ -351,6 +364,13 @@ impl Recording {
             }
             return None;
         }
+        let ready = self.ready.load(Ordering::Acquire);
+        if ready {
+            self.in_flight_since = None;
+        } else if encoder_stalled(self.in_flight_since, now) {
+            self.abort();
+            return None;
+        }
         if self.schedule.elapsed_slots(now) >= self.schedule.slots {
             self.finish_at(now, self.schedule.slots);
             return None;
@@ -358,6 +378,7 @@ impl Recording {
         let slot = self.schedule.due(now)?;
         // No readback is attempted while the encoder owns a frame.
         self.ready.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        self.in_flight_since = Some(now);
         Some(slot)
     }
 
@@ -460,6 +481,14 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         assert!(Stage::new(&destination).is_err());
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn encoder_stall_timeout_is_monotonic_and_bounded() {
+        let now = Instant::now();
+        assert!(!encoder_stalled(None, now + Duration::from_secs(60)));
+        assert!(!encoder_stalled(Some(now), now + Duration::from_millis(4999)));
+        assert!(encoder_stalled(Some(now), now + Duration::from_secs(5)));
     }
 
     #[test]

@@ -726,6 +726,7 @@ name = "marshmallow-compositor"
 version = "0.1.0"
 dependencies = [
  "png",
+ "rustix 1.1.6",
  "serde",
  "smithay",
  "toml",

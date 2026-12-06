@@ -198,13 +198,13 @@ impl State {
         })
     }
 
-    pub fn begin_recording(&mut self, path: &Path, seconds: u32) -> std::io::Result<()> {
+    pub fn begin_recording(&mut self, path: &Path, seconds: u32, lease: crate::recording_lease::RecordingLease) -> std::io::Result<()> {
         if self.lock.is_locked() || self.recording.is_some() {
             return Err(std::io::Error::other("recording is unavailable"));
         }
         let geometry = self.recording_geometry()
             .ok_or_else(|| std::io::Error::other("output mode unavailable"))?;
-        self.recording = Some(crate::recording::Recording::start(path, geometry, seconds)?);
+        self.recording = Some(crate::recording::Recording::start(path, geometry, seconds, lease)?);
         Ok(())
     }
 

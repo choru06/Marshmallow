@@ -727,6 +727,47 @@ fn screenshot_refuses_locked_session() {
 }
 
 #[test]
+fn native_recording_control_excludes_portal_and_releases_on_cancel() {
+    use rustix::fs::{flock, FlockOperation};
+    let compositor = Compositor::start(&["--record-control"]);
+    let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");
+    let lock_path = compositor.runtime_dir.join("marshmallow-record.lock");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "record control socket unavailable");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let lock = fs::OpenOptions::new().read(true).write(true).create_new(true)
+        .open(&lock_path).unwrap();
+    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600)).unwrap();
+    flock(&lock, FlockOperation::NonBlockingLockExclusive).unwrap();
+    let request = || {
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.write_all(b"R").unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        (stream, reader, line)
+    };
+    let (_, _, line) = request();
+    assert_eq!(line, "error\n", "portal lease prevents pending consent");
+    drop(lock);
+    let (mut stream, mut reader, line) = request();
+    assert_eq!(line, "selecting\n");
+    let peer = fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+    assert!(flock(&peer, FlockOperation::NonBlockingLockExclusive).is_err());
+    stream.write_all(b"S").unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(line, "cancelled\n");
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+    flock(&peer, FlockOperation::NonBlockingLockExclusive).unwrap();
+    assert!(lock_path.exists());
+}
+
+#[test]
 fn native_recording_control_never_starts_without_keyboard_approval() {
     let compositor = Compositor::start(&["--record-control"]);
     let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");
