@@ -427,6 +427,51 @@ class BridgeProtocolTests(unittest.TestCase):
                 with self.assertRaises(bridge.BridgeError):
                     bridge.main(["startup-apps"])
 
+    def test_startup_run_resolves_only_selected_visible_apps(self):
+        opened, launched = [], []
+        class App:
+            def __init__(self, key, visible=True, executable="fixture"):
+                self.key, self.visible, self.executable = key, visible, executable
+            def get_id(self): return self.key
+            def should_show(self): return self.visible
+            def get_executable(self): return self.executable
+            def launch(self, files, context):
+                launched.append(self.key)
+                return True
+        apps = {key: App(key) for key in ["a.desktop", "b.desktop"] +
+                [f"unused-{index}.desktop" for index in range(100)]}
+        apps["hidden.desktop"] = App("hidden.desktop", visible=False)
+        apps["broken.desktop"] = App("broken.desktop", executable="")
+        class Provider:
+            class AppInfo:
+                @staticmethod
+                def get_all(): return list(apps.values()) + [App(None), App([])]
+            class DesktopAppInfo:
+                @staticmethod
+                def new(key):
+                    opened.append(key)
+                    return apps.get(key)
+        ids = ["b.desktop", "missing.desktop", "hidden.desktop", "broken.desktop", "a.desktop"]
+        with tempfile.TemporaryDirectory() as temp:
+            session = Path(temp)
+            with patch.dict(os.environ, {"MARSHMALLOW_SESSION_CONTROL": str(session / "control")}), \
+                    patch.object(bridge, "startup_context", return_value=session), \
+                    patch.object(bridge, "startup_read", return_value=ids), \
+                    patch.object(bridge, "startup_api", return_value=Provider), \
+                    patch.object(bridge, "managed_session_request", return_value=True):
+                self.assertEqual(bridge.startup_run(), {"alreadyStarted": False,
+                    "failed": ["missing.desktop", "hidden.desktop", "broken.desktop"]})
+                self.assertEqual(launched, ["b.desktop", "a.desktop"])
+                self.assertEqual(opened, ["a.desktop", "b.desktop", "broken.desktop"])
+                self.assertTrue((session / "startup-apps.ready").is_file())
+                self.assertTrue(bridge.startup_run()["alreadyStarted"])
+                self.assertEqual(launched, ["b.desktop", "a.desktop"])
+        # The settings list must still include every eligible unselected app.
+        opened.clear()
+        catalog = bridge.startup_catalog(Provider)
+        self.assertEqual(len(catalog), 102)
+        self.assertEqual(len(opened), 103)
+
     def test_startup_apps_reject_corrupt_and_linked_storage(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)

@@ -161,7 +161,8 @@ ToolPage {
                     spacing: 8
                     Accessible.role: Accessible.StaticText
                     Accessible.name: modelData.name + " " + modelData.date + " " + modelData.time + ", " + modelData.difference
-                        + (modelData.day !== "같은 날" ? ", " + modelData.day : "")
+                        + (modelData.day !== "같은 날" ? ", " + modelData.day : "") + ", " + modelData.offset
+                        + (modelData.summer ? ", 서머타임" : "")
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 0
@@ -171,7 +172,7 @@ ToolPage {
                             font.pixelSize: tool.theme.typeScale.caption
                             text: row.modelData.date + " · " + row.modelData.difference
                                 + (row.modelData.day !== "같은 날" ? " · " + row.modelData.day : "")
-                                + (row.modelData.summer ? " · 서머타임" : "")
+                                + " · " + row.modelData.offset + (row.modelData.summer ? " · 서머타임" : "")
                             Accessible.ignored: true
                         }
                     }

@@ -21,6 +21,7 @@ MESSAGES = {
     "invalid-backup": "지원하지 않거나 손상된 백업 파일입니다. 기존 메모는 변경하지 않았습니다.",
     "backup-limit": "백업 파일은 32MiB까지 지원합니다.",
     "invalid-backup-path": "로컬 파일을 선택하세요.",
+    "import-file-changed": "파일을 읽는 중 내용이 바뀌었습니다. 저장이 끝난 뒤 다시 가져오세요.",
     "invalid-document": "UTF-8 텍스트 또는 Markdown 파일을 선택하세요.",
     "document-format": "TXT, MD, MARKDOWN 확장자만 지원합니다.",
     "document-limit": "문서 본문은 65,536자까지 지원합니다.",

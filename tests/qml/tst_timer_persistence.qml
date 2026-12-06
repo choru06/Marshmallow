@@ -410,6 +410,42 @@ TestCase {
         compare(JSON.parse(store.persistedText).timerSession.total, 1200);
         verify(countdown.running);
     }
+    function test_new_session_restores_failed_focus_clear_data() {
+        return [{tag: "timer", kind: "timer"}, {tag: "break", kind: "break"},
+                {tag: "focus", kind: "focus"}, {tag: "manual", kind: "timer", manual: true}];
+    }
+    function test_new_session_restores_failed_focus_clear(data) {
+        verify(countdown.startFocus(5));
+        store.finishSave();
+        verify(config.doNotDisturb);
+        countdown.cancel();
+        failClearAndRecover();
+        verify(config.timerSession.focus && config.timerSession.quietOwned);
+        verify(config.doNotDisturb);
+        if (data.manual === true) {
+            // An explicit choice revokes the old focus claim.
+            verify(config.setOption("doNotDisturb", true));
+            store.finishSave();
+            verify(!config.timerSession.quietOwned);
+        }
+        if (data.kind === "focus") verify(countdown.startFocus(10));
+        else if (data.kind === "break") verify(countdown.startBreak(10));
+        else verify(countdown.startSeconds(600));
+        const keepQuiet = data.kind === "focus" || data.manual === true;
+        compare(config.currentOptions().doNotDisturb, keepQuiet);
+        compare(config.currentOptions().timerSession.quietOwned, data.kind === "focus");
+        compare(countdown.clearPending, false);
+        compare(countdown.quietRetry.running, false);
+        store.finishSave();
+        compare(config.doNotDisturb, keepQuiet);
+        compare(config.timerSession.total, 600);
+        compare(config.timerSession.focus, data.kind === "focus");
+        compare(config.timerSession.rest, data.kind === "break");
+        countdown.cancel();
+        store.finishSave();
+        compare(config.timerSession, null);
+        compare(config.doNotDisturb, data.manual === true);
+    }
     function test_plain_timer_clear_preserves_manually_enabled_quiet() {
         config.setOption("doNotDisturb", true);
         store.finishSave();

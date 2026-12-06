@@ -455,6 +455,13 @@ ShellRoot {
         // For checks: the output that global requests go to.
         function activeOutput(): string { return root.activeOutput; }
     }
+    DisplayIdentifyState {
+        id: displayIdentifyState
+        allowed: root.standaloneMode && !["pending","secure"].includes(lockRouter.lockState)
+            && lockRouter.pending === ""
+        screens: root.standaloneMode ? Quickshell.screens.map(screen => ({
+            name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+    }
     Variants {
         id: outputs
         model: Quickshell.screens
@@ -491,6 +498,7 @@ ShellRoot {
             activeOutput: root.activeOutput
             imeOutput: root.imeOutput
             lockRouter: lockRouter
+            displayIdentification: displayIdentifyState
         }
     }
 }

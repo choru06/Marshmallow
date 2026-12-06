@@ -27,7 +27,28 @@ ScrollView {
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-    ScrollBar.vertical.policy: ScrollBar.AsNeeded
+    ScrollBar.vertical: ScrollBar {
+        id: verticalBar
+        policy: ScrollBar.AsNeeded
+        onPressedChanged: if (pressed) view.suspendFocusFollowing()
+    }
+    // As in ToolPage, a deliberate scroll belongs to the user until focus
+    // moves again. Live layout changes must not pull the viewport backwards.
+    property bool followFocus: true
+    function suspendFocusFollowing() {
+        followFocus = false;
+        revealPending = false;
+    }
+    function resumeFocusFollowing() {
+        followFocus = true;
+        const scroll = flickable;
+        if (scroll && focusedItem) {
+            let item = focusedItem;
+            while (item && item !== scroll.contentItem) item = item.parent;
+            if (item === scroll.contentItem && focusedItem !== item) scroll.cancelFlick();
+        }
+        scheduleReveal();
+    }
 
     // A held control owns the pointer: the view neither flicks nor moves under
     // it until every holder has let go. Pages are covered with buttons and
@@ -61,7 +82,13 @@ ScrollView {
     }
     Connections {
         target: view.flickable
-        function onDraggingChanged() { if (view.flickable.dragging) holdDelay.stop(); }
+        function onDraggingChanged() {
+            if (view.flickable.dragging) {
+                holdDelay.stop();
+                view.suspendFocusFollowing();
+            }
+        }
+        function onMovementStarted() { view.suspendFocusFollowing(); }
     }
     onInteractionLockedChanged: {
         if (!interactionLocked && revealPending) {
@@ -74,6 +101,7 @@ ScrollView {
     function scrollToTop() {
         if (!flickable) return;
         flickable.cancelFlick();
+        followFocus = true;
         flickable.contentY = flickable.originY;
     }
     // Map all four corners explicitly for rotation and nested transforms.
@@ -97,7 +125,9 @@ ScrollView {
             scroll.cancelFlick();
             scroll.contentY = bounded;
         }
-        if (!focused || !focused.visible) return;
+        // Always clamp after content shrinks, even when the user owns the
+        // viewport; only automatic focus following is suspended.
+        if (!followFocus || verticalBar.pressed || !focused || !focused.visible) return;
         const canvas = scroll.contentItem;
         let ancestor = focused;
         while (ancestor && ancestor !== canvas) ancestor = ancestor.parent;
@@ -131,12 +161,12 @@ ScrollView {
             scroll.contentY = next;
         }
     }
-    onFocusedItemChanged: scheduleReveal()
+    onFocusedItemChanged: resumeFocusFollowing()
     onAvailableHeightChanged: scheduleReveal()
     onAvailableWidthChanged: scheduleReveal()
     onContentHeightChanged: scheduleReveal()
-    onVisibleChanged: if (visible) scheduleReveal()
-    onContentItemChanged: scheduleReveal()
+    onVisibleChanged: if (visible) resumeFocusFollowing()
+    onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()
     onFocusPathChanged: scheduleReveal()
     Instantiator {
