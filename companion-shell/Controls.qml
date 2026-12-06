@@ -20,7 +20,7 @@ Item {
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
     // Read the shared, validated source rather than caching a device snapshot.
-    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    readonly property var batteryReading: BatteryLogic.presentation(stateModel.batteryState?.reading)
     function batteryStateLabel(reading) {
         if (!reading) return "";
         switch (reading.state) {
@@ -35,7 +35,7 @@ Item {
     }
     function batteryEstimateLabel(reading) {
         if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        const minutes = reading.minutes;
         if (!minutes) return "";
         const hours = Math.floor(minutes / 60), rest = minutes % 60;
         const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
@@ -2847,20 +2847,62 @@ Item {
                 }
             }
 
-            // One power mode control and one keep-awake row, whatever the backend.
+            // Keep the current battery reading, power mode and keep-awake together.
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
+                visible: controls.batteryReading !== null || controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     spacing: 8
-                    RowLayout {
+                    ColumnLayout {
+                        objectName: "batteryInfoGroup"
+                        visible: controls.batteryReading !== null
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.weight: Font.DemiBold
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    GridLayout {
+                        id: powerModeRow
+                        objectName: "powerModeRow"
                         visible: controls.powerOptions.length > 0
                         Layout.fillWidth: true
-                        spacing: 10
+                        columns: width >= powerModeLabel.implicitWidth + powerModeTrack.implicitWidth + 10 ? 2 : 1
+                        columnSpacing: 10
+                        rowSpacing: 4
                         Text {
+                            id: powerModeLabel
+                            Layout.fillWidth: powerModeRow.columns === 1
                             text: "전원 모드"
                             textFormat: Text.PlainText
                             font.family: controls.theme.fontFamily
@@ -2871,6 +2913,7 @@ Item {
                             Accessible.ignored: true
                         }
                         Segmented {
+                            id: powerModeTrack
                             objectName: "powerModeControl"
                             theme: controls.theme
                             Layout.fillWidth: true
@@ -3571,45 +3614,6 @@ Item {
                                 text: startupCard.message
                                 Accessible.role: Accessible.AlertMessage
                             }
-                        }
-                    }
-                }
-
-                Group {
-                    objectName: "batteryInfoGroup"
-                    theme: controls.theme
-                    visible: controls.batteryReading !== null
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.margins: 12
-                        spacing: 6
-                        Text {
-                            Layout.fillWidth: true
-                            text: qsTr("배터리")
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            Accessible.role: Accessible.Heading
-                        }
-                        Text {
-                            objectName: "batteryInfoStatus"
-                            Layout.fillWidth: true
-                            text: controls.batteryReading
-                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
-                            color: controls.theme.ink
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.control
-                            wrapMode: Text.Wrap
-                        }
-                        Text {
-                            objectName: "batteryInfoEstimate"
-                            Layout.fillWidth: true
-                            text: controls.batteryEstimateLabel(controls.batteryReading)
-                            visible: text !== ""
-                            color: controls.theme.secondary
-                            font.family: controls.theme.fontFamily
-                            font.pixelSize: controls.theme.typeScale.caption
-                            wrapMode: Text.Wrap
                         }
                     }
                 }

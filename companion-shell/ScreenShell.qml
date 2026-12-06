@@ -2267,11 +2267,12 @@ Scope {
                     Layout.preferredHeight: 16
                 }
                 RowLayout {
+                    id: batterySegment
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
-                    Accessible.role: Accessible.StaticText
-                    // One sentence with the charging state ("배터리 42%, 충전 중").
-                    Accessible.name: !visible ? "" : scene.batteryState.spokenSummary
+                    Accessible.ignored: true
+                    // Reuse the shared summary in the parent button's accessible name.
+                    readonly property string statusName: !visible ? "" : scene.batteryState.spokenSummary
                         || "배터리 " + scene.batteryState.percent + "%, "
                             + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
                                 : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
@@ -2317,7 +2318,7 @@ Scope {
                 + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
-                + (scene.charging ? ", 충전 중" : "")
+                + (batterySegment.visible ? ", " + batterySegment.statusName : "")
             focusPolicy: Qt.StrongFocus
             hoverEnabled: true
             contentItem: null
