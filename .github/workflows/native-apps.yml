@@ -53,6 +53,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_files_preview.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
@@ -64,8 +65,10 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_refresh.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_drm.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_nvidia.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_query.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v

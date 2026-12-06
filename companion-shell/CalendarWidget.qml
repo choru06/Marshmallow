@@ -193,19 +193,37 @@ FocusScope {
     }
     function moveDay(amount) { select(dateAtNoon(year, month, selectedDate.getDate() + amount), true); }
     function handleDateKey(event) {
-        if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier && browsing) {
-            event.accepted = true;
-            if (!event.isAutoRepeat) copySelected();
+        // Ignore the keypad flag, but never consume unrelated shortcuts
+        // from the enclosing sheet (e.g. Alt+Left or Ctrl+Shift+Home).
+        const modifiers = event.modifiers & ~Qt.KeypadModifier;
+        event.accepted = false;
+        if (modifiers === Qt.ControlModifier) {
+            if (event.key === Qt.Key_C && browsing) {
+                event.accepted = true;
+                if (!event.isAutoRepeat) copySelected();
+            } else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                const day = event.key === Qt.Key_Home ? 1 : dateAtNoon(year, month + 1, 0).getDate();
+                select(dateAtNoon(year, month, day), true);
+                event.accepted = true;
+            }
             return;
         }
+        if (modifiers === Qt.ShiftModifier) {
+            if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                moveMonth(event.key === Qt.Key_PageUp ? -12 : 12, true);
+                event.accepted = true;
+            }
+            return;
+        }
+        if (modifiers !== Qt.NoModifier) return;
         if (event.key === Qt.Key_Left) moveDay(-1);
         else if (event.key === Qt.Key_Right) moveDay(1);
         else if (event.key === Qt.Key_Up) moveDay(-7);
         else if (event.key === Qt.Key_Down) moveDay(7);
         else if (event.key === Qt.Key_Home) moveDay(-((selectedDate.getDay() - firstWeekday + 7) % 7));
         else if (event.key === Qt.Key_End) moveDay(6 - ((selectedDate.getDay() - firstWeekday + 7) % 7));
-        else if (event.key === Qt.Key_PageUp) moveMonth(event.modifiers & Qt.ShiftModifier ? -12 : -1, true);
-        else if (event.key === Qt.Key_PageDown) moveMonth(event.modifiers & Qt.ShiftModifier ? 12 : 1, true);
+        else if (event.key === Qt.Key_PageUp) moveMonth(-1, true);
+        else if (event.key === Qt.Key_PageDown) moveMonth(1, true);
         else return;
         event.accepted = true;
     }
@@ -334,7 +352,8 @@ FocusScope {
             activeFocusOnTab: true
             flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.StopAtBounds
-            Accessible.name: "달력 날짜, 방향키로 이동하고 Page Up과 Page Down으로 월을 바꿉니다"
+            Accessible.name: "달력 날짜"
+            Accessible.description: "방향키로 날짜 이동, Home과 End로 주의 처음과 끝, Ctrl+Home과 Ctrl+End로 월의 처음과 끝, Page Up과 Page Down으로 월 변경, Shift와 함께 누르면 연도 변경"
             onActiveFocusChanged: if (activeFocus) Qt.callLater(() => calendar.revealSelected(true))
             Keys.onPressed: event => calendar.handleDateKey(event)
             onWidthChanged: Qt.callLater(() => calendar.revealSelected(false))

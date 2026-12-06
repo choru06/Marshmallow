@@ -90,3 +90,24 @@ test("result action targets must still be the exact selected record", () => {
     assert.equal(logic.sameTarget([second],first,first),false);
     assert.equal(logic.sameTarget([],null,null),false);
 });
+
+const mark = vm.runInNewContext(source + "\n({validMarkPreview, markRect, dragMark})");
+const preview={width:800,height:400,png:"iVBORw0KGgo=",token:"a".repeat(64)};
+const plain=x=>JSON.parse(JSON.stringify(x));
+test("mark preview bounds and token",()=>{
+    assert.equal(mark.validMarkPreview(preview),true);
+    for(const value of [null,{...preview,width:0},{...preview,width:50000,height:50000},{...preview,token:"a"},{...preview,png:"https://example.org"},{...preview,png:"iVBORw0KGgo=\n"}])
+        assert.equal(mark.validMarkPreview(value),false);
+});
+test("pixel rectangle is half-open and validates keyboard input",()=>{
+    assert.deepEqual(plain(mark.markRect(["0","0","800","400"],preview)),{left:0,top:0,right:800,bottom:400});
+    for(const values of [["0","0","0","1"],["0","0","801","400"],["00","0","1","1"],["0","-1","1","1"],["0","0","1.5","2"],["0","0","1","1\n"]])
+        assert.equal(mark.markRect(values,preview),null);
+});
+test("drag reverses, clips and rounds outward at fractional pixels",()=>{
+    assert.deepEqual(plain(mark.dragMark(200,100,0,0,200,100,preview)),["0","0","800","400"]);
+    assert.deepEqual(plain(mark.dragMark(10.1,10.1,20.1,20.1,200,100,preview)),["40","40","81","81"]);
+    assert.deepEqual(plain(mark.dragMark(-20,-20,300,200,200,100,preview)),["0","0","800","400"]);
+    assert.equal(mark.dragMark(20,20,20,30,200,100,preview),null);
+    assert.equal(mark.dragMark(0,0,20,30,0,100,preview),null);
+});

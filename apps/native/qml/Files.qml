@@ -288,13 +288,14 @@ MallowWindow {
                     Accessible.name: qsTr("파일 및 폴더")
                     Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                     ScrollBar.vertical: ScrollBar {}
-                    Keys.onPressed: event => {
+                    function handleActivationKey(event) {
                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                                 && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
                             event.accepted = true
                             if (!event.isAutoRepeat) root.activateCurrent(true)
                         }
                     }
+                    Keys.onPressed: event => handleActivationKey(event)
                     delegate: MallowButton {
                         id: entry
                         required property var modelData
@@ -304,6 +305,7 @@ MallowWindow {
                         width: listing.cellWidth - 4
                         height: listing.cellHeight - 4
                         focusPolicy: Qt.NoFocus
+                        Keys.onPressed: event => listing.handleActivationKey(event)
                         text: modelData.name
                         primary: GridView.isCurrentItem
                         Accessible.name: modelData.name
