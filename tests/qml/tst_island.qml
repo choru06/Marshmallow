@@ -670,14 +670,20 @@ Item {
             Mpris.players.values = [first, second];
             verify(media.selectPlayer(first.dbusName));
             island.expand();
-            waitForRendering(island);
             const swap = findChild(island, "islandPlayerNext");
+            verify(swap !== null);
             const guard = findChild(swap, "mediaActionGuard");
             verify(guard !== null);
-            mousePress(swap);
+            tryVerify(() => swap.visible && swap.width >= 48 && guard.currentSnapshot?.player === first);
+            wait(30);
+            const point = swap.mapToItem(root, swap.width / 2, swap.height / 2);
+            mouseMove(root, point.x, point.y);
+            mousePress(root, point.x, point.y);
+            verify(guard.held, "the actual player switch button captured the press at " + point
+                + ", visible " + swap.visible + ", enabled " + swap.enabled + ", pressed " + swap.pressed);
             verify(media.selectPlayer(second.dbusName));
             verify(guard.invalidated);
-            mouseRelease(swap);
+            mouseRelease(root, point.x, point.y);
             compare(media.player, second);
             waitForRendering(island);
             mouseClick(swap);
