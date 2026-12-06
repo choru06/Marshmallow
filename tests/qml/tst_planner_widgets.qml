@@ -72,6 +72,7 @@ Item {
             tasks.undoStack = [];
             tasks.clearTarget = [];
             tasks.rowLimit = 0;
+            tasks.closeSearch(false);
             if (tasks.editId) tasks.finishEdit(false, "");
             tasks.submittedDraft = "";
             tasks.submissionMessage = "";
@@ -359,6 +360,57 @@ Item {
             compareDate(calendar.selectedDate, 2024, 2, 29);
             calendar.showToday();
             compareDate(calendar.selectedDate, 2024, 2, 1);
+        }
+        function test_task_search_preserves_draft_filter_and_visible_keyboard_target() {
+            root.panel = "tasks";
+            config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:true,tasks:[
+                {id:"a",text:"Blender 캐릭터 리깅",done:false},
+                {id:"b",text:"메일 답장",done:false},
+                {id:"c",text:"캐릭터 BLENDER 텍스처",done:false},
+                {id:"d",text:"Blender 렌더링",done:true}
+            ]}));
+            entry.text = "작성 중인 새 할 일";
+            wait(20);
+            const toggle = findChild(tasks,"taskSearchToggle");
+            const field = findChild(tasks,"taskSearch");
+            const clear = findChild(tasks,"taskSearchClear");
+            const bulk = findChild(tasks,"taskClearConfirmation");
+            verify(toggle.visible && toggle.height >= 48);
+            mouseClick(toggle);
+            tryCompare(field,"activeFocus",true);
+            verify(clear.width >= 48 && clear.height >= 48);
+            field.text = "blender 캐릭터";
+            tryCompare(tasks,"searching",true);
+            compare(tasks.shownItems.map(item=>item.id).join(","),"a,c");
+            verify(!bulk.visible);
+            compare(entry.text,"작성 중인 새 할 일");
+            compare(store.writeCount,0);
+            keyClick(Qt.Key_Down);
+            tryVerify(() => findChild(tasks,"taskToggle_a").activeFocus);
+            keyClick(Qt.Key_Delete);
+            finishWrites();
+            tryVerify(() => findChild(tasks,"taskToggle_c").activeFocus);
+            compare(tasks.state.items.map(item=>item.id).join(","),"b,c,d");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            field.text = "없는 단어";
+            tryVerify(() => findChild(tasks,"tasksEmpty").text.includes("일치하는"));
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            verify(tasks.searchOpen);
+            field.text = "Blender";
+            compare(tasks.shownItems.length,2);
+            verify(config.setOption("tasksShowCompleted",false));
+            finishWrites();
+            compare(tasks.shownItems.map(item=>item.id).join(","),"c");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            keyClick(Qt.Key_Escape);
+            tryCompare(tasks,"searchOpen",false);
+            verify(toggle.activeFocus);
+            compare(entry.text,"작성 중인 새 할 일");
+            tasks.rowLimit = 2;
+            tryCompare(toggle,"visible",false);
+            tasks.rowLimit = 0;
         }
         function test_task_operations_merge_two_screens_and_other_pending_settings() {
             const a = firstScreen.add("첫 화면의 할 일");
