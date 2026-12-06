@@ -83,7 +83,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml Syste
             SplitMath.js SplitTool.qml RandomPick.js RandomTool.qml \
             CaptureState.qml CaptureHistory.js CaptureSurface.qml CapturePanel.qml capture.py RemoteState.qml RemotePanel.qml remote.py doctor.py \
             bridge.py wifi_nearby.py sleep_guard.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
-            recent_files.py RecentFilesCard.qml FavoriteFoldersCard.qml FavoriteFolderLogic.js favorite_folders.py RecentFileView.js MagnifierCard.qml session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
+            recent_files.py RecentFilesCard.qml FavoriteFoldersCard.qml FavoriteFolderLogic.js favorite_folders.py RecentFileView.js MagnifierCard.qml SystemTimeCard.qml session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml \
             window-state/WindowStateLogic.js \
