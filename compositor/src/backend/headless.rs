@@ -38,6 +38,7 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 enum RenderTarget {
     Pixman { image: Image<'static, 'static>, renderer: PixmanRenderer },
     Gles { image: GlesRenderbuffer, renderer: GlesRenderer },
+    GlesDirect { images: [Dmabuf; 2], renderer: GlesRenderer },
 }
 
 pub struct HeadlessBackend {
@@ -79,12 +80,12 @@ impl HeadlessBackend {
     }
 
     pub fn is_gles(&self) -> bool {
-        matches!(&self.target, RenderTarget::Gles { .. })
+        matches!(&self.target, RenderTarget::Gles { .. } | RenderTarget::GlesDirect { .. })
     }
 
     pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
         match &mut self.target {
-            RenderTarget::Gles { renderer, .. } => renderer.import_dmabuf(dmabuf, None).is_ok(),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => renderer.import_dmabuf(dmabuf, None).is_ok(),
             RenderTarget::Pixman { .. } => false,
         }
     }
@@ -92,7 +93,7 @@ impl HeadlessBackend {
     pub fn capture(&mut self, scene: &render::Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, render::ScreenshotError> {
         match &mut self.target {
             RenderTarget::Pixman { renderer, .. } => render::capture_png::<_, Image<'static, 'static>>(renderer, scene, path),
-            RenderTarget::Gles { renderer, .. } => render::capture_png::<_, GlesRenderbuffer>(renderer, scene, path),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => render::capture_png::<_, GlesRenderbuffer>(renderer, scene, path),
         }
     }
 
@@ -106,8 +107,34 @@ impl HeadlessBackend {
                 render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, false),
             RenderTarget::Gles { renderer, image } =>
                 render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, true),
+            RenderTarget::GlesDirect { renderer, images } => {
+                let vkms = self.vkms.as_mut().ok_or("missing direct scanout output")?;
+                render_direct(renderer, images, &mut self.damage_tracker, vkms, scene)
+            }
         }
     }
+}
+
+/// Draw the complete scene directly into the exact KMS back buffer. No
+/// copy_framebuffer, map_texture, channel conversion or CPU buffer mapping.
+/// Buffer age 0 is conservative while the two targets alternate.
+fn render_direct(
+    renderer: &mut GlesRenderer, images: &mut [Dmabuf; 2],
+    tracker: &mut OutputDamageTracker, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
+) -> Result<Option<RenderElementStates>, String> {
+    let index = vkms.back_index().map_err(|err| err.to_string())?;
+    let elements = render::scene_elements(renderer, scene);
+    let mut framebuffer = renderer.bind(&mut images[index]).map_err(|err| err.to_string())?;
+    let result = tracker.render_output(renderer, &mut framebuffer, 0, &elements, scene.clear_color())
+        .map_err(|err| format!("{err:?}"))?;
+    if result.damage.is_none() {
+        return Ok(None);
+    }
+    let states = result.states;
+    let sync = result.sync;
+    drop(framebuffer);
+    vkms.present_rendered(index, sync).map_err(|err| err.to_string())?;
+    Ok(Some(states))
 }
 
 fn render_target<R, T>(
@@ -180,19 +207,30 @@ fn create_gles(render_node: Option<&Path>) -> Result<GlesRenderer, String> {
 }
 
 pub fn init(size: (i32, i32), gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
-    init_output(size, REFRESH_MILLIHERTZ, None, gles, render_node)
+    init_output(size, REFRESH_MILLIHERTZ, None, gles, render_node, false)
 }
 
-pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
     let vkms = VkmsOutput::open(path, connector).map_err(|err| err.to_string())?;
     let (size, refresh) = vkms.mode();
-    init_output(size, refresh, Some(vkms), gles, render_node)
+    init_output(size, refresh, Some(vkms), gles, render_node, direct)
 }
 
-fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
-    let target = if gles {
+    let target = if direct {
+        let mut renderer = create_gles(render_node)?;
+        let mut images = vkms.as_ref().ok_or("direct output requires VKMS")?
+            .export_targets().map_err(|err| err.to_string())?;
+        // Verify both framebuffer imports before publishing the Wayland
+        // socket. An unsupported driver fails explicitly, never readbacks.
+        for image in &mut images {
+            let _target = renderer.bind(image).map_err(|err| format!("direct DMA-BUF target: {err}"))?;
+        }
+        tracing::info!("direct DMA-BUF rendering enabled; no CPU readback");
+        RenderTarget::GlesDirect { images, renderer }
+    } else if gles {
         let mut renderer = create_gles(render_node)?;
         let image = renderer.create_buffer(Fourcc::Abgr8888, buffer_size).map_err(|err| err.to_string())?;
         RenderTarget::Gles { image, renderer }
@@ -211,11 +249,12 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Marshmallow".into(),
-            model: match (vkms.is_some(), gles) {
-                (true, true) => "VKMS GLES readback",
-                (true, false) => "VKMS CPU scanout",
-                (false, true) => "Headless GLES",
-                (false, false) => "Headless",
+            model: match (vkms.is_some(), gles, direct) {
+                (_, _, true) => "VKMS direct DMA-BUF",
+                (true, true, false) => "VKMS GLES readback",
+                (true, false, false) => "VKMS CPU scanout",
+                (false, true, false) => "Headless GLES",
+                (false, false, false) => "Headless",
             }.into(),
         },
     );
@@ -242,7 +281,7 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
     };
     match &mut backend.target {
         RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
-        RenderTarget::Gles { renderer, .. } => {
+        RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => {
             state.shm_state.update_formats(renderer.shm_formats());
             let formats = renderer.dmabuf_formats();
             if !formats.indexset().is_empty() {

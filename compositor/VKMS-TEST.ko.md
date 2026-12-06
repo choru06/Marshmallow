@@ -47,3 +47,27 @@ Mesa 소프트웨어 EGL로 실제 Wayland 앱/레이어를 합성하고 PNG의 
 LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless cargo test --locked --manifest-path compositor/Cargo.toml --test headless gles_screenshot_shows_window_contents -- --ignored --exact
 ```
 실제 물리 render node와 VKMS를 조합한 검증은 전용 VM 또는 테스트 장치에서 별도 수행해야 합니다. EGL 초기화의 두 unsafe 호출은 Smithay display 소유권 및 이벤트 루프 단일 스레드 context 사용이라는 안전 조건을 좁은 함수에서만 허용합니다.
+
+## DMA-BUF 직접 합성 (실험적, CPU readback 제거)
+
+전용 테스트 VM에서만 실행:
+```sh
+marshmallow-compositor --backend headless --no-autostart \
+  --headless-gles --render-node /dev/dri/renderD128 \
+  --vkms-output /dev/dri/card1 Virtual-1 --vkms-direct
+```
+위 장치 경로는 예시입니다. `--render-node`를 생략하면 surfaceless EGL을 사용합니다.
+
+이 모드는 VKMS KMS framebuffer에 연결된 두 linear XRGB8888 dumb buffer 자체를 PRIME DMA-BUF로 export하고 EGLImage/GLES renderbuffer로 bind합니다. 일반 프레임 제출 경로에 GPU readback, CPU 채널 변환 또는 CPU framebuffer 복사가 없습니다. 초기 black buffer 준비에는 CPU mapping이 사용됩니다. 두 target 모두 초기화 시 bind를 검사하고, 지원되지 않는 드라이버는 오류로 종료합니다. 자동 readback fallback은 없습니다.
+
+GLES render fence를 export할 수 있고 plane에 IN_FENCE_FD가 있으면 atomic commit에 fence를 전달합니다. 그렇지 않으면 sync point를 CPU에서 기다립니다. 해당 fallback은 GPU 완료 대기로 이벤트 루프가 잠시 차단될 수 있습니다. Page flip completion 전에는 두 scanout buffer를 재사용하지 않습니다. 보수적으로 매 dirty frame을 age 0으로 합성합니다.
+
+```sh
+MARSHMALLOW_TEST_VKMS_DEVICE=/dev/dri/card1 \
+MARSHMALLOW_TEST_VKMS_CONNECTOR=Virtual-1 \
+MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/renderD128 \
+cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+  vkms_direct_dmabuf_presents_real_wayland_commits -- --ignored --exact
+```
+
+시험은 실제 client commit, frame callback, page flip과 presentation sequence 진행 및 종료를 검사합니다. 물리 출력의 pixel readback이나 GPU 성능 측정은 아닙니다. PRIME export 및 cross-device EGL render import 지원이 필요하며 VKMS/드라이버 조합에 따라 실패할 수 있습니다. 아직 GBM allocator, tiled modifier negotiation, client direct scanout, 물리 GPU KMS, libseat/libinput은 구현되지 않았습니다.

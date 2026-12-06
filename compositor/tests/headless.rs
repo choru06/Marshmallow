@@ -813,9 +813,26 @@ fn compositor_exits_after_requested_time() {
 #[test]
 #[ignore = "requires a dedicated unused VKMS device"]
 fn vkms_scanout_presents_real_wayland_commits() {
+    assert_vkms_commits(&[]);
+}
+
+#[test]
+#[ignore = "requires VKMS PRIME export and an EGL device able to render into its DMA-BUFs"]
+fn vkms_direct_dmabuf_presents_real_wayland_commits() {
+    let render_node = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").ok();
+    let mut args = vec!["--headless-gles", "--vkms-direct"];
+    if let Some(path) = render_node.as_deref() {
+        args.extend_from_slice(&["--render-node", path]);
+    }
+    assert_vkms_commits(&args);
+}
+
+fn assert_vkms_commits(extra: &[&str]) {
     let device = std::env::var("MARSHMALLOW_TEST_VKMS_DEVICE").expect("set VKMS device");
     let connector = std::env::var("MARSHMALLOW_TEST_VKMS_CONNECTOR").expect("set VKMS connector");
-    let compositor = Compositor::start(&["--vkms-output", &device, &connector, "--exit-after", "8"]);
+    let mut args = vec!["--vkms-output", &device, &connector, "--exit-after", "8"];
+    args.extend_from_slice(extra);
+    let compositor = Compositor::start(&args);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
     let presentation = Client::global(&client.presentation, "wp_presentation");

@@ -13,6 +13,7 @@ usage: marshmallow-compositor [options]
   --size WxH                 output size in logical pixels (default 1280x800)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --headless-gles            render headless scenes with offscreen EGL/GLES
+  --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
   --render-node PATH         select an exact EGL DRM render node (requires --headless-gles)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
@@ -40,6 +41,7 @@ pub struct Options {
     pub size: (i32, i32),
     pub vkms_output: Option<(PathBuf, String)>,
     pub headless_gles: bool,
+    pub vkms_direct: bool,
     pub render_node: Option<PathBuf>,
     pub spawn: Vec<String>,
     pub autostart: bool,
@@ -57,6 +59,7 @@ impl Default for Options {
             size: (1280, 800),
             vkms_output: None,
             headless_gles: false,
+            vkms_direct: false,
             render_node: None,
             spawn: Vec::new(),
             autostart: true,
@@ -143,6 +146,7 @@ where
             "--size" => options.size = size(&value(&arg)?)?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--headless-gles" => options.headless_gles = true,
+            "--vkms-direct" => options.vkms_direct = true,
             "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
             "--spawn" => options.spawn.push(value(&arg)?),
             "--no-autostart" => options.autostart = false,
@@ -160,6 +164,9 @@ where
     }
     if options.render_node.is_some() && !options.headless_gles {
         return Err("--render-node requires --headless-gles".into());
+    }
+    if options.vkms_direct && (!options.headless_gles || options.vkms_output.is_none()) {
+        return Err("--vkms-direct requires --headless-gles and --vkms-output".into());
     }
     Ok(Command::Run(options))
 }
@@ -232,6 +239,16 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn direct_rendering_is_explicit_and_requires_gles_and_vkms() {
+        assert!(run(&["--vkms-direct"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--vkms-direct"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--vkms-direct"]).is_err());
+        let args = ["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--headless-gles", "--vkms-direct"];
+        assert!(run(&args).unwrap().vkms_direct);
+        assert!(!Options::default().vkms_direct);
     }
 
     #[test]

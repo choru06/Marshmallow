@@ -7,12 +7,18 @@ use std::{
     ffi::OsStr,
     fs::File,
     io,
-    os::{fd::{AsFd, BorrowedFd}, unix::fs::OpenOptionsExt},
+    os::{fd::{AsFd, AsRawFd, BorrowedFd}, unix::fs::OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
 };
 
-use smithay::reexports::rustix::event::{poll, PollFd, PollFlags, Timespec};
+use smithay::{
+    backend::{
+        allocator::{dmabuf::{Dmabuf, DmabufFlags}, Modifier},
+        renderer::sync::SyncPoint,
+    },
+    reexports::rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::OFlags},
+};
 use smithay::reexports::drm::{
     self, buffer::{Buffer, DrmFourcc},
     control::{atomic::AtomicModeReq, connector, crtc, dumbbuffer::DumbBuffer, framebuffer, plane, property, AtomicCommitFlags, Event,
@@ -517,6 +523,22 @@ impl ScanoutBuffer {
         }
     }
 
+    /// Export the exact scanout storage, not a second allocation. Dumb
+    /// buffers are single-plane linear XRGB8888; the kernel supplies pitch.
+    fn export(&self, device: &ProbeDevice) -> io::Result<Dmabuf> {
+        let (width, height) = self.buffer.size();
+        let fd = device.buffer_to_prime_fd(
+            self.buffer.handle(), (OFlags::CLOEXEC | OFlags::RDWR).bits(),
+        )?;
+        let mut builder = Dmabuf::builder(
+            (width as i32, height as i32), DrmFourcc::Xrgb8888, Modifier::Linear, DmabufFlags::empty(),
+        );
+        if !builder.add_plane(fd, 0, 0, self.buffer.pitch()) {
+            return Err(invalid("cannot attach scanout DMA-BUF plane"));
+        }
+        builder.build().ok_or_else(|| invalid("empty scanout DMA-BUF"))
+    }
+
     fn destroy(self, device: &ProbeDevice) {
         if let Err(err) = device.destroy_framebuffer(self.fb) {
             tracing::warn!(%err, "VKMS framebuffer cleanup failed");
@@ -623,22 +645,49 @@ impl VkmsOutput {
         self.pending.is_some_and(|flip| now >= flip.deadline)
     }
 
-    pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
-        if self.pending.is_some() {
-            return Err(io::Error::new(io::ErrorKind::WouldBlock, "page flip already pending"));
-        }
+    pub fn export_targets(&self) -> io::Result<[Dmabuf; 2]> {
+        let export = |index: usize| {
+            self.buffers[index].as_ref().ok_or_else(|| invalid("missing scanout buffer"))?.export(&self.device)
+        };
+        Ok([export(0)?, export(1)?])
+    }
+
+    /// The compositor may render only into the non-displayed buffer when
+    /// no flip is pending. Both buffers belong to KMS during a queued flip.
+    pub fn back_index(&self) -> io::Result<usize> {
         if self.poisoned {
             return Err(io::Error::other("VKMS output has failed; refusing buffer reuse"));
         }
-        let result = self.present_inner(pixels);
+        if self.pending.is_some() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "page flip already pending"));
+        }
+        Ok(1 - self.front)
+    }
+
+    /// Submit the already-rendered back buffer with an explicit input fence
+    /// when supported. Otherwise wait for rendering before queueing KMS.
+    /// The kernel retains its own fence reference after a successful ioctl.
+    pub fn present_rendered(&mut self, index: usize, sync: SyncPoint) -> io::Result<()> {
+        if self.back_index()? != index {
+            return Err(invalid("attempted to present a non-back buffer"));
+        }
+        let result = self.queue_flip(index, Some(sync));
         if result.is_err() {
             self.poisoned = true;
         }
         result
     }
 
-    fn present_inner(&mut self, pixels: &[u8]) -> io::Result<()> {
-        let next = 1 - self.front;
+    pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        let next = self.back_index()?;
+        let result = self.present_inner(next, pixels);
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
+    fn present_inner(&mut self, next: usize, pixels: &[u8]) -> io::Result<()> {
         let target = self.buffers[next].as_mut().ok_or_else(|| invalid("missing back buffer"))?;
         let pitch = target.buffer.pitch() as usize;
         let width = usize::from(self.plan.candidate.width);
@@ -647,9 +696,28 @@ impl VkmsOutput {
             let mut map = self.device.map_dumb_buffer(&mut target.buffer)?;
             copy_rows(pixels, map.as_mut(), width, height, pitch)?;
         }
+        self.queue_flip(next, None)
+    }
+
+    fn queue_flip(&mut self, next: usize, sync: Option<SyncPoint>) -> io::Result<()> {
+        let target = self.buffers[next].as_ref().ok_or_else(|| invalid("missing back buffer"))?;
         let mut request = AtomicModeReq::new();
         add_property(&self.device, &mut request, self.plan.plane, "FB_ID", property::Value::Framebuffer(Some(target.fb)))?;
+        // Keep the exported fd alive through the atomic ioctl. If either
+        // exporting or the plane property is unavailable, wait explicitly.
+        let fence = sync.as_ref().and_then(|sync| {
+            let property = property_handle(&self.device, self.plan.plane, "IN_FENCE_FD").ok()?;
+            let fd = sync.export()?;
+            request.add_property(self.plan.plane, property, property::Value::SignedRange(i64::from(fd.as_raw_fd())));
+            Some(fd)
+        });
+        if fence.is_none() {
+            if let Some(sync) = sync.as_ref() {
+                sync.wait().map_err(io::Error::other)?;
+            }
+        }
         self.device.atomic_commit(AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, request)?;
+        drop(fence);
         self.pending = Some(PendingFlip { buffer: next, deadline: Instant::now() + Duration::from_secs(3) });
         Ok(())
     }
