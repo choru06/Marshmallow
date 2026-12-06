@@ -64,6 +64,10 @@ def prepare_component(suite, work):
     if name == "toast_stack":
         from toast_stack_fixture import prepare_toast_stack_fixture
         prepare_toast_stack_fixture(SHELL / "ToastStack.qml", work / "shell/ToastStackFixture.qml")
+    if name == "native_switcher":
+        from native_switcher_fixture import prepare_native_switcher_fixture
+        prepare_native_switcher_fixture(SHELL / "standalone/NativeSwitcher.qml",
+                                        work / "shell/standalone/NativeSwitcherFixture.qml")
     for helper in QML_TESTS.glob("*.qml"):
         if not helper.name.startswith("tst_"):
             shutil.copy2(helper, work / helper.name)

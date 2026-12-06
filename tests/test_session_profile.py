@@ -109,6 +109,21 @@ class SessionProfileTests(unittest.TestCase):
                 profile.generate("kwin", parent / "kwin", ROOT, sleep_guard=True)
             self.assertFalse((parent / "kwin").exists())
 
+    def test_startup_apps_is_explicit_and_profile_local(self):
+        with tempfile.TemporaryDirectory(prefix="mm-startup-profile-") as folder:
+            parent = Path(folder)
+            for backend in profile.BACKENDS:
+                dest = profile.generate(backend, parent / backend, ROOT, startup_apps=True)
+                login = (dest / "login.sh").read_text()
+                self.assertIn("export MARSHMALLOW_STARTUP_APPS=1", login)
+                self.assertTrue(json.loads((dest / "profile.json").read_text())["startupApps"])
+                self.assertFalse((dest / "config/marshmallow-startup-apps.json").exists())
+                subprocess.run(["/bin/sh", "-n", str(dest / "login.sh")], check=True)
+            default = profile.generate("niri", parent / "default", ROOT)
+            self.assertFalse(json.loads((default / "profile.json").read_text())["startupApps"])
+            self.assertIn("unset MARSHMALLOW_STARTUP_APPS", (default / "login.sh").read_text())
+            self.assertNotIn("export MARSHMALLOW_STARTUP_APPS=1", (default / "login.sh").read_text())
+
     def test_capture_shortcuts_in_supported_profiles(self):
         gesture = ROOT / "companion-shell/standalone/gesture.sh"
         capture = ["qs", "ipc", "--path", str(ROOT / "companion-shell/shell.qml"),

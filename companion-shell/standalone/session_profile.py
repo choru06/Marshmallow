@@ -180,7 +180,7 @@ def write_new(path, content, executable=False):
 
 
 def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inherit", sleep_guard=False,
-             task_manager_python=None):
+             startup_apps=False, task_manager_python=None):
     if backend not in BACKENDS or hypr_format not in ("lua", "conf"):
         raise ValueError("Unsupported backend or Hyprland config format")
     if session_bus not in ("inherit", "private"):
@@ -259,6 +259,9 @@ export MARSHMALLOW_DAEMON="$daemon"
     login += "export MARSHMALLOW_STANDALONE=1\nexport MARSHMALLOW_COMPOSITOR=" + backend + "\n"
     login += "unset KDE_FULL_SESSION KDE_SESSION_VERSION KDE_SESSION_UID HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET WAYFIRE_SOCKET MARSHMALLOW_SESSION_CONTROL MARSHMALLOW_HYPRLAND_FORMAT\n"
     login += "unset MARSHMALLOW_SLEEP_GUARD\n"
+    login += "unset MARSHMALLOW_STARTUP_APPS\n"
+    if startup_apps:
+        login += "export MARSHMALLOW_STARTUP_APPS=1\n"
     if sleep_guard:
         login += "export MARSHMALLOW_SLEEP_GUARD=1\n"
     if backend == "hyprland":
@@ -286,7 +289,7 @@ export MARSHMALLOW_DAEMON="$daemon"
              "TryExec=" + root + "/login.sh\nDesktopNames=" + desktop + ";\n")
     write_new(dest / ("marshmallow-" + backend + ".desktop"), entry)
     write_new(dest / "profile.json", json.dumps({"version": 1, "backend": backend, "repo": str(repo),
-              "command": cmd, "configuration": root + "/config", "sessionBus": session_bus, "sleepGuard": bool(sleep_guard),
+              "command": cmd, "configuration": root + "/config", "sessionBus": session_bus, "sleepGuard": bool(sleep_guard), "startupApps": bool(startup_apps),
               "hyprlandFormat": hypr_format if backend == "hyprland" else None,
               **({"taskManagerShortcut": "Ctrl+Shift+Escape"} if task_manager else {})}, indent=2) + "\n")
     return dest
@@ -301,13 +304,15 @@ def main(argv=None):
                         help="reuse the login bus or start an experimental private session bus")
     parser.add_argument("--sleep-guard", action="store_true",
                         help="experimental swayidle before-sleep lock in non-KWin managed sessions")
+    parser.add_argument("--startup-apps", action="store_true",
+                        help="opt in to profile-local startup app selections")
     parser.add_argument("--task-manager-python", type=Path,
                         help="opt-in Ctrl+Shift+Escape; absolute Python with PySide6 installed")
     args = parser.parse_args(argv)
     try:
         directory = generate(args.backend, args.output, Path(__file__).resolve().parents[2], args.hyprland_format,
                              session_bus=args.session_bus, sleep_guard=args.sleep_guard,
-                             task_manager_python=args.task_manager_python)
+                             startup_apps=args.startup_apps, task_manager_python=args.task_manager_python)
     except (OSError, ValueError) as error:
         print("profile generation failed: " + str(error), file=sys.stderr)
         return 1
