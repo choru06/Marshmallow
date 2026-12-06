@@ -90,6 +90,7 @@ Item {
             micAudio.volume = 0.4;
             micAudio.muted = true;
             mpvAudio.volume = 0.3;
+            mpvAudio.muted = false;
         }
         function init() { reset(); }
         function cleanup() { reset(); }
@@ -312,6 +313,34 @@ Item {
             compare(level.value, 50, "the controls follow the newly chosen microphone");
             Pipewire.defaultAudioSource = null;
             verify(!findChild(panel, "selectedMicrophone").visible);
+        }
+
+        function test_same_app_streams_are_distinct_and_long_labels_do_not_overlap() {
+            live();
+            const second = root.node({id: 63, name: "Firefox", isSink: false, isStream: true,
+                audio: mpvAudio, properties: {"media.class": "Stream/Output/Audio",
+                    "application.name": "Firefox", "media.name": "매우 긴 동영상 제목 ".repeat(10)}});
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.unboundPlayer).concat([second])};
+            const panel = createTemporaryObject(panelComponent, root);
+            const first = findChild(panel, "appVolumeLevel_60");
+            const other = findChild(panel, "appVolumeLevel_63");
+            verify(first !== null && other !== null);
+            compare(first.label, "노래 · Firefox");
+            verify(other.label.endsWith(" · Firefox"));
+            verify(other.Accessible.name.includes("매우 긴 동영상 제목"));
+            const caption = findChild(other, "levelCaption");
+            const value = findChild(other, "levelValueLabel");
+            verify(caption !== null && value !== null);
+            waitForRendering(panel);
+            verify(caption.x + caption.width <= value.x - 8,
+                "long labels must not overlap the numeric level");
+            verify(caption.truncated);
+            mouseClick(findChild(panel, "appVolumeMute_63"));
+            verify(mpvAudio.muted);
+            verify(!playerAudio.muted, "only the intended live stream changes");
+            Pipewire.nodes = {values: root.everything};
+            compare(findChild(panel, "appVolumeLevel_60").label, "Firefox");
+            second.destroy();
         }
 
         function test_app_volume_rows() {
