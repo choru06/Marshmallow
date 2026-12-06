@@ -375,7 +375,7 @@ Group {
                 }
                 Loader {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: active ? 176 : 0
+                    Layout.minimumHeight: active ? 176 : 0
                     visible: active
                     active: record.expanded && card.visible
                     sourceComponent: Rectangle {

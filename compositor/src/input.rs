@@ -120,6 +120,11 @@ impl State {
             if !allowed {
                 return FilterResult::Forward;
             }
+            // A layer surface or an empty desktop must not consume the window
+            // cycle shortcut or let it change the hidden stacking order.
+            if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -162,6 +167,7 @@ impl State {
                     self.set_maximized(&window, !maximized);
                 }
             }
+            Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);

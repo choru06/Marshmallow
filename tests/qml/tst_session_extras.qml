@@ -345,7 +345,7 @@ Item {
             compare(preview.textFormat, Text.PlainText);
             compare(Quickshell.clipboardText, "현재 클립보드");
             const viewport = findChild(card, "clipboardPreviewViewport");
-            tryVerify(() => viewport.contentHeight > viewport.height);
+            tryVerify(() => viewport.height > 0 && viewport.contentHeight > viewport.height);
             viewport.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_PageDown);
             verify(viewport.contentY > 0);
