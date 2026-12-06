@@ -104,6 +104,43 @@ test('notification text decodes named and numeric references once', () => {
 });
 
 
+test('literal incomplete markup retains existing display and entity semantics', () => {
+    const cases = [
+        ['a<br/>b <unterminated &amp;lt;', 'a\nb <unterminated &lt;'],
+        ['before <broken <b>after</b> tail <left', 'before after tail <left'],
+        ['a < b &lt;x&gt; <', 'a < b <x> <'],
+        ['<BR />한글 &#x1F600; <', '\n한글 😀 <'],
+        ['plain > text <<', 'plain > text <<'],
+        ['<x<br>y>after', 'after']
+    ];
+    for (const [input, expected] of cases)
+        assert.equal(policy.cleanText(input), expected, input);
+    const note = {summary: '<b>로그</b>', body: 'value <unfinished &amp;'};
+    assert.equal(policy.copyText(note), '로그\nvalue <unfinished &');
+    assert.equal(policy.matchesSearch(policy.searchIndex('App', note), policy.searchTerms('<unfinished')), true);
+});
+
+test('long unmatched markup does not stall notification text processing', () => {
+    const {spawnSync} = require('node:child_process');
+    // Isolate a regression in the regex engine: a broken implementation can
+    // spend seconds on the same suffix, without blocking the entire test run.
+    const script = `
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const vm = require('node:vm');
+        const policy = vm.createContext({});
+        vm.runInContext(fs.readFileSync(0, 'utf8'), policy);
+        const tail = '<'.repeat(200000);
+        assert.equal(policy.cleanText('<b>로그</b>' + tail), '로그' + tail);
+        assert.equal(policy.copyText({summary: '<b>로그</b>', body: '<br>' + tail}), '로그\\n\\n' + tail);
+    `;
+    const result = spawnSync(process.execPath, ['-e', script], {
+        input: code.replace(/^\.pragma library\s*/, ''), encoding: 'utf8', timeout: 5000
+    });
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+});
+
 test("quiet mode retracts ordinary popups and expires only transient ordinary notes",()=>{
     const normal={id:1,urgency:1},transient={id:2,urgency:1,transient:true},urgent={id:3,urgency:2,transient:true};
     const plan=policy.quietPopups([normal,transient,urgent],2);
@@ -299,4 +336,12 @@ test('read action scopes to matching unread deliveries and never broadens an emp
     assert.equal(next[3],undefined);
     assert.equal(next[4],4);
     assert.equal(notes.length,5);
+});
+
+test('temporary quiet uses a bounded absolute deadline and rounds remaining minutes up', () => {
+    for (const [until, now, expected] of [
+        [3600000, 0, 60], [3600000, 1, 60], [3600000, 60000, 59],
+        [3600000, 3599999, 1], [3600000, 3600000, 0], [3600000, 3600001, 0],
+        [3600000, -1, 0], [0, 0, 0], [NaN, 0, 0], [3600000, NaN, 0],
+    ]) assert.equal(policy.temporaryQuietMinutes(until, now), expected);
 });
