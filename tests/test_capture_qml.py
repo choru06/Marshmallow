@@ -993,6 +993,53 @@ QtObject {
         QTest.qWait(10)
         self.assertEqual(self.opener.property("starts"), 2)
 
+    def test_history_update_preserves_focused_capture_and_selection(self):
+        self.two_captures()
+        self.click("captureHistoryToggle")
+        self.click("captureHistory_1")
+        old = self.button("captureHistory_1")
+        old.forceActiveFocus(Qt.TabFocusReason)
+        file = "marshmallow-20261202-124000-third.png"
+        newest = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        # Simulate the shared state reporting a result from another output.
+        call(self.state, "presentResult", {"ok": True, "value": newest})
+        QTest.qWait(30)
+        self.assertEqual(self.button("captureHistory_2"), old)
+        self.assertEqual(self.window.activeFocusItem(), old)
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertTrue(self.button("captureLatest").isVisible())
+        QTest.keyClick(self.window, Qt.Key_Up)
+        QTest.qWait(10)
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistory_1")
+        self.click("captureLatest")
+        self.assertEqual(self.panel.property("selectedPath"), "")
+        self.assertEqual(self.button("captureSelectedName").property("text"), file)
+
+    def test_expired_capture_never_retargets_and_can_recover_when_collapsed(self):
+        self.two_captures()
+        self.click("captureHistoryToggle")
+        self.click("captureHistory_1")
+        self.button("captureHistory_1").forceActiveFocus(Qt.TabFocusReason)
+        for index in range(8):
+            file = f"marshmallow-20261202-124000-extra{index}.png"
+            newest = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+            call(self.state, "presentResult", {"ok": True, "value": newest})
+        QTest.qWait(30)
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistoryToggle")
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertFalse(self.button("captureResult_image").isEnabled())
+        self.assertIn("사라졌습니다", self.button("captureSelectedName").property("text"))
+        self.click("captureHistoryToggle")
+        self.assertFalse(self.panel.property("historyExpanded"))
+        latest = self.button("captureLatest")
+        self.assertTrue(latest.isVisible())
+        self.assertGreaterEqual(latest.width(), 48)
+        self.assertGreaterEqual(latest.height(), 48)
+        self.click("captureLatest")
+        self.assertEqual(self.panel.property("selectedPath"), "")
+        self.assertTrue(self.button("captureResult_image").isEnabled())
+        self.assertEqual(self.button("captureSelectedName").property("text"), newest["file"])
+
     def test_countdown_is_announced_at_milestones(self):
         call(self.state, "start", "full", 17, False)
         QTest.qWait(30)
