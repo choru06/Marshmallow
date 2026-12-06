@@ -1330,6 +1330,7 @@ Item {
     component DrawerRow: ActionButton {
         id: row
         property string detail: ""
+        property bool wrapDetail: false
         property string status: ""
         property bool current: false
         property bool navigation: false
@@ -1371,7 +1372,8 @@ Item {
                     Layout.fillWidth: true
                     text: row.detail
                     textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    wrapMode: row.wrapDetail ? Text.WrapAnywhere : Text.NoWrap
+                    elide: row.wrapDetail ? Text.ElideNone : Text.ElideRight
                     font.family: controls.theme.fontFamily
                     font.variableAxes: controls.theme.fontAxes(Font.Normal)
                     font.pixelSize: controls.theme.typeScale.caption
@@ -1991,9 +1993,9 @@ Item {
                 property string btStateFilter: ""
                 readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter)
                 readonly property var btStateChoices: [
-                    {id:"",label: controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
-                    {id:"connected",label: controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
-                    {id:"disconnected",label: controls.btSummary ? qsTr("연결 안 됨 · %1개").arg(controls.btSummary.disconnected) : qsTr("연결 안 됨")}
+                    {id:"",label: controls.btFresh && controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
+                    {id:"connected",label: controls.btFresh && controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
+                    {id:"disconnected",label: controls.btFresh && controls.btSummary ? qsTr("연결 안 됨 · %1개").arg(controls.btSummary.disconnected) : qsTr("연결 안 됨")}
                 ]
                 onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
                 onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
@@ -2004,6 +2006,7 @@ Item {
                     DrawerMessage {
                         objectName: "radioDrawerMessage"
                         visible: !radioDrawer.radioOn || !radioDrawer.entries || radioDrawer.entries.length === 0
+                            || (!radioDrawer.isWifi && !controls.btSummary)
                         text: {
                             if (!radioDrawer.radioOn) {
                                 if (!radioDrawer.isWifi) return "블루투스가 꺼져 있습니다";
@@ -2011,6 +2014,8 @@ Item {
                             }
                             if (!radioDrawer.entries)
                                 return radioDrawer.loadFailed ? "목록을 불러오지 못했습니다" : "목록을 불러오는 중";
+                            if (!radioDrawer.isWifi && !controls.btSummary)
+                                return qsTr("기기 목록을 확인할 수 없습니다. 다시 열어 확인하세요.");
                             return radioDrawer.isWifi ? "저장된 네트워크가 없습니다" : "페어링된 기기가 없습니다";
                         }
                     }
@@ -2210,12 +2215,14 @@ Item {
                                     text: modelData.name || modelData.address
                                     readonly property bool connecting: radioDrawer.isWifi && !current
                                         && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
-                                    current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
-                                    status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
+                                    current: radioDrawer.isWifi ? modelData.active === true : controls.btFresh && modelData.connected === true
+                                    status: !radioDrawer.isWifi && !controls.btFresh ? qsTr("확인 중")
+                                        : current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
                                     readonly property var batteryPercent: radioDrawer.isWifi || !controls.btFresh ? null : Standalone.bluetoothBatteryPercent(modelData)
                                     readonly property string deviceKind: radioDrawer.isWifi || !controls.btFresh ? "" : Standalone.btPairedKind(modelData)
                                     readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData)
                                     symbol: deviceKind ? Standalone.btKindSymbol(deviceKind) : ""
+                                    wrapDetail: duplicateName
                                     detail: [deviceKind ? Standalone.btKindLabel(deviceKind) : "",
                                         batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent),
                                         duplicateName ? modelData.address : ""].filter(Boolean).join(" · ")

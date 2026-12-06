@@ -1069,6 +1069,7 @@ Item {
             tryVerify(()=>choice.visible && choice.height>=48 && choice.width>=48);
             compare(button("btDevice_"+b.address).detail,"오디오 · 배터리 64% · "+b.address);
             verify(button("btDevice_"+a.address).label.includes(a.address));
+            verify(button("btDevice_"+a.address).wrapDetail);
             compare(button("btDevice_"+c.address).detail,"키보드");
             const before=scene.actions.length;
             choice.activated(1);
@@ -1082,6 +1083,8 @@ Item {
             scene.deviceState.mutationBusy=false;
             scene.deviceState.stale=true;
             compare(button("bluetoothToggle").status,"켜짐");
+            compare(button("btDevice_"+b.address).status,"확인 중");
+            compare(choice.currentText,"연결됨");
             verify(!controls.changePairedBt(b));
             scene.deviceState.stale=false;
             activate("btDevice_"+b.address);
