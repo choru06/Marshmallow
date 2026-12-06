@@ -7,6 +7,7 @@ Item {
     id: root
     width: 480
     height: 640
+    KoreanWrapFixture { id: koreanWrap }
 
     QtObject {
         id: theme
@@ -206,17 +207,28 @@ Item {
             adjust.value = 1;
         }
         function test_stacked_adjust_row_wraps_a_long_title() {
-            adjust.width = 300;
-            adjust.title = "아주 긴 한글 조절 항목 이름이 두 줄로 넘어갑니다";
-            wait(20);
-            const title = findChild(adjust, "speedTitle");
-            verify(adjust.stacked);
-            verify(title.lineCount >= 2, "wrapped, not cut off");
-            const slider = findChild(adjust, "speedSlider");
-            verify(slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5, "the slider stays below the title");
-            adjust.title = "속도";
-            adjust.width = 400;
-            wait(20);
+            tryVerify(() => koreanWrap.ready, 5000, "bundled Korean font must load");
+            const oldFont = theme.fontFamily;
+            try {
+                theme.fontFamily = koreanWrap.family;
+                adjust.width = 300;
+                const title = findChild(adjust, "speedTitle");
+                tryVerify(() => adjust.stacked && title.width > 0 && title.font.family === koreanWrap.family);
+                wait(20);
+                adjust.title = koreanWrap.twoLineSample(title.font, title.width);
+                tryCompare(title, "lineCount", 2);
+                verify(koreanWrap.advance(title.font, title.text) > title.width, "fixture requires wrapping");
+                verify(!title.truncated, "wrapped, not cut off");
+                const slider = findChild(adjust, "speedSlider");
+                verify(slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5, "the slider stays below the title");
+                compare(slider.Accessible.name, adjust.title);
+                verify(slider.height >= 48);
+            } finally {
+                adjust.title = "속도";
+                adjust.width = 400;
+                theme.fontFamily = oldFont;
+                wait(20);
+            }
         }
         function test_palette_suggestions_move_with_arrows_and_show_a_check() {
             const picker = createTemporaryObject(paletteFactory, root, {theme: theme});
