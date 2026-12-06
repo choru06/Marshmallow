@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: MIT
+// Night light state and settings with the process layer doubled: no helper,
+// hyprctl or probe ever runs, and nothing touches the real display.
+import QtQuick
+import QtTest
+import "../../companion-shell" as Shell
+import "../../companion-shell/standalone" as Standalone
+
+Item {
+    id: root
+    width: 720
+    height: 1000
+    Shell.Config { id: config }
+    Component {
+        id: stateFactory
+        Standalone.NightLightState { theme: config; standalone: true; compositor: "hyprland" }
+    }
+    Component {
+        id: settingsFactory
+        Shell.FocusScrollView {
+            width: 640
+            height: 960
+            property alias page: page
+            Standalone.NightLightSettings { id: page; width: 620; theme: config }
+        }
+    }
+
+    TestCase {
+        name: "NightLight"
+        when: windowShown
+
+        function init() {
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            config.applyOptions(config.normalized({animationsEnabled: false}));
+        }
+        function make(properties) {
+            const state = createTemporaryObject(stateFactory, root, properties || {});
+            verify(state !== null);
+            return state;
+        }
+        function proc(state, name) {
+            const found = findChild(state, name);
+            verify(found !== null, name);
+            return found;
+        }
+        // Answer the probe the way python3 -c probeScript would.
+        function answerProbe(state, flags) {
+            const prober = proc(state, "nightLightProbe");
+            compare(prober.command.slice(0, 3), ["python3", "-B", "-c"]);
+            compare(prober.command.slice(4), ["hyprsunset", "hyprctl", "gammastep", "wlsunset"]);
+            prober.stdout.text = JSON.stringify(flags) + "\n";
+            prober.stdout.streamFinished();
+            prober.running = false;
+        }
+        function finish(process, code) {
+            process.exited(code, 0);
+            process.running = false;
+            wait(0);
+        }
+        function enable(values) {
+            config.applyOptions(config.normalized(Object.assign({nightLightEnabled: true, nightLightTemperature: 4000}, values || {})));
+        }
+
+        function test_probe_picks_hyprsunset_and_reports_missing_helpers() {
+            const state = make();
+            compare(state.choice.pending, true);
+            compare(state.statusText, "확인 중…");
+            answerProbe(state, [true, true, false, false]);
+            compare(state.backend, "hyprsunset");
+            compare(state.liveAdjust, true);
+            verify(!state.hidden);
+
+            const bare = make({compositor: "niri"});
+            answerProbe(bare, [true, true, false, false]);
+            verify(!bare.supported, "hyprsunset does not drive niri");
+            compare(bare.statusText, "도우미 없음");
+            verify(bare.detailText.indexOf("gammastep 또는 wlsunset") >= 0, bare.detailText);
+            enable();
+            compare(bare.toggle(), "settings", "the tile opens the explanation");
+            verify(!proc(bare, "nightLightHelper").running, "nothing is started");
+            verify(!proc(bare, "nightLightControl").running);
+
+            const broken = make({compositor: "labwc"});
+            const prober = proc(broken, "nightLightProbe");
+            prober.stdout.text = "not json";
+            prober.stdout.streamFinished();
+            compare(broken.installed, null);
+            verify(broken.detailText.indexOf("확인하지 못했") >= 0);
+        }
+
+        function test_plasma_and_kwin_are_left_alone() {
+            for (const properties of [{standalone: false}, {compositor: "kwin"}]) {
+                enable();
+                const state = make(properties);
+                verify(state.hidden);
+                compare(state.statusText, "");
+                compare(proc(state, "nightLightProbe").command.length, 0, "no probe at all");
+                compare(state.toggle(), "");
+                verify(!proc(state, "nightLightHelper").running);
+            }
+        }
+
+        function test_own_hyprsunset_starts_adjusts_and_stops() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            enable();
+            // An already running hyprsunset is tried first; none answers here.
+            tryCompare(control, "running", true);
+            compare(control.command, ["hyprctl", "hyprsunset", "temperature", "4000"]);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            compare(helper.command, ["hyprsunset", "-t", "4000"]);
+            compare(state.phase, "starting");
+            tryCompare(state, "phase", "on", 4000);
+            compare(state.applied, 4000);
+            verify(!state.external);
+            compare(state.statusText, "켜짐 · 4000K");
+            // A warmer value goes through hyprctl to the same helper.
+            config.applyOptions(config.normalized({nightLightEnabled: true, nightLightTemperature: 3000}));
+            tryCompare(control, "running", true);
+            compare(control.command, ["hyprctl", "hyprsunset", "temperature", "3000"]);
+            finish(control, 0);
+            compare(state.applied, 3000);
+            compare(helper.sentSignals.length, 0, "no restart for a live change");
+            // Off: the helper is ended, which gives the display back.
+            config.applyOptions(config.normalized({nightLightEnabled: false}));
+            tryCompare(helper, "sentSignals", [15]);
+            helper.running = false;
+            tryCompare(state, "phase", "off");
+            compare(state.applied, 0);
+        }
+
+        function test_an_existing_hyprsunset_is_reused_and_reset_on_exit() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable({nightLightTemperature: 3500});
+            tryCompare(control, "running", true);
+            finish(control, 0);
+            verify(state.external);
+            compare(state.applied, 3500);
+            verify(!proc(state, "nightLightHelper").running, "never a second instance");
+            let detached = [];
+            state.runDetached = command => detached.push(command);
+            state.shutdown();
+            compare(detached, [["hyprctl", "hyprsunset", "identity"]]);
+            compare(state.applied, 0);
+        }
+
+        function test_turning_off_an_external_hyprsunset_sends_identity() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 0);
+            config.applyOptions(config.normalized({nightLightEnabled: false}));
+            tryCompare(control, "running", true);
+            compare(control.command, ["hyprctl", "hyprsunset", "identity"]);
+            finish(control, 0);
+            compare(state.applied, 0);
+            compare(state.phase, "off");
+        }
+
+        function test_restart_only_helpers_get_a_new_value_by_restarting() {
+            const state = make({compositor: "niri"});
+            answerProbe(state, [false, false, true, true]);
+            compare(state.backend, "gammastep");
+            verify(!state.liveAdjust);
+            const helper = proc(state, "nightLightHelper");
+            enable({nightLightTemperature: 3500});
+            tryCompare(helper, "running", true);
+            compare(helper.command, ["gammastep", "-m", "wayland", "-l", "0:0", "-t", "3500:3500", "-r"]);
+            verify(!proc(state, "nightLightControl").running, "hyprctl is Hyprland-only");
+            tryCompare(state, "phase", "on", 4000);
+            config.applyOptions(config.normalized({nightLightEnabled: true, nightLightTemperature: 2800}));
+            tryCompare(helper, "sentSignals", [15]);
+            helper.running = false;
+            tryCompare(helper, "running", true);
+            compare(helper.command[6], "2800:2800");
+            // The expected restart is not counted as a crash.
+            compare(state.failures, 0);
+        }
+
+        function test_crashing_helper_backs_off_then_gives_up_visibly() {
+            const state = make({compositor: "wayfire"});
+            answerProbe(state, [false, false, false, true]);
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(helper, "running", true);
+            compare(helper.command[0], "wlsunset");
+            const delays = [];
+            for (let attempt = 1; attempt <= 4; ++attempt) {
+                helper.running = false;
+                tryCompare(retry, "running", true);
+                delays.push(retry.interval);
+                compare(state.failures, attempt);
+                verify(state.message.indexOf("다시 시작") >= 0);
+                retry.stop();
+                state.reconcile();
+                tryCompare(helper, "running", true);
+            }
+            compare(delays, [2000, 4000, 8000, 16000]);
+            helper.running = false;
+            tryCompare(state, "phase", "failed");
+            verify(state.gaveUp);
+            verify(!retry.running, "no endless respawn");
+            compare(state.statusText, "도우미 오류");
+            verify(state.message.indexOf("wlsunset") >= 0);
+            wait(50);
+            verify(!helper.running);
+            compare(state.toggle(), "settings");
+            // One explicit retry starts again from a clean count.
+            state.retry();
+            tryCompare(helper, "running", true);
+            compare(state.failures, 0);
+            verify(!state.gaveUp);
+        }
+
+        function test_tile_tap_overrides_a_schedule_until_its_next_edge() {
+            const state = make({compositor: "niri"});
+            answerProbe(state, [false, false, true, false]);
+            // A window that contains "now" whatever the time of the test run.
+            const minute = new Date().getHours() * 60 + new Date().getMinutes();
+            enable({nightLightSchedule: "custom", nightLightStartMinute: (minute + 1380) % 1440, nightLightEndMinute: (minute + 60) % 1440});
+            verify(state.on);
+            compare(state.toggle(), "");
+            verify(state.override !== null);
+            compare(state.override.on, false);
+            verify(!state.on);
+            compare(state.plan.reason, "override");
+            verify(state.statusText.indexOf("까지") >= 0, state.statusText);
+            compare(state.toggle(), "");
+            compare(state.override, null, "a second tap returns to the schedule");
+            verify(state.on);
+            // Changing the schedule drops a stale tap.
+            state.toggle();
+            config.applyOptions(config.normalized({nightLightEnabled: true, nightLightSchedule: "custom",
+                nightLightStartMinute: (minute + 1320) % 1440, nightLightEndMinute: (minute + 60) % 1440}));
+            compare(state.override, null);
+        }
+
+        function test_settings_page_writes_choices_and_explains() {
+            const state = make({compositor: "niri"});
+            answerProbe(state, [false, false, true, false]);
+            const view = createTemporaryObject(settingsFactory, root);
+            const page = view.page;
+            page.nightLight = state;
+            verify(!findChild(page, "nightLightNotice").visible);
+            const toggle = findChild(page, "nightLightEnabledToggle");
+            verify(toggle.width >= 48 && toggle.height >= 48);
+            mouseClick(toggle);
+            tryVerify(() => config.editingOptions.nightLightEnabled === true);
+            const label = findChild(page, "nightLightWarmthLabel");
+            compare(label.text, "4000K · 노을빛");
+            const swatch = findChild(page, "nightLightSwatch");
+            const neutral = String(swatch.color);
+            config.setOption("nightLightTemperature", 2600);
+            tryCompare(label, "text", "2600K · 촛불처럼 아주 따뜻함");
+            verify(String(swatch.color) !== neutral);
+
+            const chooser = findChild(page, "nightLightScheduleChooser");
+            chooser.chosen("custom");
+            tryVerify(() => config.editingOptions.nightLightSchedule === "custom");
+            verify(findChild(page, "nightLightCustomTimes").visible);
+            config.setOptions({nightLightStartMinute: 22 * 60, nightLightEndMinute: 6 * 60 + 30});
+            tryCompare(findChild(page, "nightLightScheduleSummary"), "text", "22:00부터 다음 날 06:30까지 적용됩니다.");
+            const startRow = findChild(page, "nightLightStartTitle").parent.parent;
+            compare(startRow.valueLabel(1320), "22:00", "times read as a clock, not minutes");
+
+            chooser.chosen("sun");
+            tryVerify(() => config.editingOptions.nightLightSchedule === "sun");
+            verify(!findChild(page, "nightLightCustomTimes").visible);
+            const choose = findChild(page, "nightLightChooseLocation");
+            verify(choose.visible, "no weather location yet");
+            verify(findChild(page, "nightLightScheduleSummary").text.indexOf("지역이 필요") >= 0);
+            const asked = signalSpy.createObject(root, {target: page, signalName: "openWeatherSettings"});
+            mouseClick(choose);
+            compare(asked.count, 1);
+            config.setOptions({weatherLocationName: "서울", weatherLatitude: 37.5665, weatherLongitude: 126.978});
+            tryVerify(() => findChild(page, "nightLightScheduleSummary").text.indexOf("서울 기준 · 오늘 해질녘") === 0);
+            verify(!choose.visible);
+            verify(findChild(page, "nightLightRampNote").text.indexOf("gammastep") >= 0);
+        }
+
+        function test_settings_page_offers_a_recheck_when_no_helper_is_installed() {
+            const state = make({compositor: "labwc"});
+            answerProbe(state, [false, false, false, false]);
+            const view = createTemporaryObject(settingsFactory, root);
+            view.page.nightLight = state;
+            const notice = findChild(view.page, "nightLightNotice");
+            verify(notice.visible);
+            verify(findChild(view.page, "nightLightNoticeText").text.indexOf("gammastep 또는 wlsunset") >= 0);
+            const recheck = findChild(view.page, "nightLightRetry");
+            compare(recheck.text, "다시 확인");
+            verify(recheck.height >= 48);
+            mouseClick(recheck);
+            compare(state.choice.pending, true, "probes again");
+            answerProbe(state, [false, false, false, true]);
+            verify(state.supported);
+            tryVerify(() => !notice.visible);
+        }
+    }
+    Component { id: signalSpy; SignalSpy {} }
+}

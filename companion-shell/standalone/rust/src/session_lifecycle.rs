@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Read-only logind lifecycle stream for the caller's own login session.
-//! Signals invalidate snapshots; they are never authority to lock or suspend.
+//! Signals invalidate snapshots; they are never authority to suspend.
+//! logind's Lock/Unlock for this exact session are forwarded as requests for
+//! the shell's own lock screen (loginctl lock-session / unlock-session).
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::HashMap, io::{self, Read}, time::Duration};
@@ -75,6 +77,11 @@ enum Change {
     Ignore,
     Refresh,
     Removed,
+    Request(&'static str),
+}
+
+fn request(kind: &str) -> Value {
+    json!({"version":1,"kind":"session-request","request":kind})
 }
 
 fn change(message: &Message, name: &str, target: &str) -> io::Result<Change> {
@@ -94,6 +101,9 @@ fn change(message: &Message, name: &str, target: &str) -> io::Result<Change> {
             let (_, removed) = message.body().deserialize::<(String, OwnedObjectPath)>().map_err(io::Error::other)?;
             Ok(if removed.as_str() == target { Change::Removed } else { Change::Ignore })
         }
+        // Signals without arguments on the pinned session object only.
+        (path, SESSION, "Lock") if path == target => Ok(Change::Request("lock")),
+        (path, SESSION, "Unlock") if path == target => Ok(Change::Request("unlock")),
         (path, PROPERTIES, "PropertiesChanged") if path == target => {
             let (interface, changed, invalidated) = message.body()
                 .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>().map_err(io::Error::other)?;
@@ -138,6 +148,7 @@ async fn stream(conn: &Connection, mut emit: impl FnMut(&Value) -> io::Result<()
                 match change(&message, &name, path.as_str())? {
                     Change::Ignore => continue,
                     Change::Removed => return Err(invalid()),
+                    Change::Request(kind) => emit(&request(kind))?,
                     Change::Refresh => {
                         let current = snapshot(conn, &name, &path).await?;
                         if current != last {

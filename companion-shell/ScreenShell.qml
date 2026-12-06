@@ -13,6 +13,7 @@ import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
 import "standalone" as StandaloneUi
+import "standalone/StandaloneLogic.js" as StandaloneLogic
 
 Scope {
     id: scene
@@ -80,14 +81,21 @@ Scope {
     property var shortcuts: []
     property string homeAction: ""
     property var modules: []
-    property var sessionActions: []
+    // The bridge's verified session actions, plus "lock" (and "suspend" with
+    // the bridge's permission) when the Marshmallow lock is the provider.
+    property var bridgeSessionActions: []
+    property bool nativeSuspendReady: false
+    // standalone/LockRouter.qml, shared by every output (standalone only).
+    property var lockRouter: null
+    readonly property bool nativeLockEffective: standaloneMode && !!lockRouter && lockRouter.nativeEffective === true
+    property var sessionActions: StandaloneLogic.lockSessionActions(bridgeSessionActions, nativeLockEffective, nativeSuspendReady)
     property bool captureReady: false
     property bool calendarOpen: false
     property var captureTool: null
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -167,7 +175,11 @@ Scope {
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
-            scene.finishNativeRadio(result);
+            if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
+            else scene.finishNativeRadio(result);
+        }
+        function onBtPairingReplied(owner, verb, ok, message) {
+            if (owner === scene) scene.btPairingReplied(verb, ok, message);
         }
         function onActionFinished(owner, verb, ok, message) {
             if (owner !== scene) return;
@@ -199,7 +211,8 @@ Scope {
     }
     function pastePrevious(value) {
         if (!sessionExtras || !sessionExtras.recording || !sessionExtras.automaticPaste || !sessionExtras.history.includes(value)) return;
-        sessionExtras.copy(value);
+        // Expiry can clear the history while handling this very input.
+        if (sessionExtras.copy(value) === false) return;
         if (!pasteGate.arm(focusReturnKey, value)) {
             showNotice("이전 창을 확인할 수 없어 복사만 했습니다. 직접 붙여넣으세요.");
             return;
@@ -259,6 +272,8 @@ Scope {
     }
     property var notificationState: null
     property var idleInhibit: null
+    // standalone/NightLightState.qml, shared by every output; null under Plasma.
+    property var nightLight: null
     readonly property bool screenIdleReady: screenIdleAdapter.status === Loader.Ready && top.visible
     property var appLab: null
     property var weather: null
@@ -481,8 +496,13 @@ Scope {
     function togglePinned(entry) {
         // The pending list, so two quick pins keep both.
         const pending = theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps) ? theme.editingOptions.pinnedApps : theme.pinnedApps;
-        const pins = (pending || []).slice();
+        let pins = (pending || []).slice();
         const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
+        // A pin whose app is no longer installed has no dock icon to unpin, so
+        // it must not hold one of the eight places against a visible app.
+        const known = Artwork.AppIcons.entries || {};
+        if (at < 0 && pins.length >= 8 && Object.keys(known).length > 0)
+            pins = pins.filter(id => !!known[String(id).toLowerCase()]);
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {
@@ -526,6 +546,10 @@ Scope {
     property string windowMessage: ""
     property string actionMessage: ""
     signal wifiOpenJoinFinished(bool ok, string message)
+    // A secured join's outcome goes to the Wi-Fi list that asked for it; the
+    // error code ("wrong-password", …) lets it keep the password form open.
+    signal wifiSecureJoinFinished(bool ok, string error, string message)
+    readonly property bool wifiSecureJoinReady: standaloneMonitor && taskMonitor.canRadio("wifi-join-secure")
     readonly property string helper: Quickshell.shellPath("bridge.py")
     readonly property bool dockPinned: theme.dockAutoHide === false
     // Apps with a window asking for attention. Plasma's task model reports
@@ -544,6 +568,15 @@ Scope {
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
+    // New Bluetooth devices: discovery and pairing exist only where the
+    // standalone daemon reports pairingControl. Plasma keeps kcm_bluetooth.
+    readonly property bool btPairingAvailable: standaloneMonitor && taskMonitor.canBtPairing === true
+    readonly property var btPairing: btPairingAvailable ? taskMonitor.btPairing : null
+    readonly property bool btPairingOwned: btPairingAvailable && taskMonitor.btPairingOwner === scene
+    signal btPairingReplied(string verb, bool ok, string message)
+    function btPairingAction(verb, arg) {
+        return btPairingAvailable && taskMonitor.sendBtPairing(verb, arg, scene);
+    }
     readonly property var runningCounts: taskMonitor && taskMonitor.appCounts ? taskMonitor.appCounts : ({})
     // One bounded in-memory observation per output. Only a permanently
     // visible dock can safely publish a new task's delegate after launch.
@@ -1140,6 +1173,12 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    readonly property var volumeTarget: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined ? liveVolume.defaultSink : (device?.defaultSink ?? null)
+    onVolumeTargetChanged: {
+        // A queued absolute level belongs to the output shown at the time of
+        // the gesture. Other queued actions must keep their order.
+        if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
+    }
     function switchNotifier(toShell) {
         actionMessage = "";
         if (!notificationState) {
@@ -1198,6 +1237,30 @@ Scope {
         }
         Qt.callLater(nextAction);
     }
+    // Not a runAction verb: an action can wait in actionQueue, and a password
+    // must not. A busy shell refuses the join instead of holding it.
+    function joinSecureWifi(network, password) {
+        if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
+                || deviceState.mutationBusy || taskMonitor.actionBusy) return false;
+        actionMessage = "";
+        action.verb = "wifi-join-secure";
+        action.mutationToken = deviceState.beginMutation(scene);
+        if (!action.mutationToken || !taskMonitor.sendWifiJoin(network, password, scene)) {
+            const token = action.mutationToken;
+            action.mutationToken = 0;
+            deviceState.finishMutation(token, {ok:false,message:""});
+            Qt.callLater(nextAction);
+            return false;
+        }
+        return true;
+    }
+    function finishSecureWifiJoin(result) {
+        const token = action.mutationToken;
+        action.mutationToken = 0;
+        deviceState.finishMutation(token, result);
+        wifiSecureJoinFinished(result.ok === true, result.error || "", result.message || "");
+        Qt.callLater(nextAction);
+    }
     function runAction(verb, arg) {
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
@@ -1241,6 +1304,13 @@ Scope {
             if (action.running || action.mutationToken || actionQueue.length > 0 || deviceState.mutationBusy) {
                 actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
                 return false;
+            }
+            // The Marshmallow lock, when chosen and available; otherwise the
+            // unchanged bridge (swaylock) path below.
+            if (standaloneMode && lockRouter && lockRouter.handles(arg)) {
+                actionMessage = "";
+                page = "";
+                return lockRouter.request(arg);
             }
             startAction(verb,arg);
             return true;
@@ -1412,7 +1482,8 @@ Scope {
         shortcuts = known.shortcuts;
         homeAction = known.homeAction;
         modules = known.modules;
-        sessionActions = known.session;
+        bridgeSessionActions = known.session;
+        nativeSuspendReady = known.nativeSuspend === true;
         captureReady = known.capture;
         if (captureTool) captureTool.available = captureReady;
         pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
@@ -1802,6 +1873,12 @@ Scope {
             property int widthChanges: 0
             property int heightChanges: 0
             property int morphRuns: 0
+            property int finishVisibleSamples: 0
+            property int finishHeldSamples: 0
+            property int finishRasterChanges: 0
+            property int finishComparedPairs: 0
+            property int finishPainted: 0
+            property string previousHeldRaster: ""
             property var intervals: []
             property var captureDisplay: null
             readonly property var display: Motion.frameDisplayContext(Screen.width, Screen.height,
@@ -1819,6 +1896,9 @@ Scope {
                 if (!Number.isFinite(refresh) || refresh < 30 || refresh > 360) return "invalid-refresh";
                 targetHz = refresh;
                 intervals = []; widthChanges = 0; heightChanges = 0; morphRuns = 0;
+                finishVisibleSamples = 0; finishHeldSamples = 0;
+                finishRasterChanges = 0; finishComparedPairs = 0;
+                finishPainted = 0; previousHeldRaster = "";
                 captureDisplay = display; invalidated = false; armed = true;
                 deadline.restart();
                 return "armed";
@@ -1831,6 +1911,9 @@ Scope {
                 if (!report) return JSON.stringify({error: "no-frame-samples"});
                 const result = JSON.parse(report);
                 result.ownerGeometry = {widthChanges: widthChanges, heightChanges: heightChanges, morphRuns: morphRuns};
+                result.finishRaster = {visibleSamples: finishVisibleSamples, heldSamples: finishHeldSamples,
+                    comparedPairs: finishComparedPairs, rasterChanges: finishRasterChanges,
+                    paintedDuringMorph: finishPainted};
                 return JSON.stringify(result);
             }
             Timer { id: deadline; interval: 30000; onTriggered: islandProbe.armed = false }
@@ -1844,14 +1927,46 @@ Scope {
                     }
                 }
             }
+            Connections {
+                target: island.body ? island.body.finishRaster : null
+                enabled: islandProbe.armed
+                function onPainted() {
+                    if (island.morphing && island.body.finishRaster.visible)
+                        ++islandProbe.finishPainted;
+                }
+            }
+            function sampleFinish() {
+                const raster = island.body.finishRaster;
+                if (!raster.visible || !raster.available) {
+                    previousHeldRaster = "";
+                    return;
+                }
+                ++finishVisibleSamples;
+                if (!raster.holdRaster || raster.rasterSize.width <= 0 || raster.rasterSize.height <= 0) {
+                    previousHeldRaster = "";
+                    return;
+                }
+                ++finishHeldSamples;
+                const key = JSON.stringify([raster.rasterSize.width, raster.rasterSize.height, raster.rasterRadius]);
+                if (previousHeldRaster !== "") {
+                    ++finishComparedPairs;
+                    if (key !== previousHeldRaster) ++finishRasterChanges;
+                }
+                previousHeldRaster = key;
+            }
             FrameAnimation {
                 running: islandProbe.armed && islandWindow.visible && island.morphing
-                onRunningChanged: if (running) { islandProbe.skipFrame = true; ++islandProbe.morphRuns; }
+                onRunningChanged: if (running) {
+                    islandProbe.skipFrame = true; ++islandProbe.morphRuns;
+                    islandProbe.previousHeldRaster = "";
+                }
                 onTriggered: {
                     if (islandProbe.skipFrame) { islandProbe.skipFrame = false; return; }
                     const ms = frameTime * 1000;
-                    if (Number.isFinite(ms) && ms > 0 && ms <= 10000 && islandProbe.intervals.length < 240)
+                    if (Number.isFinite(ms) && ms > 0 && ms <= 10000 && islandProbe.intervals.length < 240) {
                         islandProbe.intervals.push(ms);
+                        islandProbe.sampleFinish();
+                    }
                     if (islandProbe.intervals.length >= 240) { islandProbe.armed = false; deadline.stop(); }
                 }
             }

@@ -31,6 +31,38 @@ Slider {
         ? Math.max(32, caption.implicitHeight + 12, valueLabel.implicitHeight + 12) : 0
     // The reported level. The handle follows it except while a finger holds it.
     property real level: 0
+    // Optional identity of the device whose level this control edits.
+    property var targetKey: null
+    onTargetKeyChanged: resetTarget()
+    onEnabledChanged: if (!enabled) cancelGesture()
+    onVisibleChanged: if (!visible) cancelGesture()
+    // An interrupted contact is not a release. Keep writes already sent,
+    // but discard the unsent preview and never commit on cancellation.
+    function cancelGesture() {
+        if (!grab || !whileDragging || !echoWait) return;
+        if (held) resetTarget();
+        else {
+            grab.dragging = false;
+            grab.jumped = false;
+            grab.scrolling = true;
+            whileDragging.stop();
+            wheelRemainder = 0;
+        }
+    }
+    function resetTarget() {
+        if (!grab || !whileDragging || !echoWait) return;
+        // A contact that started on another device must never resume on this one.
+        grab.dragging = false;
+        grab.jumped = false;
+        grab.scrolling = true;
+        whileDragging.stop();
+        echoWait.stop();
+        unconfirmed = [];
+        wheelRemainder = 0;
+        held = false;
+        value = level;
+        sent = Math.round(level);
+    }
     signal settled(int amount)
     // True while a finger or the pointer is dragging the bar.
     property bool held: false
@@ -71,6 +103,7 @@ Slider {
     Accessible.description: Math.round(value) + "%"
     property int sent: -1
     function commit() {
+        if (!enabled || !visible) return;
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
@@ -155,6 +188,7 @@ Slider {
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
+            if (!pressed || !bar.enabled || !bar.visible) return;
             const moved = mouse.x - startX;
             if (!dragging) {
                 if (scrolling) return;
@@ -169,6 +203,7 @@ Slider {
         }
         function finish() {
             if (!dragging && !jumped) return;
+            if (!bar.enabled || !bar.visible) { bar.cancelGesture(); return; }
             dragging = false;
             jumped = false;
             whileDragging.stop();
@@ -177,7 +212,7 @@ Slider {
             bar.held = false;
         }
         onReleased: finish()
-        onCanceled: finish()
+        onCanceled: bar.cancelGesture()
     }
 
     background: Rectangle {

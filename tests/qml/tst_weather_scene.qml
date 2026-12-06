@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import QtQuick
 import QtTest
-import "../../data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather" as Weather
+import "../../companion-shell/weather" as Weather
 
 Item {
     id: host

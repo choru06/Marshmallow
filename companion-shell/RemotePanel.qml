@@ -14,7 +14,7 @@ Item {
     readonly property bool twoColumns: width >= 620
     readonly property bool available: !!remoteState && remoteState.available === true
     readonly property bool active: !!remoteState && remoteState.active === true
-    readonly property bool connected: !!remoteState && remoteState.connected === true
+    readonly property bool clientRunning: !!remoteState && remoteState.clientRunning === true
     readonly property var monitors: remoteState && Array.isArray(remoteState.monitors) ? remoteState.monitors : []
     readonly property var profiles: remoteState && Array.isArray(remoteState.profiles) ? remoteState.profiles : []
 
@@ -47,7 +47,10 @@ Item {
         return null;
     }
     readonly property bool profileMatchesServer: !!currentProfile && currentProfile.server === serverText.trim()
+    readonly property bool hasStoredSecret: profileMatchesServer
+        && (currentProfile.hasStoredSecret === true || currentProfile.hasSecret === true)
     readonly property bool hasSavedSecret: profileMatchesServer && currentProfile.hasSecret === true
+        && currentProfile.username === usernameText.trim() && usernameText.trim() !== ""
 
     readonly property var targetMonitorObj: {
         if (selectedMonitor) {
@@ -171,7 +174,7 @@ Item {
         pendingDelete = "";
         deleteTimeout.stop();
         if (action === "profile") remoteState.deleteProfile(selectedProfileId);
-        else if (action === "password" && hasSavedSecret) remoteState.clearSecret(currentProfile.server);
+        else if (action === "password" && hasStoredSecret) remoteState.clearSecret(currentProfile.server);
     }
 
     function showValidationError(message) {
@@ -213,6 +216,7 @@ Item {
     }
 
     onServerTextChanged: pendingDelete = ""
+    onUsernameTextChanged: pendingDelete = ""
     onVisibleChanged: {
         if (visible) Qt.callLater(revealError);
         else pendingDelete = "";
@@ -406,7 +410,7 @@ Item {
                                 Layout.fillWidth: true
                                 objectName: "remoteHeroTitle"
                                 text: panel.active && panel.remoteState.phase === "disconnecting" ? "원격 연결을 종료하고 있습니다…"
-                                    : panel.connected ? "Windows 원격 연결 중 · " + panel.remoteState.activeServer
+                                    : panel.clientRunning ? "원격 클라이언트 실행 중 · " + panel.remoteState.activeServer
                                     : panel.active ? "원격 PC에 연결하고 있습니다…"
                                     : (panel.profileName.trim() || panel.serverText.trim() || "Windows 원격 데스크톱")
                                 textFormat: Text.PlainText
@@ -455,13 +459,18 @@ Item {
                             curve: 22
                             baseHeight: 44
                             text: panel.remoteState && panel.remoteState.phase === "disconnecting" ? "종료 중…"
-                                : panel.connected ? "연결 끊기" : "연결 취소"
+                                : panel.clientRunning ? "클라이언트 종료" : "연결 취소"
                             label: text
                             enabled: !!panel.remoteState && panel.remoteState.phase !== "disconnecting"
                             onClicked: panel.remoteState.disconnect()
                         }
                     }
 
+                    Caption {
+                        objectName: "remoteReadinessNotice"
+                        visible: panel.clientRunning
+                        text: "로그인·연결 상태는 원격 창에서 확인하세요."
+                    }
                     // Active session shortcut strip
                     Flow {
                         visible: panel.active
@@ -706,7 +715,7 @@ Item {
                         }
                         TouchButton {
                             objectName: "remoteClearSecret"
-                            visible: panel.hasSavedSecret
+                            visible: panel.hasStoredSecret
                             theme: panel.theme
                             baseHeight: 44
                             plain: !strong
@@ -977,7 +986,7 @@ Item {
                     symbol: "display"
                     strong: true
                     text: panel.active && panel.remoteState.phase === "disconnecting" ? "종료 중…"
-                        : panel.connected ? "연결 끊기"
+                        : panel.clientRunning ? "클라이언트 종료"
                         : panel.active ? "연결 취소"
                         : "원격 연결"
                     label: panel.active ? text : "Windows 원격 데스크톱 연결"

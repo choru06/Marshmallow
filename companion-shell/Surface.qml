@@ -35,7 +35,7 @@ FocusScope {
     readonly property bool full: shown === "apps"
     readonly property bool quick: shown === "controls" || wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
     readonly property bool sub: wide || shown === "notifications" || shown === "memo" || shown === "tasks" || shown === "tips" || shown === "capture"
-    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "tools" || shown === "remote"
+    readonly property bool wide: shown === "appearance" || shown === "motion" || shown === "app-lab" || shown === "weather" || shown === "wallpaper" || shown === "nightlight" || shown === "tools" || shown === "remote"
     // The standalone wallpaper page opens from, and returns to, the weather page.
     readonly property string backPage: shown === "motion" ? "appearance" : shown === "wallpaper" ? "weather" : "controls"
     // Where the sheet was opened from. "lead" (the app chip at the top left)
@@ -734,6 +734,7 @@ FocusScope {
         id: panel
         theme: view.theme
         surfaceRole: "panel"
+        holdFinishRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
         readonly property int available: Math.max(1, view.height - 2 * view.inset)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
@@ -793,7 +794,7 @@ FocusScope {
                 cornerRadius: view.panelRadius
                 paddingDepth: motion.spatial && motion.resolved.gestureElevation > 0 ? 1.35 : 1
                 // Moving between pages resizes the sheet; its shadow rides along.
-                holdRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
+                holdRaster: panel.holdFinishRaster
                 depth: Motion.gestureShadowDepth(Math.hypot(view.dragY, view.paintedDragX),
                     88, motion.resolved.gestureElevation, motion.spatial)
                 motionBlurStrength: motion.resolved.surfaceMotionBlur
@@ -890,7 +891,7 @@ FocusScope {
                             transform: Translate { x: view.titleLagX; y: view.titleLagY }
                             text: view.shown === "controls" ? Qt.formatTime(view.stateModel.clock.date, "HH:mm")
                                 : view.shown === "motion" ? "모션 스튜디오" : view.shown === "app-lab" ? "앱 꾸미기 실험실"
-                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
+                                : view.shown === "weather" ? "날씨와 배경" : view.shown === "wallpaper" ? "바탕화면" : view.shown === "nightlight" ? "야간 모드" : view.shown === "tools" ? "빠른 도구" : view.shown === "capture" ? "화면 캡처" : view.shown === "remote" ? "원격 데스크톱"
                                 : view.wide ? "모양과 움직임" : view.shown === "notifications" ? "알림" : view.shown === "memo" ? "메모" : view.shown === "tasks" ? "할 일" : view.shown === "tips" ? "처음 쓰는 법"
                                 : view.choosingPair ? "두 창 나란히" : "열린 창"
                             color: view.theme.ink
@@ -996,7 +997,7 @@ FocusScope {
                 // page here, which briefly built the wrong one.
                 sourceComponent: view.shown === "apps" ? appsPage : view.shown === "controls" ? controlsPage
                                : view.shown === "motion" ? motionPage : view.shown === "app-lab" ? appLabPage
-                               : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "tools" ? toolsPage
+                               : view.shown === "weather" ? weatherPage : view.shown === "wallpaper" ? wallpaperPage : view.shown === "nightlight" ? nightLightPage : view.shown === "tools" ? toolsPage
                                : view.shown === "capture" ? capturePage : view.shown === "remote" ? remotePage : view.shown === "appearance" ? appearancePage : view.shown === "notifications" ? notificationsPage
                                : view.shown === "memo" ? memoPage : view.shown === "tasks" ? tasksPage : view.shown === "tips" ? tipsPage : windowsPage
                 Component { id: appsPage; Launcher { stateModel: view.stateModel } }
@@ -1035,7 +1036,11 @@ FocusScope {
                                     if (view.stateModel.standaloneMode === true) view.stateModel.openPage("wallpaper");
                                     else Quickshell.execDetached(["systemsettings", "kcm_wallpaper"]);
                                 }
-                                onOpenLockScreenSettings: Quickshell.execDetached(["systemsettings", "kcm_screenlocker"])
+                                // Standalone: the shell's own lock settings live on the wallpaper page.
+                                onOpenLockScreenSettings: {
+                                    if (view.stateModel.standaloneMode === true) view.stateModel.openPage("wallpaper");
+                                    else Quickshell.execDetached(["systemsettings", "kcm_screenlocker"]);
+                                }
                             }
                         }
                     }
@@ -1043,18 +1048,52 @@ FocusScope {
                 Component {
                     id: wallpaperPage
                     Item {
-                        implicitHeight: wallpaperSettings.implicitHeight
+                        implicitHeight: wallpaperColumn.implicitHeight
                         FocusScrollView {
                             id: wallpaperScroll
                             anchors.fill: parent
-                            StandaloneUi.NativeWallpaperSettings {
-                                id: wallpaperSettings
+                            ColumnLayout {
+                                id: wallpaperColumn
                                 width: wallpaperScroll.availableWidth
+                                spacing: 28
+                                StandaloneUi.NativeWallpaperSettings {
+                                    id: wallpaperSettings
+                                    Layout.fillWidth: true
+                                    theme: view.theme
+                                    weather: view.stateModel.weather || null
+                                    picking: view.stateModel.wallpaperPicking === true
+                                    pickerMessage: view.stateModel.wallpaperPickerMessage || ""
+                                    onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
+                                }
+                                // Standalone only: the lock provider and its preview.
+                                Loader {
+                                    objectName: "lockScreenSettings"
+                                    Layout.fillWidth: true
+                                    active: !!view.stateModel.lockRouter
+                                    visible: active
+                                    sourceComponent: StandaloneUi.LockScreenSettings {
+                                        theme: view.theme
+                                        weather: view.stateModel.weather || null
+                                        lockRouter: view.stateModel.lockRouter || null
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Component {
+                    id: nightLightPage
+                    Item {
+                        implicitHeight: nightLightSettings.implicitHeight
+                        FocusScrollView {
+                            id: nightLightScroll
+                            anchors.fill: parent
+                            StandaloneUi.NightLightSettings {
+                                id: nightLightSettings
+                                width: nightLightScroll.availableWidth
                                 theme: view.theme
-                                weather: view.stateModel.weather || null
-                                picking: view.stateModel.wallpaperPicking === true
-                                pickerMessage: view.stateModel.wallpaperPickerMessage || ""
-                                onPickMedia: if (typeof view.stateModel.pickWallpaperMedia === "function") view.stateModel.pickWallpaperMedia()
+                                nightLight: view.stateModel.nightLight || null
+                                onOpenWeatherSettings: view.stateModel.openPage("weather")
                             }
                         }
                     }
@@ -1066,12 +1105,17 @@ FocusScope {
                         FocusScrollView {
                             id: tasksScroll
                             anchors.fill: parent
-                            TasksWidget { id: tasks; width: tasksScroll.availableWidth; theme: view.theme }
+                            TasksWidget {
+                                id: tasks
+                                width: tasksScroll.availableWidth
+                                theme: view.theme
+                                draftKey: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name || "") : ""
+                            }
                         }
                     }
                 }
                 Component { id: toolsPage; ToolsPanel { stateModel: view.stateModel } }
-                Component { id: capturePage; CapturePanel { theme: view.theme; stateModel: view.stateModel; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
+                Component { id: capturePage; CapturePanel { theme: view.theme; stateModel: view.stateModel; clock: view.stateModel.clock; captureState: view.stateModel.captureTool; requestingOutput: view.stateModel.targetScreen ? String(view.stateModel.targetScreen.name) : "" } }
                 Component { id: remotePage; RemotePanel { theme: view.theme; remoteState: view.stateModel.remoteTool } }
                 Component {
                     id: appearancePage

@@ -2,6 +2,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtTest
+import Quickshell
+import Quickshell.Io
 import "shell" as Shell
 
 Item {
@@ -324,6 +326,71 @@ Item {
             mouseClick(button);
             compare(scene.openedPage, "controls");
         }
+        function test_system_sparkline_follows_actual_samples_and_resets_on_pause() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            const reader = findChild(board, "widgetSystemMetrics");
+            verify(reader !== null && reader.active);
+            const height = button.height;
+            button.resetHistory();
+            const cpuCanvas = findChild(button, "systemSparkline_cpu");
+            const ramCanvas = findChild(button, "systemSparkline_memory");
+            verify(cpuCanvas && ramCanvas);
+            scene.deviceState = {systemMetrics: {cpuPercent: 20, memPercent: 40}};
+            compare(button.cpuHistory.length, 0, "fallback is a display value, not a timed sample");
+            reader.sampled({cpuPercent: 20, memPercent: 40}, 1000);
+            verify(!findChild(button, "systemSparkline_cpu").visible);
+            reader.sampled({cpuPercent: 20, memPercent: 40}, 4000);
+            compare(button.cpuHistory.join(","), "20,20", "unchanged samples still advance");
+            tryVerify(() => findChild(button, "systemSparkline_cpu").visible);
+            reader.sampled({cpuPercent: null, memPercent: 45}, 7000);
+            compare(button.cpuHistory.length, 0, "unavailable CPU breaks only its own trend");
+            compare(button.memoryHistory.join(","), "40,40,45");
+            verify(!findChild(button, "systemSparkline_cpu").visible);
+            reader.sampled({cpuPercent: 80, memPercent: 50}, 20000);
+            compare(button.memoryHistory.join(","), "50", "long sampling gap breaks the trend");
+            reader.sampled({cpuPercent: 70, memPercent: 50}, 23000);
+            compare(button.cpuHistory.join(","), "80,70");
+            compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "CPU canvas survives all samples");
+            compare(findChild(button, "systemSparkline_memory"), ramCanvas, "RAM canvas survives all samples");
+            compare(cpuCanvas.samples.join(","), "80,70");
+            compare(ramCanvas.samples.join(","), "50,50");
+            compare(button.Accessible.description, "CPU 최근 1분 최저 70%, 최고 80%, RAM 최근 1분 최저 50%, 최고 50%");
+            board.presentationActive = false;
+            verify(!reader.active);
+            compare(button.cpuHistory.length, 0);
+            compare(button.memoryHistory.length, 0);
+            compare(button.Accessible.description, "");
+            board.presentationActive = true;
+            verify(reader.active);
+            compare(findChild(button, "systemSparkline_cpu"), cpuCanvas, "pause does not recreate CPU canvas");
+            compare(findChild(button, "systemSparkline_memory"), ramCanvas, "pause does not recreate RAM canvas");
+            compare(button.height, height);
+        }
+        function test_system_reader_emits_even_when_display_value_is_unchanged() {
+            showCards(["system"]);
+            const button = findChild(board, "widgetSystemControls");
+            const reader = findChild(board, "widgetSystemMetrics");
+            const saved = TestFileStore.files;
+            TestFileStore.files = Object.assign({}, saved, {
+                "/proc/stat": "cpu 10 0 0 90",
+                "/proc/meminfo": "MemTotal: 8192 kB\nMemAvailable: 4096 kB"
+            });
+            try {
+                reader.previousCpu = null;
+                button.resetHistory();
+                reader.sample();
+                const display = reader.value;
+                reader.sample();
+                verify(reader.value === display, "display value stays deduplicated");
+                compare(button.memoryHistory.join(","), "50,50");
+            } finally {
+                TestFileStore.files = saved;
+                reader.previousCpu = null;
+                reader.sample();
+                button.resetHistory();
+            }
+        }
         function test_shortcuts_empty_state_and_single_tap_launch() {
             showCards(["shortcuts"]);
             mouseClick(findChild(board, "widgetShortcutsOpenApps"));
@@ -341,6 +408,95 @@ Item {
             mouseClick(button);
             compare(scene.launched.running, "firefox");
         }
+        function test_shortcuts_pages_show_every_pin_without_growing_card() {
+            failOnWarning(/Model size of .* is less than 0/);
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "test-pinned-" + i, name: "Test App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const card = findChild(board, "widget-shortcuts");
+                const widget = findChild(card, "widgetShortcuts");
+                const pager = findChild(card, "widgetShortcutsNextPage");
+                tryVerify(() => pager.visible);
+                compare(widget.pageCount, 2);
+                compare(widget.entries.length, 5);
+                wait(20);
+                const height = card.implicitHeight;
+                const position = pager.mapToItem(card, 0, 0);
+                pager.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(widget, "page", 1);
+                compare(widget.entries.map(entry => entry.id).join(","), entries.slice(5).map(entry => entry.id).join(","));
+                tryCompare(card, "implicitHeight", height);
+                tryVerify(() => {
+                    const next = pager.mapToItem(card, 0, 0);
+                    return Math.abs(next.x - position.x) < 1 && Math.abs(next.y - position.y) < 1;
+                });
+                verify(pager.activeFocus);
+                const last = findChild(card, "widgetApp-test-pinned-7");
+                verify(last && last.width >= 48 && last.height >= 48);
+                last.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(scene.launched.entry.id, "test-pinned-7");
+                pager.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                compare(widget.page, 0);
+                theme.widgetSize = "compact";
+                tryCompare(widget, "pageCount", 3);
+                const seen = [];
+                for (let i = 0; i < 3; i++) {
+                    seen.push(...widget.entries.map(entry => entry.id));
+                    pager.click();
+                }
+                compare(seen.join(","), entries.map(entry => entry.id).join(","));
+                compare(widget.page, 0);
+                verify(pager.width >= 48 && pager.height >= 48);
+                pager.click();
+                pager.click();
+                compare(widget.page, 2);
+                theme.pinnedApps = [entries[0].id, entries[0].id, "missing", entries[1].id];
+                tryCompare(widget, "page", 0);
+                compare(widget.pageCount, 1);
+                compare(widget.entries.length, 2);
+                verify(!pager.visible);
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
+        function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "live-pinned-" + i, name: "Live App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const widget = findChild(board, "widgetShortcuts");
+                const button = findChild(widget, "widgetApp-live-pinned-1");
+                button.forceActiveFocus(Qt.TabFocusReason);
+                theme.pinnedApps = [entries[1].id, entries[0].id].concat(entries.slice(2).map(entry => entry.id));
+                tryCompare(widget, "page", 0);
+                compare(findChild(widget, "widgetApp-live-pinned-1"), button);
+                verify(button.activeFocus);
+                const old = button.modelData;
+                theme.pinnedApps = theme.pinnedApps.filter(id => id !== old.id);
+                verify(!widget.launchEntry(old, null));
+                compare(scene.launched, null);
+                const remaining = findChild(widget, "widgetApp-live-pinned-0");
+                verify(remaining !== null);
+                remaining.click();
+                compare(scene.launched.entry.id, "live-pinned-0");
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
         function test_dday_handles_today_past_future_and_unset_dates() {
             showCards(["dday"]);
             const button = findChild(board, "widgetDdayConfigure");
@@ -354,6 +510,10 @@ Item {
             compare(label.text, "D-Day");
             clock.date = new Date(2026, 11, 4, 0, 0);
             compare(label.text, "D+1");
+            theme.ddayTitle = "수능";
+            theme.ddayDate = "2026-12-24";
+            compare(findChild(button, "widgetDdayDetail").text, "2026년 12월 24일 목요일 · 약 3주 남음");
+            verify(button.label.startsWith("수능까지 20일 남았습니다"));
             theme.ddayDate = "2026-02-31";
             compare(label.text, "");
             compare(label.font.family, theme.fontFamily);
@@ -384,6 +544,45 @@ Item {
             verify(!achieved.visible);
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
+        }
+        function test_habit_count_save_feedback_and_retry() {
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const count = findChild(card, "widgetHabitCount");
+            const status = findChild(card, "widgetHabitSaveStatus");
+            verify(!status.visible);
+            theme.holdHabitWrites = true;
+            plus.clicked();
+            plus.clicked();
+            compare(count.text, "2 / 2");
+            compare(status.text, "횟수 저장 중…");
+            verify(plus.enabled && minus.enabled);
+            // An older acknowledged snapshot must not clear the latest request.
+            theme.habitCount = 1;
+            theme.optionsSaved({habitCount: 1});
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(false);
+            compare(count.text, "1 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            plus.clicked();
+            compare(status.text, "횟수 저장 중…");
+            theme.finishHabitWrite(true);
+            compare(count.text, "2 / 2");
+            verify(!status.visible);
+            // An unrelated failure cannot be presented as this card's failure.
+            theme.optionsSaveFailed();
+            verify(!status.visible);
+            theme.refuseHabitWrite = true;
+            minus.clicked();
+            compare(count.text, "2 / 2");
+            verify(status.text.includes("저장하지 못했습니다"));
+            theme.refuseHabitWrite = false;
+            theme.holdHabitWrites = false;
+            minus.clicked();
+            compare(count.text, "1 / 2");
+            verify(!status.visible);
         }
         function test_habit_reset_shortcut_and_safe_confirmation() {
             theme.habitCount = 12;
@@ -499,6 +698,68 @@ Item {
             verify(goal.rejected);
             showCards(["habit"]);
             compare(findChild(settings, "widgetDdayDate"), null);
+        }
+        function test_settings_drop_rejected_draft_when_value_changes_elsewhere() {
+            showCards(["dday"]);
+            theme.ddayDate = "2028-02-29";
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            const date = findChild(settings, "widgetDdayDate");
+            const title = findChild(settings, "widgetDdayTitle");
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2027/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.rejected);
+            title.forceActiveFocus();
+            // Undo, import or a preset restores another date while the draft is idle.
+            theme.setOption("ddayDate", "2030-01-01");
+            tryCompare(date, "text", "2030-01-01");
+            compare(date.rejected, false);
+            // A draft being typed is never overwritten.
+            date.forceActiveFocus();
+            date.selectAll();
+            keyClick("2");
+            theme.setOption("ddayDate", "2031-01-01");
+            compare(date.text, "2");
+        }
+        function test_dday_emphasizes_only_the_day_itself_and_wraps_long_titles() {
+            showCards(["dday"]);
+            const button = findChild(board, "widgetDdayConfigure");
+            const label = findChild(button, "widgetDdayReadout");
+            const title = findChild(button, "widgetDdayTitle");
+            compare(button.accent, false);
+            // Year end and a leap day, crossed by the shared clock at midnight.
+            theme.ddayDate = "2027-01-01";
+            clock.date = new Date(2026, 11, 31, 23, 59, 59);
+            compare(label.text, "D-1");
+            compare(button.accent, false);
+            clock.date = new Date(2027, 0, 1, 0, 0, 0);
+            compare(label.text, "D-Day");
+            compare(button.accent, true);
+            verify(button.background.selected);
+            clock.date = new Date(2027, 0, 2, 0, 0, 0);
+            compare(button.accent, false);
+            theme.ddayDate = "2028-02-29";
+            clock.date = new Date(2028, 1, 28, 23, 59, 59);
+            compare(label.text, "D-1");
+            clock.date = new Date(2028, 1, 29, 0, 0, 0);
+            compare(button.accent, true);
+            clock.date = new Date(2028, 2, 1, 0, 0, 0);
+            compare(label.text, "D+1");
+            compare(button.accent, false);
+            // A long Korean name wraps to two lines, then elides; the readout stays whole.
+            const short = button.height;
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 마치는 날";
+            tryCompare(title, "lineCount", 2);
+            compare(title.truncated, false);
+            theme.ddayTitle = "대학수학능력시험과 졸업 여행 준비를 모두 마치고 오래 기다린 가족 모임까지 남은 기간";
+            tryCompare(title, "truncated", true);
+            compare(title.lineCount, 2);
+            tryVerify(() => button.height > short);
+            verify(title.mapToItem(button, title.width, 0).x <= label.mapToItem(button, 0, 0).x);
+            compare(label.text, "D+1");
+            compare(label.truncated, false);
+            compare(title.font.family, theme.fontFamily);
         }
     }
     TestCase {

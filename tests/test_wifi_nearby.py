@@ -39,9 +39,15 @@ class NearbyWifiTests(unittest.TestCase):
         raw = "\n".join((row(A, "집:5G\\mesh", 89, "WPA2"), row(B, "Cafe", 10, active=True),
                          row(C, "Guest", 80, "OWE")))
         self.assertEqual(wifi.parse_scan(raw), [
-            {"name": "Cafe", "bssid": B, "signal": 10, "open": True, "active": True},
-            {"name": "집:5G\\mesh", "bssid": A, "signal": 89, "open": False, "active": False},
-            {"name": "Guest", "bssid": C, "signal": 80, "open": False, "active": False}])
+            {"name": "Cafe", "bssid": B, "signal": 10, "open": True, "security": "open", "active": True},
+            {"name": "집:5G\\mesh", "bssid": A, "signal": 89, "open": False, "security": "personal", "active": False},
+            {"name": "Guest", "bssid": C, "signal": 80, "open": False, "security": "other", "active": False}])
+
+    def test_security_column_names_what_the_shell_can_join(self):
+        for value, kind in (("", "open"), ("--", "open"), ("WPA2", "personal"), ("WPA1 WPA2", "personal"),
+                            ("WPA3", "personal"), ("WPA2 WPA3", "personal"), ("WPA2 802.1X", "enterprise"),
+                            ("WPA3 802.1X", "enterprise"), ("WEP", "other"), ("OWE", "other"), ("WPA4", "other")):
+            self.assertEqual(wifi.security_kind(value), kind, value)
 
     def test_bad_hidden_and_conflicting_rows_are_not_selectable(self):
         raw = "\n".join((row(A), row(A, security="WPA2"), row(B, name=""), row(C, signal=101),
@@ -60,6 +66,21 @@ class NearbyWifiTests(unittest.TestCase):
         self.assertEqual(len(wifi.scan(run)), 40)
         run.assert_called_once_with(wifi.scan_command(True), timeout=12)
         self.assertEqual(wifi.scan_command(True)[-2:], ["--rescan", "yes"])
+
+    def test_scan_keeps_security_classes_separate_for_same_name(self):
+        raw = "\n".join((
+            row(A, "Campus", 50, "WPA2"),
+            row(B, "Campus", 95, "WPA2 802.1X"),
+            row(C, "Campus", 70, "OWE"),
+            row("00:11:22:33:44:88", "Campus", 10, "--"),
+            row("00:11:22:33:44:99", "Campus", 25, "WPA3", active=True),
+            row("00:11:22:33:44:AA", "Campus", 98, "WPA2"),
+        ))
+        rows = wifi.scan(Mock(return_value=raw))
+        self.assertEqual([(item["security"], item["bssid"]) for item in rows], [
+            ("personal", "00:11:22:33:44:99"), ("enterprise", B),
+            ("other", C), ("open", "00:11:22:33:44:88")])
+        self.assertTrue(rows[0]["active"])
 
     def test_scan_failure_is_not_empty_success(self):
         run = Mock(side_effect=subprocess.CalledProcessError(1, "nmcli"))

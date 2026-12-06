@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MIT
+//! Join one scanned WPA/WPA2/WPA3-Personal network that has no saved profile.
+//!
+//! The passphrase arrives on the shell's private stdin pipe and leaves this
+//! process only inside one NetworkManager AddAndActivateConnection call. It is
+//! never logged, formatted, echoed in an acknowledgement or written anywhere
+//! by Marshmallow; NetworkManager stores it with the profile it creates. A
+//! profile created here that does not reach "activated" is deleted again.
+use super::{network, profile_active, string, valid_mac, valid_profile_name, Settings, NM, NM_PATH, SETTINGS, SETTINGS_PATH};
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::{collections::{HashMap, HashSet}, fmt, time::{Duration, Instant}};
+use zbus::{message::Type, zvariant::{OwnedObjectPath, OwnedValue, Value as Variant}, Connection, MatchRule, MessageStream, Proxy};
+
+const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const ACTIVE: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
+/// Whole request lifetime, including removal of a failed profile.
+pub(super) const JOIN_TIMEOUT: Duration = Duration::from_secs(45);
+/// Part of the lifetime kept back for cleanup and the final state read.
+pub(super) const CLEANUP_RESERVE: Duration = Duration::from_secs(10);
+const CLEANUP_LIMIT: Duration = Duration::from_secs(6);
+const DEVICE_FAILED: u32 = 120;
+
+/// A passphrase that cannot be printed and is overwritten when dropped.
+pub(super) struct Secret(Vec<u8>);
+impl Secret {
+    fn as_str(&self) -> &str { std::str::from_utf8(&self.0).unwrap_or("") }
+}
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("Secret(<redacted>)") }
+}
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(|byte| *byte = 0);
+        std::hint::black_box(&self.0);
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct JoinTarget {
+    pub(super) name: String,
+    pub(super) bssid: String,
+    secret: Secret,
+}
+
+/// An SSID is at most 32 bytes; it must also be a usable profile name.
+pub(super) fn valid_ssid_name(name: &str) -> bool { valid_profile_name(name) && name.len() <= 32 }
+
+/// WPA passphrase: 8..63 bytes without control characters, or a 64-digit hex PSK.
+pub(super) fn valid_passphrase(value: &str) -> bool {
+    (value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        || ((8..=63).contains(&value.len()) && !value.chars().any(char::is_control))
+}
+
+impl JoinTarget {
+    pub(super) fn parse(setting: &Value) -> Option<Self> {
+        let fields = setting.as_object()?;
+        if fields.len() != 3 { return None; }
+        let name = fields.get("name")?.as_str()?;
+        let bssid = fields.get("bssid")?.as_str()?;
+        let password = fields.get("password")?.as_str()?;
+        if !valid_ssid_name(name) || !valid_mac(bssid) || !valid_passphrase(password) { return None; }
+        Some(Self { name: name.to_owned(), bssid: bssid.to_ascii_uppercase(), secret: Secret(password.as_bytes().to_vec()) })
+    }
+    #[cfg(test)]
+    pub(super) fn password(&self) -> &str { self.secret.as_str() }
+}
+
+// NM 802.11 access point security flags (NM80211ApSecurityFlags).
+const KEY_MGMT_PSK: u32 = 0x100;
+const KEY_MGMT_802_1X: u32 = 0x200;
+const KEY_MGMT_SAE: u32 = 0x400;
+const KEY_MGMT_EAP_SUITE_B_192: u32 = 0x2000;
+
+/// Personal networks only. WPA2/WPA3 transition networks advertise both PSK
+/// and SAE; "wpa-psk" joins them. Enterprise, WEP, OWE and open are refused.
+pub(super) fn key_management(wpa: u32, rsn: u32) -> Result<&'static str, &'static str> {
+    let suites = wpa | rsn;
+    if suites & (KEY_MGMT_802_1X | KEY_MGMT_EAP_SUITE_B_192) != 0 { return Err("unsupported-security"); }
+    if suites & KEY_MGMT_PSK != 0 { return Ok("wpa-psk"); }
+    if suites & KEY_MGMT_SAE != 0 { return Ok("sae"); }
+    Err("unsupported-security")
+}
+
+/// NMDeviceStateReason of a failed activation.
+pub(super) fn failure(reason: Option<u32>) -> &'static str {
+    match reason {
+        // NO_SECRETS: the handshake failed and no agent supplied another key.
+        // SUPPLICANT_DISCONNECT: the access point dropped us during the handshake.
+        Some(7 | 8) => "wrong-password",
+        Some(11) => "auth-timeout",
+        _ => "join-failed",
+    }
+}
+
+fn bytes(value: &Variant<'_>) -> Option<Vec<u8>> {
+    match value {
+        Variant::Array(array) => array.inner().iter().map(|item| match item { Variant::U8(b) => Some(*b), _ => None }).collect(),
+        _ => None,
+    }
+}
+
+// Read directly, never from a proxy cache that may predate the activation.
+async fn get(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<OwnedValue, &'static str> {
+    let proxy = Proxy::new(conn, owner, path, PROPERTIES).await.map_err(|_| "unavailable")?;
+    proxy.call("Get", &(interface, name)).await.map_err(|_| "unavailable")
+}
+async fn get_u32(conn: &Connection, owner: &str, path: &str, interface: &str, name: &str) -> Result<u32, &'static str> {
+    u32::try_from(get(conn, owner, path, interface, name).await?).map_err(|_| "unavailable")
+}
+
+struct Point { device: OwnedObjectPath, access_point: OwnedObjectPath, key_management: Result<&'static str, &'static str> }
+
+async fn find_access_point(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<Point, &'static str> {
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let devices: Vec<OwnedObjectPath> = nm.call("GetDevices", &()).await.map_err(|_| "unavailable")?;
+    let mut found = Vec::new();
+    for device in devices.iter().take(128) {
+        if get_u32(conn, owner, device.as_str(), DEVICE, "DeviceType").await? != 2 { continue; }
+        let points: Vec<OwnedObjectPath> = Vec::try_from(get(conn, owner, device.as_str(), WIRELESS, "AccessPoints").await?)
+            .map_err(|_| "unavailable")?;
+        for point in points.iter().take(512) {
+            // An access point can vanish between the list and its properties.
+            let Ok(address) = get(conn, owner, point.as_str(), ACCESS_POINT, "HwAddress").await else { continue };
+            if !<&str>::try_from(&address).is_ok_and(|a| a.eq_ignore_ascii_case(&target.bssid)) { continue; }
+            let Ok(ssid) = get(conn, owner, point.as_str(), ACCESS_POINT, "Ssid").await else { continue };
+            if bytes(&ssid).as_deref() != Some(target.name.as_bytes()) { continue; }
+            let (Ok(wpa), Ok(rsn)) = (get_u32(conn, owner, point.as_str(), ACCESS_POINT, "WpaFlags").await,
+                                      get_u32(conn, owner, point.as_str(), ACCESS_POINT, "RsnFlags").await) else { continue };
+            found.push(Point { device: device.clone(), access_point: point.clone(), key_management: key_management(wpa, rsn) });
+        }
+    }
+    match found.len() {
+        0 => Err("target-unavailable"),
+        1 => Ok(found.remove(0)),
+        _ => Err("ambiguous-target"),
+    }
+}
+
+/// Wi-Fi profiles for this SSID or name, and every profile path seen.
+async fn profiles(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<(Vec<OwnedObjectPath>, HashSet<OwnedObjectPath>), &'static str> {
+    let proxy = Proxy::new(conn, owner, SETTINGS_PATH, SETTINGS).await.map_err(|_| "unavailable")?;
+    let paths: Vec<OwnedObjectPath> = proxy.call("ListConnections", &()).await.map_err(|_| "unavailable")?;
+    if paths.len() > 512 { return Err("unavailable"); }
+    let mut matching = Vec::new();
+    for path in &paths {
+        let profile = Proxy::new(conn, owner, path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
+        // GetSettings excludes secrets; never use GetSecrets here.
+        let data: Settings = profile.call("GetSettings", &()).await.map_err(|_| "unavailable")?;
+        let Some(props) = data.get("connection") else { continue };
+        if string(props, "type") != Some("802-11-wireless") { continue; }
+        let ssid = data.get("802-11-wireless").and_then(|w| w.get("ssid")).and_then(|v| bytes(v));
+        if string(props, "id") == Some(target.name.as_str()) || ssid.as_deref() == Some(target.name.as_bytes()) {
+            matching.push(path.clone());
+        }
+    }
+    Ok((matching, paths.into_iter().collect()))
+}
+
+struct Prepared { point: Point, key_management: &'static str, known: HashSet<OwnedObjectPath>, changes: MessageStream }
+
+async fn prepare(conn: &Connection, owner: &str, target: &JoinTarget) -> Result<Prepared, &'static str> {
+    let current = network(conn, owner).await.map_err(|_| "unavailable")?;
+    if current["wifi"]["enabled"] != true { return Err("blocked"); }
+    let point = find_access_point(conn, owner, target).await?;
+    let key_management = point.key_management?;
+    let (existing, known) = profiles(conn, owner, target).await?;
+    // A saved profile is activated by name instead; never add a second one.
+    if !existing.is_empty() { return Err("profile-exists"); }
+    // Subscribe before activating, so a quick failure reason is not missed.
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(owner).and_then(|r| r.path(point.device.as_str()))
+        .and_then(|r| r.interface(DEVICE)).and_then(|r| r.member("StateChanged")).map_err(|_| "unavailable")?.build();
+    let changes = MessageStream::for_match_rule(rule, conn, Some(64)).await.map_err(|_| "unavailable")?;
+    Ok(Prepared { point, key_management, known, changes })
+}
+
+async fn wait_activation(conn: &Connection, owner: &str, created: &OwnedObjectPath, active: &OwnedObjectPath,
+                         device: &OwnedObjectPath, changes: &mut MessageStream, deadline: Instant) -> Result<(), &'static str> {
+    let mut signals = true;
+    loop {
+        match get_u32(conn, owner, active.as_str(), ACTIVE, "State").await {
+            Ok(2) => return if profile_active(conn, owner, created).await? { Ok(()) } else { Err("unconfirmed") },
+            Ok(0 | 1) => (),
+            // Deactivating, deactivated, or the activation object is gone.
+            _ => {
+                let reason = get(conn, owner, device.as_str(), DEVICE, "StateReason").await.ok()
+                    .and_then(|v| <(u32, u32)>::try_from(v).ok()).map(|(_, reason)| reason);
+                return Err(failure(reason));
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline { return Err("timeout"); }
+        let pause = Duration::from_millis(250).min(deadline - now);
+        tokio::select! {
+            message = changes.next(), if signals => match message {
+                Some(Ok(message)) => {
+                    if let Ok((new, _, reason)) = message.body().deserialize::<(u32, u32, u32)>() {
+                        if new == DEVICE_FAILED { return Err(failure(Some(reason))); }
+                    }
+                }
+                _ => signals = false,
+            },
+            _ = tokio::time::sleep(pause) => (),
+        }
+    }
+}
+
+/// Delete what this attempt created. Without the returned path, only a new
+/// profile for the same network that did not exist beforehand is removed.
+async fn cleanup(conn: &Connection, owner: &str, target: &JoinTarget, known: &HashSet<OwnedObjectPath>,
+                 created: Option<&OwnedObjectPath>, error: &'static str) -> &'static str {
+    let removed = tokio::time::timeout(CLEANUP_LIMIT, async {
+        let paths = match created {
+            Some(path) => vec![path.clone()],
+            None => match profiles(conn, owner, target).await {
+                Ok((matching, _)) => matching.into_iter().filter(|p| !known.contains(p)).collect(),
+                Err(_) => return false,
+            },
+        };
+        let mut ok = true;
+        for path in paths {
+            let deleted = match Proxy::new(conn, owner, path.as_str(), PROFILE).await {
+                Ok(profile) => profile.call::<_, _, ()>("Delete", &()).await.is_ok(),
+                Err(_) => false,
+            };
+            ok &= deleted;
+        }
+        ok
+    }).await;
+    if removed == Ok(true) { error } else { "cleanup-failed" }
+}
+
+/// Add and activate a profile; Ok only after NetworkManager reports it active.
+pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, deadline: Instant) -> Result<(), &'static str> {
+    if Instant::now() >= deadline { return Err("expired"); }
+    let mut prepared = match tokio::time::timeout_at(deadline.into(), prepare(conn, owner, target)).await {
+        Ok(result) => result?,
+        Err(_) => return Err("timeout"),
+    };
+    let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
+    let call = {
+        let mut connection = HashMap::new();
+        connection.insert("id", Variant::from(target.name.as_str()));
+        connection.insert("type", Variant::from("802-11-wireless"));
+        let mut wireless = HashMap::new();
+        wireless.insert("ssid", Variant::from(target.name.as_bytes().to_vec()));
+        wireless.insert("mode", Variant::from("infrastructure"));
+        let mut security = HashMap::new();
+        security.insert("key-mgmt", Variant::from(prepared.key_management));
+        security.insert("psk", Variant::from(target.secret.as_str()));
+        let settings: HashMap<&str, HashMap<&str, Variant<'_>>> = HashMap::from([
+            ("connection", connection), ("802-11-wireless", wireless), ("802-11-wireless-security", security)]);
+        tokio::time::timeout_at(deadline.into(), nm.call::<_, _, (OwnedObjectPath, OwnedObjectPath)>(
+            "AddAndActivateConnection", &(settings, &prepared.point.device, &prepared.point.access_point))).await
+    };
+    let (created, active) = match call {
+        Ok(Ok(paths)) => paths,
+        // A refused call adds nothing, but a lost reply might have added it.
+        Ok(Err(_)) => return Err(cleanup(conn, owner, target, &prepared.known, None, "rejected").await),
+        Err(_) => return Err(cleanup(conn, owner, target, &prepared.known, None, "timeout").await),
+    };
+    // Each read inside the wait may itself go unanswered; bound the whole wait
+    // so the cleanup reserve is always reached.
+    let activation = tokio::time::timeout_at(deadline.into(),
+        wait_activation(conn, owner, &created, &active, &prepared.point.device, &mut prepared.changes, deadline)).await;
+    match activation.unwrap_or(Err("timeout")) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(cleanup(conn, owner, target, &prepared.known, Some(&created), error).await),
+    }
+}

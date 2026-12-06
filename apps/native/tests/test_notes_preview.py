@@ -55,3 +55,14 @@ class PreviewTests(unittest.TestCase):
                 assert all(key == 'style' for key, _ in attrs), attrs
         output = safe_preview_html('<body><h1 id=x>h</h1><ul><li style="background:url(a)">x</li></ul><form action=x><input type=x><p>text</p></form><a href=x><span style="font-style:italic">label</span></a><img src=x><table><tr><td style="background-image:url(x)">c<br></td></tr></table></body>')
         Check().feed(output)
+
+    def test_long_documents_are_refused_before_the_markdown_parse(self):
+        from apps.native.notes_preview import MAX_PREVIEW_LINES, render_preview
+        from apps.native.notes_store import NotesError
+        # Qt's Markdown reader is quadratic in list items: 16,384 bullet lines
+        # (a 64 KiB note) took about 8 s to parse and as long again to lay
+        # out, on the GUI thread. The refusal needs no Qt, so it runs here.
+        for body in ("- a\n" * (MAX_PREVIEW_LINES + 1), "\n" * MAX_PREVIEW_LINES + "tail"):
+            with self.assertRaises(NotesError) as refused:
+                render_preview(body)
+            self.assertEqual(refused.exception.code, "preview-limit")
