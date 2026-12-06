@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "shell" as Shell
+import "shell/NotificationPolicy.js" as Policy
 
 Item {
     id: root
@@ -43,6 +44,8 @@ Item {
         id: notificationCenter
         property var list: []
         property var arrivalOrder: ({})
+        property var readOrder: null
+        function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
@@ -100,6 +103,7 @@ Item {
             root.clearAllCalls = 0;
             notificationCenter.list = [];
             notificationCenter.arrivalOrder = ({});
+            notificationCenter.readOrder = null;
             notificationState.page = "notifications";
             swiped.clear();
             expired.clear();
@@ -125,6 +129,38 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_mark_read_keeps_notifications_and_limits_app_scope() {
+            const first = root.note(1), second = root.note(2);
+            first.appName = "메일";
+            second.appName = "메신저";
+            notificationCenter.list = [first, second];
+            notificationCenter.arrivalOrder = ({1:1, 2:2});
+            notificationCenter.readOrder = ({});
+            const history = createTemporaryObject(historyComponent, root, {width:260,height:480});
+            verify(history !== null);
+            waitForRendering(history);
+            const mark = findChild(history,"notificationMarkRead");
+            const list = findChild(history,"notificationHistory");
+            tryCompare(mark,"visible",true);
+            verify(mark.width >= 48 && mark.height >= 48);
+            history.selectedApp = "메일";
+            tryCompare(list,"count",1);
+            tryCompare(mark,"text","읽음 처리 · 1개");
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[1],1);
+            verify(notificationCenter.readOrder[2] === undefined);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,2);
+            history.selectedApp = "";
+            tryCompare(mark,"visible",true);
+            mouseClick(mark);
+            tryCompare(mark,"visible",false);
+            compare(notificationCenter.readOrder[2],2);
+            compare(list.count,2);
+            compare(root.dismissCalls,0);
+        }
         function test_touch_tracks_finger_then_commits_without_activation() {
             const card = makeCard();
             const seq = touchEvent(card);

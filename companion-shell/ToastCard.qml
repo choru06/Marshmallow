@@ -297,7 +297,7 @@ FocusScope {
         opacity: card.entranceOpacity * card.dismissalOpacity * (notificationMotion.fade ? (1 - Math.min(0.32, Math.abs(card.dragOffset) / Math.max(1, width) * 0.4)) : 1)
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
-        Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
+        Accessible.name: [card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
         Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
             : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()

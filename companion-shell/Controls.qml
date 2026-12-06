@@ -1289,7 +1289,12 @@ Item {
     }
     function shortcutNote(id) {
         switch (id) {
-        case "notifications": return stateModel.notify ? (stateModel.notify.count ? stateModel.notify.count + "개" : "없음") : "";
+        case "notifications": {
+            const notify = stateModel.notify;
+            if (!notify) return "";
+            const unread = typeof notify.unreadCount === "number" ? notify.unreadCount : notify.count;
+            return unread ? "새 " + unread + "개" : notify.count ? "기록 " + notify.count + "개" : "없음";
+        }
         case "memo": return theme.memo.trim().split("\n")[0].slice(0, 18);
         case "tasks":
             const count = (theme.tasks || []).filter(task => !task.done).length;
