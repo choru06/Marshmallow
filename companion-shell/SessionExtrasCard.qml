@@ -95,8 +95,14 @@ Group {
     }
     onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
-    readonly property var visibleHistory: extras.recording
-        ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
+    // Rebuild only when the history snapshot changes, not for each keystroke.
+    // Do not retain normalized clipboard text while hidden, idle or stopped.
+    readonly property bool searchActive: filter.text.trim() !== ""
+    readonly property var searchIndex: extras.recording && visible && searchActive
+        ? Logic.indexHistory(extras.clipboardHistory) : null
+    readonly property var visibleHistory: !extras.recording ? []
+        : searchIndex ? Logic.filterIndexedHistory(searchIndex, filter.text, pinnedOnly)
+            : Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly)
     // A JS array model recreates every delegate on history/filter changes.
     // Keep the existing record buttons alive for surviving clipboard values.
     ListModel { id: recordModel }
