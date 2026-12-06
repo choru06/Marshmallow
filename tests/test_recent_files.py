@@ -296,5 +296,75 @@ class RecentFilesTests(unittest.TestCase):
                          [exact.name, backup.name, prefix.name])
 
 
+    def test_search_korean_initials_rank_filename_matches_before_limit(self):
+        exact = self.file('프로젝트.blend')
+        prefix = self.file('프로젝트 백업.blend')
+        partial = self.file('새 프로젝트.blend')
+        literal = self.file('ㅍㄹㅈㅌ.blend')
+        folder = self.root / '프로젝트'
+        folder.mkdir()
+        unrelated = [self.file(f'프로젝트/document-{i:02}.txt') for i in range(25)]
+        old = '2026-11-01T00:00:00Z'
+        self.write(*(self.bookmark(path.as_uri()) for path in unrelated),
+                   self.bookmark(partial.as_uri()), self.bookmark(prefix.as_uri()),
+                   self.bookmark(exact.as_uri(), old), self.bookmark(literal.as_uri(), old))
+        rows = recent.search_recent(self.db, 'ㅍㄹㅈㅌ')
+        self.assertEqual([row['name'] for row in rows],
+                         [literal.name, exact.name, prefix.name, partial.name])
+        self.assertEqual(recent.resolve(self.db, rows[1]['id'], 'file', 'ㅍㄹㅈㅌ'), exact.as_uri())
+        self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'ㅍ ㄹ ㅈ ㅌ')],
+                         [literal.name, exact.name, prefix.name, partial.name])
+        self.assertEqual([row['name'] for row in recent.search_recent(self.db, '프로젝트')][:3],
+                         [exact.name, prefix.name, partial.name])
+
+    def test_search_korean_initials_combines_literal_terms_and_preserves_spelling(self):
+        import unicodedata
+        original = unicodedata.normalize('NFD', '캐릭터 모델') + '.blend'
+        target = self.file(original)
+        backup = self.file('캐릭터 모델.png')
+        folder = self.root / '작업'
+        folder.mkdir()
+        other = self.file('작업/캐릭터 모델.blend')
+        self.write(self.bookmark(target.as_uri()), self.bookmark(backup.as_uri()),
+                   self.bookmark(other.as_uri()))
+        rows = recent.search_recent(self.db, 'ㅋㄹㅌ ㅁㄷ ＢＬＥＮＤ')
+        self.assertEqual({row['name'] for row in rows}, {target.name, other.name})
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            selected = target if row['name'] == target.name else other
+            self.assertEqual(recent.resolve(self.db, row['id'], 'file', 'ㅋㄹㅌ ㅁㄷ ＢＬＥＮＤ'), selected.as_uri())
+        self.assertEqual([row['folder'] for row in recent.search_recent(self.db, 'ㅋㄹㅌ 작업')], [str(folder)])
+        self.assertEqual(recent.search_recent(self.db, 'ㅋㄹㅌ missing'), [])
+
+    def test_search_korean_initials_keeps_privacy_open_policy_and_single_initial_rule(self):
+        public = self.file('계약서.txt')
+        private = self.file('계약서.pdf')
+        script = self.file('계약서.sh', 0o700)
+        partial = self.file('새 계약서.txt')
+        self.write(self.bookmark(private.as_uri()), self.bookmark(private.as_uri(), extra='<private/>'),
+                   self.bookmark(public.as_uri()), self.bookmark(script.as_uri()),
+                   self.bookmark(partial.as_uri()), self.bookmark((self.root / '계약서.md').as_uri()))
+        rows = recent.search_recent(self.db, 'ㄱㅇㅅ')
+        self.assertEqual({row['name'] for row in rows}, {public.name, script.name, partial.name})
+        self.assertEqual({row['name'] for row in recent.search_recent(self.db, 'ㄱ')}, {public.name, script.name})
+        blocked = next(row for row in rows if row['name'] == script.name)
+        self.assertFalse(blocked['canOpen'])
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, blocked['id'], 'file', 'ㄱㅇㅅ')
+        self.assertEqual(recent.resolve(self.db, blocked['id'], 'folder', 'ㄱㅇㅅ'), self.root.as_uri())
+        public.unlink()
+        with self.assertRaises(recent.RecentError):
+            recent.resolve(self.db, next(row['id'] for row in rows if row['name'] == public.name), 'file', 'ㄱㅇㅅ')
+
+    def test_search_korean_initials_exact_old_name_survives_twenty_newer_matches(self):
+        exact = self.file('프로젝트.blend')
+        newer = [self.file(f'새 프로젝트-{i:02}.blend') for i in range(25)]
+        self.write(self.bookmark(exact.as_uri(), '2026-11-01T00:00:00Z'),
+                   *(self.bookmark(path.as_uri()) for path in newer))
+        rows = recent.search_recent(self.db, 'ㅍㄹㅈㅌ')
+        self.assertEqual(len(rows), recent.LIMIT)
+        self.assertEqual(rows[0]['name'], exact.name)
+        self.assertEqual(recent.resolve(self.db, rows[0]['id'], 'file', 'ㅍㄹㅈㅌ'), exact.as_uri())
+
 if __name__ == '__main__':
     unittest.main()
