@@ -109,7 +109,7 @@ def lock_before_deadline(executable, deadline):
             while time.monotonic() < deadline and child.poll() is None:
                 data = os.pread(fd, 2, 0)
                 if data:
-                    return data == b'\n' and child.poll() is None
+                    return data == b'\n' and child.poll() is None and time.monotonic() < deadline
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
@@ -135,8 +135,14 @@ def native_lock_before_deadline(deadline):
     whether the compositor confirmed the lock (WlSessionLock.secure) in time.
     A pending native lock is never raced with a second locker.
     """
+    uncertain = False
     try:
         state = shell_ipc('lockForSleep', deadline)
+    except subprocess.TimeoutExpired:
+        # The request may already have reached the native locker. Observe
+        # its state instead of immediately starting a competing locker.
+        uncertain = True
+        state = 'pending'
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if state not in ('secure', 'pending'):
@@ -149,7 +155,14 @@ def native_lock_before_deadline(deadline):
             break
         try:
             # An empty reply also means the observation was unavailable.
-            state = shell_ipc('lockState', deadline) or 'pending'
+            observed = shell_ipc('lockState', deadline)
+            if uncertain:
+                if observed == 'unavailable':
+                    return None if time.monotonic() < deadline else False
+                if observed not in ('secure', 'pending'):
+                    continue
+                uncertain = False
+            state = observed or 'pending'
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
     return state == 'secure' and time.monotonic() < deadline

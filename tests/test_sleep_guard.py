@@ -8,7 +8,7 @@ import tempfile
 import time
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell'))
 # The guard needs just the existing same-UID supervisor probe.
@@ -143,6 +143,81 @@ class GuardTests(unittest.TestCase):
             with guard.singleton(path):
                 self.fail('symlink acquired')
         self.assertEqual(target.read_text(), 'untouched')
+
+    def test_ready_descriptor_lives_until_confirmation_and_closes_afterward(self):
+        child = Mock()
+        child.poll.return_value = None
+        observed = []
+
+        def spawn(args, **kwargs):
+            fd, = kwargs['pass_fds']
+            observed.append(fd)
+            return child
+
+        def read(fd, size, offset):
+            self.assertEqual(fd, observed[0])
+            os.fstat(fd)
+            return b'\n'
+
+        with patch.object(guard.subprocess, 'Popen', side_effect=spawn), \
+             patch.object(guard.os, 'pread', side_effect=read):
+            self.assertTrue(guard.lock_before_deadline('/fixture/swaylock', time.monotonic() + 3))
+        with self.assertRaises(OSError):
+            os.fstat(observed[0])
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_late_ready_read_never_confirms_lock(self):
+        child = Mock()
+        child.poll.return_value = None
+        clock = [0.0]
+
+        def read(*args):
+            clock[0] = 2.0
+            return b'\n'
+
+        with patch.object(guard.subprocess, 'Popen', return_value=child), \
+             patch.object(guard.os, 'pread', side_effect=read), \
+             patch.object(guard.time, 'monotonic', side_effect=lambda: clock[0]):
+            self.assertFalse(guard.lock_before_deadline('/fixture/swaylock', 1.0))
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_initial_ipc_timeout_recovers_confirmation_without_second_request(self):
+        error = subprocess.TimeoutExpired('qs', 0.1)
+        with patch.object(guard, 'shell_ipc', side_effect=[error, 'pending', 'secure']) as ipc:
+            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), True)
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState', 'lockState'])
+
+    def test_initial_ipc_timeout_without_confirmation_never_requests_fallback(self):
+        error = subprocess.TimeoutExpired('qs', 0.1)
+        for answer in ('pending', '', 'unlocked'):
+            with self.subTest(answer=answer):
+                calls = []
+                def ipc(method, deadline):
+                    calls.append(method)
+                    if method == 'lockForSleep':
+                        raise error
+                    return answer
+                with patch.object(guard, 'shell_ipc', side_effect=ipc):
+                    self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 0.2), False)
+                self.assertEqual(calls.count('lockForSleep'), 1)
+                self.assertIn('lockState', calls)
+
+    def test_initial_ipc_timeout_then_pending_never_falls_back(self):
+        with patch.object(guard, 'shell_ipc', side_effect=[
+                subprocess.TimeoutExpired('qs', 0.1), 'pending', 'unavailable']) as ipc:
+            self.assertIs(guard.native_lock_before_deadline(time.monotonic() + 1), False)
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState', 'lockState'])
+
+    def test_initial_ipc_timeout_explicit_unavailable_allows_fallback(self):
+        with patch.object(guard, 'shell_ipc', side_effect=[
+                subprocess.TimeoutExpired('qs', 0.1), 'unavailable']) as ipc:
+            self.assertIsNone(guard.native_lock_before_deadline(time.monotonic() + 1))
+        self.assertEqual([call.args[0] for call in ipc.call_args_list],
+                         ['lockForSleep', 'lockState'])
 
     def test_real_child_ready_and_failure_paths_preserve_locker(self):
         script = self.root / 'locker'
