@@ -1319,6 +1319,7 @@ Scope {
     function startNativeAudio(verb,arg) {
         audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
         if (!audioConfirm.token) return false;
+        actionMessage = "";
         let expected = null;
         try { expected = audioState.requestSound(verb,arg); } catch (_) {}
         if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }

@@ -141,6 +141,7 @@ Shell.DeviceState {
         self.assertEqual(self.state.property("activeRead"), 0)
 
     def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
+        self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
         network = call(self.state,"beginScopedMutation",self.owners[1],"network")
         self.assertGreater(audio,0)
@@ -158,6 +159,7 @@ Shell.DeviceState {
         self.assertEqual(call(self.state,"beginScopedMutation",self.owners[1],"audio"),0)
 
     def test_scoped_reply_rejects_foreign_fields_and_late_tokens(self):
+        self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
         network = call(self.state,"beginScopedMutation",self.owners[1],"network")
         previous = copy.deepcopy(value(self.state,"value"))
