@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Window-management glue: applies the pure rules in `crate::wm` to Smithay's
+//! `Space`, xdg toplevel state, keyboard focus and the foreign-toplevel list.
+
+use std::cell::RefCell;
+
+use smithay::{
+    desktop::{layer_map_for_output, Window, WindowSurfaceType},
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    },
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::{
+        compositor::with_states,
+        foreign_toplevel_list::ForeignToplevelHandle,
+        seat::WaylandFocus,
+        shell::{
+            wlr_layer::{KeyboardInteractivity, Layer},
+            xdg::XdgToplevelSurfaceData,
+        },
+    },
+};
+use tracing::debug;
+
+use crate::{
+    state::State,
+    wm::{
+        focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
+        geometry::{fit_size, keep_reachable, place_new_window},
+    },
+};
+
+/// Compositor-side bookkeeping attached to each window's user data.
+#[derive(Debug, Default)]
+struct WindowExtra {
+    /// Geometry to return to after unmaximize/unfullscreen.
+    restore: Option<Rectangle<i32, Logical>>,
+    /// Where the window was when it got minimized.
+    minimized_at: Option<Point<i32, Logical>>,
+    /// Entry in ext-foreign-toplevel-list while the window is mapped.
+    foreign: Option<ForeignToplevelHandle>,
+}
+
+fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
+    let data = window.user_data();
+    data.insert_if_missing(|| RefCell::new(WindowExtra::default()));
+    match data.get::<RefCell<WindowExtra>>() {
+        Some(extra) => f(&mut extra.borrow_mut()),
+        // Unreachable after `insert_if_missing`; fall back to a throwaway value.
+        None => f(&mut WindowExtra::default()),
+    }
+}
+
+fn title_and_app_id(window: &Window) -> (String, String) {
+    let Some(toplevel) = window.toplevel() else {
+        return Default::default();
+    };
+    with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .map(|data| {
+                (
+                    data.title.clone().unwrap_or_default(),
+                    data.app_id.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn has_state(window: &Window, state: xdg_toplevel::State) -> bool {
+    window
+        .toplevel()
+        .is_some_and(|toplevel| toplevel.with_pending_state(|pending| pending.states.contains(state)))
+}
+
+fn layer_level(layer: Layer) -> LayerLevel {
+    match layer {
+        Layer::Background => LayerLevel::Background,
+        Layer::Bottom => LayerLevel::Bottom,
+        Layer::Top => LayerLevel::Top,
+        Layer::Overlay => LayerLevel::Overlay,
+    }
+}
+
+fn interactivity(value: KeyboardInteractivity) -> Interactivity {
+    match value {
+        KeyboardInteractivity::Exclusive => Interactivity::Exclusive,
+        KeyboardInteractivity::OnDemand => Interactivity::OnDemand,
+        KeyboardInteractivity::None => Interactivity::None,
+    }
+}
+
+/// What lies under a point, in hit-testing order.
+#[derive(Debug, Clone)]
+pub enum Hit {
+    Window(Window),
+    Layer(WlSurface),
+    Lock,
+}
+
+impl State {
+    pub fn output_geometry(&self) -> Rectangle<i32, Logical> {
+        self.space.output_geometry(&self.output).unwrap_or_default()
+    }
+
+    /// Output area left after layer-shell exclusive zones.
+    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
+        let mut zone = layer_map_for_output(&self.output).non_exclusive_zone();
+        zone.loc += self.output_geometry().loc;
+        zone
+    }
+
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+        self.stack
+            .all()
+            .chain(self.unmapped.iter())
+            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .cloned()
+    }
+
+    /// Geometry of a toplevel window or layer surface in global coordinates.
+    pub fn surface_geometry(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
+        if let Some(window) = self.window_for_surface(surface) {
+            return self.space.element_geometry(&window);
+        }
+        let map = layer_map_for_output(&self.output);
+        let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
+        let mut geometry = map.layer_geometry(layer)?;
+        geometry.loc += self.output_geometry().loc;
+        Some(geometry)
+    }
+
+    pub fn top_fullscreen_window(&self) -> Option<Window> {
+        self.stack
+            .top_visible()
+            .filter(|window| has_state(window, xdg_toplevel::State::Fullscreen))
+            .cloned()
+    }
+
+    /// Makes the Space's z-order match the stack.
+    fn sync_space(&mut self) {
+        let visible: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
+        for window in &visible {
+            self.space.raise_element(window, false);
+        }
+        self.needs_redraw = true;
+    }
+
+    pub fn map_window(&mut self, window: Window) {
+        self.unmapped.retain(|other| other != &window);
+        let output = self.output_geometry();
+        let usable = self.usable_area();
+        let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
+            output.loc
+        } else if has_state(&window, xdg_toplevel::State::Maximized) {
+            usable.loc
+        } else {
+            let occupied: Vec<_> = self
+                .stack
+                .visible_bottom_to_top()
+                .filter_map(|other| self.space.element_location(other))
+                .collect();
+            place_new_window(usable, window.geometry().size, &occupied)
+        };
+        self.space.map_element(window.clone(), location, false);
+        self.stack.push(window.clone());
+        self.publish_toplevel(&window);
+        let (title, app_id) = title_and_app_id(&window);
+        debug!(title, app_id, x = location.x, y = location.y, "window mapped");
+        self.sync_space();
+        self.update_focus();
+    }
+
+    /// The client removed its buffer; it may map again later.
+    pub fn unmap_window(&mut self, window: &Window) {
+        self.space.unmap_elem(window);
+        self.stack.remove(window);
+        self.retract_toplevel(window);
+        if !self.unmapped.contains(window) {
+            self.unmapped.push(window.clone());
+        }
+        self.needs_redraw = true;
+        self.update_focus();
+    }
+
+    pub fn remove_window(&mut self, window: &Window) {
+        self.space.unmap_elem(window);
+        self.stack.remove(window);
+        self.unmapped.retain(|other| other != window);
+        self.retract_toplevel(window);
+        self.needs_redraw = true;
+        self.update_focus();
+    }
+
+    fn publish_toplevel(&mut self, window: &Window) {
+        let (title, app_id) = title_and_app_id(window);
+        let handle = self
+            .foreign_toplevel_state
+            .new_toplevel::<State>(title, app_id);
+        handle.send_done();
+        with_extra(window, |extra| extra.foreign = Some(handle));
+    }
+
+    fn retract_toplevel(&mut self, window: &Window) {
+        if let Some(handle) = with_extra(window, |extra| extra.foreign.take()) {
+            handle.send_closed();
+            self.foreign_toplevel_state.remove_toplevel(&handle);
+        }
+    }
+
+    pub fn refresh_toplevel_info(&mut self, window: &Window) {
+        let (title, app_id) = title_and_app_id(window);
+        with_extra(window, |extra| {
+            if let Some(handle) = &extra.foreign {
+                handle.send_title(&title);
+                handle.send_app_id(&app_id);
+                handle.send_done();
+            }
+        });
+    }
+
+    /// Raises a window and gives it keyboard focus (click, activation).
+    pub fn activate_window(&mut self, window: &Window) {
+        if self.stack.is_minimized(window) {
+            self.restore(window);
+            return;
+        }
+        if self.stack.raise(window) {
+            self.requested_layer = None;
+            self.sync_space();
+            self.update_focus();
+        }
+    }
+
+    /// Re-evaluates the focus policy and applies the result if it changed.
+    pub fn update_focus(&mut self) {
+        let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)
+            .layers()
+            .map(|layer| LayerCandidate {
+                id: layer.wl_surface().clone(),
+                level: layer_level(layer.layer()),
+                interactivity: interactivity(layer.cached_state().keyboard_interactivity),
+            })
+            .collect();
+        let top_window = self
+            .stack
+            .top_visible()
+            .and_then(|window| window.wl_surface().map(|surface| surface.into_owned()));
+        let target = choose_focus(&FocusInputs {
+            locked: self.lock.is_locked(),
+            lock_surface: self.lock_wl_surface().cloned(),
+            layers: &layers,
+            requested_layer: self.requested_layer.clone(),
+            top_window,
+        });
+        if target == self.focus {
+            return;
+        }
+        debug!(?target, "keyboard focus");
+        self.focus = target.clone();
+
+        let focused_window = match &target {
+            Some(FocusTarget::Window(surface)) => Some(surface.clone()),
+            _ => None,
+        };
+        for window in self.stack.all() {
+            let active = window.wl_surface().as_deref() == focused_window.as_ref();
+            if window.set_activated(active) {
+                if let Some(toplevel) = window.toplevel() {
+                    if toplevel.is_initial_configure_sent() {
+                        toplevel.send_pending_configure();
+                    }
+                }
+            }
+        }
+
+        let surface = target.map(|target| match target {
+            FocusTarget::Lock(surface) | FocusTarget::Layer(surface) | FocusTarget::Window(surface) => surface,
+        });
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// Layer surfaces changed: exclusive zones and focus may have changed too.
+    pub fn layers_changed(&mut self) {
+        let usable = self.usable_area();
+        if usable != self.usable_area {
+            self.usable_area = usable;
+            self.refit_windows();
+        }
+        self.needs_redraw = true;
+        self.update_focus();
+    }
+
+    /// The output changed size.
+    pub fn output_layout_changed(&mut self) {
+        layer_map_for_output(&self.output).arrange();
+        if let Some(surface) = &self.lock_surface {
+            self.configure_lock_surface(surface);
+        }
+        self.usable_area = self.usable_area();
+        self.refit_windows();
+        self.needs_redraw = true;
+    }
+
+    /// Re-applies maximized/fullscreen geometry and keeps floating windows reachable.
+    fn refit_windows(&mut self) {
+        let usable = self.usable_area;
+        let output = self.output_geometry();
+        let windows: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
+        for window in windows {
+            let Some(toplevel) = window.toplevel() else {
+                continue;
+            };
+            let target = if has_state(&window, xdg_toplevel::State::Fullscreen) {
+                Some(output)
+            } else if has_state(&window, xdg_toplevel::State::Maximized) {
+                Some(usable)
+            } else {
+                None
+            };
+            match target {
+                Some(rect) => {
+                    toplevel.with_pending_state(|state| state.size = Some(rect.size));
+                    toplevel.send_pending_configure();
+                    self.space.map_element(window.clone(), rect.loc, false);
+                }
+                None => {
+                    if let Some(location) = self.space.element_location(&window) {
+                        let clamped = keep_reachable(location, window.geometry().size, usable);
+                        if clamped != location {
+                            self.space.map_element(window.clone(), clamped, false);
+                        }
+                    }
+                }
+            }
+        }
+        self.sync_space();
+    }
+
+    pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        if maximized == has_state(window, xdg_toplevel::State::Maximized) {
+            toplevel.send_pending_configure();
+            return;
+        }
+        if maximized {
+            let usable = self.usable_area();
+            let current = self.space.element_geometry(window);
+            with_extra(window, |extra| {
+                if extra.restore.is_none() {
+                    extra.restore = current;
+                }
+            });
+            toplevel.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Maximized);
+                state.size = Some(usable.size);
+            });
+            self.space.map_element(window.clone(), usable.loc, false);
+        } else {
+            let restore = with_extra(window, |extra| extra.restore.take());
+            toplevel.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Maximized);
+                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+            });
+            if let Some(rect) = restore {
+                self.space.map_element(window.clone(), rect.loc, false);
+            }
+        }
+        toplevel.send_pending_configure();
+        self.sync_space();
+    }
+
+    pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        if fullscreen == has_state(window, xdg_toplevel::State::Fullscreen) {
+            toplevel.send_pending_configure();
+            return;
+        }
+        if fullscreen {
+            let output = self.output_geometry();
+            let current = self.space.element_geometry(window);
+            let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
+            with_extra(window, |extra| {
+                if extra.restore.is_none() {
+                    extra.restore = current;
+                }
+            });
+            toplevel.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+                if was_maximized {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                }
+                state.size = Some(output.size);
+            });
+            self.space.map_element(window.clone(), output.loc, false);
+            self.stack.raise(window);
+        } else {
+            let restore = with_extra(window, |extra| extra.restore.take());
+            toplevel.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+            });
+            if let Some(rect) = restore {
+                self.space.map_element(window.clone(), rect.loc, false);
+            }
+        }
+        toplevel.send_pending_configure();
+        self.sync_space();
+        self.update_focus();
+    }
+
+    pub fn minimize(&mut self, window: &Window) {
+        let location = self.space.element_location(window);
+        if !self.stack.minimize(window) {
+            return;
+        }
+        with_extra(window, |extra| extra.minimized_at = location);
+        self.space.unmap_elem(window);
+        self.needs_redraw = true;
+        self.update_focus();
+    }
+
+    pub fn restore(&mut self, window: &Window) {
+        if !self.stack.restore(window) {
+            return;
+        }
+        let usable = self.usable_area();
+        let location = with_extra(window, |extra| extra.minimized_at.take())
+            .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+        self.space.map_element(window.clone(), location, false);
+        self.requested_layer = None;
+        self.sync_space();
+        self.update_focus();
+    }
+
+    pub fn focused_window(&self) -> Option<Window> {
+        match &self.focus {
+            Some(FocusTarget::Window(surface)) => self.window_for_surface(surface),
+            _ => None,
+        }
+    }
+
+    /// What is under `point`, honouring the render order (lock screen,
+    /// overlay, fullscreen window, top, windows, bottom, background).
+    pub fn hit_test(&self, point: Point<f64, Logical>) -> Option<(Hit, WlSurface, Point<f64, Logical>)> {
+        if self.lock.is_locked() {
+            let surface = self.lock_wl_surface()?;
+            return Some((Hit::Lock, surface.clone(), self.output_geometry().loc.to_f64()));
+        }
+        let output_loc = self.output_geometry().loc;
+        let map = layer_map_for_output(&self.output);
+        let layer_hit = |layer: Layer| {
+            let surface = map.layer_under(layer, point - output_loc.to_f64())?;
+            let geometry = map.layer_geometry(surface)?;
+            let layer_loc = geometry.loc + output_loc;
+            surface
+                .surface_under(point - layer_loc.to_f64(), WindowSurfaceType::ALL)
+                .map(|(hit, offset)| {
+                    (
+                        Hit::Layer(surface.wl_surface().clone()),
+                        hit,
+                        (offset + layer_loc).to_f64(),
+                    )
+                })
+        };
+        let window_hit = |window: &Window| {
+            let location = self.space.element_location(window)?;
+            let render_location = location - window.geometry().loc;
+            window
+                .surface_under(point - render_location.to_f64(), WindowSurfaceType::ALL)
+                .map(|(hit, offset)| (Hit::Window(window.clone()), hit, (offset + render_location).to_f64()))
+        };
+
+        if let Some(hit) = layer_hit(Layer::Overlay) {
+            return Some(hit);
+        }
+        let fullscreen = self.top_fullscreen_window();
+        if let Some(hit) = fullscreen.as_ref().and_then(window_hit) {
+            return Some(hit);
+        }
+        if let Some(hit) = layer_hit(Layer::Top) {
+            return Some(hit);
+        }
+        if let Some(hit) = self
+            .stack
+            .visible_bottom_to_top()
+            .rev()
+            .filter(|window| Some(*window) != fullscreen.as_ref())
+            .find_map(window_hit)
+        {
+            return Some(hit);
+        }
+        layer_hit(Layer::Bottom).or_else(|| layer_hit(Layer::Background))
+    }
+
+    /// Focus consequences of a click or tap at a hit target.
+    pub fn focus_on_press(&mut self, hit: &Hit) {
+        match hit {
+            Hit::Window(window) => self.activate_window(window),
+            Hit::Layer(surface) => {
+                let wants_focus = layer_map_for_output(&self.output)
+                    .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+                    .is_some_and(|layer| {
+                        layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None
+                    });
+                if wants_focus && surface.is_alive() {
+                    self.requested_layer = Some(surface.clone());
+                    self.update_focus();
+                }
+            }
+            Hit::Lock => {}
+        }
+    }
+}
