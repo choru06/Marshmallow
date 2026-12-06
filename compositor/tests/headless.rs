@@ -48,6 +48,10 @@ use wayland_protocols::{
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
     },
+    wp::presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
@@ -181,6 +185,8 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    presentation: Option<WpPresentation>,
+    presented_frames: usize,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -237,6 +243,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
@@ -400,6 +407,15 @@ impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
              _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
+impl Dispatch<WpPresentationFeedback, ()> for Client {
+    fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_presentation_feedback::Event::Presented { .. } = event {
+            state.presented_frames += 1;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore WpPresentation);
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
@@ -763,4 +779,27 @@ fn read_png(path: &Path) -> Png {
 fn compositor_exits_after_requested_time() {
     let compositor = Compositor::start(&["--exit-after", "0.5"]);
     compositor.wait();
+}
+
+#[test]
+fn lock_surface_receives_presentation_feedback() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    let output = Client::global(&client.output, "wl_output");
+    let role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "lock configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().expect("configure");
+    role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    let presentation = Client::global(&client.presentation, "wp_presentation");
+    let _feedback = presentation.feedback(&lock_surface, &qh, ());
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.damage_buffer(0, 0, width as i32, height as i32);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "lock presentation feedback", |c| c.presented_frames == 1);
+    lock.unlock_and_destroy();
 }

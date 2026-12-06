@@ -143,7 +143,19 @@ impl State {
     }
 
     fn after_render(&self, states: &RenderElementStates, time: Duration) {
-        let scene = scene!(self, None, None);
+        let cursor = self.cursor_surface();
+        let fullscreen = self.top_fullscreen_window();
+        let pointer_location = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location().to_i32_round())
+            .unwrap_or_default();
+        let mut scene = scene!(
+            self,
+            fullscreen.as_ref(),
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+        );
+        scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
         render::update_primary_outputs(&scene, states);
         let mut feedback = render::take_presentation_feedback(&scene, states);
         let refresh = self
