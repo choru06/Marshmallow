@@ -403,6 +403,29 @@ class CaptureStateTests(CaptureFixture):
         self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
         self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
 
+    def test_edit_result_uses_shared_action_and_remembers_only_new_valid_copy(self):
+        self.start_capture()
+        self.complete()
+        self.assertFalse(call(self.state, "editCapture", "/tmp/missing.png", "rotate-left"))
+        self.assertFalse(call(self.state, "editCapture", IMAGE["path"], "unknown"))
+        self.assertTrue(call(self.state, "editCapture", IMAGE["path"], "rotate-left"))
+        self.assertTrue(self.state.property("editingImage"))
+        self.assertEqual(variant(self.opener.property("command"))[-3:],
+                         ["edit-copy", IMAGE["path"], "rotate-left"])
+        self.assertFalse(call(self.state, "copyLastImage"))
+        self.assertFalse(call(self.state, "clearRecent"))
+        file = "marshmallow-20261205-123456-rotate-left-new.png"
+        edited = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        call(self.opener, "complete", json.dumps({"ok": True, "value": edited}), 0, 0)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.state.property("recentCaptures")), [edited, IMAGE])
+        self.assertFalse(self.state.property("editingImage"))
+        self.assertTrue(call(self.state, "editCapture", IMAGE["path"], "rotate-right"))
+        call(self.opener, "complete", json.dumps({"ok": True, "value": IMAGE}), 0, 0)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.state.property("recentCaptures")), [edited, IMAGE])
+        self.assertIn("확인하지 못", self.state.property("errorMessage"))
+
     def test_history_preserves_previous_results_and_rejects_expired_selection(self):
         images = []
         for index in range(10):
@@ -912,6 +935,22 @@ QtObject {
         self.assertTrue(QMetaObject.invokeMethod(button, "clicked"))
         self.assertEqual(variant(self.opener.property("command"))[-2:],
                          ["copy-image", IMAGE["path"]])
+
+    def test_capture_edit_button_uses_selected_result_and_keyboard(self):
+        self.start_capture()
+        self.complete()
+        button = self.button("captureEdit_crop-square")
+        self.assertTrue(button.isVisible())
+        self.assertGreaterEqual(button.width(), 48)
+        self.assertGreaterEqual(button.height(), 48)
+        button.forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key_Return)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.opener.property("command"))[-3:],
+                         ["edit-copy", IMAGE["path"], "crop-square"])
+        call(self.opener, "complete", '{"ok":false,"message":"편집 실패"}', 1, 0)
+        QTest.qWait(5)
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
 
     def test_copy_image_button_has_a_touch_target_and_keyboard_action(self):
         self.assertFalse(call(self.state, "copyLastImage"))

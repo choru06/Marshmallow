@@ -33,6 +33,8 @@ Item {
         if (kind === "image") return captureState.copyCaptureImage(target.path);
         if (kind === "file" || kind === "folder") return captureState.openCapture(kind,target.path);
         if (kind === "copy") return captureState.copyCapturePath(target.path);
+        if (["rotate-left", "rotate-right", "crop-square"].includes(kind))
+            return captureState.editCapture(target.path, kind);
         if (kind !== "forget") return false;
         // Move focus before removal hides or disables the source button.
         const fallback = captureState.recentCaptures.length > 1 ? historyToggle
@@ -580,6 +582,39 @@ Item {
                                     const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
                                     pressedTarget = undefined;
                                     panel.applyResultAction(modelData[0],target);
+                                }
+                            }
+                        }
+                    }
+                    ToolLabel {
+                        theme: panel.theme
+                        visible: !!panel.selectedCapture
+                        text: "편집본 만들기 · 원본 유지"
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: recent.width >= 400 && panel.theme.typeScale.control <= 18 ? 3
+                            : recent.width >= 240 && panel.theme.typeScale.control <= 18 ? 2 : 1
+                        uniformCellWidths: true
+                        Repeater {
+                            model: [["rotate-left", "왼쪽 90°"], ["rotate-right", "오른쪽 90°"],
+                                    ["crop-square", "정사각형 자르기"]]
+                            TouchButton {
+                                required property var modelData
+                                property var pressedTarget
+                                objectName: "captureEdit_" + modelData[0]
+                                theme: panel.theme
+                                Layout.fillWidth: true
+                                visible: !!panel.selectedCapture
+                                enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
+                                text: modelData[1]
+                                label: "편집본 저장 · " + text
+                                onPressed: pressedTarget = panel.resultTarget()
+                                onCanceled: pressedTarget = undefined
+                                onClicked: {
+                                    const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                                    pressedTarget = undefined;
+                                    panel.applyResultAction(modelData[0], target);
                                 }
                             }
                         }

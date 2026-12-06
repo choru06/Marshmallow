@@ -275,6 +275,100 @@ class CaptureTests(unittest.TestCase):
                     capture.main(["open-path", kind, wrong])
         spawn.assert_not_called()
 
+    def test_edit_copy_rotation_and_square_preserve_original(self):
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261202-123456-source.png"
+        source = Image.new("RGBA", (5, 3), "blue")
+        source.putpixel((0, 0), (255, 0, 0, 255))
+        source.putpixel((1, 0), (0, 255, 0, 255))
+        metadata = PngImagePlugin.PngInfo()
+        metadata.add_text("Comment", "private")
+        source.save(target, pnginfo=metadata)
+        original = target.read_bytes()
+        for kind, size, pixel, expected in (
+                ("rotate-left", (3, 5), (0, 4), (255, 0, 0, 255)),
+                ("rotate-right", (3, 5), (2, 0), (255, 0, 0, 255)),
+                ("crop-square", (3, 3), (0, 0), (0, 255, 0, 255))):
+            value = capture.edit_copy(str(target), kind)
+            result = Path(value["path"])
+            self.assertNotEqual(result, target)
+            self.assertEqual(result.parent, self.folder)
+            self.assertEqual(result.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(value["url"], result.as_uri())
+            with Image.open(result) as edited:
+                self.assertEqual(edited.size, size)
+                self.assertEqual(edited.getpixel(pixel), expected)
+                self.assertNotIn("Comment", edited.info)
+            self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(len(list(self.folder.iterdir())), 4)
+
+    def test_edit_copy_rejects_invalid_and_oversize_sources(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261202-123456-source.png"
+        Image.new("RGB", (2, 2)).save(target)
+        link = self.folder / "marshmallow-20261202-123456-link.png"
+        link.symlink_to(target)
+        outside = self.folder.parent / target.name
+        outside.write_bytes(target.read_bytes())
+        for path, kind in ((target, "unknown"), (link, "rotate-left"), (outside, "rotate-left")):
+            with self.assertRaises(capture.CaptureError):
+                capture.edit_copy(str(path), kind)
+        with patch.object(capture, "EDIT_MAX_PIXELS", 3):
+            with self.assertRaises(capture.CaptureError):
+                capture.edit_copy(str(target), "rotate-left")
+        target.write_bytes(b"not a PNG")
+        with self.assertRaises(capture.CaptureError):
+            capture.edit_copy(str(target), "rotate-left")
+        self.assertEqual(set(self.folder.iterdir()), {target, link})
+
+    def test_edit_copy_collision_and_failed_encoding_never_overwrite(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261202-123456-source.png"
+        Image.new("RGB", (2, 3)).save(target)
+        original = target.read_bytes()
+        with patch.object(capture.os, "link", side_effect=FileExistsError):
+            with self.assertRaises(OSError):
+                capture.edit_copy(str(target), "rotate-right")
+        with patch.object(Image.Image, "save", side_effect=OSError("disk full")):
+            with self.assertRaises(capture.CaptureError):
+                capture.edit_copy(str(target), "crop-square")
+        self.assertEqual(list(self.folder.iterdir()), [target])
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_edit_copy_rejects_source_replacement_and_cancellation(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261202-123456-source.png"
+        Image.new("RGB", (3, 5)).save(target)
+        with patch.object(capture, "CANCEL_REQUESTED", True):
+            with self.assertRaises(capture.CaptureCancelled):
+                capture.edit_copy(str(target), "rotate-left")
+        original_save = Image.Image.save
+        replacement = self.folder.parent / "replacement.png"
+        Image.new("RGB", (1, 2), "red").save(replacement)
+        def replace_source(image, *args, **kwargs):
+            original_save(image, *args, **kwargs)
+            replacement.replace(target)
+        with patch.object(Image.Image, "save", replace_source):
+            with self.assertRaises(capture.CaptureError):
+                capture.edit_copy(str(target), "rotate-left")
+        self.assertEqual(list(self.folder.iterdir()), [target])
+
     def test_copy_image_sends_only_validated_png_bytes_to_wl_copy(self):
         target = self.make_result()
 
