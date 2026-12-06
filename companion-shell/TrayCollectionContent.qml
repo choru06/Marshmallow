@@ -12,23 +12,35 @@ ColumnLayout {
     property int passiveStatus: 0
     property int attentionStatus: 2
     property bool showPassive: false
-    readonly property int passiveCount: entries.filter(item => item && item.status === passiveStatus).length
-    readonly property int attentionCount: entries.filter(item => item && item.status === attentionStatus).length
+    // Count and show the same unique live objects, not provider duplicates.
+    readonly property var uniqueEntries: distinctEntries(entries)
+    readonly property int passiveCount: uniqueEntries.filter(item => item.status === passiveStatus).length
+    readonly property int attentionCount: uniqueEntries.filter(item => item.status === attentionStatus).length
     readonly property var queryWords: words(search ? search.text : "")
     readonly property bool searching: queryWords.length > 0
-    readonly property var shown: matchingEntries(entries, queryWords, showPassive, passiveStatus, attentionStatus)
+    readonly property var shown: matchingEntries(uniqueEntries, queryWords, showPassive, passiveStatus, attentionStatus)
     spacing: 6
 
     function words(value) {
         return String(value || "").normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(word => word !== "");
     }
+    function distinctEntries(items) {
+        return Array.from(new Set(items.filter(item => !!item)));
+    }
     // Searching also finds passive apps; apps asking for attention come first.
     function matchingEntries(items, tokens, includePassive, passive, attention) {
-        const matches = items.filter((item, index) => item && items.indexOf(item) === index
-            && (tokens.length > 0 || includePassive || item.status !== passive)
-            && tokens.every(word => words([titleFor(item), item.tooltipTitle || "", item.id || ""].join(" ")).join(" ").includes(word)));
-        return matches.filter(item => item.status === attention)
-            .concat(matches.filter(item => item.status !== attention));
+        const urgent = [], ordinary = [];
+        for (const item of items) {
+            if (!tokens.length && !includePassive && item.status === passive) continue;
+            if (tokens.length) {
+                // Search the original title rather than the shortened label.
+                // Normalize once per entry, not once per search term.
+                const candidate = words([fullTitleFor(item), item.tooltipTitle || "", item.id || ""].join(" ")).join(" ");
+                if (!tokens.every(word => candidate.includes(word))) continue;
+            }
+            (item.status === attention ? urgent : ordinary).push(item);
+        }
+        return urgent.concat(ordinary);
     }
 
     // Use session-local object identity, not app titles or reusable service IDs.
@@ -102,8 +114,15 @@ ColumnLayout {
         search.forceActiveFocus(Qt.TabFocusReason);
     }
 
+    function fullTitleFor(item) {
+        return item ? String(item.title || item.tooltipTitle || item.id || item.objectName || "앱") : "앱";
+    }
     function titleFor(item) {
-        return item ? String(item.title || item.tooltipTitle || item.id || item.objectName || "앱").slice(0, 80) : "앱";
+        const title = fullTitleFor(item);
+        if (title.length <= 80) return title;
+        // Keep the visual budget without splitting a UTF-16 surrogate pair.
+        const end = title.charCodeAt(78);
+        return title.slice(0, end >= 0xd800 && end <= 0xdbff ? 78 : 79) + "…";
     }
     function menuFor(item, anchor) {
         if (!panelWindow || !item || !shown.includes(item) || !item.hasMenu || !anchor) return;
@@ -200,7 +219,7 @@ ColumnLayout {
                 theme: collection.theme
                 Layout.fillWidth: true
                 text: collection.titleFor(entry.trayItem)
-                label: text + (entry.attention ? ", 확인 필요" : "") + (entry.trayItem && entry.trayItem.onlyMenu ? ", 메뉴" : "")
+                label: collection.fullTitleFor(entry.trayItem) + (entry.attention ? ", 확인 필요" : "") + (entry.trayItem && entry.trayItem.onlyMenu ? ", 메뉴" : "")
                 accent: entry.attention
                 enabled: !!entry.trayItem && (!entry.trayItem.onlyMenu || (!!collection.panelWindow && entry.trayItem.hasMenu))
                 Keys.onUpPressed: event => {
@@ -223,7 +242,7 @@ ColumnLayout {
                 theme: collection.theme
                 Layout.preferredWidth: 64
                 text: "메뉴"
-                label: collection.titleFor(entry.trayItem) + " 메뉴"
+                label: collection.fullTitleFor(entry.trayItem) + " 메뉴"
                 visible: !!entry.trayItem && entry.trayItem.hasMenu && !entry.trayItem.onlyMenu
                 enabled: !!collection.panelWindow
                 Keys.onUpPressed: event => {
