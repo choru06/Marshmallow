@@ -27,11 +27,18 @@ function isControl(cp) {
 
 // Simplified UAX #29 extended grapheme clusters, enough for Korean, emoji
 // and combining marks without depending on Intl.Segmenter in QML's engine.
-function graphemes(text) {
-    let count = 0, base = -1, last = -1, regionalRun = 0;
+function scan(text) {
+    let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
+    let base = -1, last = -1, regionalRun = 0, inWord = false, clusterHasText = false;
     // Iterate directly: live counting need not allocate a code-point array.
     for (const ch of String(text)) {
         const cp = ch.codePointAt(0);
+        const whitespace = /\s/.test(ch);
+        if (!whitespace && !inWord) words++;
+        inWord = !whitespace;
+        if (last < 0) lines = 1;
+        if (cp === 0x0D || (cp === 0x0A && last !== 0x0D)) lines++;
+        bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
         let joins = false;
         if (last < 0) joins = false;
         else if (last === 0x0D && cp === 0x0A) joins = true;
@@ -42,15 +49,28 @@ function graphemes(text) {
         else if (isLeadJamo(base) && (isLeadJamo(cp) || isVowelJamo(cp) || isSyllable(cp))) joins = true;
         else if ((isVowelJamo(base) || isLvSyllable(base)) && (isVowelJamo(cp) || isTailJamo(cp))) joins = true;
         else if ((isTailJamo(base) || isSyllable(base)) && isTailJamo(cp)) joins = true;
-        if (!joins) { count++; regionalRun = 0; base = -1; }
+        if (!joins) {
+            characters++;
+            regionalRun = 0;
+            base = -1;
+            clusterHasText = false;
+        }
+        // Exclude only clusters consisting entirely of whitespace. Removing
+        // spaces first can join unrelated regional indicators or Hangul jamo.
+        if (!whitespace && !clusterHasText) {
+            nonSpace++;
+            clusterHasText = true;
+        }
         if (!isExtend(cp) && cp !== 0x200D) {
             base = cp;
             if (isRegional(cp)) regionalRun++;
         }
         last = cp;
     }
-    return count;
+    return {characters, nonSpace, words, lines, bytes};
 }
+
+function graphemes(text) { return scan(String(text)).characters; }
 
 function utf8Bytes(text) {
     let bytes = 0;
@@ -63,11 +83,5 @@ function utf8Bytes(text) {
 
 function count(text) {
     const value = text === null || text === undefined ? "" : String(text);
-    return {
-        characters: graphemes(value),
-        nonSpace: graphemes(value.replace(/\s+/g, "")),
-        words: value.split(/\s+/).filter(word => word.length > 0).length,
-        lines: value.length === 0 ? 0 : value.split(/\r\n|\r|\n/).length,
-        bytes: utf8Bytes(value)
-    };
+    return scan(value);
 }

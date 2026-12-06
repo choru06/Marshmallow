@@ -1,6 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from apps.native import process_resources as resources
 
 from apps.native.process_resources import (parse_cpu, cpu_usage, parse_memory, read_gpus,
                                             read_cpu, read_resources, append_history)
@@ -94,3 +96,121 @@ class ResourceTests(unittest.TestCase):
         self.assertIsNone(history[-2]['cpu'])  # gap marker
         self.assertEqual(len(history), 60)
         self.assertEqual(len(append_history(history, {}, 1)), 1)  # clock reset
+
+
+def observation(stamp, ticks, *, start=10, pid=42, limited=False):
+    return {'rows': [dict(pid=pid, name='worker', state='S', rssBytes=4096,
+                          cpuTicks=ticks, startTicks=start, sampledNs=stamp,
+                          parentPid=1, threads=2, uid=1000, device=1, inode=2)],
+            'skipped': 0, 'limited': limited}
+
+
+def counters(busy, idle):
+    return (busy, 0, 0, idle, 0, 0, 0, 0)
+
+
+class SamplerTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = 1.0
+        self.snapshots = []
+        self.counters = []
+        self.scans = self.enterContext(patch.object(resources, '_read_snapshot', side_effect=lambda **kw: self.snapshots.pop(0)))
+        self.cpu = self.enterContext(patch.object(resources, 'read_cpu', side_effect=lambda: self.counters.pop(0)))
+        self.sleep = self.enterContext(patch.object(resources.time, 'sleep', side_effect=self.advance))
+        self.enterContext(patch.object(resources.time, 'monotonic', side_effect=lambda: self.clock))
+        self.enterContext(patch.object(resources.os, 'sysconf', return_value=100))
+        self.enterContext(patch.object(resources, '_resource_values', side_effect=lambda cpu, *a, **kw: {'cpuPercent': cpu, 'memory': None, 'gpu': {'devices': []}}))
+        self.sampler = resources.ProcessResourceSampler()
+
+    def advance(self, seconds):
+        self.clock += seconds
+
+    def initial(self):
+        self.snapshots.extend([observation(1_000_000_000, 100), observation(1_350_000_000, 135)])
+        self.counters.extend([counters(100, 100), counters(135, 135)])
+        first = self.sampler()
+        self.assertEqual(first['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(first['resources']['cpuPercent'], 50.)
+        self.assertEqual(self.scans.call_count, 2)
+        self.sleep.assert_called_once_with(.35)
+        return first
+
+    def test_warm_refresh_reuses_baseline_and_preserves_public_contract(self):
+        self.initial()
+        self.advance(2)
+        self.snapshots.append(observation(3_350_000_000, 235))
+        self.counters.append(counters(235, 435))
+        result = self.sampler()
+        self.assertEqual(self.scans.call_count, 3)
+        self.sleep.assert_called_once_with(.35)
+        self.assertEqual(result['rows'][0]['cpuPercent'], 50.)
+        self.assertEqual(result['resources']['cpuPercent'], 25.)
+        self.assertEqual(result['identities'][42]['startTicks'], 10)
+        self.assertNotIn('cpuTicks', result['rows'][0])
+        self.assertNotIn('sampledNs', result['rows'][0])
+
+    def test_stale_or_immediate_refresh_takes_fresh_pair(self):
+        self.initial()
+        for delay in (0.01, 6):
+            self.advance(delay)
+            start = round(self.clock*1e9)
+            self.snapshots.extend([observation(start, 200), observation(start+350_000_000, 235)])
+            self.counters.extend([counters(200, 200), counters(235, 235)])
+            result = self.sampler()
+            self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+            self.assertEqual(result['resources']['cpuPercent'], 50.)
+        self.assertEqual(self.scans.call_count, 6)
+        self.assertEqual(self.sleep.call_count, 3)
+
+    def test_pid_reuse_and_unknown_cpu_are_not_fabricated(self):
+        self.initial()
+        self.advance(2)
+        self.snapshots.append(observation(3_350_000_000, 235, start=11))
+        self.counters.append(None)
+        result = self.sampler()
+        self.assertIsNone(result['rows'][0]['cpuPercent'])
+        self.assertIsNone(result['resources']['cpuPercent'])
+
+    def test_reused_pid_with_same_start_tick_and_changed_inode(self):
+        self.initial()
+        self.advance(2)
+        changed = observation(3_350_000_000, 235)
+        changed['rows'][0]['inode'] = 99
+        self.snapshots.append(changed)
+        self.counters.append(counters(235, 435))
+        result = self.sampler()
+        self.assertIsNone(result['rows'][0]['cpuPercent'])
+        self.assertEqual(result['identities'][42]['inode'], 99)
+
+    def test_new_process_is_unknown_until_second_observation(self):
+        self.initial()
+        self.advance(2)
+        self.snapshots.append(observation(3_350_000_000, 235, pid=43))
+        self.counters.append(counters(235, 435))
+        self.assertIsNone(self.sampler()['rows'][0]['cpuPercent'])
+        self.advance(2)
+        self.snapshots.append(observation(5_350_000_000, 435, pid=43))
+        self.counters.append(counters(435, 635))
+        self.assertEqual(self.sampler()['rows'][0]['cpuPercent'], 100.)
+
+    def test_failure_discards_previous_baseline(self):
+        self.initial()
+        self.advance(2)
+        self.counters.append(counters(235, 435))
+        with patch.object(resources, '_read_snapshot', side_effect=OSError('fixture failure')):
+            with self.assertRaises(OSError):
+                self.sampler()
+        start = round(self.clock*1e9)
+        self.snapshots.extend([observation(start, 300), observation(start+350_000_000, 335)])
+        self.counters.extend([counters(300, 300), counters(335, 335)])
+        result = self.sampler()
+        self.assertEqual(result['rows'][0]['cpuPercent'], 100.)
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_explicit_gpu_flags_forwarded(self):
+        self.initial()
+        self.advance(2)
+        self.snapshots.append(observation(3_350_000_000, 235))
+        self.counters.append(counters(235, 435))
+        self.sampler(nvidia=True, intel=True)
+        self.assertEqual(resources._resource_values.call_args.kwargs, {'nvidia': True, 'intel': True})

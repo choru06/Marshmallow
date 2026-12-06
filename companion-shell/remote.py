@@ -8,6 +8,7 @@ for Windows HDR hosts viewed on non-HDR screens. Passwords are never written to
 disk by this helper; they are read from stdin or stored via libsecret.
 """
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -372,12 +373,15 @@ def read_kscreen_outputs():
 
 
 def detect_monitors():
-    kscreen = read_kscreen_outputs()
-    sdl_out = ""
-    if shutil.which("sdl-freerdp3"):
-        sdl_env = {**os.environ, "SDL_VIDEODRIVER": "wayland"}
+    if not shutil.which("sdl-freerdp3"):
+        return merge_monitors(read_kscreen_outputs(), [])
+    # The providers are independent read-only probes. Keep the existing
+    # per-command timeout and merge/fallback rules, but overlap their waits.
+    sdl_env = {**os.environ, "SDL_VIDEODRIVER": "wayland"}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        kscreen = pool.submit(read_kscreen_outputs)
         sdl_out = run_cmd_stdout(["sdl-freerdp3", "/list:monitor"], env=sdl_env, timeout=4)
-    return merge_monitors(kscreen, parse_sdl_monitors(sdl_out))
+        return merge_monitors(kscreen.result(), parse_sdl_monitors(sdl_out))
 
 
 def secret_lookup(server, field, app_name):
@@ -583,11 +587,20 @@ def cmd_probe():
     profiles = load_profiles()
     has_keyring = bool(shutil.which("secret-tool"))
     enriched = []
+    # Keyring records are keyed by server, not profile ID. Share only the
+    # observed account name within this reply; never cache a password or
+    # reuse the observation for a connection or a later probe.
+    stored_users = {}
     for item in profiles:
         entry = dict(item)
-        user, password = secret_credentials(item["server"]) if has_keyring else ("", "")
-        entry["hasStoredSecret"] = bool(user and password)
-        entry["hasSecret"] = bool(password and item["username"] and user == item["username"])
+        server = item["server"]
+        if server not in stored_users:
+            user, password = secret_credentials(server) if has_keyring else ("", "")
+            stored_users[server] = user if password else ""
+            del password
+        stored_user = stored_users[server]
+        entry["hasStoredSecret"] = bool(stored_user)
+        entry["hasSecret"] = bool(stored_user and stored_user == item["username"])
         enriched.append(entry)
     return {
         "available": bool(shutil.which("sdl-freerdp3")),

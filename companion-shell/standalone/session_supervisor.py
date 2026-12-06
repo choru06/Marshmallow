@@ -6,8 +6,10 @@ The private, same-UID control socket accepts probe/status/logout. No arbitrary P
 shell commands, system-wide kills, or termination of other login sessions.
 """
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
+import selectors
 import signal
 import socket
 import stat
@@ -52,7 +54,7 @@ def supervise(command, runtime, *, stop_timeout=8):
     # tempfile's private directory also prevents stale sockets and PID reuse.
     with tempfile.TemporaryDirectory(prefix="mm-session-", dir=runtime) as directory:
         endpoint = str(Path(directory) / "control")
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server, ExitStack() as stack:
             server.bind(endpoint)
             os.chmod(endpoint, 0o600)
             server.listen(4)
@@ -73,7 +75,21 @@ def supervise(command, runtime, *, stop_timeout=8):
                 if stopping_since is None:
                     return b"ready\n"
                 return b"stalled\n" if time.monotonic()-stopping_since >= stop_timeout else b"stopping\n"
-            old = {sig: signal.signal(sig, request_stop) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+            # Wake on a control request or a signal, rather than polling the
+            # compositor four times per second throughout the session.
+            selector = stack.enter_context(selectors.DefaultSelector())
+            wake_reader, wake_writer = socket.socketpair()
+            stack.enter_context(wake_reader)
+            stack.enter_context(wake_writer)
+            wake_reader.setblocking(False)
+            wake_writer.setblocking(False)
+            selector.register(server, selectors.EVENT_READ)
+            selector.register(wake_reader, selectors.EVENT_READ)
+            old_fd = signal.set_wakeup_fd(wake_writer.fileno(), warn_on_full_buffer=False)
+            stack.callback(signal.set_wakeup_fd, old_fd)
+            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGCHLD):
+                handler = (lambda _sig, _frame: None) if sig == signal.SIGCHLD else request_stop
+                stack.callback(signal.signal, sig, signal.signal(sig, handler))
             try:
                 if stop_requested:
                     return 0
@@ -81,6 +97,19 @@ def supervise(command, runtime, *, stop_timeout=8):
                 while child.poll() is None:
                     if stop_requested:
                         terminate()
+                    if child.poll() is not None:
+                        break
+                    ready = {key.fileobj for key, _ in selector.select()}
+                    if wake_reader in ready:
+                        # A full buffer already guarantees a wakeup. One bounded
+                        # read is enough; any remaining bytes wake the next wait.
+                        wake_reader.recv(4096)
+                    if stop_requested:
+                        terminate()
+                    if child.poll() is not None:
+                        break
+                    if server not in ready:
+                        continue
                     try:
                         connection, _ = server.accept()
                     except socket.timeout:
@@ -113,17 +142,13 @@ def supervise(command, runtime, *, stop_timeout=8):
                             continue
                 return child.returncode if child.returncode >= 0 else (0 if stopping_since is not None else 128 - child.returncode)
             finally:
-                try:
-                    if child is not None and child.poll() is None:
-                        terminate()
-                        # Do not forcibly kill a compositor with SIGKILL.
-                        try:
-                            child.wait(timeout=stop_timeout)
-                        except subprocess.TimeoutExpired:
-                            pass
-                finally:
-                    for sig, handler in old.items():
-                        signal.signal(sig, handler)
+                if child is not None and child.poll() is None:
+                    terminate()
+                    # Do not forcibly kill a compositor with SIGKILL.
+                    try:
+                        child.wait(timeout=stop_timeout)
+                    except subprocess.TimeoutExpired:
+                        pass
 
 
 def main():

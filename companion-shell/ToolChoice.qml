@@ -9,6 +9,8 @@ ComboBox {
     id: choice
     required property var theme
     property string label: ""
+    property real popupWidth: width
+    property real popupMaximumHeight: 280
     Layout.fillWidth: true
     implicitHeight: Design.touchTarget + Design.spacing[0]
     implicitWidth: 160
@@ -60,20 +62,33 @@ ComboBox {
         id: option
         required property var modelData
         required property int index
-        width: choice.width
+        width: ListView.view ? ListView.view.width : choice.width
         height: Design.touchTarget + Design.spacing[0]
         highlighted: choice.highlightedIndex === index
         text: modelData.label
         Accessible.name: text
+        Accessible.selected: choice.currentIndex === index
         contentItem: Text {
             text: option.text
             textFormat: Text.PlainText
             color: choice.theme.ink
             elide: Text.ElideRight
+            rightPadding: Design.spacing[5]
             verticalAlignment: Text.AlignVCenter
             font.family: choice.theme.fontFamily
             font.variableAxes: choice.theme.fontAxes(Font.Normal)
             font.pixelSize: choice.theme.typeScale.control
+        }
+        Text {
+            visible: choice.currentIndex === option.index
+            anchors.right: parent.right
+            anchors.rightMargin: Design.spacing[2]
+            anchors.verticalCenter: parent.verticalCenter
+            text: "✓"
+            color: choice.theme.berry
+            font.family: choice.theme.fontFamily
+            font.pixelSize: choice.theme.typeScale.control
+            Accessible.ignored: true
         }
         background: Rectangle {
             color: option.highlighted ? choice.theme.tint : choice.theme.paper
@@ -85,10 +100,11 @@ ComboBox {
     }
     popup: Popup {
         y: choice.height + Design.spacing[0]
-        width: choice.width
+        x: Math.min(0, choice.width - width)
+        width: choice.popupWidth
         padding: Design.spacing[0]
-        implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding, 280,
-                                 choice.Window.window ? Math.max(choice.implicitHeight, choice.Window.window.height - Design.spacing[3]) : 280)
+        implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding, choice.popupMaximumHeight,
+                                 choice.Window.window ? Math.max(choice.implicitHeight, choice.Window.window.height - Design.spacing[3]) : choice.popupMaximumHeight)
         contentItem: ListView {
             clip: true
             implicitHeight: contentHeight

@@ -156,7 +156,9 @@ Item {
             countdown.lastWasFocus = false;
             countdown.lastWasRest = false;
             Mpris.players.values = [];
-            media.preferredPlayer = "";
+            media.preferredInstance = null;
+            media.recentInstance = null;
+            media.playingAtChoice = [];
             media.lastShown = "";
             media.trackProgress = false;
             first.playbackState = MprisPlaybackState.Playing;

@@ -102,6 +102,7 @@ Item {
         property bool sinkReady: false
         property var outputs: []
         property var defaultSink: null
+        property var sink: null
         property var source: null
         property var sourceNodes: []
         property bool sourceSelectionBusy: false
@@ -262,6 +263,7 @@ Item {
             pipewire.sinkReady = false;
             pipewire.outputs = [];
             pipewire.defaultSink = null;
+            pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
             pipewire.sourceSelectionBusy = false;
@@ -1453,7 +1455,7 @@ Item {
             const percent = findChild(controls, "homeStoragePercent");
             verify(track.visible && percent.visible);
             verify(percent.text.includes("0%"));
-            verify(findChild(controls,"homeStorageUnavailableFill").width > 0);
+            tryVerify(() => findChild(controls,"homeStorageUnavailableFill").width > 0);
             verify(message.text.includes("1 GB 미만"));
             verify(refresh.width >= 48 && refresh.height >= 48);
             tryVerify(() => refresh.mapToItem(controls, refresh.width, 0).x <= controls.width);
@@ -3018,6 +3020,33 @@ Item {
             mouseRelease(bar, bar.width - 20, bar.height / 2);
             compare(volumeActions().length, count);
             compare(bar.value, 10);
+        }
+        function test_recycled_output_id_cancels_old_gesture_and_echo() {
+            pipewire.defaultSink = 3;
+            pipewire.sinkReady = true;
+            pipewire.sink = {id: 3};
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(bar.awaitingEcho);
+            compare(bar.value, 35);
+            pipewire.sink = {id: 3};
+            compare(bar.value, 30);
+            verify(!bar.awaitingEcho);
+            const count = volumeActions().length;
+            mousePress(bar, bar.width - 20, bar.height / 2);
+            verify(bar.held);
+            pipewire.sink = {id: 3};
+            pipewire.percent = 10;
+            mouseRelease(bar, bar.width - 20, bar.height / 2);
+            compare(volumeActions().length, count);
+            compare(bar.value, 10);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(volumeActions().length, count + 1);
+            compare(volumeActions()[count].value, "15");
         }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;

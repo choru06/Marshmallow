@@ -67,3 +67,15 @@ function applyTransport(pressed, current) {
     if (current.action === "seekBy") return current.media.seekBy(current.offset, current.trackKey) === true;
     return current.media[current.action]() !== false;
 }
+
+// Only explicit/recent choices own a player instance. The last-shown name
+// is just an automatic fallback when no player is currently playing.
+function selectedPlayer(players, preferred, recent, lastShown) {
+    return (preferred && players.includes(preferred) ? preferred : null)
+        || (recent && players.includes(recent) ? recent : null)
+        || players.find(p => p.isPlaying)
+        || players.find(p => p.dbusName === lastShown) || players[0] || null;
+}
+function hasNewPlayback(playing, recent, playingAtChoice) {
+    return !!recent && playing.some(p => p !== recent && !playingAtChoice.includes(p));
+}

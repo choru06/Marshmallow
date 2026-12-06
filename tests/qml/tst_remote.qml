@@ -136,13 +136,16 @@ Item {
             return state;
         }
 
-        function verifyErrorVisible() {
+        function verifyErrorVisible(reason) {
+            const scroller = child("remoteScroller");
+            const error = child("remoteError");
+            // Before ColumnLayout places a newly visible banner, its default
+            // origin can make it appear to be in the viewport.
+            tryVerify(() => error.y >= scroller.height, 5000, "the error has a position in the form");
             tryVerify(() => {
-                const scroller = child("remoteScroller");
-                const error = child("remoteError");
                 const top = error.mapToItem(scroller, 0, 0).y;
                 return error.visible && top >= 0 && top + error.height <= scroller.height + 1;
-            });
+            }, 5000, reason + " · " + error.text);
         }
 
         function test_connection_phase_motion_does_not_change_protocol_or_form() {
@@ -501,10 +504,10 @@ Item {
             create(panelComponent, {remoteState: state, width: 360, height: 320});
             widget.serverText = "";
             widget.submitConnect();
-            verifyErrorVisible();
+            verifyErrorVisible("first validation error appears");
             child("remoteScroller").contentY = 0;
             widget.submitConnect();
-            verifyErrorVisible();
+            verifyErrorVisible("repeated validation error appears again after scrolling");
 
             state.errorMessage = "";
             child("remoteScroller").contentY = 0;
@@ -520,7 +523,18 @@ Item {
             finish(probe, {ok: true, value: initial});
             compare(state.profiles[0].id, saved.id);
             compare(state.errorMessage, "연결 실패");
-            verifyErrorVisible();
+            verifyErrorVisible("connection error remains visible after profile refresh");
+
+            const scroller = child("remoteScroller");
+            const error = child("remoteError");
+            const errorScroll = scroller.contentY;
+            mouseWheel(scroller, scroller.width - 3, scroller.height / 2, 0, 720);
+            tryVerify(() => scroller.contentY < errorScroll && !scroller.moving);
+            widget.width = 320;
+            tryCompare(scroller, "width", 320);
+            verify(waitForRendering(widget));
+            verify(error.mapToItem(scroller, 0, 0).y >= scroller.height,
+                   "layout changes respect the scroll position the user chose");
         }
     }
 }

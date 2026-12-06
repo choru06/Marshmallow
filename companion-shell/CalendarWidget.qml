@@ -4,6 +4,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
 import "CivilDate.js" as CivilDate
+import "templates" as Templates
 
 // A local month calendar. Only the selected date joins the Tab order; arrow
 // keys move by day/week and Page Up/Down move by month (Shift moves by year).
@@ -37,6 +38,57 @@ FocusScope {
     readonly property string relativeDay: CivilDate.relativeDayLabel(CivilDate.fromLocalDate(today), selectedCivil)
     property string copyMessage: ""
     readonly property bool browsing: !followingToday
+    readonly property bool ddayAvailable: theme.settingsLoaded === true && typeof theme.setOption === "function"
+    readonly property string savedDday: ddayAvailable && typeof theme.ddayDate === "string" ? theme.ddayDate : ""
+    readonly property string goalTitle: ddayAvailable && typeof theme.ddayTitle === "string" ? theme.ddayTitle.trim() || "목표일" : "목표일"
+    property var ddayTarget: null
+    property string pendingDday: ""
+    property string ddayMessage: ""
+    readonly property bool canSetDday: visible && browsing && ddayAvailable && theme.settingsWritable === true
+        && theme.optionsSaving !== true && !pendingDday && selectedIso !== "" && selectedIso !== savedDday
+    function askDday() {
+        if (!canSetDday) return false;
+        ddayTarget = {next:selectedIso, previous:savedDday, title:goalTitle};
+        ddayMessage = "";
+        ddayBar.ask(ddayButton);
+        return true;
+    }
+    function acceptDday() {
+        const target = ddayTarget;
+        ddayTarget = null;
+        if (!canSetDday || !target || target.next !== selectedIso
+                || target.previous !== savedDday || target.title !== goalTitle) return false;
+        pendingDday = target.next;
+        ddayMessage = "목표 날짜 저장 중…";
+        if (!theme.setOption("ddayDate", target.next)) {
+            pendingDday = "";
+            ddayMessage = "목표 날짜를 저장하지 못했습니다.";
+            return false;
+        }
+        Qt.callLater(calendar.settleDday);
+        return true;
+    }
+    function settleDday() {
+        if (!pendingDday || theme.optionsSaving === true) return;
+        const expected = pendingDday;
+        pendingDday = "";
+        ddayMessage = savedDday === expected ? "디데이 설정됨 · " + expected : "목표 날짜를 저장하지 못했습니다. 다시 시도하세요.";
+    }
+    function cancelDday() {
+        if (ddayBar && ddayBar.confirming) ddayBar.cancelConfirmation();
+        ddayTarget = null;
+    }
+    onSelectedIsoChanged: cancelDday()
+    onSavedDdayChanged: cancelDday()
+    onGoalTitleChanged: cancelDday()
+    onCanSetDdayChanged: if (!canSetDday) cancelDday()
+    Connections {
+        target: calendar.ddayAvailable ? calendar.theme : null
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) { Qt.callLater(calendar.settleDday); }
+        function onOptionsSaveFailed() { Qt.callLater(calendar.settleDday); }
+        function onOptionsSavingChanged() { Qt.callLater(calendar.settleDday); }
+    }
     // 7 × 44 px fits the control centre at 1280×800; wider panels stretch cells.
     // Narrow desktop cards may lower this so all seven days fit without scrolling.
     property int minimumCell: 44
@@ -120,7 +172,10 @@ FocusScope {
         jumpField.forceActiveFocus(Qt.TabFocusReason);
         return false;
     }
-    onVisibleChanged: if (!visible && jumpOpen) closeJump(false)
+    onVisibleChanged: if (!visible) {
+        if (jumpOpen) closeJump(false);
+        cancelDday();
+    }
     function moveMonth(amount, focusDate) {
         if (!Number.isInteger(amount)) return false;
         const first = dateAtNoon(year, month + amount, 1);
@@ -318,6 +373,8 @@ FocusScope {
                         readonly property date value: calendar.cellDate(index)
                         readonly property bool selected: calendar.sameDate(value, calendar.selectedDate)
                         readonly property bool currentDay: calendar.sameDate(value, calendar.today)
+                        readonly property bool goalDay: calendar.savedDday !== ""
+                            && CivilDate.formatIso(CivilDate.fromLocalDate(value)) === calendar.savedDday
                         readonly property bool inMonth: value.getMonth() === calendar.month
                         objectName: "calendarDay_" + index
                         width: dates.contentWidth / 7
@@ -329,6 +386,7 @@ FocusScope {
                         enabled: value.getFullYear() >= 1 && value.getFullYear() <= 9999
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: calendar.dateLabel(value) + (currentDay ? ", 오늘" : "")
+                            + (goalDay ? ", 디데이 " + calendar.goalTitle : "")
                         Accessible.checkable: true
                         Accessible.checked: selected
                         onClicked: calendar.select(value, true)
@@ -351,6 +409,18 @@ FocusScope {
                             font.family: calendar.theme.fontFamily
                             font.pixelSize: calendar.theme.typeScale.control
                             font.weight: day.selected || day.currentDay ? Font.Bold : Font.Normal
+                        }
+                        Rectangle {
+                            objectName: "calendarGoalDot_" + day.index
+                            visible: day.goalDay
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 5
+                            width: 7
+                            height: 7
+                            radius: width / 2
+                            color: day.selected ? calendar.theme.paper : calendar.theme.berry
+                            Accessible.ignored: true
                         }
                     }
                 }
@@ -434,6 +504,37 @@ FocusScope {
                 enabled: calendar.selectedIso !== ""
                 onClicked: calendar.copySelected()
             }
+        }
+        Templates.InlineConfirmBar {
+            id: ddayBar
+            objectName: "calendarDdayConfirmation"
+            theme: calendar.theme
+            visible: calendar.browsing && calendar.ddayAvailable
+            message: !calendar.ddayTarget ? "" : calendar.ddayTarget.previous
+                ? calendar.ddayTarget.title + " 목표 날짜를 " + calendar.ddayTarget.previous + "에서 " + calendar.ddayTarget.next + "로 변경합니다."
+                : calendar.ddayTarget.title + " 목표 날짜를 " + calendar.ddayTarget.next + "로 설정합니다."
+            confirmText: "설정"
+            onConfirmed: calendar.acceptDday()
+            onCanceled: calendar.ddayTarget = null
+            TouchButton {
+                id: ddayButton
+                objectName: "calendarSetDday"
+                theme: calendar.theme
+                Layout.fillWidth: true
+                baseHeight: 48
+                plain: true
+                text: calendar.selectedIso === calendar.savedDday ? "디데이 목표일" : "디데이 날짜 설정"
+                label: calendar.selectedIso + " " + text
+                enabled: calendar.canSetDday
+                onClicked: calendar.askDday()
+            }
+        }
+        ToolLabel {
+            objectName: "calendarDdayStatus"
+            theme: calendar.theme
+            visible: calendar.browsing && calendar.ddayAvailable && calendar.ddayMessage !== ""
+            text: calendar.ddayMessage
+            Layout.fillWidth: true
         }
     }
 }

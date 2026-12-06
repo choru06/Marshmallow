@@ -57,6 +57,26 @@ test("controls are grapheme boundaries even beside combining marks and ZWJ", () 
     assert.equal(mixed.bytes, 7);
     assert.equal(tools.graphemes("\r\n\u0301"), 2);
 });
+test("excluding spaces preserves the original grapheme boundaries", () => {
+    for (const [value, total, nonSpace] of [
+        ["🇰 🇷", 3, 2], ["ᄒ ᅡ ᆫ", 5, 3], ["a \u0301", 2, 2],
+        [" \u0301", 1, 1], ["🇰\r\n🇷", 3, 2], [" \t\r\n\u00a0\u3000", 5, 0],
+        ["👩🏻‍💻 \t🇰🇷", 4, 2], ["a\u0085b", 3, 3]
+    ]) {
+        const result = tools.count(value);
+        assert.equal(result.characters, total, JSON.stringify(value));
+        assert.equal(result.nonSpace, nonSpace, JSON.stringify(value));
+    }
+});
+test("single traversal retains whitespace, word, line and byte contracts", () => {
+    const value = "A\r\n한\rB\n😀\t\u00a0C\u2028D\u2029E\uFEFFF";
+    const result = tools.count(value);
+    assert.equal(result.characters, tools.graphemes(value));
+    assert.equal(result.words, value.split(/\s+/).filter(Boolean).length);
+    assert.equal(result.lines, value.split(/\r\n|\r|\n/).length);
+    assert.equal(result.bytes, Buffer.byteLength(value, "utf8"));
+    assert.equal(tools.count("\ud800").bytes, 3);
+});
 test("long mixed text retains exact character, byte and line totals", () => {
     const unit = "안녕 👩🏻‍💻 café\r\n";
     const repetitions = 20000;
