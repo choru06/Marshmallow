@@ -273,3 +273,30 @@ test('unread history uses actual delivery revision and does not invent unread st
     assert.equal(policy.filterHistory(entries,'',[],false,{},null).length,1);
     assert.equal(policy.filterHistory(entries,'',[],true,{1:2},{1:1}).length,1);
 });
+
+test('read action scopes to matching unread deliveries and never broadens an empty search', () => {
+    const notes = [
+        {id:1,summary:'회의 PDF'}, {id:2,summary:'회의 PDF'},
+        {id:3,summary:'다른 소식'}, {id:4,summary:'회의 PDF'},
+        {id:5,summary:'회의 PDF',transient:true}
+    ];
+    const entries = notes.map((note,i) => ({key:String(note.id),note,
+        app:i === 1 ? '채팅' : '메일',
+        searchText:policy.searchIndex(i === 1 ? '채팅' : '메일',note)}));
+    const order = {1:1,2:2,3:3,4:4,5:5}, read = {4:4};
+    const keys = values => Array.from(values, target => target.key);
+    const scoped = policy.unreadActionTargets(entries,'메일',true,'회의 ＰＤＦ',order,read);
+    assert.deepEqual(keys(scoped),['1']);
+    assert.deepEqual(keys(policy.unreadActionTargets(entries,'',true,'회의 PDF',order,read)),['1','2']);
+    assert.deepEqual(keys(policy.unreadActionTargets(entries,'메일',false,'',order,read)),['1','3']);
+    assert.deepEqual(keys(policy.unreadActionTargets(entries,'메일',true,'  ',order,read)),[]);
+    assert.deepEqual(keys(policy.unreadActionTargets(entries,'메일',true,'없는 단어',order,read)),[]);
+    assert.deepEqual(keys(policy.unreadActionTargets(entries,'메일',true,'회의',order,null)),[]);
+    assert.equal(policy.sameClearTargets(scoped,policy.unreadActionTargets(entries,'메일',true,'회의 PDF',{...order,1:6},read)),false);
+    const next = policy.markRead(notes,order,read,scoped);
+    assert.equal(next[1],1);
+    assert.equal(next[2],undefined);
+    assert.equal(next[3],undefined);
+    assert.equal(next[4],4);
+    assert.equal(notes.length,5);
+});
