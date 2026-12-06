@@ -212,3 +212,11 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - XDG_RUNTIME_DIR 사용자 소유 및 private, 디렉터리 FD/no-follow/비차단 flock, 최대 1KiB state 및 monotonic timestamp 3개, fsync+원자 교체, 손상 기록 보존. 자식 직접 소유 및 SIGTERM 전달만, SIGKILL 없음. 외부 명령 임의 인자/창·사용자 설정·로그 수집 없음.
 - 검증: 로컬 일반 사용자 guard 8/8 + launcher integration 2/2, 총 10/10 PASS, standalone start.sh sh -n. 기존 launcher fixture를 실제 Python 및 private runtime에 맞게 수정. 실제 Quickshell/Wayland 및 전체 CI 미실행.
 - 제한: 같은 Wayland 소켓 생존 기간의 초기 종료 관측; 진입점 이전 preflight, guard 자체 SIGKILL, compositor 재생성, 직접 우회 실행은 보호 범위 밖. 다음 단계: 최소 그래픽 복구 화면(인증 우회 없음), 명시적 설정 snapshot/복원, 업데이트 상태와 복구 경로 연결, 실제 Wayland 검증.
+
+## 19. OS-08 2단계: 최소 그래픽 복구 화면
+
+- 정상 셸과 분리된 PySide6 Qt Quick 일반 Wayland 창. 기존 Strawberry seed와 디자인 치수만 고정 사용, 사용자 설정/테마/공통 Kit/셰이더/Quickshell/Rust 데몬 미사용, 소프트웨어 렌더링. 정상 컴포지터 및 Qt Wayland 필요. 인증/잠금/권한 정책 유지. --recovery-ui 명시 실행, --safe-mode TTY 유지.
+- 기존 start guard 기반 현재 소켓 동일성 및 상태를 읽기 전용 조회, 2초 refresh, active/unavailable 재시도 차단. 확인 체크와 명시적 버튼 이후에만 UI 종료 및 기존 --retry 실행, 직전 재확인, 중복 요청 차단. 설치 번들 공유 잠금, 자동 설정 변경/재실행 없음.
+- 기존 doctor --json 단일 비동기 QProcess, 15초 watchdog/64KiB 표시 데이터/64개 검사 상한, 필수 실패도 유효 진단으로 처리, schema/exit code 검증, plain text. 결과 기록 없음. 진단 종료 후 UI 닫을 수 있음. 자식 doctor만 종료하며 하위 시스템 I/O/프로세스 전체 종료 기한 보장은 없음.
+- 검증: 로컬 일반 사용자 모델 RED import 실패 후 8/8, 실제 런처+Unix socket 대역 기존 2개 및 신규 1개 3/3, 총 11/11. sh -n 통과. 실제 Qt offscreen 입력/진단/재시도 회귀 추가, Qt 미설치로 미실행. 실 Wayland 및 전체 CI는 release gate.
+- 후속: 명시적 설정 snapshot/선택 복원, 업데이트 진단/롤백 연결, 복구 센터 통합. 자동 전환 및 compositor 고장 자체 복구는 이번 범위 외.
