@@ -27,7 +27,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{fit_size, keep_reachable, place_new_window, snap_rect, SizeLimits, SnapSide},
+        geometry::{fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -36,8 +36,7 @@ use crate::{
 #[derive(Debug, Default)]
 struct WindowExtra {
     /// Original floating geometry, preserved across snap/maximize/fullscreen.
-    restore: Option<Rectangle<i32, Logical>>,
-    snap: Option<SnapSide>,
+    placement: PlacementMemory,
     /// Where the window was when it got minimized.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -204,7 +203,7 @@ impl State {
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
         if self.is_snapped(window) {
-            with_extra(window, |extra| { extra.snap = None; extra.restore = None; });
+            with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
             set_tiled(window, false);
             if let Some(toplevel) = window.toplevel() {
                 toplevel.with_pending_state(|state| state.size = None);
@@ -362,7 +361,7 @@ impl State {
             let Some(toplevel) = window.toplevel() else {
                 continue;
             };
-            let snap = with_extra(&window, |extra| extra.snap);
+            let snap = with_extra(&window, |extra| extra.placement.side());
             if let Some(side) = snap {
                 if let Some(rect) = snap_rect(usable, side, window_size_limits(&window)) {
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
@@ -419,7 +418,7 @@ impl State {
     }
 
     pub fn is_snapped(&self, window: &Window) -> bool {
-        with_extra(window, |extra| extra.snap.is_some())
+        with_extra(window, |extra| extra.placement.side().is_some())
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
@@ -428,7 +427,7 @@ impl State {
         {
             return;
         }
-        let previous = with_extra(window, |extra| extra.snap);
+        let previous = with_extra(window, |extra| extra.placement.side());
         if previous == Some(side) {
             self.unsnap_window(window);
             self.sync_space();
@@ -439,12 +438,7 @@ impl State {
         };
         let Some(toplevel) = window.toplevel() else { return; };
         let current = self.window_geometry_for_restore(window);
-        with_extra(window, |extra| {
-            if extra.restore.is_none() {
-                extra.restore = current;
-            }
-            extra.snap = Some(side);
-        });
+        with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
         set_tiled(window, true);
         toplevel.with_pending_state(|state| {
@@ -457,21 +451,20 @@ impl State {
         self.sync_space();
     }
 
+    fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let usable = self.usable_area();
+        let size = fit_size(rect.size, usable);
+        let size = window_size_limits(window).clamp(size.w, size.h);
+        Rectangle::new(keep_reachable(rect.loc, size, usable), size)
+    }
+
     // Return the requested floating geometry for the drag path as well.
     pub fn unsnap_window(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.is_snapped(window) { return None; }
         let toplevel = window.toplevel()?;
-        let restore = with_extra(window, |extra| {
-            extra.snap = None;
-            extra.restore.take()
-        });
+        let restore = with_extra(window, |extra| extra.placement.restore());
         set_tiled(window, false);
-        let usable = self.usable_area();
-        let rect = restore.map(|rect| {
-            let size = fit_size(rect.size, usable);
-            let size = window_size_limits(window).clamp(size.w, size.h);
-            Rectangle::new(keep_reachable(rect.loc, size, usable), size)
-        });
+        let rect = restore.map(|rect| self.reachable_restore_rect(window, rect));
         toplevel.with_pending_state(|state| state.size = rect.map(|value| value.size));
         if let Some(rect) = rect {
             self.move_or_remember(window, rect.loc);
@@ -503,12 +496,7 @@ impl State {
         if maximized {
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
-            with_extra(window, |extra| {
-                if extra.restore.is_none() {
-                    extra.restore = current;
-                }
-                extra.snap = None;
-            });
+            with_extra(window, |extra| extra.placement.enter(current, None));
             set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Maximized);
@@ -516,10 +504,11 @@ impl State {
             });
             self.move_or_remember(window, usable.loc);
         } else {
-            let restore = with_extra(window, |extra| extra.restore.take());
+            let restore = with_extra(window, |extra| extra.placement.restore())
+                .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Maximized);
-                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+                state.size = restore.map(|rect| rect.size);
             });
             if let Some(rect) = restore {
                 self.move_or_remember(window, rect.loc);
@@ -541,12 +530,7 @@ impl State {
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
-            with_extra(window, |extra| {
-                if extra.restore.is_none() {
-                    extra.restore = current;
-                }
-                extra.snap = None;
-            });
+            with_extra(window, |extra| extra.placement.enter(current, None));
             set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Fullscreen);
@@ -560,10 +544,11 @@ impl State {
                 self.stack.raise(window);
             }
         } else {
-            let restore = with_extra(window, |extra| extra.restore.take());
+            let restore = with_extra(window, |extra| extra.placement.restore())
+                .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
-                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+                state.size = restore.map(|rect| rect.size);
             });
             if let Some(rect) = restore {
                 self.move_or_remember(window, rect.loc);

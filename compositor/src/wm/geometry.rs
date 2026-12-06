@@ -124,6 +124,31 @@ pub enum SnapSide {
     Right,
 }
 
+/// Keep the first floating geometry through any sequence of fixed placements.
+#[derive(Debug, Default)]
+pub struct PlacementMemory {
+    original: Option<Rectangle<i32, Logical>>,
+    side: Option<SnapSide>,
+}
+
+impl PlacementMemory {
+    pub fn side(&self) -> Option<SnapSide> {
+        self.side
+    }
+
+    pub fn enter(&mut self, current: Option<Rectangle<i32, Logical>>, side: Option<SnapSide>) {
+        if self.original.is_none() {
+            self.original = current;
+        }
+        self.side = side;
+    }
+
+    pub fn restore(&mut self) -> Option<Rectangle<i32, Logical>> {
+        self.side = None;
+        self.original.take()
+    }
+}
+
 /// A strict split: do not overlap the other half or violate client size hints.
 /// The right half gets the spare pixel when the width is odd.
 pub fn snap_rect(
@@ -219,6 +244,35 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn placement_memory_preserves_original_across_snap_and_maximize() {
+        let mut memory = PlacementMemory::default();
+        let original = rect(12, 64, 410, 300);
+        let left = rect(0, 40, 500, 600);
+        let right = rect(500, 40, 500, 600);
+        memory.enter(Some(original), Some(SnapSide::Left));
+        assert_eq!(memory.side(), Some(SnapSide::Left));
+        memory.enter(Some(left), Some(SnapSide::Right));
+        assert_eq!(memory.side(), Some(SnapSide::Right));
+        memory.enter(Some(right), None);
+        assert_eq!(memory.side(), None);
+        memory.enter(Some(rect(0, 40, 1000, 600)), Some(SnapSide::Left));
+        assert_eq!(memory.restore(), Some(original));
+        assert_eq!(memory.side(), None);
+        assert_eq!(memory.restore(), None);
+    }
+
+    #[test]
+    fn placement_memory_starts_a_new_session_after_restore() {
+        let mut memory = PlacementMemory::default();
+        let first = rect(12, 64, 410, 300);
+        let second = rect(100, 200, 520, 310);
+        memory.enter(Some(first), Some(SnapSide::Right));
+        assert_eq!(memory.restore(), Some(first));
+        memory.enter(Some(second), None);
+        assert_eq!(memory.restore(), Some(second));
     }
 
     #[test]
