@@ -240,7 +240,8 @@ Item {
             keyClick(Qt.Key_Space);
             verify(config.editingOptions.reduceTransparency);
             store.finishSave();
-            if (config.savingSettings) store.finishSave();
+            tryVerify(() => config.pendingOptions !== null, 1000, "Queued setting starts after the first save callback");
+            store.finishSave();
             verify(config.highContrast && config.reduceTransparency);
             const large = button("quickTextScale-130");
             large.forceActiveFocus(Qt.TabFocusReason);
