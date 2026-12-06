@@ -376,6 +376,7 @@ Scope {
                             function onSignatureChanged() {
                                 card.snappingLift = true;
                                 card.lift = Qt.binding(() => card.selected && motion.spatial ? 1 : 0);
+                                selectionRing.opacity = Qt.binding(() => card.selected ? 1 : 0);
                                 card.snappingLift = false;
                             }
                         }
@@ -399,6 +400,7 @@ Scope {
                             scale: motion.spatial ? 1 + 0.03 * card.lift : 1
                         }
                         Rectangle {
+                            id: selectionRing
                             anchors.fill: face
                             scale: face.scale
                             radius: 20
@@ -406,6 +408,13 @@ Scope {
                             border.width: 2
                             border.color: switcher.theme.berry
                             opacity: card.selected ? 1 : 0
+                            Behavior on opacity {
+                                enabled: motion.spatial && motion.fade && !card.snappingLift
+                                NumberAnimation {
+                                    duration: motion.duration("fade")
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
                             antialiasing: true
                         }
                         Column {

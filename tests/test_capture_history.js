@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/CaptureHistory.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({remember, find, limit})");
+const logic = vm.runInNewContext(source + "\n({remember, find, limit, forget, sameTarget})");
 function shot(i, folder = "/pictures/Screenshots") {
     const file = "marshmallow-20261205-123456-" + i + ".png";
     return {file, folder, path: folder + "/" + file, url: "file://" + folder + "/" + file};
@@ -68,4 +68,25 @@ test("countdown is announced at the start, every ten seconds and the last five",
     for (const s of [10, 5, 4, 3, 2, 1]) assert.equal(timed.countdownNotice(s, 17), s + "초 뒤 캡처합니다.");
     assert.equal(timed.countdownNotice(60, 60), "60초 뒤 캡처합니다.");
     for (const s of [0, -1, 2.5, NaN]) assert.equal(timed.countdownNotice(s, 5), "", String(s));
+});
+
+
+test("forgetting one capture preserves other paths, files and list identity on a no-op", () => {
+    const first = shot(1), second = shot(1, "/other/Screenshots"), third = shot(3);
+    const history = [first,second,third];
+    assert.deepEqual(Array.from(logic.forget(history,second.path)),[first,third]);
+    assert.deepEqual(Array.from(logic.forget(history,first.path)),[second,third]);
+    assert.equal(logic.forget(history,"missing"),history);
+    assert.equal(logic.forget(history,null),history);
+    assert.equal(logic.forget(history,first.file),history);
+    assert.equal(history.length,3);
+});
+test("result action targets must still be the exact selected record", () => {
+    const first=shot(1), second=shot(2), samePath=shot(1);
+    assert.equal(logic.sameTarget([first],first,first),true);
+    assert.equal(logic.sameTarget([second,first],first,first),true);
+    assert.equal(logic.sameTarget([second,first],second,first),false);
+    assert.equal(logic.sameTarget([samePath],samePath,first),false);
+    assert.equal(logic.sameTarget([second],first,first),false);
+    assert.equal(logic.sameTarget([],null,null),false);
 });

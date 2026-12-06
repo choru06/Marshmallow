@@ -62,6 +62,10 @@ Item {
                 color: targetColor
                 border.width: card.theme.highContrast || card.chosen ? 2 : 1
                 border.color: card.chosen ? card.theme.berry : card.theme.stroke
+                Behavior on border.color {
+                    enabled: motion.enabled && !card.snappingMotion
+                    ColorAnimation { duration: motion.duration("fade") }
+                }
                 Behavior on color {
                     enabled: motion.enabled && !card.snappingMotion
                     ColorAnimation { duration: motion.duration((applyButton.pressed || applyButton.down || applyPull.tracking) ? "press" : "fade") }
@@ -148,6 +152,10 @@ Item {
                 color: targetColor
                 border.width: card.theme.highContrast ? 2 : 1
                 border.color: card.favorite ? card.theme.berry : card.theme.stroke
+                Behavior on border.color {
+                    enabled: motion.enabled && !card.snappingMotion
+                    ColorAnimation { duration: motion.duration("fade") }
+                }
                 Behavior on color {
                     enabled: motion.enabled && !card.snappingMotion
                     ColorAnimation { duration: motion.duration((favoriteButton.pressed || favoriteButton.down || favoritePull.tracking) ? "press" : "fade") }

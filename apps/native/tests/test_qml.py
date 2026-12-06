@@ -237,6 +237,93 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("selectedPid"), -1)
         self.assertEqual(self.warnings, [])
 
+    def test_process_keyboard_selection_and_sort_continuity(self):
+        from unittest.mock import patch
+
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 0.0, "parentPid": 1, "threads": 4},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(30)
+        listing = self.item("processList")
+        self.item("processSearch").forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.qWait(30)
+        self.assertTrue(listing.property("activeFocus"))
+        self.assertEqual(listing.property("currentIndex"), 0)
+        self.assertEqual(self.window.property("selectedPid"), -1)
+
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        QTest.qWait(30)
+        self.assertEqual(listing.property("currentIndex"), 1)
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.window.property("selectedPid"), 43)
+        self.assertTrue(self.item("processRow43").property("highlighted"))
+        original_token = self.window.property("selectedToken")
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        self.assertEqual(self.window.property("selectedPid"), 43)
+        self.assertEqual(self.window.property("selectedToken"), self.host.rows[0]["selectionToken"])
+        self.assertNotEqual(original_token, self.window.property("selectedToken"))
+        self.assertTrue(self.item("processRow43").property("highlighted"))
+
+        with patch("apps.native.process_host.StopRequest.prepare") as prepare:
+            self.assertFalse(self.host.prepareStop(43, original_token))
+            self.item("processSearch").forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            QTest.keyClick(self.window, Qt.Key.Key_Space)
+            QTest.qWait(30)
+            self.assertEqual(self.window.property("selectedPid"), 42)
+            prepare.assert_not_called()
+        self.assertEqual(self.warnings, [])
+
+    def test_process_sort_clears_selection_outside_visible_limit(self):
+        rows = [{"pid": pid, "name": "worker", "state": "S", "rssBytes": pid,
+                 "cpuPercent": float(1000 - pid), "parentPid": 1, "threads": 1}
+                for pid in range(2, 515)]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(30)
+        self.click("processRow514")
+        self.assertEqual(self.window.property("selectedPid"), 514)
+        self.click("sortCpu")
+        self.assertEqual(len(self.host.rows), 512)
+        self.assertNotIn(514, [row["pid"] for row in self.host.rows])
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.assertFalse(self.item("stopProcess").property("enabled"))
+        self.click("sortMemory")
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.assertEqual(self.warnings, [])
+
     def test_process_selection_clears_on_refresh_failure(self):
         row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
                "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
@@ -1415,6 +1502,16 @@ class QmlTests(unittest.TestCase):
             if switch.property("paintedPosition") == 1:
                 break
         self.assertEqual(switch.property("paintedPosition"), 1)
+        thumb = self.item("switchThumb")
+        switch_point = switch.mapToScene(switch.boundingRect().center())
+        switch_pos = QPoint(round(switch_point.x()), round(switch_point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
+        settle = self.host.theme["releaseMs"]
+        QTest.qWait(settle + 100)
+        self.assertGreater(thumb.width(), 20)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
+        QTest.qWait(settle + 100)
+        self.assertEqual(thumb.width(), 20)
         tab = self.item("tabDialogs")
         point = tab.mapToScene(tab.boundingRect().center())
         pos = QPoint(round(point.x()), round(point.y()))

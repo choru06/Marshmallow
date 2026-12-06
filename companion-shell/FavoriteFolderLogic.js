@@ -45,3 +45,37 @@ function recentFolderCandidate(rows, id, expected, folders) {
     if (!row || row.folder !== expected || !expected || folderPath(expected) !== expected) return "";
     return addFolder(folders, expected) !== null ? expected : "";
 }
+
+
+function searchText(value) {
+    return String(value || "").normalize("NFKC").toLowerCase().trim();
+}
+
+// An explicit namespace, never an implicit scan of private folder names.
+function favoriteQuery(text) {
+    const value = searchText(text);
+    if (["즐겨찾기", "즐겨찾는 폴더", "favorites", "favorite folders"].includes(value)) return "";
+    const match = /^(?:즐겨찾기|즐겨찾는\s*폴더|favorites?|favorite\s+folders?)\s*:\s*(.*)$/.exec(value);
+    return match ? match[1].trim().slice(0, 120) : null;
+}
+
+function favoriteMatches(values, query) {
+    if (typeof query !== "string") return [];
+    const terms = searchText(query).slice(0,120).split(/\s+/).filter(Boolean);
+    const paths = normalizeFolders(values);
+    if (!terms.length) return paths;
+    const direct = [], parent = [];
+    for (const path of paths) {
+        const name = searchText(path === "/" ? path : path.split("/").pop());
+        if (terms.every(term => name.includes(term))) direct.push(path);
+        else if (terms.every(term => searchText(path).includes(term))) parent.push(path);
+    }
+    return direct.concat(parent);
+}
+
+// The helper resolves the canonical saved path, not an arbitrary URI.
+function acceptedUri(uri, path) {
+    if (!path || folderPath(path) !== path || typeof uri !== "string"
+            || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
+    try { return decodeURIComponent(uri.slice(7)) === path; } catch (_) { return false; }
+}

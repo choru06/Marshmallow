@@ -15,7 +15,7 @@ Item {
     property bool motionReady: false
     property real cheerPhase: 0
     property real breathPhase: 0
-    readonly property real bodyScaleX: lively ? 1 - cheerPhase * mascotMotion.stretch * 0.6 + breathPhase * mascotMotion.ambientAmplitude * 0.3 : 1
+    readonly property real bodyScaleX: lively ? (1 - cheerPhase * mascotMotion.stretch * 0.6) / (1 + breathPhase * mascotMotion.ambientAmplitude) : 1
     readonly property real bodyScaleY: lively ? 1 + cheerPhase * mascotMotion.stretch + breathPhase * mascotMotion.ambientAmplitude : 1
     MotionStyle {
         id: mascotMotion
@@ -157,6 +157,15 @@ Item {
                     y: (8 - height) / 2
                     radius: Math.min(width, height) / 2
                     color: mascot.ink
+                    // The lid closes and opens instead of swapping shapes; off with ambient motion.
+                    Behavior on width {
+                        enabled: mascot.decorative
+                        NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+                    }
+                    Behavior on height {
+                        enabled: mascot.decorative
+                        NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+                    }
                 }
                 Rectangle {
                     x: side.modelData * 8 - 2
@@ -184,7 +193,8 @@ Item {
     Text {
         visible: mascot.asleep
         x: parent.width - 12
-        y: -2
+        // Drifts up with each breath; breathPhase rests at 0 whenever ambient motion is off.
+        y: -2 - (mascot.lively ? mascot.breathPhase * Math.min(3, mascotMotion.travel * 0.2) : 0)
         text: "z"
         color: mascot.theme.secondary
         font.family: mascot.theme.fontFamily

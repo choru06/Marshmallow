@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Guard repeated early standalone shell failures, without restarting or resetting settings."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+EARLY_SECONDS = 30
+WINDOW_SECONDS = 120
+LIMIT = 3
+BUSY = 75
+BLOCKED = 76
+MAX_RECORD = 1024
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+STOP_CODES = {0, -signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM, 129, 130, 143}
+
+
+def session_key(display):
+    path = Path(display)
+    info = path.lstat()
+    if not path.is_absolute() or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError('expected a user-owned Wayland socket')
+    # No socket path, environment, or process information in the record.
+    identity = f'{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}'.encode('ascii')
+    return 'mm-start-' + hashlib.sha256(identity).hexdigest()[:32]
+
+
+def _private(fd):
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError('runtime directory must be private and user-owned')
+
+
+@contextmanager
+def session_directory(runtime, key, *, create=False):
+    runtime = Path(runtime)
+    if not runtime.is_absolute() or not re.fullmatch(r'mm-start-[0-9a-f]{32}', key):
+        raise ValueError('invalid runtime path or session key')
+    root = os.open(runtime, DIR_FLAGS)
+    try:
+        _private(root)
+        if create:
+            try:
+                os.mkdir(key, mode=0o700, dir_fd=root)
+            except FileExistsError:
+                pass
+        try:
+            directory = os.open(key, DIR_FLAGS, dir_fd=root)
+        except FileNotFoundError:
+            if create:
+                raise
+            yield None
+            return
+        try:
+            _private(directory)
+            fcntl.flock(directory, (fcntl.LOCK_EX if create else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            yield directory
+        finally:
+            os.close(directory)
+    finally:
+        os.close(root)
+
+
+def recent(failures, now):
+    if (not isinstance(failures, list) or len(failures) > LIMIT or
+            any(type(x) not in (int, float) or not math.isfinite(x) or not 0 <= x <= now for x in failures) or
+            failures != sorted(failures)):
+        raise ValueError('invalid startup failure record')
+    return [x for x in failures if now - x <= WINDOW_SECONDS]
+
+
+def record_outcome(failures, start, end, code, interrupted):
+    if interrupted or code in STOP_CODES or end - start > EARLY_SECONDS:
+        return []
+    return (recent(failures, end) + [end])[-LIMIT:]
+
+
+def _load(directory, now):
+    try:
+        fd = os.open('state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                info.st_mode & 0o077 or info.st_size > MAX_RECORD):
+            raise ValueError('unsafe startup failure record')
+        raw = stream.read(MAX_RECORD + 1)
+    if len(raw) > MAX_RECORD:
+        raise ValueError('oversized startup failure record')
+    value = json.loads(raw)
+    if not isinstance(value, dict) or set(value) != {'version', 'failures'} or type(value['version']) is not int or value['version'] != 1:
+        raise ValueError('invalid startup failure record')
+    return recent(value['failures'], now)
+
+
+def _save(directory, failures):
+    name = '.state-' + uuid.uuid4().hex
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(json.dumps({'version': 1, 'failures': failures}).encode('ascii'))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, 'state.json', src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(name, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def status(runtime, key):
+    try:
+        with session_directory(runtime, key) as directory:
+            if directory is None:
+                return 'ready', 0
+            failures = _load(directory, time.monotonic())
+            return ('blocked' if len(failures) >= LIMIT else 'ready', len(failures))
+    except BlockingIOError:
+        return 'active', None
+
+
+def _child(command):
+    stopping = False
+    child = None
+    sent = False
+
+    def stop(_sig, _frame):
+        nonlocal stopping
+        stopping = True
+
+    old = {sig: signal.signal(sig, stop) for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+    try:
+        if stopping:
+            return 143, True
+        child = subprocess.Popen(command)
+        while True:
+            if stopping and not sent and child.poll() is None:
+                child.terminate()
+                sent = True
+            try:
+                return child.wait(timeout=0.2), stopping
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        try:
+            if child is not None and child.poll() is None:
+                if not sent:
+                    child.terminate()
+                child.wait()
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+
+
+def run(runtime, key, command, *, retry=False):
+    try:
+        with session_directory(runtime, key, create=True) as directory:
+            start = time.monotonic()
+            failures = _load(directory, start)
+            if len(failures) >= LIMIT and not retry:
+                print('셸 시작 실패가 반복되었습니다. --safe-mode로 점검하고 --retry로 한 번 다시 실행하세요.', file=sys.stderr)
+                return BLOCKED
+            code, interrupted = _child(command)
+            failures = record_outcome(failures, start, time.monotonic(), code, interrupted)
+            _save(directory, failures)
+            if len(failures) >= LIMIT:
+                print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
+            return code if code >= 0 else 128 - code
+    except BlockingIOError:
+        print('이 Wayland 세션의 셸 실행 또는 점검이 이미 진행 중입니다.', file=sys.stderr)
+        return BUSY
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('run', 'retry', 'status'))
+    parser.add_argument('display', type=Path)
+    args = parser.parse_args(argv)
+    try:
+        runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+        if not Path(runtime).is_absolute():
+            raise ValueError('XDG_RUNTIME_DIR must be absolute')
+        key = session_key(args.display)
+        if args.action == 'status':
+            state, count = status(runtime, key)
+            print(json.dumps({'state': state, 'earlyFailures': count, 'limit': LIMIT}))
+            return 0
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise ValueError('run as the ordinary desktop user')
+        command = ['/bin/sh', str(Path(__file__).resolve().parents[1] / 'start.sh'), '--run']
+        return run(runtime, key, command, retry=args.action == 'retry')
+    except (OSError, ValueError, OverflowError) as error:
+        print('셸 시작 보호 상태를 확인할 수 없습니다. 설정을 변경하지 않았습니다: ' + str(error), file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

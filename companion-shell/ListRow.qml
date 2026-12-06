@@ -35,6 +35,11 @@ Button {
     bottomPadding: 0
     focusPolicy: Qt.StrongFocus
     opacity: enabled ? 1 : 0.48
+    // Disabling eases the dim instead of snapping; an effect, so no overshoot.
+    Behavior on opacity {
+        enabled: motion.enabled
+        NumberAnimation { duration: motion.duration("fade"); easing.type: Easing.OutCubic }
+    }
     z: (pressed || down || pull.activeMotion) ? 20 : 0
     Accessible.name: text
     Accessible.description: note

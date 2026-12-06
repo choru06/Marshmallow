@@ -249,5 +249,52 @@ class RecentFilesTests(unittest.TestCase):
                 recent.main(['list-properties', '/tmp/anything'])
 
 
+    def test_search_prioritizes_filename_before_limit_and_resolves_same_order(self):
+        exact = self.file('Project.blend')
+        stem = self.file('Project.blend1')
+        prefix = self.file('project-final.blend')
+        substring = self.file('my project.blend')
+        folder = self.root / 'project'
+        folder.mkdir()
+        unrelated = [self.file(f'project/document-{i:02}.txt') for i in range(25)]
+        old = '2026-11-01T00:00:00Z'
+        self.write(*(self.bookmark(path.as_uri()) for path in unrelated),
+                   self.bookmark(substring.as_uri(), old), self.bookmark(prefix.as_uri(), old),
+                   self.bookmark(stem.as_uri(), old), self.bookmark(exact.as_uri(), old))
+        self.assertNotIn(exact.name, [row['name'] for row in recent.list_recent(self.db)])
+        rows = recent.search_recent(self.db, 'ＰＲＯＪＥＣＴ')
+        self.assertEqual(len(rows), recent.LIMIT)
+        self.assertEqual([row['name'] for row in rows[:4]],
+                         [exact.name, stem.name, prefix.name, substring.name])
+        for row, target in zip(rows[:4], (exact, stem, prefix, substring)):
+            self.assertEqual(recent.resolve(self.db, row['id'], 'file', 'ＰＲＯＪＥＣＴ'), target.as_uri())
+        self.assertEqual(recent.search_recent(self.db, 'project.blend')[0]['name'], exact.name)
+
+    def test_search_ranking_preserves_recency_privacy_and_original_spelling(self):
+        older = self.file('Cafe\u0301 한글.txt')
+        newer = self.file('CAFÉ 한글.md')
+        partial = self.file('한글 café draft.txt')
+        private = self.file('café 한글.pdf')
+        missing = self.root / 'café 한글.docx'
+        old = '2026-11-01T00:00:00Z'
+        self.write(self.bookmark(older.as_uri(), old), self.bookmark(newer.as_uri()),
+                   self.bookmark(partial.as_uri()), self.bookmark(private.as_uri()),
+                   self.bookmark(private.as_uri(), extra='<private/>'), self.bookmark(missing.as_uri()))
+        rows = recent.search_recent(self.db, 'ＣＡＦÉ   한글')
+        self.assertEqual([row['name'] for row in rows], [newer.name, older.name, partial.name])
+        self.assertEqual(recent.resolve(self.db, rows[1]['id'], 'file', 'ＣＡＦÉ   한글'), older.as_uri())
+        self.assertEqual({row['name'] for row in recent.search_recent(self.db, '한글 café')},
+                         {older.name, newer.name, partial.name})
+
+    def test_search_exact_filename_beats_newer_extension_and_prefix_matches(self):
+        exact = self.file('report.pdf')
+        backup = self.file('report.pdf.bak')
+        prefix = self.file('report.pdf-old.txt')
+        self.write(self.bookmark(exact.as_uri(), '2026-11-01T00:00:00Z'),
+                   self.bookmark(backup.as_uri()), self.bookmark(prefix.as_uri()))
+        self.assertEqual([row['name'] for row in recent.search_recent(self.db, 'report.pdf')],
+                         [exact.name, backup.name, prefix.name])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded, previewTarget})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded, previewTarget, toggleActionsTarget, adjacentRecord})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -170,4 +170,29 @@ test("clipboard preview is bound to a visible recorded value and never normalize
     assert.equal(logic.previewTarget(null, raw, true), "");
     assert.equal(logic.previewTarget(visible, null, true), "");
     assert.deepEqual(visible, [raw, other]);
+});
+
+
+test("compact clipboard actions select exactly one visible original record", () => {
+    const raw = "  한글\n\t<b>literal</b> ";
+    const visible = [raw,"two","three"];
+    assert.equal(logic.toggleActionsTarget(visible,"",raw,true),raw);
+    assert.equal(logic.toggleActionsTarget(visible,raw,raw,true),"");
+    assert.equal(logic.toggleActionsTarget(visible,raw,"two",true),"two");
+    assert.equal(logic.toggleActionsTarget(visible,raw,raw.trim(),true),raw);
+    assert.equal(logic.toggleActionsTarget(["two"],raw,"missing",true),"");
+    assert.equal(logic.toggleActionsTarget(visible,raw,"two",false),"");
+    assert.deepEqual(visible,[raw,"two","three"]);
+});
+test("clipboard arrow navigation follows exact visible values without wrapping or activating", () => {
+    const rows = ["first","second","third"];
+    assert.equal(logic.adjacentRecord(rows,"",1),"first");
+    assert.equal(logic.adjacentRecord(rows,"first",1),"second");
+    assert.equal(logic.adjacentRecord(rows,"second",-1),"first");
+    assert.equal(logic.adjacentRecord(rows,"first",-1),"");
+    assert.equal(logic.adjacentRecord(rows,"third",1),"");
+    assert.equal(logic.adjacentRecord(rows,"missing",1),"");
+    assert.equal(logic.adjacentRecord(rows,"second",2),"");
+    assert.equal(logic.adjacentRecord([],"",1),"");
+    assert.deepEqual(rows,["first","second","third"]);
 });

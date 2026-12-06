@@ -269,6 +269,17 @@ FocusScope {
                     font.pixelSize: prompt.theme.typeScale.control
                     Accessible.role: prompt.notice.error ? Accessible.AlertMessage : Accessible.StaticText
                     Accessible.name: text
+                    transform: Translate { y: motion.spatial ? feedbackPose.poseY : 0 }
+                    Shell.MotionTransition {
+                        id: feedbackPose
+                        style: motion
+                        shown: prompt.notice.text !== ""
+                        presentationActive: prompt.shown
+                        animateOnCompleted: false
+                        entryX: 0
+                        entryY: -Math.min(6, motion.travel)
+                        entryScale: 1
+                    }
                 }
                 Text {
                     objectName: "polkitDetail"

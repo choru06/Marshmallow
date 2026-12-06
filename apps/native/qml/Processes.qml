@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import Marshmallow.Kit 1.0
+import "Marshmallow/Kit/MallowKeys.js" as Activation
 
 MallowWindow {
     id: root
@@ -130,6 +131,17 @@ MallowWindow {
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             Keys.onEscapePressed: clear()
+            Keys.onDownPressed: event => {
+                // Do not take the Korean IME candidate navigation away from the field.
+                if (inputMethodComposing || processes.count === 0
+                        || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                    event.accepted = false
+                    return
+                }
+                processes.currentIndex = 0
+                processes.forceActiveFocus(Qt.TabFocusReason)
+                event.accepted = true
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -206,6 +218,17 @@ MallowWindow {
             model: root.host.rows
             activeFocusOnTab: true
             Accessible.name: root.host.treeMode ? qsTr("부모·자식 프로세스 트리") : qsTr("프로세스 목록")
+            Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 프로세스를 선택합니다.")
+            function selectCurrent(event) {
+                const plainSpace = event.key === Qt.Key_Space
+                    && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier
+                if (!Activation.returnKey(event) && !plainSpace)
+                    return
+                event.accepted = true
+                if (!event.isAutoRepeat && currentItem && !root.host.stopPending)
+                    root.host.selectProcess(currentItem.modelData.pid, currentItem.modelData.selectionToken)
+            }
+            Keys.onPressed: event => selectCurrent(event)
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: item
@@ -219,6 +242,7 @@ MallowWindow {
                 leftPadding: 12 + Math.min(depth, 4) * 8
                 rightPadding: 12
                 highlighted: root.selectedPid === modelData.pid && root.selectedToken === modelData.selectionToken
+                Keys.onPressed: event => processes.selectCurrent(event)
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
                     + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
                     + (root.host.treeMode ? ", " + qsTr("깊이 %1, 자식 %2").arg(depth).arg(modelData.treeChildren || 0) : "")
@@ -226,6 +250,8 @@ MallowWindow {
                 background: MallowCard {
                     theme: root.theme
                     color: item.highlighted ? root.theme.tint : root.theme.card
+                    border.width: item.ListView.isCurrentItem && processes.activeFocus ? 2
+                        : (root.theme.highContrast || material !== "milk" ? 1 : 0)
                 }
                 contentItem: ColumnLayout {
                     id: details

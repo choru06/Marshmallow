@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamIconKeys, percent, liveNode, adjustableNode})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -109,4 +109,29 @@ test('volume and mute are restricted to the live default microphone or playback 
         assert.equal(logic.adjustableNode(true,nodes,mic,denied),false);
     assert.equal(logic.adjustableNode(false,nodes,mic,mic),false);
     assert.equal(logic.adjustableNode(true,[stream],mic,mic),false);
+});
+
+test('same-name playback streams display their distinct media labels, not just the app name', () => {
+    const stream = (id, title, app = 'Firefox') => node(id, {isStream:true,isSink:false,
+        properties:{'application.name':app,'media.name':title}});
+    const music = stream(60,'Music'), video = stream(61,'Video'), other = stream(62,'Movie','mpv');
+    const list = [music,video,other];
+    assert.equal(logic.streamDisplayLabel(music,list),'Music · Firefox');
+    assert.equal(logic.streamDisplayLabel(video,list),'Video · Firefox');
+    assert.equal(logic.streamDisplayLabel(other,list),'mpv');
+    assert.equal(logic.streamDisplayLabel(music,[music]),'Firefox');
+    assert.equal(logic.streamDisplayLabel(music,[video,music,other]),'Music · Firefox');
+});
+
+test('ambiguous or unsafe media labels fall back to a distinct live stream ID', () => {
+    const stream = (id, title) => node(id,{isStream:true,isSink:false,
+        properties:{'application.name':'Firefox','media.name':title}});
+    const first = stream(60,'Video'), duplicate = stream(61,' video '),
+        absent = stream(62,''), sameApp = stream(63,'Firefox'),
+        unsafe = stream(64,'bad\u202etitle'), long = stream(65,'a'.repeat(161));
+    const list = [first,duplicate,absent,sameApp,unsafe,long];
+    for (const value of list)
+        assert.equal(logic.streamDisplayLabel(value,list),'스트림 '+value.id+' · Firefox');
+    const clean = stream(66,'  Live   Radio  ');
+    assert.equal(logic.streamDisplayLabel(clean,list.concat(clean)),'Live Radio · Firefox');
 });

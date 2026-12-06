@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -21,12 +22,13 @@ class StandaloneLauncherTests(unittest.TestCase):
         self.launcher = self.shell / 'standalone/start.sh'
         self.launcher.parent.mkdir(parents=True)
         shutil.copy2(LAUNCHER, self.launcher)
+        shutil.copy2(LAUNCHER.with_name('session_start_guard.py'), self.launcher.with_name('session_start_guard.py'))
         self.path = self.root / 'path'
         self.path.mkdir()
         for tool in ('dirname', 'tr', 'timeout', 'sh'):
             (self.path / tool).symlink_to(shutil.which(tool))
         self.runtime = self.root / 'runtime'
-        self.runtime.mkdir()
+        self.runtime.mkdir(mode=0o700)
         sock = socket.socket(socket.AF_UNIX)
         self.addCleanup(sock.close)
         sock.bind(str(self.runtime / 'wayland-0'))
@@ -51,7 +53,8 @@ class StandaloneLauncherTests(unittest.TestCase):
                               text=True, timeout=5)
 
     def shell_tools(self):
-        for tool in ('qs', 'python3', 'busctl'):
+        (self.path / 'python3').symlink_to(sys.executable)
+        for tool in ('qs', 'busctl'):
             self.executable(self.path / tool, 'exit 0\n')
 
     def test_probe_bundled_daemon_without_shell_tools_and_clean_json(self):

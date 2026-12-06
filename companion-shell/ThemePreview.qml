@@ -18,6 +18,8 @@ Item {
     function colorForMaterial(material) { return ThemeCatalog.surfaceTone(samplePalette, material); }
     function materialForRole(role) { return ThemeCatalog.effectiveMaterial(values, role); }
     readonly property alias sampleTheme: sample
+    // Palette swaps glide instead of snapping; colour stays on a monotone curve.
+    MotionStyle { id: motion; theme: preview.theme; channel: "controls" }
     implicitWidth: 264
     implicitHeight: compact ? 116 : 172
     clip: true
@@ -75,6 +77,7 @@ Item {
         anchors.fill: parent
         radius: preview.compact ? 14 : 20
         color: sample.wallpaper
+        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
     }
     Rectangle {
         width: parent.width * 0.66
@@ -83,6 +86,7 @@ Item {
         x: parent.width * 0.56
         y: -height * 0.62
         color: sample.tint
+        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
         opacity: 0.72
     }
     Rectangle {
@@ -92,6 +96,7 @@ Item {
         x: -width * 0.42
         y: parent.height * 0.54
         color: sample.paper
+        Behavior on color { enabled: motion.enabled; ColorAnimation { duration: motion.duration("fade") } }
         opacity: 0.34
     }
     MaterialSurface {

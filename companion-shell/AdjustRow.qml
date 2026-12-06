@@ -49,6 +49,16 @@ Item {
     readonly property int stackedTopPadding: 12
     implicitHeight: stacked ? Math.max(82, stackedTopPadding + Math.ceil(titleText.implicitHeight) + 48 + 4) : 60
     opacity: enabled ? 1 : 0.48
+    // Disabling eases the dim instead of snapping; an effect, so no overshoot.
+    Behavior on opacity {
+        enabled: dimMotion.enabled
+        NumberAnimation { duration: dimMotion.duration("fade"); easing.type: Easing.OutCubic }
+    }
+    MotionStyle {
+        id: dimMotion
+        theme: row.theme
+        channel: "controls"
+    }
     property bool syncingValue: false
     onValueChanged: reconcile()
     Component.onCompleted: reconcile()
@@ -192,6 +202,17 @@ Item {
                 y: (slider.height - height) / 2
                 width: slider.pressed || slider.visualFocus ? 26 : 22
                 height: width
+                // The knob swells under the finger instead of snapping; the
+                // slider's input area is unchanged.
+                Behavior on width {
+                    enabled: dimMotion.spatial
+                    NumberAnimation {
+                        duration: dimMotion.duration("press")
+                        easing.type: dimMotion.easing("settle")
+                        easing.bezierCurve: dimMotion.bezierCurve("settle")
+                        easing.overshoot: dimMotion.overshoot
+                    }
+                }
                 radius: width / 2
                 color: row.theme.berry
                 border.width: 4

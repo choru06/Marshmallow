@@ -87,3 +87,20 @@ function previewTarget(visible, value, ready) {
     return ready === true && typeof value === "string" && Array.isArray(visible)
         && visible.includes(value) ? value : "";
 }
+
+
+// Disclosure is only a projection over the original visible values. An
+// invalid queued click must not select a different record.
+function toggleActionsTarget(visible, current, requested, ready) {
+    const retained = previewTarget(visible, current, ready);
+    const next = previewTarget(visible, requested, ready);
+    return !next ? retained : retained === next ? "" : next;
+}
+
+// Empty current means the search field. Never wrap at the edges.
+function adjacentRecord(visible, current, direction) {
+    if (!Array.isArray(visible) || (direction !== 1 && direction !== -1)) return "";
+    if (current === "") return direction === 1 ? (visible[0] || "") : "";
+    const index = visible.indexOf(current);
+    return index < 0 ? "" : (visible[index + direction] || "");
+}

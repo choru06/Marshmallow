@@ -24,7 +24,10 @@ Switch {
         id: switchMotion
         theme: control.theme.pageMotionSettings || {animationsEnabled: false}
         channel: "controls"
-        onSignatureChanged: if (control.initialized) control.syncThumb(true)
+        onSignatureChanged: if (control.initialized) {
+            control.syncThumb(true);
+            control.syncThumbWidth(true);
+        }
     }
     function syncThumb(immediate) {
         if (!initialized) return;
@@ -45,13 +48,32 @@ Switch {
     }
     Component.onCompleted: { initialized = true; syncThumb(true); }
     onVisualPositionChanged: syncThumb(false)
-    onPressedChanged: syncThumb(false)
+    onPressedChanged: {
+        syncThumb(false);
+        syncThumbWidth(false);
+    }
     onMirroredChanged: syncThumb(true)
+    function syncThumbWidth(immediate) {
+        if (!initialized) return;
+        stretchClock.stop();
+        const target = pressed && switchMotion.spatial ? 26 : 20;
+        if (immediate || !stretchClock.duration) thumb.width = target;
+        else if (thumb.width !== target) {
+            stretchClock.to = target;
+            stretchClock.start();
+        }
+    }
     NumberAnimation {
         id: thumbClock
         target: control; property: "thumbPosition"
         duration: switchMotion.duration("settle")
         easing.bezierCurve: switchMotion.bezierCurve("settle")
+    }
+    NumberAnimation {
+        id: stretchClock
+        target: thumb; property: "width"
+        duration: switchMotion.duration(control.pressed ? "press" : "release")
+        easing.bezierCurve: switchMotion.bezierCurve(control.pressed ? "press" : "release")
     }
 
     indicator: Rectangle {
@@ -64,6 +86,7 @@ Switch {
         border.width: 1
         border.color: control.theme.accent
         Rectangle {
+            id: thumb
             width: 20
             height: 20
             radius: 10

@@ -15,17 +15,61 @@ Group {
     property string artwork: ""
     property var stateModel: null
     property bool pinnedOnly: false
+    // Independent of responsive button columns; this changes list density.
+    property bool compactHistory: false
+    property string actionsValue: ""
     property var clearSnapshot: null
     property bool keepPins: true
     // Only one exact recorded value may be expanded. The view is destroyed
     // and the reference cleared when it no longer belongs to this history.
     property string previewValue: ""
     function closePreview() { previewValue = ""; }
+    function closeActions() {
+        actionsValue = "";
+        closePreview();
+    }
+    function validateActions() {
+        if (actionsValue && (!visible || !compactHistory
+                || !Logic.previewTarget(visibleHistory, actionsValue, extras.recordingReady)))
+            closeActions();
+    }
+    function toggleActions(value) {
+        if (!visible || !compactHistory || !extras.recordingUsable() || !extras.recordingReady) {
+            closeActions();
+            return;
+        }
+        const next = Logic.toggleActionsTarget(visibleHistory, actionsValue, value, true);
+        if (next !== actionsValue) {
+            closePreview();
+            actionsValue = next;
+        }
+    }
+    function rowActionsAvailable(value) {
+        return visible && extras.recordingReady && visibleHistory.includes(value)
+            && (!compactHistory || actionsValue === value);
+    }
+    onCompactHistoryChanged: closeActions()
+    function focusAdjacent(value, direction) {
+        if (!visible || !extras.recordingReady || !extras.recordingUsable()) return false;
+        if (value && !visibleHistory.includes(value)) return false;
+        const next = Logic.adjacentRecord(visibleHistory, value, direction);
+        const row = next ? records.itemAt(visibleHistory.indexOf(next)) : null;
+        if (row && row.copyButton.enabled) {
+            row.copyButton.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        if (direction === -1 && value && filter.visible) {
+            filter.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return false;
+    }
     function togglePreview(value) {
         if (!visible || !extras.recordingUsable() || !extras.recordingReady) {
             closePreview();
             return;
         }
+        if (!rowActionsAvailable(value)) return;
         previewValue = previewValue === value ? "" : Logic.previewTarget(visibleHistory, value, true);
     }
     function validatePreview() {
@@ -49,7 +93,7 @@ Group {
         if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
         clearSnapshot = null;
     }
-    onVisibleChanged: if (!visible) { cancelClear(); closePreview(); }
+    onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     readonly property var visibleHistory: extras.recording
         ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
@@ -59,7 +103,7 @@ Group {
     function syncRecords() {
         ListSync.syncKeyed(recordModel, "entryText", visibleHistory);
     }
-    onVisibleHistoryChanged: { validatePreview(); syncRecords(); }
+    onVisibleHistoryChanged: { validateActions(); validatePreview(); syncRecords(); }
     Component.onCompleted: syncRecords()
     function focusEntry(value, action) {
         Qt.callLater(() => {
@@ -92,18 +136,19 @@ Group {
         function onRecordingChanged() {
             if (!card.extras.recording) {
                 card.cancelClear();
-                card.closePreview();
+                card.closeActions();
                 card.resetFilter();
             }
         }
         function onClipboardHistoryChanged() {
             if (clearBar.confirming && card.clearSnapshot !== card.extras.clipboardHistory) card.cancelClear();
+            card.validateActions();
             card.validatePreview();
         }
-        function onRecordingReadyChanged() { card.validatePreview(); }
+        function onRecordingReadyChanged() { card.validateActions(); card.validatePreview(); }
         function onRecordingDeadlineChanged() {
             if (card.extras.recordingDeadline > 0 && card.extras.recordingDeadline <= Date.now())
-                card.closePreview();
+                card.closeActions();
         }
     }
     ColumnLayout {
@@ -174,7 +219,12 @@ Group {
                 label: "클립보드 기록 검색"
                 maximumLength: 128
                 onVisibleChanged: if (!visible) card.resetFilter()
+                Keys.onDownPressed: event => {
+                    if (inputMethodComposing) { event.accepted = false; return; }
+                    event.accepted = card.focusAdjacent("", 1);
+                }
                 Keys.onEscapePressed: event => {
+                    if (inputMethodComposing) { event.accepted = false; return; }
                     if (!text.length && !card.pinnedOnly) { event.accepted = false; return; }
                     card.resetFilter();
                     event.accepted = true;
@@ -244,6 +294,18 @@ Group {
                 }
             }
         }
+        TouchButton {
+            objectName: "clipboardDensityToggle"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.extras.recordingReady
+            text: card.compactHistory ? "상세 보기" : "간결하게 보기"
+            label: card.compactHistory ? "모든 클립보드 기록 상세 보기" : "클립보드 기록 간결하게 보기"
+            accent: card.compactHistory
+            Accessible.checkable: true
+            Accessible.checked: card.compactHistory
+            onClicked: card.compactHistory = !card.compactHistory
+        }
         ToolLabel {
             objectName: "clipboardResultCount"
             theme: card.theme
@@ -301,20 +363,51 @@ Group {
                 readonly property bool pinned: card.extras.pinnedHistory.includes(entryText)
                 property alias pinButton: pin
                 property alias copyButton: copyEntry
-                readonly property bool expanded: card.previewValue === entryText && card.extras.recordingReady
+                readonly property bool detailsVisible: !card.compactHistory || card.actionsValue === entryText
+                readonly property bool expanded: detailsVisible && card.previewValue === entryText && card.extras.recordingReady
                 Layout.fillWidth: true
                 spacing: 4
-                TouchButton {
-                    id: copyEntry
-                    objectName: "clipboardCopyEntry"
-                    theme: card.theme
+                RowLayout {
                     Layout.fillWidth: true
-                    text: record.preview
-                    label: "클립보드 항목 복사: " + text
-                    onClicked: card.extras.copy(record.entryText)
+                    spacing: 4
+                    TouchButton {
+                        id: copyEntry
+                        objectName: "clipboardCopyEntry"
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        enabled: card.extras.recordingReady
+                        text: card.compactHistory && record.pinned ? "★ " + record.preview : record.preview
+                        label: (record.pinned ? "고정한 " : "") + "클립보드 항목 복사: " + record.preview
+                        onClicked: if (card.visible && card.visibleHistory.includes(record.entryText)) card.extras.copy(record.entryText)
+                        Keys.onDownPressed: event => { event.accepted = card.focusAdjacent(record.entryText, 1); }
+                        Keys.onUpPressed: event => { event.accepted = card.focusAdjacent(record.entryText, -1); }
+                    }
+                    TouchButton {
+                        id: actionsButton
+                        objectName: "clipboardEntryActions"
+                        theme: card.theme
+                        Layout.preferredWidth: 48
+                        baseHeight: 48
+                        visible: card.compactHistory
+                        enabled: card.extras.recordingReady
+                        text: record.detailsVisible ? "▾" : "⋯"
+                        label: (record.detailsVisible ? "기록 작업 접기: " : "기록 작업 펼치기: ") + record.preview
+                        accent: record.detailsVisible
+                        Accessible.checkable: true
+                        Accessible.checked: record.detailsVisible
+                        onClicked: card.toggleActions(record.entryText)
+                        Keys.onEscapePressed: event => {
+                            if (!record.detailsVisible) { event.accepted = false; return; }
+                            card.closeActions();
+                            event.accepted = true;
+                        }
+                    }
                 }
                 GridLayout {
                     Layout.fillWidth: true
+                    visible: record.detailsVisible
+                    enabled: visible && card.extras.recordingReady
                     columns: card.compact ? 2 : 3
                     columnSpacing: 4
                     rowSpacing: 4
@@ -332,7 +425,7 @@ Group {
                         Accessible.role: Accessible.CheckBox
                         Accessible.checkable: true
                         Accessible.checked: record.pinned
-                        onClicked: card.togglePin(record.entryText, visualFocus)
+                        onClicked: if (card.rowActionsAvailable(record.entryText)) card.togglePin(record.entryText, visualFocus)
                     }
                     TouchButton {
                         objectName: "clipboardPasteEntry"
@@ -342,7 +435,7 @@ Group {
                         visible: card.extras.automaticPaste && !!card.stateModel && typeof card.stateModel.pastePrevious === "function"
                         text: "붙여넣기"
                         label: "이전 창에 붙여넣기"
-                        onClicked: card.stateModel.pastePrevious(record.entryText)
+                        onClicked: if (card.rowActionsAvailable(record.entryText)) card.stateModel.pastePrevious(record.entryText)
                     }
                     TouchButton {
                         objectName: "clipboardDeleteEntry"
@@ -351,7 +444,7 @@ Group {
                         Layout.preferredWidth: 1
                         symbol: "window-close"
                         label: "이 기록만 지우기: " + record.preview
-                        onClicked: card.removeEntry(record.entryText, visualFocus)
+                        onClicked: if (card.rowActionsAvailable(record.entryText)) card.removeEntry(record.entryText, visualFocus)
                     }
                     TouchButton {
                         id: previewButton
