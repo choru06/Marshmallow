@@ -1609,19 +1609,28 @@ Scope {
     }
     function nextAction() {
         if (action.running || actionQueue.length === 0) return;
-        const next = actionQueue[0];
-        if (typeof next[2] === "string" && ActionQueue.retiredNative(next,
-                standaloneMonitor ? taskMonitor.radioQueueEpoch(next[0]) : "", nativeRadio(next[0]))) {
-            actionQueue = actionQueue.slice(1);
+        const retired = entry => typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
+            standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+        const ready = entry => {
+            if (retired(entry)) return true;
+            const verb = entry[0];
+            if (action.mutationToken && !nativeAudio(verb)) return false;
+            if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb)) return false;
+            return !deviceActionBlocked(verb);
+        };
+        const parallel = standaloneMonitor && taskMonitor.parallelRadioActions === true;
+        const index = ActionQueue.nextIndex(actionQueue, parallel, verb => taskMonitor.radioService(verb), ready);
+        if (index < 0) return;
+        const next = actionQueue[index];
+        actionQueue = actionQueue.slice(0,index).concat(actionQueue.slice(index+1));
+        if (retired(next)) {
             actionMessage = "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
             Qt.callLater(nextAction);
             return;
         }
-        if (action.mutationToken && !nativeAudio(next[0])) return;
-        if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(next[0]) && !nativeAudio(next[0])) return;
-        if (deviceActionBlocked(next[0])) return;
-        actionQueue = actionQueue.slice(1);
         startAction(next[0], next[1]);
+        if (parallel && typeof next[2] === "string" && actionQueue.length)
+            Qt.callLater(nextAction);
     }
     Connections {
         target: scene.deviceState

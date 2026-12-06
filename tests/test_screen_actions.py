@@ -568,6 +568,39 @@ QtObject {
             call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":service,
                 "ok":True,"parallelActions":True,"value":fields}))
 
+    def test_blocked_native_queue_head_does_not_delay_other_services(self):
+        self.advertise_parallel_actions()
+        self.assertTrue(call(self.a,"runAction","wifi","off"))
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        call(self.b,"runAction","wifi","on")
+        call(self.b,"runAction","brightness","70")
+        call(self.b,"runAction","bluetooth","off")
+        QTest.qWait(10)
+        requests=[json.loads(line) for line in value(self.daemon,"writes")]
+        self.assertEqual([r["verb"] for r in requests],["wifi","brightness","bluetooth"])
+        self.assertEqual([r[:2] for r in value(self.b,"actionQueue")],[["wifi","on"]])
+        for service,request,fields in (
+            ("backlight",requests[1],{"brightness":70,"brightnessControl":True}),
+            ("bluetooth",requests[2],{"bluetooth":{"enabled":False},"btDevices":[],"radioControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":service,
+                "requestId":request["requestId"],"ok":True,"error":"","value":fields}))
+        QTest.qWait(10)
+        self.assertEqual(len(value(self.daemon,"writes")),3)
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":wifi["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False,"joinControl":True}}))
+        QTest.qWait(10)
+        followup=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual((followup["verb"],followup["setting"]),("wifi","on"))
+        self.assertEqual(len(value(self.daemon,"writes")),4)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.reply_radio(True,enabled=True)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
     def test_parallel_radio_slots_complete_out_of_order(self):
         self.advertise_parallel_actions()
         self.assertTrue(call(self.a,"joinSecureWifi",{"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"},"correct horse 7"))

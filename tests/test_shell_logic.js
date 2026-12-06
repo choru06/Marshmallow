@@ -327,3 +327,57 @@ test('production queue pump discards stale native work before any fallback', () 
     pump();
     assert.deepEqual(calls,[['brightness','50'],['wifi','on']]);
 });
+
+test('parallel queue dispatch preserves each service FIFO and legacy barriers', () => {
+    const service = verb => ({wifi:'network','wifi-connect':'network',brightness:'backlight',bluetooth:'bluetooth','bt-connect':'bluetooth'})[verb] || '';
+    const native = (verb,arg) => [verb,arg,'2:0'];
+    const pending = [native('wifi','on'),native('wifi-connect','Home'),native('brightness','70')];
+    const busy = new Set(['network']);
+    const ready = entry => !busy.has(service(entry[0]));
+    assert.equal(queue.nextIndex(pending,true,service,ready),2);
+    assert.equal(queue.nextIndex(pending,false,service,ready),-1);
+    assert.equal(queue.nextIndex([pending[0],['close','123'],pending[2]],true,service,ready),-1);
+    assert.equal(queue.nextIndex([['wifi','on'],pending[2]],true,service,ready),-1);
+    assert.equal(queue.nextIndex([],true,service,ready),-1);
+    busy.clear();
+    assert.equal(queue.nextIndex(pending,true,service,ready),0);
+    assert.equal(queue.nextIndex([pending[0],pending[1]],true,service,entry => entry[0] === 'wifi-connect'),-1);
+});
+
+test('production queue pump runs independent native lanes without spinning or crossing CLI barriers', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function nextAction()');
+    const end = source.indexOf('\n    }', start);
+    const service = verb => ({wifi:'network','wifi-connect':'network',brightness:'backlight',bluetooth:'bluetooth','bt-connect':'bluetooth'})[verb] || '';
+    const native = (verb,arg) => [verb,arg,'2:0'];
+    function fixture(entries, busy, parallel=true) {
+        const calls=[], later=[];
+        const scope={action:{running:false,mutationToken:0},actionQueue:entries.slice(),actionMessage:'',ActionQueue:queue,
+            standaloneMonitor:true,taskMonitor:{parallelRadioActions:parallel,radioService:service,radioQueueEpoch:()=> '2:0'},
+            nativeRadio:verb=>!!service(verb),nativeAudio:()=>false,audioConfirm:{token:0},nativeRadioBusy:busy.size>0,
+            deviceActionBlocked:verb=>busy.has(service(verb)),Qt:{callLater(fn){later.push(fn)}},
+            startAction(verb,arg){calls.push([verb,arg]);if(service(verb))busy.add(service(verb));}};
+        const pump=new Function('scope','with(scope){'+source.slice(start,end+6)+';return nextAction;}')(scope);
+        scope.nextAction=pump;
+        return {scope,calls,later,pump};
+    }
+    const a=native('wifi','on'), b=native('brightness','70'), c=native('bluetooth','off');
+    const f=fixture([a,b,c],new Set(['network']));
+    f.pump(); assert.deepEqual(f.calls,[['brightness','70']]); assert.deepEqual(f.scope.actionQueue,[a,c]);
+    assert.equal(f.later.length,1); f.later.shift()();
+    assert.deepEqual(f.calls,[['brightness','70'],['bluetooth','off']]); assert.deepEqual(f.scope.actionQueue,[a]);
+    f.later.shift()(); assert.equal(f.later.length,0,'no spin on a blocked queue');
+    const sameService=native('wifi-connect','Home');
+    const ordered=fixture([a,sameService,b],new Set());
+    ordered.pump(); ordered.later.shift()();
+    assert.deepEqual(ordered.calls,[['wifi','on'],['brightness','70']]);
+    assert.deepEqual(ordered.scope.actionQueue,[sameService]);
+    for (const blocked of [fixture([a,['close','123'],b],new Set(['network'])),
+                           fixture([a,b],new Set(['network']),false),
+                           fixture([['wifi','on'],b],new Set(['network']))]) {
+        blocked.pump(); assert.deepEqual(blocked.calls,[]); assert.equal(blocked.later.length,0);
+    }
+    const stale=fixture([a,['brightness','70','1:0']],new Set(['network']));
+    stale.pump(); assert.deepEqual(stale.calls,[]); assert.deepEqual(stale.scope.actionQueue,[a]);
+    assert.match(stale.scope.actionMessage,/다시 선택/);
+});

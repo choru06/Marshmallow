@@ -28,6 +28,26 @@ function retiredNative(entry, epoch, available) {
     return typeof entry[2] === "string" && (entry[2] !== epoch || !available);
 }
 
+// Only a contiguous prefix of tagged native D-Bus writes may run out of
+// global order. Keep the first gesture per service and stop at any legacy
+// or non-device action: its ordering is still part of the CLI contract.
+function nextIndex(entries, parallel, serviceOf, ready) {
+    if (!entries.length) return -1;
+    if (ready(entries[0])) return 0;
+    if (!parallel || typeof entries[0][2] !== "string") return -1;
+    const seen = new Set();
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (typeof entry[2] !== "string") break;
+        const service = serviceOf(entry[0]);
+        if (!service) break;
+        if (seen.has(service)) continue;
+        seen.add(service);
+        if (i !== 0 && ready(entry)) return i;
+    }
+    return -1;
+}
+
 function response(text) {
     try {
         const data = JSON.parse(text);
