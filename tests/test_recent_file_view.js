@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId } = load('RecentFileView.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId, metadataSort, validMetadataRows } = load('RecentFileView.js');
 const rows = [
     {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
     {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
@@ -136,4 +136,35 @@ test('properties are retained only while the requested record and its details re
     assert.equal(retainPropertiesId(rows, '2', true, ''), '');
     assert.equal(retainPropertiesId(rows.filter(row => row.id !== '2'), '2', false, ''), '');
     assert.equal(retainPropertiesId([], '2', false, ''), '');
+});
+
+
+test('metadata sorting compares exact decimal sizes and signed modification times, with stable ties', () => {
+    const data = [
+        {...rows[0], id: 'a'.repeat(64), sizeBytes:'9007199254740992', modifiedMs: 100},
+        {...rows[1], id: 'b'.repeat(64), sizeBytes:'9007199254740993', modifiedMs: -1},
+        {...rows[2], id: 'c'.repeat(64), sizeBytes:'0', modifiedMs: 100},
+        {...rows[3], id: 'd'.repeat(64), sizeBytes:'9007199254740992', modifiedMs: 0},
+    ];
+    const order = mode => Array.from(visibleRows(data, '', '', mode), row => row.id[0]);
+    assert.deepEqual(order('size-desc'), ['b','a','d','c']);
+    assert.deepEqual(order('size-asc'), ['c','a','d','b']);
+    assert.deepEqual(order('modified-desc'), ['a','c','d','b']);
+    assert.deepEqual(order('modified-asc'), ['b','d','a','c']);
+    assert.deepEqual(order('recent'), ['a','b','c','d']);
+    const filtered = visibleRows(data, 'blend', '/home/user/Work', 'size-asc', '.blend');
+    assert.deepEqual(Array.from(filtered, row => row.id[0]), ['c','a']);
+    assert.equal(filtered[0], data[2]);
+    assert.deepEqual(data.map(row => row.id[0]), ['a','b','c','d']);
+});
+
+test('metadata mode and response validation reject missing or malformed sort data', () => {
+    const good = {id:'a'.repeat(64), sizeBytes:'1', modifiedMs:0};
+    for (const mode of ['size-desc','size-asc','modified-desc','modified-asc']) assert.equal(metadataSort(mode), true);
+    for (const mode of ['recent','name','folder','unknown','']) assert.equal(metadataSort(mode), false);
+    assert.equal(validMetadataRows([]), true);
+    assert.equal(validMetadataRows([good]), true);
+    assert.equal(validMetadataRows([good, {id:'b'.repeat(64)}]), false);
+    assert.equal(validMetadataRows([{...good, sizeBytes:'01'}]), false);
+    assert.equal(validMetadataRows(null), false);
 });

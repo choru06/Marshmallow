@@ -404,6 +404,72 @@ Item {
             compare(opened, "");
             compare(copied, "");
         }
+        function test_metadata_sort_explicit_load_and_local_reordering() {
+            card.requested = true;
+            const first = row(true);
+            const second = {id: "b".repeat(64), name: "alpha.txt", folder: "/home/user/Work", canOpen: false};
+            const plain = [first,second];
+            reply({ok:true,value:{rows:plain}});
+            tryCompare(card, "busy", false);
+            const serial = request.serial;
+            const sort = findChild(card, "recentFilesSort");
+            tryVerify(() => sort.width >= 48 && sort.height >= 48);
+            sort.activated(3);
+            compare(card.sortMode, "size-desc");
+            compare(worker.command.slice(-1), ["list-properties"]);
+            verify(card.busy);
+            verify(!sort.enabled);
+            compare(card.shownRows.length, 0);
+            const enriched = [
+                Object.assign({}, first, {sizeBytes:"4",modifiedMs:2000}),
+                Object.assign({}, second, {sizeBytes:"10000",modifiedMs:1000})
+            ];
+            reply({ok:true,value:{rows:enriched}});
+            tryCompare(card, "busy", false);
+            compare(card.shownRows.map(item => item.id), [second.id,key]);
+            verify(findChild(card, "recentSortMetric_" + second.id).text.includes("10,000 B"));
+            const search = findChild(card, "recentFilesSearch");
+            search.text = "blend";
+            compare(card.shownRows.map(item => item.id), [key]);
+            search.text = "";
+            sort.activated(4);
+            compare(card.sortMode, "size-asc");
+            compare(card.shownRows.map(item => item.id), [key,second.id]);
+            sort.activated(5);
+            compare(card.sortMode, "modified-desc");
+            compare(card.shownRows.map(item => item.id), [key,second.id]);
+            sort.activated(6);
+            compare(card.sortMode, "modified-asc");
+            compare(card.shownRows.map(item => item.id), [second.id,key]);
+            compare(request.serial, serial + 1);
+            card.select(second.id, "file");
+            verify(!card.busy);
+            card.refresh();
+            compare(worker.command.slice(-1), ["list-properties"]);
+            reply({ok:true,value:{rows:plain}});
+            tryCompare(card, "busy", false);
+            compare(card.shownRows.length, 0);
+            verify(card.message !== "");
+            compare(card.sortMode, "modified-asc");
+            card.refresh();
+            reply({ok:true,value:{rows:enriched}});
+            tryCompare(card, "busy", false);
+            sort.activated(0);
+            compare(worker.command.slice(-1), ["list"]);
+            reply({ok:true,value:{rows:plain}});
+            tryCompare(card, "busy", false);
+            compare(card.shownRows.map(item => item.id), [key,second.id]);
+            verify(!findChild(card, "recentSortMetric_" + key).visible);
+            verify(card.recentRows[0].sizeBytes === undefined);
+            card.changeSort("size-desc");
+            card.requested = false;
+            reply({ok:true,value:{rows:enriched}});
+            tryCompare(card, "busy", false);
+            compare(card.sortMode, "recent");
+            compare(card.recentRows.length, 0);
+            compare(opened, "");
+            compare(copied, "");
+        }
         function test_rejects_invalid_rows_and_nonlocal_reply() {
             card.requested = true;
             reply({ok:true,value:{rows:[row(true),row(true)]}});
