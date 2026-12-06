@@ -117,6 +117,37 @@ Item {
             compare(findChild(result, "copyResult").visible, false);
             compare(Quickshell.clipboardText, "2.54");
         }
+        function test_reverse_conversion_reuses_result_and_keeps_plain_swap() {
+            create(toolsComponent);
+            const reverse = child("unitReverseResult");
+            const result = child("unitResult");
+            typeInto("unitAmount", "25.4");
+            compare(result.value,"2.54 cm");
+            verify(reverse.enabled);
+            verify(reverse.height >= 48);
+            click(reverse);
+            compare(child("unitAmount").text,"2.54");
+            compare(child("unitFrom").currentValue,"cm");
+            compare(child("unitTo").currentValue,"mm");
+            compare(result.value,"25.4 mm");
+            reverse.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(child("unitAmount").text,"25.4");
+            compare(result.value,"2.54 cm");
+            click(child("swapUnits"));
+            compare(child("unitAmount").text,"25.4");
+            compare(result.value,"254 mm");
+            typeInto("unitAmount","oops");
+            verify(!reverse.enabled);
+            compare(child("unitAmount").text,"oops");
+            compare(Quickshell.clipboardText,"");
+            // A valid output can exceed the accepted input range.
+            child("unitAmount").text = "1e12";
+            verify(result.valid);
+            verify(!reverse.enabled);
+            verify(reverse.disabledReason.length > 0);
+        }
+
         function test_unit_comparison_live_values_and_copy() {
             create(toolsComponent, {width: 300, height: 240});
             typeInto("unitAmount", "25.4");
