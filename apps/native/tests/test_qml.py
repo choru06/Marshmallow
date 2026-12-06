@@ -76,6 +76,59 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_preview_text_image_and_replaced_file(self):
+        from PySide6.QtGui import QImage
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "a.txt"
+            source.write_text("<b>한글 😀</b>", encoding="utf-8")
+            image = QImage(1200, 600, QImage.Format.Format_RGB32)
+            image.fill(0xffac6080)
+            self.assertTrue(image.save(str(path / "b.png")))
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.item("filesPreviewText").property("text"), "<b>한글 😀</b>")
+            self.assertTrue(self.item("filesPreviewText").property("readOnly"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry1")
+            QTest.keyClick(self.window, Qt.Key.Key_Space)
+            settled()
+            self.assertEqual(self.host.preview["kind"], "image")
+            self.assertEqual(self.host.preview["width"], 1200)
+            for _ in range(100):
+                if self.item("filesPreviewImage").property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(self.item("filesPreviewImage").property("previewReady"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            source.write_text("changed after scan", encoding="utf-8")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("text", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
