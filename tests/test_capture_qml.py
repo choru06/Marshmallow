@@ -427,6 +427,24 @@ class CaptureStateTests(CaptureFixture):
         self.assertIsNone(variant(self.state.property("lastCapture")))
         self.assertFalse(call(self.state, "copyCaptureImage", images[2]["path"]))
 
+    def test_forget_one_capture_does_not_affect_other_records_or_busy_action(self):
+        self.start_capture()
+        self.complete()
+        file = "marshmallow-20261205-123456-new.png"
+        newer = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        self.start_capture()
+        self.complete(newer)
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertFalse(call(self.state, "forgetRecent", IMAGE["path"]))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(call(self.state, "forgetRecent", "unknown"))
+        self.assertTrue(call(self.state, "forgetRecent", IMAGE["path"]))
+        self.assertEqual(variant(self.state.property("recentCaptures")), [newer])
+        self.assertFalse(call(self.state, "copyCaptureImage", IMAGE["path"]))
+        self.assertTrue(call(self.state, "forgetRecent", newer["path"]))
+        self.assertIsNone(variant(self.state.property("lastCapture")))
+
     def test_copy_path_uses_system_clipboard_property(self):
         self.assertFalse(call(self.state, "copyLastPath"))
         self.start_capture()
@@ -852,6 +870,39 @@ QtObject {
         self.click("captureClearHistory")
         self.assertEqual(variant(self.state.property("recentCaptures")), [])
         self.assertFalse(self.button("captureResult_copy").isVisible())
+
+    def test_selective_forget_and_stale_latest_press(self):
+        self.start_capture()
+        self.complete()
+        file = "marshmallow-20261205-123456-new.png"
+        newer = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        copy = self.button("captureResult_image")
+        copy.forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyPress(self.window, Qt.Key_Space)
+        self.assertTrue(copy.property("pressed"))
+        call(self.state, "presentResult", {"ok": True, "value": newer})
+        QTest.keyRelease(self.window, Qt.Key_Space)
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("opening"))
+        self.assertIn("바뀌었습니다", self.panel.property("resultNotice"))
+        self.click("captureHistoryToggle")
+        self.click("captureHistory_1")
+        forget = self.button("captureForgetSelected")
+        self.assertGreaterEqual(forget.width(), 48)
+        self.assertGreaterEqual(forget.height(), 48)
+        forget.forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key_Space)
+        QTest.qWait(20)
+        self.assertEqual(variant(self.state.property("recentCaptures")), [newer])
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertFalse(self.button("captureResult_image").isEnabled())
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistoryToggle")
+        self.click("captureLatest")
+        self.assertEqual(self.panel.property("selectedPath"), "")
+        self.assertTrue(self.button("captureResult_image").isEnabled())
+        self.click("captureForgetSelected")
+        self.assertEqual(variant(self.state.property("recentCaptures")), [])
+        self.assertFalse(self.button("captureResult_image").isVisible())
 
     def test_copy_image_button_has_a_touch_target_and_keyboard_action(self):
         self.assertFalse(call(self.state, "copyLastImage"))
