@@ -37,6 +37,23 @@ def installed_guard(root):
         os.close(fd)
 
 
+def optional_update_controller(parent):
+    # A separately released update backend may not be installed yet. Never
+    # make the basic recovery window depend on it.
+    root = HERE.parents[1]
+    required = (root / 'touch_session.py', root / 'touch_rollback.py',
+                HERE / 'update_recovery_model.py', HERE / 'update_recovery_ui.py',
+                HERE / 'RecoveryUpdateStatus.qml')
+    if not all(path.is_file() for path in required):
+        return None
+    try:
+        from update_recovery_ui import UpdateRecoveryController
+    except ImportError:
+        print('업데이트 복구 패널을 불러오지 못했습니다.', file=sys.stderr)
+        return None
+    return UpdateRecoveryController(parent, root=root)
+
+
 def qt_controller():
     from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
 
@@ -66,6 +83,9 @@ def qt_controller():
             self._snapshot_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='recovery-snapshot')
             self._snapshot_timer = QTimer(self)
             self._snapshot_timer.timeout.connect(self._finish_snapshot)
+            self._update_recovery = optional_update_controller(self)
+            if self._update_recovery is not None:
+                self._update_recovery.changed.connect(self._update_changed)
             self.process = QProcess(self)
             self.process.setStandardErrorFile(QProcess.nullDevice())
             self.process.readyReadStandardOutput.connect(self._read)
@@ -93,7 +113,17 @@ def qt_controller():
 
         @Property(bool, notify=changed)
         def busy(self):
-            return self._busy or self.snapshotBusy
+            return self._busy or self.snapshotBusy or bool(self._update_recovery is not None and self._update_recovery.busy)
+
+        @Property(QObject, constant=True)
+        def updateRecovery(self):
+            return self._update_recovery
+
+        def _update_changed(self):
+            if self._update_recovery.busy:
+                self._selection.invalidate()
+            self.snapshotChanged.emit()
+            self.changed.emit()
 
         @Property(bool, notify=changed)
         def canRetry(self):
@@ -314,6 +344,8 @@ def qt_controller():
         def close(self):
             self.poll.stop()
             self._snapshot_timer.stop()
+            if self._update_recovery is not None:
+                self._update_recovery.close()
             # Never terminate a worker while it is archiving or replacing settings.
             self._snapshot_pool.shutdown(wait=True, cancel_futures=True)
             self.deadline.stop()

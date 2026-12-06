@@ -117,6 +117,19 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 host: root.host
             }
+            // The update recovery panel is optional until its installer
+            // backend ships. Do not resolve the QML file on older bundles.
+            Loader {
+                id: updatePanel
+                objectName: "updateRecoveryLoader"
+                Layout.fillWidth: true
+                visible: status === Loader.Ready
+                Component.onCompleted: {
+                    if (root.host.updateRecovery)
+                        setSource(Qt.resolvedUrl("RecoveryUpdateStatus.qml"), { host: root.host.updateRecovery })
+                }
+                onLoaded: item.allowRefresh = Qt.binding(function() { return !root.host.busy })
+            }
             Label {
                 Layout.fillWidth: true
                 text: qsTr("점검에서 발견된 문제를 해결한 후 일반 셸을 한 번 실행합니다. 실패하면 터미널에서 결과를 확인하세요.")

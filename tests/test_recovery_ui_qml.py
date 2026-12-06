@@ -162,6 +162,24 @@ class RecoveryQmlTests(unittest.TestCase):
         self.assertFalse(self.host.canApplySnapshot)
         self.assertEqual(json.loads(self.settings.read_text())['flavour'], 'Cream')
 
+    def test_optional_update_panel_does_not_require_backend(self):
+        loader = self.item('updateRecoveryLoader')
+        available = all(path.is_file() for path in (
+            recovery_ui.HERE.parents[1] / 'touch_rollback.py',
+            recovery_ui.HERE.parents[1] / 'touch_session.py',
+            recovery_ui.HERE / 'RecoveryUpdateStatus.qml',
+            recovery_ui.HERE / 'update_recovery_model.py',
+            recovery_ui.HERE / 'update_recovery_ui.py'))
+        self.assertEqual(self.host.updateRecovery is not None, available)
+        if available:
+            self.assertTrue(loader.property('visible'))
+            self.assertIsNotNone(self.item('openUpdateRecovery'))
+            self.assertFalse(self.host.updateRecovery.busy)
+        else:
+            self.assertFalse(loader.property('visible'))
+            self.assertIsNone(loader.property('item'))
+        self.assertEqual(self.warnings, [])
+
 
 if __name__ == '__main__':
     unittest.main()
