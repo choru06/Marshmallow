@@ -1015,8 +1015,8 @@ Item {
             const unit = child("splitUnit");
             compare(resultText("splitResult").text,"1인당 3,334원");
             unit.forceActiveFocus(Qt.TabFocusReason);
-            keyClick(Qt.Key_End);
-            // ComboBox's existing keyboard navigation selects the appended mode.
+            // Use the same closed ComboBox navigation as the world clock tests.
+            for (let i = 0; i < 3; i++) keyClick(Qt.Key_Down);
             tryCompare(unit,"currentIndex",3);
             compare(resultText("splitResult").text,"3,334원 / 3,333원");
             const result=child("splitResult");
