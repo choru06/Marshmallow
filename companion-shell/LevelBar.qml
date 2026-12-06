@@ -45,6 +45,12 @@ Slider {
         unconfirmed = [];
         wheelRemainder = 0;
         held = false;
+        showReported();
+    }
+    // A missing or malformed reading (NaN) would be clamped to the far end;
+    // keep showing the last known level instead.
+    function showReported() {
+        if (!isFinite(level)) return;
         value = level;
         sent = Math.round(level);
     }
@@ -59,24 +65,23 @@ Slider {
     readonly property bool awaitingEcho: unconfirmed.length > 0
     function near(a, b) { return Math.abs(a - b) <= 1; }
     onLevelChanged: {
-        if (held) return;
+        if (held || !isFinite(level)) return;
         if (awaitingEcho && !near(level, sent)) {
             if (unconfirmed.some(amount => near(level, amount))) return;
         }
         unconfirmed = [];
         echoWait.stop();
-        value = level;
-        sent = Math.round(level);
+        showReported();
     }
     Timer {
         id: echoWait
         interval: 2500
         onTriggered: {
             bar.unconfirmed = [];
-            if (!bar.held) { bar.value = bar.level; bar.sent = Math.round(bar.level); }
+            if (!bar.held) bar.showReported();
         }
     }
-    Component.onCompleted: { value = level; sent = Math.round(level); }
+    Component.onCompleted: showReported()
 
     implicitHeight: 48 + headerHeight
     from: 0
@@ -84,8 +89,19 @@ Slider {
     stepSize: 5
     snapMode: Slider.SnapOnRelease
     focusPolicy: Qt.StrongFocus
+    Accessible.role: Accessible.Slider
     Accessible.name: label
     Accessible.description: Math.round(value) + "%"
+    // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
+    function stepBy(steps) {
+        if (held) return;
+        const next = clamped(Math.round(value / stepSize) * stepSize + steps * stepSize);
+        if (next === value) return;
+        value = next;
+        commit();
+    }
+    Accessible.onIncreaseAction: stepBy(1)
+    Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
     function commit() {
         const amount = Math.round(value);
@@ -99,9 +115,16 @@ Slider {
     // Keyboard steps apply at once.
     onMoved: if (!held) commit()
     function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
-    // Home and End reach the ends, like other sliders on the desktop.
+    // Home and End reach the ends and Page Up/Down take a tenth of the range,
+    // like other sliders on the desktop.
     Keys.onPressed: event => {
-        if ((event.key !== Qt.Key_Home && event.key !== Qt.Key_End) || event.modifiers !== Qt.NoModifier) return;
+        if (event.modifiers !== Qt.NoModifier) return;
+        if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+            stepBy((event.key === Qt.Key_PageUp ? 1 : -1) * Math.max(1, Math.round((to - from) / 10 / stepSize)));
+            event.accepted = true;
+            return;
+        }
+        if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return;
         value = event.key === Qt.Key_Home ? from : to;
         commit();
         event.accepted = true;

@@ -73,6 +73,7 @@ Item {
     Shell.Surface { id: surface; anchors.fill: parent; stateModel: state }
 
     Component { id: standaloneHandle; Shell.SheetHandle { x: 30; y: 30 } }
+    Component { id: handleSpy; SignalSpy { signalName: "dismissed" } }
     Component {
         id: shadowFixture
         Item {
@@ -315,6 +316,20 @@ Item {
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
+        }
+        function test_handle_closes_from_keyboard_and_assistive_press() {
+            const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
+            const spy = createTemporaryObject(handleSpy, root, {target: handle});
+            handle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(spy.count, 1, "Return closes, as the description promises");
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            compare(spy.count, 2, "keypad Enter closes too");
+            keyClick(Qt.Key_Space);
+            compare(spy.count, 3);
+            handle.Accessible.pressAction();
+            compare(spy.count, 4, "one assistive press closes once");
+            compare(handle.Accessible.role, Accessible.Button);
         }
         function test_standalone_handle() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});

@@ -196,6 +196,7 @@ Group {
                     text: "고정 외 지우기"
                     label: "고정하지 않은 모든 기록 지우기"
                     enabled: card.extras.recordingReady && card.extras.clipboardHistory.recent.length > 0
+                    disabledReason: card.extras.recordingReady ? "고정하지 않은 기록이 없습니다." : "기록을 준비하는 중입니다."
                     onClicked: card.askClear(true, clearRecent)
                 }
                 TouchButton {
@@ -206,6 +207,7 @@ Group {
                     Layout.preferredWidth: 1
                     text: "모든 기록 지우기"
                     enabled: card.extras.recordingReady && card.extras.history.length > 0
+                    disabledReason: card.extras.recordingReady ? "지울 기록이 없습니다." : "기록을 준비하는 중입니다."
                     onClicked: card.askClear(false, clearAll)
                 }
             }
@@ -293,6 +295,7 @@ Group {
                         label: text + ": " + record.preview
                         accent: record.pinned
                         enabled: record.pinned || card.extras.pinnedHistory.length < card.extras.pinLimit
+                        disabledReason: "고정은 " + card.extras.pinLimit + "개까지 할 수 있습니다. 다른 기록의 고정을 먼저 해제하세요."
                         Accessible.role: Accessible.CheckBox
                         Accessible.checkable: true
                         Accessible.checked: record.pinned

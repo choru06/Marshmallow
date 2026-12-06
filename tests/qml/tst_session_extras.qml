@@ -90,6 +90,31 @@ Item {
             compare(extras.history.length, 0);
             stop(watcher);
         }
+        function test_unavailable_clipboard_actions_say_why() {
+            card = cardComponent.createObject(root, {extras: extras});
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            const clearAll = findChild(card, "clipboardClearHistory");
+            verify(!clearAll.enabled);
+            compare(clearAll.Accessible.description, "지울 기록이 없습니다.");
+            for (let i = 0; i <= extras.pinLimit; ++i) send(watcher, {text: "기록 " + i});
+            for (let i = 0; i < extras.pinLimit; ++i) extras.togglePin("기록 " + i);
+            verify(clearAll.enabled);
+            compare(clearAll.Accessible.description, "");
+            const pins = [];
+            (function collect(item) {
+                if (item.objectName === "clipboardPinEntry") pins.push(item);
+                for (let i = 0; i < item.children.length; ++i) collect(item.children[i]);
+            })(card);
+            const blocked = pins.filter(pin => !pin.enabled);
+            compare(blocked.length, 1, "only the unpinned record waits for a free pin");
+            compare(blocked[0].Accessible.description,
+                    "고정은 " + extras.pinLimit + "개까지 할 수 있습니다. 다른 기록의 고정을 먼저 해제하세요.");
+            verify(pins.filter(pin => pin.enabled).every(pin => pin.Accessible.description === ""));
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_clipboard_pin_keyboard_clear_and_watcher_exit() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);
