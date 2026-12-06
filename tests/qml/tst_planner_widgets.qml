@@ -340,14 +340,13 @@ Item {
             try {
                 calendarScroll.width = 190;
                 calendar.select(calendar.today, true);
-                wait(20);
                 const copy = findChild(calendar, "calendarCopyDate");
                 const today = findChild(calendar, "calendarToday");
                 const relative = findChild(calendar, "calendarRelativeDay");
                 compare(relative.text, "오늘");
-                verify(copy.visible && copy.width >= 48 && copy.height >= 48);
-                verify(today.width >= 48 && today.height >= 48);
-                verify(copy.mapToItem(calendar, 0, 0).y > relative.mapToItem(calendar, 0, 0).y);
+                tryVerify(() => copy.visible && copy.width >= 48 && copy.height >= 48
+                    && today.width >= 48 && today.height >= 48
+                    && copy.mapToItem(calendar, 0, 0).y > relative.mapToItem(calendar, 0, 0).y);
                 mouseClick(copy);
                 compare(Quickshell.clipboardText, "2024-02-28");
                 mouseClick(today);
