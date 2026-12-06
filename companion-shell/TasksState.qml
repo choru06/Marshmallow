@@ -1,4 +1,5 @@
 import QtQuick
+import "TasksLogic.js" as Logic
 
 // Task contents are private Config data, never part of an appearance profile.
 // Every operation starts from the latest queued snapshot so screens and rapid
@@ -74,6 +75,15 @@ QtObject {
         }
         if (item.text === text) { message = ""; return true; }
         return save(values.map(value => value.id === id ? {id: value.id, text: text, done: value.done} : value));
+    }
+    function moveTask(id, direction, neighborId) {
+        if (!writable) { message = "현재 설정 파일에는 할 일을 저장할 수 없습니다."; return false; }
+        const reordered = Logic.moveTask(currentItems(), id, direction, neighborId);
+        if (!reordered) {
+            message = "할 일 순서가 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
+        return save(reordered);
     }
     function toggle(id) {
         const values = currentItems();

@@ -65,16 +65,49 @@ ColumnLayout {
         draftReady = true;
         theme.checkpointTaskEditor(claimedDraftKey, draftOwner, draftSnapshot);
     }
+    // Explicit ordering uses the full list and replaces the two row actions.
+    property bool ordering: false
+    property var pendingMove: null
+    readonly property bool canOrder: rowLimit === 0 && !searchOpen
+        && (tasks.showCompleted || tasks.completedCount === 0) && tasks.items.length > 1
+        && tasks.writable && !submitting && !editId && !pendingClear.length
+        && !(clearBar && clearBar.confirming)
+    onCanOrderChanged: if (!canOrder && ordering) closeOrder(false)
+    function closeOrder(restoreFocus) {
+        ordering = false;
+        if (restoreFocus) {
+            if (orderToggle.visible && orderToggle.enabled) orderToggle.forceActiveFocus(Qt.TabFocusReason);
+            else entry.forceActiveFocus(Qt.TabFocusReason);
+        }
+    }
+    function moveRow(id, direction, neighborId) {
+        if (!ordering || !canOrder || pendingMove || tasks.saving) return;
+        submissionMessage = "";
+        if (!tasks.moveTask(id, direction, neighborId)) return;
+        pendingMove = {id:id, direction:direction, neighborId:neighborId};
+        Qt.callLater(() => {
+            if (widget.ordering && widget.visible) widget.focusTask(id);
+            widget.resolveMove();
+        });
+    }
+    function resolveMove() {
+        if (!pendingMove || tasks.saving) return;
+        const move = pendingMove;
+        pendingMove = null;
+        submissionMessage = Logic.moveConfirmed(tasks.savedItems, move.id, move.direction, move.neighborId)
+            ? "할 일 순서를 저장했습니다." : "할 일 순서를 저장하지 못했거나 다른 화면에서 바뀌었습니다. 다시 확인하세요.";
+    }
     property var clearTarget: []
     property var pendingClear: []
     readonly property string completedSignature: JSON.stringify(tasks.completedSnapshot())
     readonly property bool canClear: rowLimit === 0 && !searchOpen && tasks.writable && !submitting
-        && editId === "" && pendingClear.length === 0 && tasks.completedCount > 0
+        && editId === "" && !ordering && !pendingMove && pendingClear.length === 0 && tasks.completedCount > 0
     onCompletedSignatureChanged: checkClearConfirmation()
     onCanClearChanged: checkClearConfirmation()
     onVisibleChanged: if (!visible) {
         if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
         if (searchOpen) closeSearch(false);
+        if (ordering) closeOrder(false);
     }
     function checkClearConfirmation() {
         if (clearBar && clearBar.confirming && (!canClear || !tasks.sameCompleted(clearTarget)))
@@ -133,6 +166,7 @@ ColumnLayout {
     onRowLimitChanged: if (rowLimit > 0 && searchOpen) closeSearch(false)
     function openSearch() {
         if (rowLimit !== 0) return;
+        if (ordering) closeOrder(false);
         searchOpen = true;
         taskSearch.forceActiveFocus(Qt.TabFocusReason);
     }
@@ -209,7 +243,9 @@ ColumnLayout {
         }
     }
     Keys.onEscapePressed: event => {
-        if (!editId || entry.inputMethodComposing) { event.accepted = false; return; }
+        if (entry.inputMethodComposing) { event.accepted = false; return; }
+        if (ordering) { closeOrder(true); event.accepted = true; return; }
+        if (!editId) { event.accepted = false; return; }
         // A save already accepted by Config cannot be cancelled here.
         if (!pendingEditText) finishEdit(true, "");
     }
@@ -318,6 +354,13 @@ ColumnLayout {
     // Arrow keys, Home and End move between rows; F2 or Enter edits and
     // Delete removes through the row's own buttons, so their rules apply.
     function rowKey(index, event) {
+        if (ordering && (event.modifiers & ~Qt.KeypadModifier) === Qt.ControlModifier
+                && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+            event.accepted = true;
+            const row = rows.itemAt(index);
+            if (row && !event.isAutoRepeat) row.requestMove(event.key === Qt.Key_Up ? -1 : 1);
+            return;
+        }
         const action = Logic.rowKeyAction(event.key, event.modifiers);
         if (!action) return;
         event.accepted = true;
@@ -346,8 +389,8 @@ ColumnLayout {
     Connections {
         target: widget.theme
         ignoreUnknownSignals: true
-        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
-        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); Qt.callLater(widget.resolveUndo); }
+        function onOptionsSaved(snapshot) { widget.resolveSubmission(); widget.resolveClear(); widget.resolveMove(); Qt.callLater(widget.resolveUndo); }
+        function onOptionsSaveFailed() { widget.resolveSubmission(); widget.resolveClear(); widget.resolveMove(); Qt.callLater(widget.resolveUndo); }
     }
     RowLayout {
         Layout.fillWidth: true
@@ -467,6 +510,24 @@ ColumnLayout {
             text: widget.searchOpen ? "검색 닫기" : "할 일 검색"
             onClicked: widget.searchOpen ? widget.closeSearch(true) : widget.openSearch()
         }
+        TouchButton {
+            id: orderToggle
+            objectName: "taskOrderToggle"
+            theme: widget.theme
+            plain: !widget.ordering
+            accent: widget.ordering
+            Layout.fillWidth: true
+            baseHeight: 48
+            visible: widget.canOrder || widget.ordering
+            text: widget.ordering ? "순서 변경 끝" : "순서 변경"
+            Accessible.checkable: true
+            Accessible.checked: widget.ordering
+            enabled: widget.ordering || (widget.canOrder && !widget.pendingMove)
+            onClicked: {
+                if (widget.ordering) widget.closeOrder(true);
+                else if (widget.canOrder) widget.ordering = true;
+            }
+        }
         Text {
             objectName: "taskSearchCount"
             visible: widget.searchOpen
@@ -518,7 +579,7 @@ ColumnLayout {
         id: clearBar
         objectName: "taskClearConfirmation"
         theme: widget.theme
-        visible: widget.rowLimit === 0 && !widget.searchOpen && (tasks.completedCount > 0 || confirming)
+        visible: widget.rowLimit === 0 && !widget.searchOpen && !widget.ordering && (tasks.completedCount > 0 || confirming)
         message: "완료한 할 일 " + widget.clearTarget.length + "개를 삭제합니다. 진행 중인 할 일은 유지합니다. 되돌릴 수 없습니다."
         confirmText: "삭제"
         onConfirmed: widget.acceptClear()
@@ -553,8 +614,16 @@ ColumnLayout {
                 editButton.forceActiveFocus(Qt.TabFocusReason);
                 return true;
             }
-            function requestEdit() { if (editButton.enabled) widget.beginEdit(taskId); }
-            function requestRemove() { if (removeButton.enabled) widget.changeTask(taskId, true); }
+            function requestEdit() { if (editButton.visible && editButton.enabled) widget.beginEdit(taskId); }
+            function requestRemove() { if (removeButton.visible && removeButton.enabled) widget.changeTask(taskId, true); }
+            function neighborId(direction) {
+                const neighbor = widget.shownItems[index + direction];
+                return neighbor ? neighbor.id : "";
+            }
+            function requestMove(direction, expectedNeighbor) {
+                const neighbor = expectedNeighbor === undefined ? neighborId(direction) : expectedNeighbor;
+                if (neighbor) widget.moveRow(taskId, direction, neighbor);
+            }
             Button {
                 id: complete
                 objectName: "taskToggle_" + taskRow.taskId
@@ -569,7 +638,8 @@ ColumnLayout {
                 Accessible.checkable: true
                 Accessible.checked: taskRow.taskDone
                 Accessible.description: (taskRow.taskDone ? "완료함" : "진행 중")
-                    + ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제"
+                    + (widget.ordering ? ". Ctrl+위 또는 아래 방향키로 순서 변경, Space 완료 전환"
+                                       : ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제")
                 Accessible.onToggleAction: complete.click()
                 Keys.onPressed: event => widget.rowKey(taskRow.index, event)
                 onClicked: widget.changeTask(taskRow.taskId, false)
@@ -625,6 +695,7 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignTop
                 baseHeight: 50
                 plain: true
+                visible: !widget.ordering
                 enabled: tasks.writable && !widget.submitting && widget.editId === ""
                 symbol: "edit"
                 label: taskRow.taskLabel + " 수정"
@@ -638,10 +709,55 @@ ColumnLayout {
                 Layout.alignment: Qt.AlignTop
                 baseHeight: 50
                 plain: true
+                visible: !widget.ordering
                 enabled: tasks.writable && widget.editId !== taskRow.taskId
                 symbol: "window-close"
                 label: taskRow.taskLabel + " 삭제"
                 onClicked: widget.changeTask(taskRow.taskId, true)
+            }
+            TouchButton {
+                objectName: "taskMoveUp_" + taskRow.taskId
+                theme: widget.theme
+                visible: widget.ordering
+                Layout.preferredWidth: 48
+                Layout.alignment: Qt.AlignTop
+                baseHeight: 50
+                plain: true
+                text: "↑"
+                label: taskRow.taskLabel + " 위로 이동"
+                enabled: widget.canOrder && !widget.pendingMove && !tasks.saving && taskRow.index > 0
+                // A keyed row can survive a change in neighbours during a
+                // pointer press. Do not reinterpret that press against them.
+                property var pressedNeighbor: null
+                onPressed: pressedNeighbor = taskRow.neighborId(-1)
+                onCanceled: pressedNeighbor = null
+                onClicked: {
+                    const expected = pressedNeighbor === null ? taskRow.neighborId(-1) : pressedNeighbor;
+                    pressedNeighbor = null;
+                    taskRow.requestMove(-1, expected);
+                }
+            }
+            TouchButton {
+                objectName: "taskMoveDown_" + taskRow.taskId
+                theme: widget.theme
+                visible: widget.ordering
+                Layout.preferredWidth: 48
+                Layout.alignment: Qt.AlignTop
+                baseHeight: 50
+                plain: true
+                text: "↓"
+                label: taskRow.taskLabel + " 아래로 이동"
+                enabled: widget.canOrder && !widget.pendingMove && !tasks.saving && taskRow.index + 1 < rows.count
+                // A keyed row can survive a change in neighbours during a
+                // pointer press. Do not reinterpret that press against them.
+                property var pressedNeighbor: null
+                onPressed: pressedNeighbor = taskRow.neighborId(1)
+                onCanceled: pressedNeighbor = null
+                onClicked: {
+                    const expected = pressedNeighbor === null ? taskRow.neighborId(1) : pressedNeighbor;
+                    pressedNeighbor = null;
+                    taskRow.requestMove(1, expected);
+                }
             }
         }
     }
@@ -702,7 +818,7 @@ ColumnLayout {
         visible: text !== ""
         objectName: "tasksStatus"
         // Only this list's own results: a theme or preset message from another sheet never shows here.
-        text: widget.submitting || widget.pendingClear.length > 0 || widget.pendingUndo !== "" ? "저장 중…" : widget.submissionMessage || tasks.message || ""
+        text: widget.submitting || widget.pendingClear.length > 0 || widget.pendingUndo !== "" || widget.pendingMove !== null ? "저장 중…" : widget.submissionMessage || tasks.message || ""
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.theme.berry

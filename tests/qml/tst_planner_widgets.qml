@@ -68,6 +68,8 @@ Item {
             tasks.pendingAdd = "";
             tasks.pendingEditText = "";
             tasks.pendingClear = [];
+            tasks.pendingMove = null;
+            tasks.closeOrder(false);
             tasks.pendingUndo = "";
             tasks.pendingUndoFocus = false;
             tasks.undoStack = [];
@@ -338,14 +340,13 @@ Item {
             try {
                 calendarScroll.width = 190;
                 calendar.select(calendar.today, true);
-                wait(20);
                 const copy = findChild(calendar, "calendarCopyDate");
                 const today = findChild(calendar, "calendarToday");
                 const relative = findChild(calendar, "calendarRelativeDay");
                 compare(relative.text, "오늘");
-                verify(copy.visible && copy.width >= 48 && copy.height >= 48);
-                verify(today.width >= 48 && today.height >= 48);
-                verify(copy.mapToItem(calendar, 0, 0).y > relative.mapToItem(calendar, 0, 0).y);
+                tryVerify(() => copy.visible && copy.width >= 48 && copy.height >= 48
+                    && today.width >= 48 && today.height >= 48
+                    && copy.mapToItem(calendar, 0, 0).y > relative.mapToItem(calendar, 0, 0).y);
                 mouseClick(copy);
                 compare(Quickshell.clipboardText, "2024-02-28");
                 mouseClick(today);
@@ -522,6 +523,69 @@ Item {
             compare(JSON.parse(store.persistedText).tasks[1].text, "다른 화면의 할 일");
             config.applyOptions(config.normalized(JSON.parse(store.persistedText)));
             compare(firstScreen.items[1].id, b, "reloaded data keeps stable task IDs");
+        }
+        function test_task_reorder_persists_and_rejects_stale_neighbour() {
+            const a = firstScreen.add("첫째");
+            const b = secondScreen.add("둘째");
+            const c = firstScreen.add("셋째");
+            verify(secondScreen.toggle(b));
+            verify(firstScreen.moveTask(c, -1, b));
+            verify(!secondScreen.moveTask(c, -1, b));
+            verify(secondScreen.rename(b, "둘째", "수정한 둘째"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), [a,c,b].join(","));
+            compare(config.tasks[2].text, "수정한 둘째");
+            verify(config.tasks[2].done);
+            config.applyOptions(config.normalized(JSON.parse(store.persistedText)));
+            compare(firstScreen.items.map(item => item.id).join(","), [a,c,b].join(","));
+        }
+        function test_task_reorder_controls_save_focus_failure_and_filters() {
+            config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:true,tasks:[
+                {id:"a",text:"첫째",done:false},{id:"b",text:"둘째",done:true},{id:"c",text:"셋째",done:false}
+            ]}));
+            root.panel = "tasks";
+            entry.text = "작성 중";
+            wait(20);
+            const toggle = findChild(tasks,"taskOrderToggle");
+            verify(toggle && toggle.visible && toggle.height >= 48);
+            mouseClick(toggle);
+            tryCompare(tasks,"ordering",true);
+            const row = findChild(tasks,"taskToggle_c");
+            verify(!!row);
+            const up = findChild(tasks,"taskMoveUp_c");
+            verify(up && up.visible && up.enabled && up.width >= 48 && up.height >= 48);
+            verify(!findChild(tasks,"taskMoveUp_a").enabled);
+            verify(!findChild(tasks,"taskMoveDown_c").enabled);
+            verify(!findChild(tasks,"taskEdit_c").visible);
+            mouseClick(up);
+            tryCompare(findChild(tasks,"tasksStatus"),"text","저장 중…");
+            compare(config.tasks.map(item=>item.id).join(","),"a,b,c");
+            finishWrites();
+            tryCompare(findChild(tasks,"tasksStatus"),"text","할 일 순서를 저장했습니다.");
+            compare(config.tasks.map(item=>item.id).join(","),"a,c,b");
+            tryVerify(() => findChild(tasks,"taskToggle_c").activeFocus);
+            compare(findChild(tasks,"taskToggle_c"),row,"keyed row survives the move");
+            keyClick(Qt.Key_Up,Qt.ControlModifier);
+            compare(tasks.state.items.map(item=>item.id).join(","),"c,a,b");
+            store.failSave();
+            tryVerify(() => tasks.pendingMove === null);
+            compare(config.tasks.map(item=>item.id).join(","),"a,c,b");
+            verify(findChild(tasks,"tasksStatus").text.includes("저장하지 못"));
+            compare(entry.text,"작성 중");
+            findChild(tasks,"taskToggle_c").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            tryCompare(tasks,"ordering",false);
+            verify(toggle.activeFocus);
+            verify(config.setOption("tasksShowCompleted",false));
+            finishWrites();
+            tryCompare(toggle,"visible",false);
+            verify(config.setOption("tasksShowCompleted",true));
+            finishWrites();
+            mouseClick(toggle);
+            tryCompare(tasks,"ordering",true);
+            mouseClick(findChild(tasks,"taskSearchToggle"));
+            tryCompare(tasks,"ordering",false);
+            tryCompare(tasks,"searchOpen",true);
         }
         function test_task_rename_preserves_identity_order_and_latest_completion() {
             const a = firstScreen.add("첫째");
