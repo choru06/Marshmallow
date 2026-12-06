@@ -93,7 +93,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -556,6 +556,44 @@ QtObject {
         self.assertEqual(len(value(self.daemon,"writes")),2)
         self.assertEqual(self.worker_a.property("starts"),0)
         self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_native_audio_during_wifi_on_same_and_other_output(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(call(self.a,"runAction","volume","70"))
+        self.assertEqual(self.audio.property("writes"),1)
+        call(self.b,"runAction","volume","65")
+        self.assertEqual(self.audio.property("writes"),1, "same audio lease is shared across outputs")
+        self.assertEqual(value(self.b,"actionQueue"),[["volume","65"]])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        QTest.qWait(220)
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertEqual(self.audio.property("writes"),2, "other output need not wait for Wi-Fi")
+        QTest.qWait(220)
+        self.assertEqual(value(self.state,"value")["sound"]["value"],65)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.reply_radio(True)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state,"value")["sound"]["value"],65)
+        self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_native_radio_during_audio_observation_keeps_audio_lease(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState",self.audio)
+        call(self.a,"runAction","volume","70")
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.reply_radio(True)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state,"value")["sound"]["value"],70)
+        self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
 
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()

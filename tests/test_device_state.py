@@ -140,6 +140,40 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
+        audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        network = call(self.state,"beginScopedMutation",self.owners[1],"network")
+        self.assertGreater(audio,0)
+        self.assertGreater(network,audio)
+        self.assertEqual(call(self.state,"beginScopedMutation",self.owners[1],"audio"),0)
+        self.assertEqual(call(self.state,"beginMutation",self.owners[0]),0)
+        call(self.state,"finishMutation",network,{"ok":True,"value":{"wifi":{"enabled":False,"name":""}}})
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":73,"muted":False}}})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(value(self.state,"value")["wifi"]["enabled"])
+        self.assertEqual(value(self.state,"value")["sound"]["value"],73)
+        exclusive = call(self.state,"beginMutation",self.owners[0])
+        self.assertGreater(exclusive,network)
+        self.assertEqual(call(self.state,"beginScopedMutation",self.owners[1],"audio"),0)
+
+    def test_scoped_reply_rejects_foreign_fields_and_late_tokens(self):
+        audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        network = call(self.state,"beginScopedMutation",self.owners[1],"network")
+        previous = copy.deepcopy(value(self.state,"value"))
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":90,"muted":False},"brightness":99}})
+        self.assertEqual(value(self.state,"value"),previous)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertTrue(self.state.property("stale"))
+        next_audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
+        self.assertGreater(next_audio,audio)
+        call(self.state,"finishMutation",audio,{"ok":True,"value":{"sound":{"value":90,"muted":False}}})
+        self.assertEqual(value(self.state,"value"),previous)
+        call(self.state,"forget",self.owners[0])
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.state,"finishMutation",network,{"ok":True,"value":{"wifi":{"enabled":False,"name":""}}})
+        self.assertFalse(self.state.property("mutationBusy"))
+
     def test_wifi_disconnect_identity_requires_active_row_and_exact_format(self):
         uuid = "11111111-1111-1111-1111-111111111111"
         row = {"name": "Home", "active": True}
