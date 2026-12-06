@@ -333,11 +333,16 @@ Item {
             compare(card.expandedId, "");
             card.toggleDetails(second.id);
             compare(card.expandedId, second.id);
+            const retained = findChild(card, "recentDetails_" + second.id);
             card.refresh();
+            compare(card.expandedId, second.id);
+            verify(!retained.enabled);
             reply({ok:true,value:{rows:[first,second]}});
             tryCompare(card, "busy", false);
             verify(card.compact);
-            compare(card.expandedId, "");
+            compare(card.expandedId, second.id);
+            compare(findChild(card, "recentDetails_" + second.id), retained);
+            verify(retained.enabled);
             toggle.clicked();
             verify(!card.compact);
             verify(findChild(card, "recentOpen_" + key).visible);
@@ -346,6 +351,43 @@ Item {
             card.requested = false;
             verify(!card.compact);
             compare(card.expandedId, "");
+        }
+        function test_refresh_keeps_rows_until_validated_and_clears_on_failure() {
+            card.requested = true;
+            const first = row(true);
+            const second = {id: "b".repeat(64), name: "alpha.txt", folder: "/home/user/Work", canOpen: true};
+            reply({ok:true,value:{rows:[first,second]}});
+            tryCompare(card, "busy", false);
+            const button = findChild(card, "recentOpen_" + key);
+            const secondButton = findChild(card, "recentOpen_" + second.id);
+            verify(button && secondButton);
+            card.sortMode = "name";
+            compare(findChild(card, "recentOpen_" + key), button);
+            compare(findChild(card, "recentOpen_" + second.id), secondButton);
+            card.refresh();
+            verify(card.busy);
+            compare(card.shownRows.length, 2);
+            verify(!button.enabled && !secondButton.enabled);
+            const serial = request.serial;
+            card.copyRecord(key, "path");
+            card.select(key, "file");
+            compare(copied, "");
+            compare(request.serial, serial);
+            const updated = Object.assign({}, first, {canOpen: false});
+            reply({ok:true,value:{rows:[second,updated]}});
+            tryCompare(card, "busy", false);
+            compare(findChild(card, "recentOpen_" + key), button);
+            compare(findChild(card, "recentOpen_" + second.id), secondButton);
+            verify(!button.visible && secondButton.enabled);
+            card.refresh();
+            reply({ok:false,message:"읽기 실패"});
+            tryCompare(card, "busy", false);
+            compare(card.recentRows.length, 0);
+            compare(card.expandedId, "");
+            tryVerify(() => findChild(card, "recentOpen_" + key) === null);
+            compare(card.message, "읽기 실패");
+            card.copyRecord(key, "path");
+            compare(copied, "");
         }
         function test_properties_explicit_request_and_identity_guard() {
             card.requested = true;
