@@ -19,6 +19,31 @@ Item {
     property string recheckMessage: ""
     property bool historyExpanded: false
     property string selectedPath: ""
+    property string resultNotice: ""
+    function resultTarget() {
+        return visible && !captureState.busy && !captureState.opening ? selectedCapture : null;
+    }
+    function applyResultAction(kind, target) {
+        if (!visible || captureState.busy || captureState.opening
+                || !History.sameTarget(captureState.recentCaptures,selectedCapture,target)) {
+            if (visible) resultNotice = "선택한 캡처가 바뀌었습니다. 다시 누르세요.";
+            return false;
+        }
+        resultNotice = "";
+        if (kind === "image") return captureState.copyCaptureImage(target.path);
+        if (kind === "file" || kind === "folder") return captureState.openCapture(kind,target.path);
+        if (kind === "copy") return captureState.copyCapturePath(target.path);
+        if (kind !== "forget") return false;
+        // Move focus before removal hides or disables the source button.
+        const fallback = captureState.recentCaptures.length > 1 ? historyToggle
+            : captureState.available ? startButton : recheckButton;
+        if (fallback.visible && fallback.enabled) fallback.forceActiveFocus(Qt.TabFocusReason);
+        if (!captureState.forgetRecent(target.path)) return false;
+        // Keep an explicit invalid selection when other captures remain. A
+        // new target requires a deliberate list choice or Latest action.
+        if (captureState.recentCaptures.length) selectedPath = target.path;
+        return true;
+    }
     readonly property var historyRows: historyExpanded ? captureState.recentCaptures : []
     property bool historyReady: false
     ListModel { id: historyModel }
@@ -67,10 +92,12 @@ Item {
     }
     readonly property var selectedCapture: selectedPath === "" ? captureState.lastCapture
         : captureState.lookupCapture(selectedPath)
+    onSelectedCaptureChanged: resultNotice = ""
     onVisibleChanged: if (!visible) {
         if (!captureProbe.running) recheckMessage = "";
         historyExpanded = false;
         selectedPath = "";
+        resultNotice = "";
         if (delayField) delayField.text = String(captureState.delaySeconds);
     }
     Connections {
@@ -536,6 +563,7 @@ Item {
                                     ["copy", "경로 복사", "파일 경로 복사"]]
                             TouchButton {
                                 required property var modelData
+                                property var pressedTarget
                                 objectName: "captureResult_" + modelData[0]
                                 theme: panel.theme
                                 text: modelData[1]
@@ -546,17 +574,39 @@ Item {
                                 Layout.minimumWidth: 48
                                 baseHeight: 50
                                 enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
+                                onPressed: pressedTarget = panel.resultTarget()
+                                onCanceled: pressedTarget = undefined
                                 onClicked: {
-                                    // An invalidated selection cannot fall through to a different file.
-                                    if (!panel.selectedCapture) return;
-                                    const path = panel.selectedCapture.path;
-                                    if (modelData[0] === "image") panel.captureState.copyCaptureImage(path);
-                                    else if (modelData[0] === "file" || modelData[0] === "folder")
-                                        panel.captureState.openCapture(modelData[0], path);
-                                    else panel.captureState.copyCapturePath(path);
+                                    const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                                    pressedTarget = undefined;
+                                    panel.applyResultAction(modelData[0],target);
                                 }
                             }
                         }
+                    }
+                    TouchButton {
+                        id: forgetButton
+                        objectName: "captureForgetSelected"
+                        property var pressedTarget
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        visible: panel.historyExpanded
+                        enabled: !!panel.selectedCapture && !panel.captureState.busy && !panel.captureState.opening
+                        plain: true
+                        text: "선택 기록 제외"
+                        label: "선택한 캡처만 기록에서 제외, 파일은 유지"
+                        onPressed: pressedTarget = panel.resultTarget()
+                        onCanceled: pressedTarget = undefined
+                        onClicked: {
+                            const target = pressedTarget === undefined ? panel.resultTarget() : pressedTarget;
+                            pressedTarget = undefined;
+                            panel.applyResultAction("forget",target);
+                        }
+                    }
+                    Caption {
+                        visible: panel.resultNotice !== ""
+                        text: panel.resultNotice
+                        Accessible.role: Accessible.AlertMessage
                     }
                     TouchButton {
                         objectName: "captureClearHistory"
@@ -577,7 +627,7 @@ Item {
                     }
                     Caption {
                         visible: panel.historyExpanded
-                        text: "기록만 지웁니다. 저장한 파일은 남습니다."
+                        text: "선택 기록 제외 또는 전체 기록 지우기는 목록만 바꿉니다. 저장한 파일은 남습니다."
                     }
                 }
             }
