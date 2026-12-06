@@ -138,6 +138,17 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_wifi_disconnect_identity_requires_active_row_and_exact_format(self):
+        uuid = "11111111-1111-1111-1111-111111111111"
+        row = {"name": "Home", "active": True}
+        self.assertTrue(self.call_json("validPartial", {"wifiList": [row]}))
+        self.assertTrue(self.call_json("validPartial", {"wifiList": [{**row, "disconnectId": uuid + "@7"}]}))
+        for token in (uuid, uuid + "@0", uuid + "@07", uuid + "@٧", uuid + "@7\n", None):
+            with self.subTest(token=token):
+                self.assertFalse(self.call_json("validPartial", {"wifiList": [{**row, "disconnectId": token}]}))
+        self.assertFalse(self.call_json("validPartial", {
+            "wifiList": [{**row, "active": False, "disconnectId": uuid + "@7"}]}))
+
     def test_native_metrics_take_priority_and_failed_observation_stays_unknown(self):
         reading = {"cpuPercent": 32, "memPercent": 75, "memUsedMb": 6, "memTotalMb": 8}
         fallback = {**reading, "cpuPercent": 9}

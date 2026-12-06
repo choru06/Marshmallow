@@ -670,6 +670,7 @@ Item {
     property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool autoLockExpanded: false
+    property bool systemTimeExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
@@ -895,6 +896,7 @@ Item {
         startupAppsExpanded = false;
         recentFilesExpanded = false;
         autoLockExpanded = false;
+        systemTimeExpanded = false;
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -1974,6 +1976,30 @@ Item {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
                                         } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
+                                    }
+                                }
+                                ActionButton {
+                                    readonly property string targetId: typeof entryRow.modelData.disconnectId === "string"
+                                        ? entryRow.modelData.disconnectId : ""
+                                    objectName: "wifiDisconnect_" + targetId
+                                    visible: radioDrawer.isWifi && controls.stateModel.standaloneMode === true
+                                        && controls.wifiState === "connected" && entryRow.modelData.active === true
+                                        && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}@[1-9][0-9]{0,19}$/.test(targetId)
+                                    enabled: visible && radioDrawer.expanded && controls.wifiConnecting === ""
+                                        && controls.nearbyJoining === "" && !nearbyScan.running
+                                        && controls.stateModel.deviceState?.mutationBusy !== true
+                                        && controls.stateModel.deviceState?.stale !== true
+                                    plain: true
+                                    text: controls.stateModel.wifiDisconnecting === targetId ? "해제 중…" : "연결 해제"
+                                    label: entryRow.modelData.name + " Wi-Fi 연결 해제"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.minimumWidth: implicitWidth
+                                    onClicked: {
+                                        if (!enabled || !radioDrawer.entries?.some(row => row.active === true
+                                                && row.disconnectId === targetId)) return;
+                                        // The active row can disappear as soon as the state is published.
+                                        controls.focusControl("wifiSettings");
+                                        controls.stateModel.runAction("wifi-disconnect", targetId);
                                     }
                                 }
                                 ActionButton {
@@ -3344,6 +3370,26 @@ Item {
                 AutoLockCard {
                     theme: controls.theme
                     policy: controls.autoLock
+                }
+            }
+
+            DisclosureRow {
+                id: systemTimeToggle
+                objectName: "systemTimeToggle"
+                visible: controls.stateModel.standaloneMode === true
+                text: qsTr("날짜와 시간")
+                label: text
+                symbol: "calendar"
+                expanded: controls.systemTimeExpanded
+                onClicked: controls.systemTimeExpanded = !controls.systemTimeExpanded
+            }
+            Reveal {
+                expanded: controls.systemTimeExpanded && systemTimeToggle.visible
+                opener: () => { controls.systemTimeExpanded = true; }
+                SystemTimeCard {
+                    objectName: "systemTimeCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.systemTimeExpanded && systemTimeToggle.visible
                 }
             }
 

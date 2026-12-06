@@ -309,6 +309,11 @@ Item {
             verify(firefox !== null);
             compare(firefox.label, "Firefox");
             compare(firefox.value, 80);
+            playerAudio.volume = 1.30;
+            compare(firefox.value, 100, "writes stay within the slider range");
+            compare(firefox.Accessible.description, "130%");
+            compare(playerAudio.volume, 1.30, "showing the stream never changes its gain");
+            playerAudio.volume = 0.8;
             firefox.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Left);
             fuzzyCompare(playerAudio.volume, 0.75, 0.001);
