@@ -558,6 +558,70 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn dynamic_tiling_reflows_when_committed_client_size_hints_change() {
+    let config = std::env::temp_dir().join(format!("mm-hint-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write hint config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "hint first");
+    map_toplevel(&mut queue, &mut client, &first, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "initial fill", |c| c.toplevel_size == Some(OUTPUT_SIZE));
+
+    let (_second_connection, mut second_queue, mut second_client) = compositor.connect();
+    let second_qh = second_queue.handle();
+    let second = create_toplevel(&second_client, &second_qh, "hint second");
+    map_toplevel(&mut second_queue, &mut second_client, &second, (300, 200), 0xff_ff_00_00);
+    let columns = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    let rows = (OUTPUT_SIZE.0, OUTPUT_SIZE.1 / 2);
+    wait_until(&mut queue, &mut client, "first column", |c| c.toplevel_size == Some(columns));
+    wait_until(&mut second_queue, &mut second_client, "second column", |c| c.toplevel_size == Some(columns));
+
+    fn acknowledge(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+        let (surface, serial) = client.xdg_configure.take().expect("tile configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("tile commit");
+    }
+    acknowledge(&mut queue, &mut client, &first, columns);
+    acknowledge(&mut second_queue, &mut second_client, &second, columns);
+
+    // Hints are double-buffered. Sending the request alone must not reflow.
+    first.toplevel.set_min_size(OUTPUT_SIZE.0 * 3 / 4, 0);
+    queue.roundtrip(&mut client).expect("uncommitted hint");
+    second_queue.roundtrip(&mut second_client).expect("peer roundtrip");
+    assert_eq!(client.toplevel_size, Some(columns));
+    assert_eq!(second_client.toplevel_size, Some(columns));
+
+    first.surface.commit();
+    wait_until(&mut queue, &mut client, "first row after hint", |c| c.toplevel_size == Some(rows));
+    wait_until(&mut second_queue, &mut second_client, "second row after hint", |c| c.toplevel_size == Some(rows));
+    acknowledge(&mut queue, &mut client, &first, rows);
+    acknowledge(&mut second_queue, &mut second_client, &second, rows);
+
+    // A normal buffer/damage commit with unchanged hints must not configure
+    // either client again or cause another layout transaction.
+    client.xdg_configure = None;
+    second_client.xdg_configure = None;
+    first.surface.damage_buffer(0, 0, 1, 1);
+    first.surface.commit();
+    queue.roundtrip(&mut client).expect("unchanged hint");
+    second_queue.roundtrip(&mut second_client).expect("unchanged peer");
+    assert!(client.xdg_configure.is_none());
+    assert!(second_client.xdg_configure.is_none());
+
+    first.toplevel.set_min_size(0, 0);
+    first.surface.commit();
+    wait_until(&mut queue, &mut client, "first column restored", |c| c.toplevel_size == Some(columns));
+    wait_until(&mut second_queue, &mut second_client, "second column restored", |c| c.toplevel_size == Some(columns));
+}
+
+#[test]
 fn dynamic_grid_reflows_five_real_clients_back_to_four_quadrants() {
     let config = std::env::temp_dir().join(format!("mm-grid-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write grid config");

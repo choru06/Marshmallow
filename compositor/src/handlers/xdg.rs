@@ -276,6 +276,8 @@ impl State {
         if let Some(window) = mapped {
             if !has_buffer(surface) {
                 self.unmap_window(&window);
+            } else {
+                self.auto_layout_hints_changed(&window);
             }
             return;
         }

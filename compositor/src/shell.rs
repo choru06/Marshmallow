@@ -38,6 +38,8 @@ use crate::{
 struct WindowExtra {
     /// Original floating geometry, preserved across snap/maximize/fullscreen.
     placement: PlacementMemory,
+    /// Last committed size hints considered by automatic layout.
+    auto_layout_limits: Option<SizeLimits>,
     /// Where the window was when minimized or hidden on another workspace.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -661,6 +663,21 @@ impl State {
         self.auto_layout_dirty = self.stack.auto_layout_enabled();
     }
 
+    /// Called only for a mapped toplevel's own commit. Avoid the size-hint
+    /// lookup in floating workspaces and never react to subsurface damage.
+    pub(crate) fn auto_layout_hints_changed(&mut self, window: &Window) {
+        if !self.stack.auto_layout_enabled() || !self.stack.is_visible(window) {
+            return;
+        }
+        let limits = window_size_limits(window);
+        let changed = with_extra(window, |extra| {
+            extra.auto_layout_limits.replace(limits) != Some(limits)
+        });
+        if changed {
+            self.request_auto_layout();
+        }
+    }
+
     pub fn can_toggle_auto_layout(&self) -> bool {
         self.can_toggle_desktop()
             && !self.seat.keyboard_shortcuts_inhibited()
@@ -710,7 +727,11 @@ impl State {
             // A fixed window's eventual state change schedules a new attempt.
             return;
         }
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(|window| {
+            let limits = window_size_limits(window);
+            with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
+            limits
+        }).collect();
         let Some(sides) = auto_tile_plan(self.usable_area(), &limits) else { return; };
         let mut changed = false;
         for (window, side) in windows.into_iter().zip(sides) {
