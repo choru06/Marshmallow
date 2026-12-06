@@ -201,7 +201,6 @@ impl Dispatch<MembershipManager, ()> for State {
             window_workspace::Event::Begin { available, can_move } => s.membership_feed.begin(available, can_move),
             window_workspace::Event::Member { identifier, workspace } => s.membership_feed.member(identifier, workspace),
             window_workspace::Event::Done => s.membership_feed.done(),
-            _ => ()
         }
     }
 }

@@ -333,7 +333,12 @@ impl State {
             return false;
         }
         let was_visible = self.stack.is_visible(window);
-        if !self.stack.move_to_workspace(window, workspace) {
+        let moved = if was_visible {
+            self.stack.move_visible_to_workspace(window, workspace)
+        } else {
+            self.stack.move_to_workspace(window, workspace)
+        };
+        if !moved {
             return false;
         }
         self.clear_drag_snap_for(window);

@@ -84,7 +84,6 @@ impl Dispatch<Manager, ()> for State {
                 if let Some(window) = window { state.move_window_to_workspace(&window, destination); }
             }
             Request::Destroy => state.membership_subscribers.retain(|manager| manager != resource),
-            _ => {}
         }
     }
 }

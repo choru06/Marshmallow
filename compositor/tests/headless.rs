@@ -356,7 +356,6 @@ impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for Client {
                 assert!(state.membership_pending.insert(identifier,workspace).is_none());
             }
             membership::Event::Done => state.membership_rows = std::mem::take(&mut state.membership_pending),
-            _ => {}
         }
     }
 }
@@ -496,6 +495,37 @@ fn membership_reports_windows_but_moves_are_disabled_by_default() {
     window.xdg_surface.destroy();
     window.surface.destroy();
     wait_until(&mut queue, &mut client, "closed membership", |c| c.membership_rows.is_empty());
+}
+
+#[test]
+fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
+    let config = std::env::temp_dir().join(format!("mm-workspace-config-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "workspace_window_control = true\n").expect("write opt-in config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let _ = fs::remove_file(config);
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "same title");
+    map_toplevel(&mut queue, &mut client, &first, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "first membership", |c| c.membership_rows.len()==1);
+    let id = client.membership_rows.keys().next().unwrap().clone();
+    let second = create_toplevel(&client, &qh, "same title");
+    map_toplevel(&mut queue, &mut client, &second, (300,200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "second membership", |c| c.membership_rows.len()==2);
+    assert!(client.membership_can_move);
+    let second_id = client.membership_rows.keys().find(|key| *key != &id).unwrap().clone();
+    let manager = Client::global(&client.membership_manager,"membership manager");
+    manager.move_window(id.clone(),1,2);
+    wait_until(&mut queue, &mut client, "move", |c| c.membership_rows.get(&id)==Some(&2));
+    assert_eq!(client.membership_rows[&second_id],1);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&second.surface));
+    manager.move_window(id.clone(),1,3);
+    queue.roundtrip(&mut client).expect("stale source");
+    assert_eq!(client.membership_rows[&id],2);
+    manager.move_window(id.clone(),2,1);
+    wait_until(&mut queue,&mut client,"return",|c| c.membership_rows.get(&id)==Some(&1));
+    assert_eq!(client.membership_rows[&second_id],1);
 }
 
 #[test]
