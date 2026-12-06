@@ -255,9 +255,19 @@ def image_preview(stream, suffix):
         with Image.open(stream, formats=[formats[suffix]]) as source:
             if source.width * source.height > 12_000_000 or source.width <= 0 or source.height <= 0:
                 raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
-            oriented = ImageOps.exif_transpose(source)
-            width, height = oriented.size
-            oriented.thumbnail((320, 320))
+            if source.format == 'JPEG':
+                # As in session_extras.image_palette, thumbnail before EXIF
+                # transpose to permit JPEG decoder-level downsampling. Keep
+                # the original oriented dimensions for the preview metadata.
+                width, height = source.size
+                if source.getexif().get(274) in (5, 6, 7, 8):
+                    width, height = height, width
+                source.thumbnail((320, 320))
+                oriented = ImageOps.exif_transpose(source)
+            else:
+                oriented = ImageOps.exif_transpose(source)
+                width, height = oriented.size
+                oriented.thumbnail((320, 320))
             # New pixels only: never forward source EXIF, ICC, comments or URLs.
             clean = Image.new('RGBA', oriented.size)
             clean.paste(oriented.convert('RGBA'))

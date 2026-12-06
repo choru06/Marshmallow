@@ -376,6 +376,89 @@ class RecentFilesTests(unittest.TestCase):
         with self.assertRaises(recent.RecentError):
             recent.preview(self.db, key)
 
+    def test_jpeg_preview_downsamples_before_orientation_and_preserves_dimensions(self):
+        try:
+            from PIL import Image, ImageOps, ImageDraw
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import base64
+        import io
+        # Distinct quadrants make all eight EXIF transforms observable.
+        original = Image.new('RGB', (1201, 801))
+        draw = ImageDraw.Draw(original)
+        for box, color in (((0, 0, 600, 400), 'red'), ((601, 0, 1200, 400), 'green'),
+                           ((0, 401, 600, 800), 'blue'), ((601, 401, 1200, 800), 'yellow')):
+            draw.rectangle(box, fill=color)
+        for orientation in range(1, 9):
+            with self.subTest(orientation=orientation):
+                source = io.BytesIO()
+                exif = original.getexif()
+                exif[274] = orientation
+                original.save(source, format='JPEG', exif=exif)
+                source.seek(0)
+                with Image.open(source) as decoded:
+                    expected = ImageOps.exif_transpose(decoded)
+                    dimensions = expected.size
+                    expected.thumbnail((320, 320))
+                source.seek(0)
+                result = recent.image_preview(source, '.jpg')
+                self.assertEqual((result['width'], result['height']), dimensions)
+                with Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))) as thumb:
+                    self.assertEqual(thumb.size, expected.size)
+                    self.assertNotIn('exif', thumb.info)
+                    for x, y in ((.25, .25), (.75, .25), (.25, .75), (.75, .75)):
+                        point = (int(x * thumb.width), int(y * thumb.height))
+                        self.assertTrue(all(abs(a - b) <= 8
+                                            for a, b in zip(thumb.getpixel(point), expected.getpixel(point))))
+
+    def test_jpeg_orientation_receives_only_small_pixels(self):
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import io
+        from unittest.mock import patch
+        source = io.BytesIO()
+        Image.new('RGB', (3000, 4000), 'red').save(source, format='JPEG')
+        source.seek(0)
+        transpose = ImageOps.exif_transpose
+        seen = []
+        def observe(image):
+            seen.append(image.size)
+            return transpose(image)
+        with patch.object(ImageOps, 'exif_transpose', side_effect=observe):
+            result = recent.image_preview(source, '.jpeg')
+        self.assertEqual(seen, [(240, 320)])
+        self.assertEqual((result['width'], result['height']), (3000, 4000))
+
+    def test_preview_png_alpha_and_original_size_are_preserved(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import base64
+        import io
+        source = io.BytesIO()
+        Image.new('RGBA', (800, 400), (10, 20, 30, 80)).save(source, format='PNG')
+        source.seek(0)
+        result = recent.image_preview(source, '.png')
+        self.assertEqual((result['width'], result['height']), (800, 400))
+        with Image.open(io.BytesIO(base64.b64decode(result['png'], validate=True))) as thumb:
+            self.assertEqual(thumb.size, (320, 160))
+            self.assertEqual(thumb.getpixel((100, 100))[3], 80)
+
+    def test_preview_rejects_original_jpeg_size_above_limit_before_scaling(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest('optional Pillow is not installed')
+        import io
+        source = io.BytesIO()
+        Image.new('RGB', (4001, 3000)).save(source, format='JPEG')
+        source.seek(0)
+        with self.assertRaises(recent.RecentError):
+            recent.image_preview(source, '.jpg')
+
     def test_preview_rechecks_identity_on_open(self):
         from unittest.mock import patch
         target = self.file('original.txt')
