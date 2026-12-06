@@ -537,9 +537,12 @@ Item {
             notificationCenter.list = [first];
             notificationCenter.arrivalOrder = ({1:1});
             notificationCenter.readOrder = ({});
-            const popup = makeCard({floating:true,historyReadEnabled:true,note:first});
+            const popup = makeCard({floating:true,historyReadEnabled:true});
+            popup.note = first;
             verify(!findChild(popup,"notificationMarkOneRead").visible);
-            const row = makeCard({historyReadEnabled:true,note:first});
+            const row = makeCard({historyReadEnabled:true});
+            // Assign the fixture in QML to preserve the delivered object's identity.
+            row.note = first;
             const mark = findChild(row,"notificationMarkOneRead");
             tryVerify(() => mark.visible);
             const old = row.historyReadTarget;
@@ -548,8 +551,8 @@ Item {
             row.activationBlocked = false;
             const replacement = root.note(1);
             notificationCenter.list = [replacement];
-            notificationCenter.arrivalOrder = ({1:2});
             row.note = replacement;
+            tryVerify(() => mark.visible);
             verify(!row.markHistoryRead(old));
             verify(notificationCenter.readOrder[1] === undefined);
             notificationCenter.readOrder = null;
