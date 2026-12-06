@@ -16,6 +16,7 @@ ColumnLayout {
     // Where keyboard focus goes when the focused row disappears (hot-unplug)
     // and no neighbouring row is left.
     property Item fallbackFocus: null
+    property bool microphoneTestRequested: visible
     readonly property alias audio: audio
     spacing: 6
     Layout.fillWidth: true
@@ -299,6 +300,14 @@ ColumnLayout {
             targetNode: panel.micNode
             enabled: audio.canAdjustNode(targetNode)
         }
+    }
+
+    MicrophoneTestCard {
+        objectName: "microphoneTestCard"
+        theme: panel.theme
+        audio: audio
+        requested: panel.microphoneTestRequested
+        visible: audio.ready && !!panel.micNode
     }
 
     // ── 앱 음량 ──

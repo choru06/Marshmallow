@@ -2773,7 +2773,11 @@ Item {
                         objectName: "audioDevicesLoader"
                         Layout.fillWidth: true
                         active: audioDevicesSection.visible && controls.visible
-                        sourceComponent: AudioDevicePanel { theme: controls.theme; fallbackFocus: audioDevicesToggle }
+                        sourceComponent: AudioDevicePanel {
+                            theme: controls.theme
+                            fallbackFocus: audioDevicesToggle
+                            microphoneTestRequested: controls.visible && controls.audioDevicesExpanded && audioDevicesToggle.visible
+                        }
                     }
                 }
                 DisclosureRow {
