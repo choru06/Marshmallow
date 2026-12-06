@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Interactive move and resize pointer grabs.
+//
+// Adapted from Smithay's smallvil `grabs/move_grab.rs` and
+// `grabs/resize_grab.rs` (MIT); geometry maths moved to `wm::geometry`. See
+// PROVENANCE.md.
+
+use std::cell::RefCell;
+
+use smithay::{
+    desktop::Window,
+    input::{
+        pointer::{
+            AxisFrame, ButtonEvent, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
+            GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+            GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
+            GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
+            RelativeMotionEvent,
+        },
+        Seat,
+    },
+    reexports::{
+        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    },
+    utils::{Logical, Point, Rectangle, Serial},
+    wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::SurfaceCachedState},
+};
+
+use crate::{
+    state::State,
+    wm::geometry::{anchored_origin, keep_reachable, resize_rect, Edges, SizeLimits},
+};
+
+/// Pointer grab methods that simply forward to the inner handle.
+macro_rules! forward_pointer_grab_methods {
+    () => {
+        fn relative_motion(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            focus: Option<(WlSurface, Point<f64, Logical>)>,
+            event: &RelativeMotionEvent,
+        ) {
+            handle.relative_motion(state, focus, event);
+        }
+
+        fn axis(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, details: AxisFrame) {
+            handle.axis(state, details);
+        }
+
+        fn frame(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
+            handle.frame(state);
+        }
+
+        fn gesture_swipe_begin(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GestureSwipeBeginEvent,
+        ) {
+            handle.gesture_swipe_begin(state, event);
+        }
+
+        fn gesture_swipe_update(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GestureSwipeUpdateEvent,
+        ) {
+            handle.gesture_swipe_update(state, event);
+        }
+
+        fn gesture_swipe_end(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GestureSwipeEndEvent,
+        ) {
+            handle.gesture_swipe_end(state, event);
+        }
+
+        fn gesture_pinch_begin(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GesturePinchBeginEvent,
+        ) {
+            handle.gesture_pinch_begin(state, event);
+        }
+
+        fn gesture_pinch_update(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GesturePinchUpdateEvent,
+        ) {
+            handle.gesture_pinch_update(state, event);
+        }
+
+        fn gesture_pinch_end(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GesturePinchEndEvent,
+        ) {
+            handle.gesture_pinch_end(state, event);
+        }
+
+        fn gesture_hold_begin(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GestureHoldBeginEvent,
+        ) {
+            handle.gesture_hold_begin(state, event);
+        }
+
+        fn gesture_hold_end(
+            &mut self,
+            state: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            event: &GestureHoldEndEvent,
+        ) {
+            handle.gesture_hold_end(state, event);
+        }
+    };
+}
+
+/// Start data for a client-requested move/resize, if `serial` belongs to a
+/// pointer button press on one of the requesting client's surfaces.
+pub fn client_grab_start(
+    seat: &Seat<State>,
+    surface: &WlSurface,
+    serial: Serial,
+) -> Option<PointerGrabStartData<State>> {
+    let pointer = seat.get_pointer()?;
+    if !pointer.has_grab(serial) {
+        return None;
+    }
+    let start = pointer.grab_start_data()?;
+    let (focus, _) = start.focus.as_ref()?;
+    focus.id().same_client_as(&surface.id()).then_some(start)
+}
+
+pub struct ResizeStart {
+    pub window: Window,
+    pub edges: Edges,
+    pub start: PointerGrabStartData<State>,
+}
+
+pub struct MoveGrab {
+    start: PointerGrabStartData<State>,
+    window: Window,
+    initial_location: Point<i32, Logical>,
+}
+
+impl PointerGrab<State> for MoveGrab {
+    fn motion(
+        &mut self,
+        state: &mut State,
+        handle: &mut PointerInnerHandle<'_, State>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        // No client has pointer focus while the grab is active.
+        handle.motion(state, None, event);
+        let delta = event.location - self.start.location;
+        let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
+        let location = keep_reachable(wanted, self.window.geometry().size, state.usable_area());
+        state.space.map_element(self.window.clone(), location, true);
+        state.needs_redraw = true;
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if handle.current_pressed().is_empty() {
+            handle.unset_grab(self, state, event.serial, event.time, true);
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> {
+        &self.start
+    }
+
+    fn unset(&mut self, _state: &mut State) {}
+
+    forward_pointer_grab_methods!();
+}
+
+/// Per-surface resize progress, so the final commit can fix the origin when
+/// resizing from the top or left edge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ResizeState {
+    #[default]
+    Idle,
+    Resizing {
+        edges: Edges,
+        initial: Rectangle<i32, Logical>,
+    },
+    WaitingForLastCommit {
+        edges: Edges,
+        initial: Rectangle<i32, Logical>,
+    },
+}
+
+fn with_resize_state<T>(surface: &WlSurface, f: impl FnOnce(&mut ResizeState) -> T) -> T {
+    with_states(surface, |states| {
+        states.data_map.insert_if_missing(RefCell::<ResizeState>::default);
+        match states.data_map.get::<RefCell<ResizeState>>() {
+            Some(state) => f(&mut state.borrow_mut()),
+            None => f(&mut ResizeState::default()),
+        }
+    })
+}
+
+pub struct ResizeGrab {
+    start: PointerGrabStartData<State>,
+    window: Window,
+    edges: Edges,
+    initial: Rectangle<i32, Logical>,
+    last: Rectangle<i32, Logical>,
+}
+
+impl ResizeGrab {
+    fn limits(&self) -> SizeLimits {
+        self.window
+            .wl_surface()
+            .map(|surface| {
+                with_states(&surface, |states| {
+                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                    let current = cached.current();
+                    SizeLimits {
+                        min: current.min_size,
+                        max: current.max_size,
+                    }
+                })
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl PointerGrab<State> for ResizeGrab {
+    fn motion(
+        &mut self,
+        state: &mut State,
+        handle: &mut PointerInnerHandle<'_, State>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(state, None, event);
+        let delta = event.location - self.start.location;
+        self.last = resize_rect(self.initial, self.edges, delta, self.limits());
+        if let Some(toplevel) = self.window.toplevel() {
+            toplevel.with_pending_state(|pending| {
+                pending.states.set(xdg_toplevel::State::Resizing);
+                pending.size = Some(self.last.size);
+            });
+            toplevel.send_pending_configure();
+        }
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if !handle.current_pressed().is_empty() {
+            return;
+        }
+        handle.unset_grab(self, state, event.serial, event.time, true);
+        if let Some(toplevel) = self.window.toplevel() {
+            toplevel.with_pending_state(|pending| {
+                pending.states.unset(xdg_toplevel::State::Resizing);
+                pending.size = Some(self.last.size);
+            });
+            toplevel.send_pending_configure();
+            let (edges, initial) = (self.edges, self.initial);
+            with_resize_state(toplevel.wl_surface(), |resize| {
+                *resize = ResizeState::WaitingForLastCommit { edges, initial };
+            });
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> {
+        &self.start
+    }
+
+    fn unset(&mut self, _state: &mut State) {}
+
+    forward_pointer_grab_methods!();
+}
+
+
+impl State {
+    pub fn start_move(
+        &mut self,
+        seat: &Seat<State>,
+        window: Window,
+        start: PointerGrabStartData<State>,
+        serial: Serial,
+    ) {
+        let Some(pointer) = seat.get_pointer() else {
+            return;
+        };
+        if self.top_fullscreen_window().as_ref() == Some(&window) {
+            return;
+        }
+        if window
+            .toplevel()
+            .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
+        {
+            // Dragging a maximized window restores it under the pointer.
+            self.set_maximized(&window, false);
+            let width = window.geometry().size.w;
+            let usable = self.usable_area();
+            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
+            self.space.map_element(window.clone(), location, true);
+        }
+        let Some(initial_location) = self.space.element_location(&window) else {
+            return;
+        };
+        self.activate_window(&window);
+        let grab = MoveGrab {
+            start,
+            window,
+            initial_location,
+        };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
+        let ResizeStart { window, edges, start } = request;
+        let Some(pointer) = seat.get_pointer() else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let fixed = toplevel.with_pending_state(|state| {
+            state.states.contains(xdg_toplevel::State::Maximized)
+                || state.states.contains(xdg_toplevel::State::Fullscreen)
+        });
+        if fixed || edges.is_empty() {
+            return;
+        }
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        let initial = Rectangle::new(location, window.geometry().size);
+        toplevel.with_pending_state(|state| state.states.set(xdg_toplevel::State::Resizing));
+        toplevel.send_pending_configure();
+        with_resize_state(toplevel.wl_surface(), |resize| {
+            *resize = ResizeState::Resizing { edges, initial };
+        });
+        self.activate_window(&window);
+        let grab = ResizeGrab {
+            start,
+            window,
+            edges,
+            initial,
+            last: initial,
+        };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    /// Keeps the opposite edge fixed when a top/left resize is committed.
+    pub fn handle_resize_commit(&mut self, surface: &WlSurface) {
+        let Some(window) = self
+            .stack
+            .visible_bottom_to_top()
+            .find(|window| window.wl_surface().as_deref() == Some(surface))
+            .cloned()
+        else {
+            return;
+        };
+        let pending = with_resize_state(surface, |resize| match *resize {
+            ResizeState::Resizing { edges, initial } => Some((edges, initial)),
+            ResizeState::WaitingForLastCommit { edges, initial } => {
+                *resize = ResizeState::Idle;
+                Some((edges, initial))
+            }
+            ResizeState::Idle => None,
+        });
+        let Some((edges, initial)) = pending else {
+            return;
+        };
+        if !(edges.left || edges.top) {
+            return;
+        }
+        let Some(current) = self.space.element_location(&window) else {
+            return;
+        };
+        let location = anchored_origin(initial, edges, current, window.geometry().size);
+        if location != current {
+            self.space.map_element(window, location, false);
+        }
+    }
+}

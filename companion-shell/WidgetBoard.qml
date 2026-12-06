@@ -201,6 +201,18 @@ FocusScope {
         font.pixelSize: board.theme.typeScale.body
         elide: Text.ElideRight
     }
+    // Match the control centre and island: a gesture belongs to the
+    // track/player it began on, even when MPRIS changes underneath it.
+    component WidgetTransportButton: TouchButton {
+        id: transport
+        required property string transportCommand
+        MediaActionGuard {
+            control: transport
+            media: board.media
+            transportCommand: transport.transportCommand
+        }
+    }
+
     component Frame: MaterialSurface {
         id: frame
         theme: board.theme
@@ -369,12 +381,22 @@ FocusScope {
     Component {
         id: systemCard
         Frame {
+            id: systemFrame
             title: "기기 상태"
             widgetId: "system"
             // Read here, so the card shows the same numbers in every session
             // type and refreshes every few seconds, only while it is on screen.
-            SystemMetrics { id: liveMetrics; active: board.presentationActive && board.visible }
+            SystemMetrics {
+                id: liveMetrics
+                objectName: "widgetSystemMetrics"
+                active: board.presentationActive && systemFrame.visible
+                onSampled: (reading, timestamp) => {
+                    if (systemWidget) systemWidget.recordSample(reading, timestamp);
+                }
+                onActiveChanged: if (!active && systemWidget) systemWidget.resetHistory()
+            }
             SystemWidget {
+                id: systemWidget
                 Layout.fillWidth: true
                 theme: board.theme
                 metrics: liveMetrics.value ?? board.shell.deviceState?.systemMetrics ?? board.shell.device?.systemMetrics ?? null
@@ -713,7 +735,9 @@ FocusScope {
                 visible: !!board.media && board.media.present
                 Layout.fillWidth: true
                 spacing: 8
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "previous"
+                    objectName: "widgetMediaPrevious"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
@@ -721,9 +745,9 @@ FocusScope {
                     symbol: "skip-back"
                     label: "이전 곡"
                     enabled: !!board.media && board.media.canPrevious
-                    onClicked: board.media.previous()
                 }
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "toggle"
                     objectName: "widgetMediaToggle"
                     theme: board.theme
                     Layout.fillWidth: true
@@ -732,9 +756,10 @@ FocusScope {
                     symbol: board.media && board.media.playing ? "pause" : "play"
                     label: board.media && board.media.playing ? "일시 정지" : "재생"
                     enabled: !!board.media && board.media.canToggle
-                    onClicked: board.media.toggle()
                 }
-                TouchButton {
+                WidgetTransportButton {
+                    transportCommand: "next"
+                    objectName: "widgetMediaNext"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
@@ -742,7 +767,6 @@ FocusScope {
                     symbol: "skip-next"
                     label: "다음 곡"
                     enabled: !!board.media && board.media.canNext
-                    onClicked: board.media.next()
                 }
             }
         }

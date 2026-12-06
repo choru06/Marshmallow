@@ -271,6 +271,8 @@ Item {
             compare(findChild(settings, "weatherTemperature").text, "—");
             wait(30);
             verify(!weather.dataValid);
+            compare(network.requests.length, 2, "deferred configure respects the retry deadline");
+            verify(weather.error !== "");
         }
         function test_visibility_refresh_replaces_inflight_request_for_new_location() {
             selectSaved();
@@ -309,6 +311,28 @@ Item {
             network.respond(1, forecast(0, 7));
             verify(weather.dataValid);
             compare(weather.data.temperature, 7);
+        }
+        function test_immediate_location_refresh_loads_only_matching_cache() {
+            memoryCache.saved = {};
+            memoryCache.saves = [];
+            const provider = createTemporaryObject(cachedProviderFactory, root);
+            wait(30);
+            network.respond(0, forecast(0, 30));
+            const cached = Object.assign({}, provider.data, {temperature: 5});
+            const targetKey = "35.18000,129.07000:부산";
+            memoryCache.saved = ({[targetKey]: cached});
+            provider.latitude = 35.18;
+            provider.longitude = 129.07;
+            provider.locationName = "부산";
+            compare(provider.data, null);
+            compare(provider.locationKey, targetKey);
+            verify(provider.refresh());
+            compare(provider.data.temperature, 5);
+            wait(30);
+            compare(network.requests.length, 2);
+            network.respond(1, {error: true}, 503);
+            compare(provider.data.temperature, 5, "only this city's last reading is retained");
+            verify(provider.stale);
         }
         function test_location_change_and_disabled_weather_abort_and_ignore_old_replies() {
             selectSaved();
@@ -683,6 +707,119 @@ Item {
             widget.visible = true;
             weather.tick();
             compare(network.requests.length, 5, "the normal cadence resumes after the retry budget");
+        }
+        function test_widget_states_each_say_what_happened_and_offer_the_next_action() {
+            const widget = findChild(settings, "weatherSettingsWidget");
+            const condition = findChild(widget, "weatherCondition");
+            const configure = findChild(widget, "weatherConfigure");
+            const retry = findChild(widget, "weatherRetry");
+            // No location.
+            compare(widget.view, "unset");
+            compare(condition.text, "지역을 고르면 날씨가 나옵니다.");
+            compare(configure.text, "지역 고르기");
+            verify(configure.strong);
+            verify(!retry.visible);
+            // A saved place with weather use off: the switch, not a search.
+            config.applyOptions(config.normalized({weatherEnabled: false, weatherLocationName: "서울",
+                weatherLatitude: 37.566, weatherLongitude: 126.978, animationsEnabled: false}));
+            wait(30);
+            compare(widget.view, "off");
+            compare(condition.text, "날씨 사용이 꺼져 있습니다.");
+            compare(configure.text, "설정 열기");
+            verify(configure.strong);
+            verify(!retry.visible);
+            activate("weatherConfigure");
+            tryCompare(findChild(settings, "weatherEnabledToggle"), "activeFocus", true);
+            compare(network.requests.length, 0, "explaining the off state sends nothing");
+            // Loading, then a failure with nothing to show.
+            selectSaved();
+            compare(widget.view, "loading");
+            compare(condition.text, "날씨를 받는 중…");
+            verify(!retry.visible);
+            compare(configure.text, "지역");
+            verify(!configure.strong);
+            network.respond(0, {error: true}, 503);
+            compare(widget.view, "offline");
+            verify(retry.visible);
+            verify(retry.strong, "retrying is the one primary action when offline");
+            verify(retry.width >= 48 && retry.height >= 48);
+            compare(findChild(widget, "weatherStatus").text, weather.error);
+            findChild(weather, "weatherOfflineRetry").stop();
+            activate("weatherRetry");
+            compare(network.requests.length, 2);
+            verify(retry.visible && retry.busy, "it stays while its own retry runs");
+            compare(retry.text, "받는 중…");
+            verify(retry.activeFocus);
+            keyClick(Qt.Key_Space);
+            compare(network.requests.length, 2, "pressing again does not send another request");
+            network.respond(1, forecast(0, 3));
+            compare(widget.view, "ready");
+            tryCompare(retry, "visible", false);
+            tryCompare(findChild(widget, "weatherRefresh"), "activeFocus", true);
+            // A failure that keeps the old reading still offers a retry.
+            verify(weather.refresh());
+            network.respond(2, {error: true}, 503);
+            compare(widget.view, "ready");
+            verify(retry.visible);
+            verify(!retry.strong);
+            findChild(weather, "weatherOfflineRetry").stop();
+        }
+        function test_widget_says_how_long_ago_it_updated_and_speaks_one_sentence() {
+            selectSaved();
+            network.respond(0, forecast(0, 3));
+            const widget = findChild(settings, "weatherSettingsWidget");
+            const status = findChild(widget, "weatherStatus");
+            verify(status.text.startsWith("방금 갱신 · 예보 기준"), status.text);
+            verify(status.text.indexOf("이 기기 시각") >= 0);
+            // The provider's minute clock moves the label; no extra timer.
+            weather.clockNow = weather.data.fetchedAt + 10 * 60 * 1000 + 5000;
+            verify(status.text.startsWith("10분 전 갱신 · "), status.text);
+            weather.clockNow = weather.data.fetchedAt + 2 * 60 * 60 * 1000;
+            verify(weather.stale);
+            compare(status.text, "이전 날씨 · 2시간 전 갱신 · 새로 고쳐 주세요.");
+            weather.clockNow = Date.now();
+            const temperature = findChild(widget, "weatherTemperature");
+            compare(temperature.Accessible.name, "서울, 맑음, 3도, 체감 1도");
+            verify(findChild(widget, "weatherCondition").Accessible.ignored, "not read twice");
+            verify(findChild(widget, "weatherPlace").Accessible.ignored);
+            // The compact card shows feels-like and wind on one extra line.
+            const line = findChild(widget, "weatherDetailLine");
+            verify(line.visible);
+            compare(line.text, "체감 1°C · 바람 12 km/h · 강수 0.3 mm");
+            config.weatherUnits = "fahrenheit";
+            compare(temperature.Accessible.name, "서울, 맑음, 화씨 37도, 체감 화씨 34도");
+            compare(line.text, "체감 34°F · 바람 7 mph · 강수 0.01 in");
+            config.weatherUnits = "celsius";
+        }
+        function test_widget_fits_a_narrow_column_and_ends_a_long_place_name() {
+            const longName = "타운스빌 · 퀸즐랜드 북부 해안 지역 행정 구역 · 오스트레일리아 연방";
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: longName,
+                weatherLatitude: -19.26, weatherLongitude: 146.81, animationsEnabled: false}));
+            wait(30);
+            network.respond(0, {error: true}, 503);
+            findChild(weather, "weatherOfflineRetry").stop();
+            scroll.width = 300;
+            scroll.height = 600;
+            wait(40);
+            const widget = findChild(settings, "weatherSettingsWidget");
+            const place = findChild(widget, "weatherPlace");
+            verify(place.truncated, "a long place ends in an ellipsis");
+            compare(place.lineCount, 1);
+            for (const name of ["weatherPlace", "weatherRefresh", "weatherRetry", "weatherConfigure", "weatherStatus", "weatherCondition"]) {
+                const item = findChild(widget, name);
+                verify(item.visible, name + " shown");
+                const point = item.mapToItem(widget, 0, 0);
+                verify(point.x >= 0 && point.x + item.width <= widget.width + 1, name + " fits in " + widget.width);
+            }
+            for (const name of ["weatherRefresh", "weatherRetry", "weatherConfigure"]) {
+                const item = findChild(widget, name);
+                verify(item.width >= 48 && item.height >= 48, name + " touch target");
+            }
+            weather.refresh();
+            network.respond(1, forecast(0, 3));
+            const temperature = findChild(widget, "weatherTemperature");
+            verify(temperature.Accessible.name.startsWith("타운스빌, 퀸즐랜드 북부 해안 지역 행정 구역, 오스트레일리아 연방, 맑음"),
+                "the spoken name is whole");
         }
         function test_native_settings_and_attribution_have_explicit_touch_actions() {
             activate("weatherOpenLockScreen");

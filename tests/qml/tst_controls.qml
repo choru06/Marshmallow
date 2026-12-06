@@ -1262,6 +1262,33 @@ Item {
             verify(!capacity.visible);
             compare(controls.storageSpace, null);
         }
+        function test_storage_breakdown_is_explicit_bounded_and_discards_late_results() {
+            controls.width = 260;
+            controls.height = 380;
+            const request = findChild(controls,"storageBreakdownRequest");
+            const button = findChild(controls,"homeStorageBreakdownRefresh");
+            verify(!request.running);
+            activate("deviceInfoToggle");
+            verify(!request.running);
+            verify(button.width >= 48 && button.height >= 48);
+            activate("homeStorageBreakdownRefresh");
+            compare(findChild(request,"bridgeWorker").command.slice(-1),["storage-breakdown"]);
+            verify(!button.enabled);
+            const result = {rows:[{kind:"folder",name:"Work",bytes:3000000000}],partial:true,scanned:42};
+            finishRequest(request,result);
+            tryVerify(()=>findChild(controls,"homeStorageBreakdownRow-0") !== null);
+            verify(findChild(controls,"homeStorageBreakdownMessage").text.includes("일부"));
+            activate("homeStorageBreakdownRefresh");
+            controls.infoExpanded = false;
+            controls.infoExpanded = true;
+            finishRequest(request,result);
+            compare(controls.storageBreakdown,null);
+            compare(controls.breakdownMessage,"");
+            activate("homeStorageBreakdownRefresh");
+            finishRequest(request,{rows:[{kind:"folder",name:"bad",bytes:-1}],partial:false,scanned:1});
+            compare(controls.storageBreakdown,null);
+            verify(controls.breakdownMessage.includes("확인하지 못했습니다"));
+        }
         function test_external_storage_is_read_only_and_rejects_late_replies() {
             controls.width = 240;
             controls.height = 320;
@@ -2045,7 +2072,7 @@ Item {
             tryCompare(bar, "visible", true);
             compare(bar.value, 30);
             verify(bar.stackedLabel);
-            verify(bar.height >= 48 + bar.headerHeight);
+            tryVerify(() => bar.height >= 48 + bar.headerHeight, 1000, "stacked slider settles after its row becomes visible");
             const fill = findChild(bar, "levelFill");
             verify(fill.height >= 48);
             mouseClick(bar, Math.round(bar.width * 0.8), bar.headerHeight / 2);
@@ -2069,6 +2096,39 @@ Item {
             tryCompare(bar, "visible", false);
             scene.device = {mic: {available: true, muted: false}};
             verify(!bar.visible, "an older helper with no level must not invent a reading");
+        }
+        function test_microphone_gain_does_not_follow_an_old_gesture_to_a_new_source() {
+            controls.width = 620;
+            scene.audioState = pipewire;
+            // Different nodes may even have the same numeric id after unplug.
+            const first = {id: 10};
+            const second = {id: 10};
+            pipewire.source = first;
+            pipewire.sourceReady = true;
+            pipewire.micPercent = 45;
+            const bar = findChild(controls, "micVolumeSlider");
+            tryVerify(() => bar.visible && bar.enabled);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(bar.value, 50);
+            verify(bar.awaitingEcho);
+            const count = scene.actions.length;
+            pipewire.source = second;
+            compare(bar.value, 45, "same reading on a different source discards the old optimistic value");
+            verify(!bar.awaitingEcho);
+            const y = bar.height - 24;
+            mousePress(bar, bar.width - 20, y);
+            verify(bar.held);
+            pipewire.source = first;
+            pipewire.micPercent = 25;
+            compare(bar.held, false);
+            mouseRelease(bar, bar.width - 20, y);
+            compare(scene.actions.length, count, "the old release must not change the new microphone");
+            compare(bar.value, 25);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(scene.actions.length, count + 1);
+            compare(scene.actions[count], {action: "mic-volume", value: "30"});
         }
         function test_microphone_and_outputs_use_live_controls_then_snapshot_fallback() {
             scene.liveVolume = pipewire;
@@ -2422,6 +2482,19 @@ Item {
             tryCompare(pull, "activeMotion", false);
             compare(tile.z, 0);
             compare(wrapper.z, 0);
+        }
+        function test_keyboard_shortcut_guide_opens_from_device_info() {
+            controls.infoExpanded = false;
+            wait(20);
+            controls.infoExpanded = true;
+            const row = button("openShortcutGuide");
+            tryVerify(() => row.visible);
+            compare(row.Accessible.name, "키보드 단축키");
+            row.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            keyClick(Qt.Key_Return);
+            compare(scene.page, "shortcuts");
+            controls.infoExpanded = false;
         }
         function test_held_quick_toggle_locks_the_sheet_and_its_content_follows() {
             config.applyOptions(config.normalized({animationsEnabled: true, motionDistance: 12}));

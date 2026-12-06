@@ -669,6 +669,35 @@ Item {
             compare(body.progress, 0);
             tryVerify(() => findChild(card, "mediaPicker_" + third.dbusName) === null, 1000);
         }
+        function test_direct_picker_rotation_keeps_focus_and_visual_order() {
+            Mpris.players.values = [first, second, third];
+            const opener = findChild(card, "mediaCardPickerToggle");
+            opener.click();
+            const a = findChild(card, "mediaPicker_" + first.dbusName);
+            const b = findChild(card, "mediaPicker_" + second.dbusName);
+            const c = findChild(card, "mediaPicker_" + third.dbusName);
+            verify(a && b && c);
+            const y = item => item.mapToItem(card, 0, 0).y;
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            a.forceActiveFocus(Qt.TabFocusReason);
+            Mpris.players.values = [second, third, first];
+            tryVerify(() => y(b) < y(c) && y(c) < y(a));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            Mpris.players.values = [first, second, third];
+            tryVerify(() => y(a) < y(b) && y(b) < y(c));
+            compare(findChild(card, "mediaPicker_" + first.dbusName), a);
+            compare(findChild(card, "mediaPicker_" + second.dbusName), b);
+            compare(findChild(card, "mediaPicker_" + third.dbusName), c);
+            verify(a.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(media.player, first);
+            verify(media.pinned);
+            verify(!card.pickerOpen);
+            verify(opener.activeFocus);
+        }
         function test_card_names_the_position_and_next_player() {
             Mpris.players.values = [first, second];
             const status = findChild(card, "mediaCardStatus");
@@ -683,6 +712,77 @@ Item {
             Mpris.players.values = [first];
             compare(status.text, "재생 중 · 테스트 재생기");
             compare(swap.visible, false);
+        }
+        function test_seek_bar_keys_spoken_value_focus_ring_and_target() {
+            first.length = 185;
+            first.position = 80;
+            const slider = findChild(progress, "mediaSeekSlider");
+            compare(progress.spokenValue, "1분 20초 / 3분 5초");
+            verify(slider.Accessible.description.indexOf("1분 20초 / 3분 5초") === 0);
+            verify(slider.height >= 48, "seek bar touch target");
+            const ring = findChild(progress, "mediaSeekFocusRing");
+            verify(!ring.visible);
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => ring.visible, 1000, "keyboard focus draws a ring");
+            keyClick(Qt.Key_Right);
+            compare(first.position, 90, "the arrows move by the seek step");
+            keyClick(Qt.Key_End);
+            compare(first.position, 185);
+            keyClick(Qt.Key_Home);
+            compare(first.position, 0);
+            compare(progress.spokenValue, "0초 / 3분 5초");
+            first.canSeek = false;
+            keyClick(Qt.Key_End);
+            compare(first.position, 0, "a player that cannot seek ignores End");
+        }
+        function test_hour_long_and_unknown_length_times() {
+            first.length = 3725;
+            first.position = 300;
+            compare(findChild(progress, "mediaPositionLabel").text, "0:05:00");
+            compare(findChild(progress, "mediaDurationLabel").text, "1:02:05");
+            first.lengthSupported = false;
+            first.position = 4000;
+            compare(progress.durationKnown, false);
+            compare(findChild(progress, "mediaSeekSlider").visible, false, "nothing to scrub on a live stream");
+            compare(findChild(progress, "mediaPositionLabel").text, "1:06:40", "a stream still counts up");
+            compare(findChild(progress, "mediaDurationLabel").text, "--:--");
+            compare(progress.spokenValue, "1시간 6분 40초 / 길이 알 수 없음");
+            verify(!progress.jumpTo(0));
+            compare(first.position, 4000);
+            verify(findChild(card, "mediaCardSeek").visible, "the card shows a stream's elapsed time");
+            first.positionSupported = false;
+            verify(!findChild(card, "mediaCardSeek").visible);
+        }
+        function test_missing_or_broken_artwork_keeps_the_placeholder() {
+            const placeholder = findChild(artwork, "mediaArtworkPlaceholder");
+            artwork.title = "작은 하루";
+            artwork.active = true;
+            verify(placeholder.visible);
+            compare(artwork.Accessible.name, "작은 하루 앨범 표지 없음");
+            ignoreWarning(/.*missing-cover.*/);
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/missing-cover.png").toString();
+            tryCompare(findChild(artwork, "mediaArtworkImage"), "status", Image.Error, 2000);
+            verify(placeholder.visible, "a cover that fails to load shows the placeholder");
+            compare(artwork.showingArtwork, false);
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            tryCompare(artwork, "showingArtwork", true, 2000);
+            verify(!placeholder.visible);
+            compare(artwork.Accessible.name, "작은 하루 앨범 표지");
+            artwork.title = "";
+        }
+        function test_long_title_elides_but_reads_in_full() {
+            const full = "🍡 아주아주긴한글제목이줄바꿈할곳도없이계속이어지는노래🎧🎧🎧 그리고 또 이어지는 부제목 👩‍👩‍👧‍👦 끝";
+            first.trackTitle = full;
+            first.trackArtist = "아주 긴 이름을 가진 마시멜로 합창단과 친구들 🎶 그리고 손님들";
+            card.width = 232;
+            const title = findChild(card, "mediaCardTitle");
+            const artist = findChild(card, "mediaCardArtist");
+            tryVerify(() => title.truncated, 1000, "a long title is elided on a narrow card");
+            verify(title.lineCount <= 2);
+            compare(title.Accessible.name, full);
+            compare(artist.Accessible.name, first.trackArtist);
+            first.trackTitle = "아주 긴 한글 곡 제목으로 작은 화면에서도 제목과 버튼을 확인합니다";
+            first.trackArtist = "마시멜로";
         }
     }
 }

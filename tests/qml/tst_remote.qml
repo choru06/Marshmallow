@@ -300,6 +300,26 @@ Item {
             compare(mockRemote.calls[1].id, "rdp-home");
         }
 
+        function test_delete_confirmation_changes_when_server_is_shared() {
+            create(panelComponent);
+            const button = child("remoteDeleteProfile");
+            const warning = child("remoteDeleteProfileWarning");
+            button.clicked();
+            verify(warning.visible);
+            verify(warning.text.includes("함께 지워요"));
+            mockRemote.profiles = mockRemote.initialProfiles.concat([
+                Object.assign({}, mockRemote.initialProfiles[0], {id: "rdp-other", name: "다른 프로필"})
+            ]);
+            compare(widget.pendingDelete, "");
+            button.clicked();
+            verify(warning.visible);
+            verify(warning.text.includes("비밀번호는 유지해요"));
+            compare(mockRemote.calls.length, 0);
+            button.clicked();
+            compare(mockRemote.calls[0].fn, "delete");
+            compare(mockRemote.calls[0].id, "rdp-home");
+        }
+
         function test_cancel_ignores_late_connect_events_and_finishes_once() {
             const state = createRemote();
             const worker = findChild(state, "remoteSessionProcess");

@@ -10,6 +10,35 @@ ToolPage {
     required property var theme
     signal copyRequested(string text)
     readonly property var stats: TextTools.count(input.text)
+    // One explicit clear can be undone while this tool is open. No persistence,
+    // clipboard reads or history of previous documents.
+    property string clearedText: ""
+    property int clearedCursor: 0
+    readonly property bool canRestore: clearedText.length > 0 && input.text.length === 0
+
+    function forgetCleared() {
+        clearedText = "";
+        clearedCursor = 0;
+    }
+    function clearInput() {
+        if (!input.text.length || input.inputMethodComposing) return false;
+        clearedText = input.text;
+        clearedCursor = input.cursorPosition;
+        input.clear();
+        input.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
+    function restoreInput() {
+        if (!canRestore || input.inputMethodComposing) return false;
+        const previous = clearedText;
+        const cursor = clearedCursor;
+        forgetCleared();
+        input.text = previous;
+        input.cursorPosition = Math.min(cursor, input.length);
+        input.forceActiveFocus(Qt.TabFocusReason);
+        return true;
+    }
+    onVisibleChanged: if (!visible) forgetCleared()
 
     ToolLabel { theme: tool.theme; text: "글 붙여넣기" }
     TextArea {
@@ -33,6 +62,7 @@ ToolPage {
         font.variableAxes: tool.theme.fontAxes(Font.Normal)
         font.pixelSize: tool.theme.typeScale.body
         Accessible.name: "글자 수를 셀 글"
+        onTextChanged: if (text.length > 0) tool.forgetCleared()
         background: Rectangle {
             radius: 14
             color: tool.theme.card
@@ -40,15 +70,31 @@ ToolPage {
             border.width: input.activeFocus ? 2 : 1
         }
     }
-    TouchButton {
-        objectName: "textCountClear"
-        theme: tool.theme
-        plain: true
+    RowLayout {
         Layout.fillWidth: true
-        text: "지우기"
-        label: "입력한 글 지우기"
-        enabled: input.text.length > 0
-        onClicked: { input.clear(); input.forceActiveFocus(); }
+        spacing: 8
+        TouchButton {
+            objectName: "textCountClear"
+            theme: tool.theme
+            plain: true
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            text: "지우기"
+            label: "입력한 글 지우기"
+            enabled: input.text.length > 0 && !input.inputMethodComposing
+            onClicked: tool.clearInput()
+        }
+        TouchButton {
+            objectName: "textCountRestore"
+            theme: tool.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            visible: tool.canRestore
+            enabled: visible && !input.inputMethodComposing
+            text: "되돌리기"
+            label: "방금 지운 글 되돌리기"
+            onClicked: tool.restoreInput()
+        }
     }
     ToolResult {
         objectName: "textCountResult"

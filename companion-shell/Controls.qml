@@ -53,6 +53,8 @@ Item {
     readonly property var privacyState: stateModel.privacyState || null
     readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    // Object identity matters: PipeWire can reuse a node's numeric id.
+    readonly property var microphoneTarget: liveMic && !sourceSelectionBusy ? microphoneState.source ?? null : null
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
     readonly property real micLevel: {
@@ -618,7 +620,37 @@ Item {
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
+    property var storageBreakdown: null
+    property bool breakdownAccept: false
+    property string breakdownMessage: ""
+    function refreshStorageBreakdown() {
+        if (!infoExpanded || !visible || breakdownRequest.running) return false;
+        storageBreakdown = null;
+        breakdownMessage = qsTr("폴더별 용량을 확인하는 중입니다.");
+        breakdownAccept = true;
+        if (breakdownRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"storage-breakdown"])) return true;
+        breakdownAccept = false;
+        breakdownMessage = qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.");
+        return false;
+    }
+    BridgeProcess {
+        id: breakdownRequest
+        objectName: "storageBreakdownRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.visible || !controls.infoExpanded || !controls.breakdownAccept) return;
+            controls.breakdownAccept = false;
+            controls.storageBreakdown = result.ok ? Format.storageBreakdown(result.value) : null;
+            const data = controls.storageBreakdown;
+            controls.breakdownMessage = !data ? qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.")
+                : data.partial ? qsTr("일부 항목만 확인했습니다. 아래 순서는 확인된 용량 기준입니다.")
+                : data.rows.length === 0 ? qsTr("표시할 할당 용량이 없습니다.") : "";
+        }
+    }
     onInfoExpandedChanged: if (!infoExpanded) {
+        breakdownAccept = false;
+        storageBreakdown = null;
+        breakdownMessage = "";
         storageAccept = false;
         storageSpace = null;
         storageMessage = "";
@@ -2284,6 +2316,7 @@ Item {
                 LevelBar {
                     objectName: "micVolumeSlider"
                     theme: controls.theme
+                    targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
                     enabled: !controls.sourceSelectionBusy
@@ -2292,7 +2325,8 @@ Item {
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
                     onSettled: level => {
-                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                        if (visible && enabled && !controls.sourceSelectionBusy)
+                            controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
                 GridLayout {
@@ -3212,6 +3246,20 @@ Item {
                 opener: () => { controls.infoExpanded = true; }
 
                 Group {
+                    objectName: "keyboardShortcutsGroup"
+                    theme: controls.theme
+                    ListRow {
+                        objectName: "openShortcutGuide"
+                        theme: controls.theme
+                        text: "키보드 단축키"
+                        symbol: "input-keyboard"
+                        divider: false
+                        Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
+                        onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                Group {
                     theme: controls.theme
                     visible: controls.hasSystemPages
                     // Keep the actual system settings route, with names people can read.
@@ -3350,6 +3398,60 @@ Item {
                             label: qsTr("내 파일 저장 공간 확인")
                             plain: true
                             onClicked: controls.refreshStorage()
+                        }
+                        ActionButton {
+                            objectName: "homeStorageBreakdownRefresh"
+                            Layout.fillWidth: true
+                            enabled: !breakdownRequest.running
+                            text: breakdownRequest.running ? qsTr("폴더별 용량 확인 중…")
+                                : controls.storageBreakdown ? qsTr("폴더별 용량 다시 확인") : qsTr("폴더별 용량 확인")
+                            plain: true
+                            onClicked: controls.refreshStorageBreakdown()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("홈의 같은 파일시스템에서 확인한 일반 파일의 할당 용량 상위 8곳입니다. 삭제 가능한 용량이나 전체 디스크 사용량은 아닙니다.")
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                        }
+                        Text {
+                            objectName: "homeStorageBreakdownMessage"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: controls.breakdownMessage
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: controls.storageBreakdown ? controls.storageBreakdown.rows : []
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                objectName: "homeStorageBreakdownRow-" + index
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.kind === "files" ? qsTr("홈에 직접 있는 파일") : modelData.name
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                    color: controls.theme.ink
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: Format.storageBytes(modelData.bytes)
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    color: controls.theme.secondary
+                                }
+                            }
                         }
                     }
                 }
