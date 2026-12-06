@@ -250,6 +250,47 @@ Item {
             compare(input.text, "");
             compare(child("textCountResult").valid, false);
         }
+        function test_text_count_clear_undo_and_new_input_invalidates_restore() {
+            create(toolsComponent, {width: 300, height: 500});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const clear = child("textCountClear");
+            const restore = child("textCountRestore");
+            const result = child("textCountResult");
+            const original = "한글과 이모지 👨‍👩‍👧‍👦\n두 번째 줄";
+            input.text = original;
+            input.cursorPosition = 2;
+            const count = result.value;
+            const detail = result.detail;
+            verify(!restore.visible);
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, "");
+            verify(!result.valid);
+            verify(input.activeFocus);
+            tryVerify(() => restore.visible && restore.width >= 48 && restore.height >= 48);
+            restore.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(input.text, original);
+            compare(input.cursorPosition, 2);
+            compare(result.value, count);
+            compare(result.detail, detail);
+            verify(input.activeFocus && !restore.visible);
+            click(clear);
+            input.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_A);
+            compare(input.text, "a");
+            verify(!restore.visible);
+            input.clear();
+            verify(!restore.visible, "new input invalidates the previous clear");
+            input.text = "다른 글";
+            click(clear);
+            verify(restore.visible);
+            click(child("toolTab_units"));
+            click(child("toolTab_text"));
+            verify(!restore.visible, "leaving the tool discards its one-step restore");
+            compare(input.text, "");
+        }
         function test_choices_work_with_real_keyboard() {
             create(toolsComponent);
             const category = child("unitCategory");
