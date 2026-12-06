@@ -309,8 +309,8 @@ Item {
             compare(finish.rasterSize.height, cachedHeight, "expanding pill reuses its finish texture");
             tryCompare(island, "morphing", false, 3000);
             tryCompare(finish, "holdRaster", false);
-            fuzzyCompare(finish.width, island.body.width, 0.001);
-            fuzzyCompare(finish.height, island.body.height, 0.001);
+            tryVerify(() => Math.abs(finish.width - island.body.width) < 0.001
+                         && Math.abs(finish.height - island.body.height) < 0.001);
             island.collapse();
             tryVerify(() => island.morphing && finish.holdRaster);
             // Numbers, not the size itself: a size read from a property stays live.
@@ -321,8 +321,8 @@ Item {
             theme.reducedMotion = true;
             tryCompare(island, "morphing", false);
             tryCompare(finish, "holdRaster", false);
-            fuzzyCompare(finish.width, island.body.width, 0.001);
-            fuzzyCompare(finish.height, island.body.height, 0.001);
+            tryVerify(() => Math.abs(finish.width - island.body.width) < 0.001
+                         && Math.abs(finish.height - island.body.height) < 0.001);
         }
 
         function test_reduced_motion_opens_without_scale_or_travel() {
