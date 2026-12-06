@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::geometry::SnapSide;
+use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub enum Action {
     ToggleDesktop,
     Snap(SnapSide),
     RestoreFloating,
+    SwitchWorkspace(u8),
+    MoveToWorkspace(u8),
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -221,7 +223,17 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
-        other => return Err(error(&format!("unknown action {other:?}"))),
+        other => {
+            let target = |suffix: &str| suffix.parse::<u8>().ok()
+                .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
+            if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
+                Action::SwitchWorkspace(number)
+            } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
+                Action::MoveToWorkspace(number)
+            } else {
+                return Err(error(&format!("unknown action {other:?}")));
+            }
+        }
     };
     Ok(Binding { combo, action })
 }
@@ -303,14 +315,25 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Right", Action::Snap(SnapSide::BottomRight)),
         ("Super+Down", Action::RestoreFloating),
     ];
-    table
+    let mut bindings: Vec<_> = table
         .into_iter()
         .filter_map(|(keys, action)| {
             parse_combo(keys)
                 .ok()
                 .map(|combo| Binding { combo, action })
         })
-        .collect()
+        .collect();
+    for number in 1..=WORKSPACE_COUNT {
+        for (keys, action) in [
+            (format!("Super+{number}"), Action::SwitchWorkspace(number)),
+            (format!("Super+Shift+{number}"), Action::MoveToWorkspace(number)),
+        ] {
+            if let Ok(combo) = parse_combo(&keys) {
+                bindings.push(Binding { combo, action });
+            }
+        }
+    }
+    bindings
 }
 
 #[cfg(test)]
@@ -447,6 +470,23 @@ mod tests {
             assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::Snap(side)));
             assert_eq!(action_for(&custom, "Super+Shift+Left"), None);
         }
+    }
+
+    #[test]
+    fn workspace_bindings_are_numbered_validated_and_reassignable() {
+        let config = Config::default();
+        for number in 1..=WORKSPACE_COUNT {
+            assert_eq!(action_for(&config, &format!("Super+{number}")), Some(Action::SwitchWorkspace(number)));
+            assert_eq!(action_for(&config, &format!("Super+Shift+{number}")), Some(Action::MoveToWorkspace(number)));
+        }
+        assert_eq!(action_for(&config, "Super+0"), None);
+        for action in ["workspace-0", "workspace-10", "workspace-01", "move-to-workspace-0", "move-to-workspace-10"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"{action}\"")).is_err());
+        }
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"workspace-9\"\n[[binding]]\nkeys = \"Alt+F2\"\naction = \"move-to-workspace-3\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::SwitchWorkspace(9)));
+        assert_eq!(action_for(&custom, "Alt+F2"), Some(Action::MoveToWorkspace(3)));
+        assert_eq!(action_for(&custom, "Super+9"), None);
     }
 
     #[test]

@@ -138,6 +138,12 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::SwitchWorkspace(_) | Action::MoveToWorkspace(_))
+                && (!state.can_toggle_desktop() || (matches!(&binding.action, Action::MoveToWorkspace(_))
+                    && state.focused_window().is_none()))
+            {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -182,6 +188,8 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
+            Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::Snap(side) => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -201,6 +209,17 @@ impl State {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);
                     self.set_fullscreen(&window, !fullscreen);
                 }
+            }
+        }
+    }
+
+    /// Refresh pointer focus at the same coordinates after changing workspaces;
+    /// otherwise the next click could still go to an unmapped surface.
+    pub fn refresh_workspace_pointer(&mut self) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            if !pointer.is_grabbed() {
+                let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                self.on_pointer_motion(pointer.current_location(), time);
             }
         }
     }
