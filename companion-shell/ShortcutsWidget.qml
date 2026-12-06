@@ -9,6 +9,7 @@ import "ShortcutsNavigation.js" as ShortcutsNavigation
 
 ColumnLayout {
     id: widget
+    MotionStyle { id: motion; theme: widget.theme; channel: "controls" }
     required property var theme
     property bool compact: false
     objectName: "widgetShortcuts"
@@ -121,6 +122,17 @@ ColumnLayout {
                         theme: widget.theme
                         monochrome: false
                         source: Artwork.AppIcons.source(app.modelData, "", "application-x-executable")
+                        // Hover lifts only the glyph; the 48 px input cell stays put.
+                        scale: motion.spatial && app.enabled && (app.hovered || app.visualFocus) && !app.down ? 1.08 : 1
+                        Behavior on scale {
+                            enabled: motion.spatial
+                            NumberAnimation {
+                                duration: motion.duration("settle")
+                                easing.type: motion.easing("settle")
+                                easing.bezierCurve: motion.bezierCurve("settle")
+                                easing.overshoot: motion.overshoot
+                            }
+                        }
                     }
                 }
                 ToolTip {

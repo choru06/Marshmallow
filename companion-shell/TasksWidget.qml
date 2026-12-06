@@ -185,6 +185,7 @@ ColumnLayout {
         }
     }
     readonly property var progress: Logic.progress(tasks.items)
+    MotionStyle { id: taskMotion; theme: widget.theme; channel: "controls" }
     signal showAllRequested()
     spacing: 10
     Timer {
@@ -661,9 +662,30 @@ ColumnLayout {
                         border.width: taskRow.taskDone ? 0 : 2
                         border.color: widget.theme.secondary
                         Text {
+                            id: checkmark
                             anchors.centerIn: parent
                             text: "✓"
                             visible: taskRow.taskDone
+                            onVisibleChanged: {
+                                if (!checkIn) return;
+                                checkIn.stop();
+                                scale = 1;
+                                if (visible && taskMotion.spatial) checkIn.start();
+                            }
+                            Connections {
+                                target: taskMotion
+                                function onSignatureChanged() {
+                                    checkIn.stop();
+                                    checkmark.scale = 1;
+                                }
+                            }
+                            NumberAnimation {
+                                id: checkIn
+                                target: checkmark; property: "scale"
+                                from: 0.7; to: 1
+                                duration: taskMotion.duration("settle")
+                                easing.bezierCurve: taskMotion.bezierCurve("settle")
+                            }
                             color: widget.theme.paper
                             font.family: widget.theme.fontFamily
                             font.pixelSize: 16
