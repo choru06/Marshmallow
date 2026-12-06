@@ -73,6 +73,30 @@ def session_directory(runtime, key, *, create=False):
         os.close(root)
 
 
+@contextmanager
+def settings_lock(runtime, *, exclusive):
+    """Coordinate offline settings writes with all guarded shell sessions."""
+    runtime = Path(runtime)
+    if not runtime.is_absolute():
+        raise ValueError('runtime directory must be absolute')
+    root = os.open(runtime, DIR_FLAGS)
+    try:
+        _private(root)
+        try:
+            os.mkdir('mm-settings-session', mode=0o700, dir_fd=root)
+        except FileExistsError:
+            pass
+        fd = os.open('mm-settings-session', DIR_FLAGS, dir_fd=root)
+        try:
+            _private(fd)
+            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+    finally:
+        os.close(root)
+
+
 def recent(failures, now):
     if (not isinstance(failures, list) or len(failures) > LIMIT or
             any(type(x) not in (int, float) or not math.isfinite(x) or not 0 <= x <= now for x in failures) or
@@ -170,7 +194,7 @@ def _child(command):
 
 def run(runtime, key, command, *, retry=False):
     try:
-        with session_directory(runtime, key, create=True) as directory:
+        with settings_lock(runtime, exclusive=False), session_directory(runtime, key, create=True) as directory:
             start = time.monotonic()
             failures = _load(directory, start)
             if len(failures) >= LIMIT and not retry:

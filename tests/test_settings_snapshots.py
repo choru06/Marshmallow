@@ -1,0 +1,167 @@
+import json
+import os
+from pathlib import Path
+import sys
+import socket
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'companion-shell/standalone'))
+import settings_snapshots as snapshots
+import session_start_guard as guard
+from session_start_guard import settings_lock
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.config = self.root / 'config'
+        self.runtime = self.root / 'runtime'
+        self.config.mkdir(mode=0o700)
+        self.runtime.mkdir(mode=0o700)
+        self.path = self.config / snapshots.SETTINGS
+        self.original = {'schemaVersion': 5, 'flavour': 'Mint', 'textScale': 1.1,
+                         'reducedMotion': True, 'memo': 'old', 'lockProvider': 'native'}
+        self.write(self.original)
+        self.store = snapshots.Store(self.config, self.runtime)
+        self.addCleanup(self.store.close)
+
+    def write(self, value):
+        self.path.write_text(json.dumps(value), encoding='utf-8')
+
+    def test_create_and_list_private(self):
+        self.assertEqual(self.store.list(), [])
+        self.assertFalse((self.config / snapshots.FOLDER).exists())
+        name = self.store.create()
+        path = self.config / snapshots.FOLDER / name
+        self.assertEqual(path.read_bytes(), self.path.read_bytes())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual([row['id'] for row in self.store.list()], [name])
+
+    def test_selective_restore_and_exact_before_copy(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream', textScale=1.2, reducedMotion=False,
+                        memo='new', lockProvider='swaylock', futureField={'a': 1}))
+        before = self.path.read_bytes()
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        self.assertEqual(self.path.read_bytes(), before)
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        value = json.loads(self.path.read_bytes())
+        self.assertEqual(value, dict(json.loads(before), flavour='Mint'))
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), before)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_stale_token_and_group_mismatch(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        preview = self.store.preview(name, ['appearance'])
+        with self.assertRaises(ValueError):
+            self.store.restore(name, ['accessibility'], preview['token'])
+        self.write(dict(self.original, flavour='Lavender'))
+        with self.assertRaises(ValueError):
+            self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(len(self.store.list()), 1)
+        self.assertEqual(json.loads(self.path.read_bytes())['flavour'], 'Lavender')
+
+    def test_invalid_json_and_schema_refused(self):
+        for raw in (b'{', b'{"schemaVersion":6}', b'{"schemaVersion":true}',
+                    b'{"schemaVersion":5,"memo":1,"memo":2}', b'{"schemaVersion":5,"x":1e999}'):
+            self.path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                self.store.create()
+        self.assertEqual(self.store.list(), [])
+
+    def test_invalid_selected_value_refused(self):
+        self.write(dict(self.original, textScale=100))
+        name = self.store.create()
+        self.write(self.original)
+        with self.assertRaises(ValueError):
+            self.store.preview(name, ['accessibility'])
+
+    def test_symlink_and_path_traversal_refused(self):
+        name = self.store.create()
+        target = self.config / snapshots.FOLDER / name
+        target.unlink()
+        target.symlink_to(self.path)
+        for invalid in (name, '../marshmallow-touch.json'):
+            with self.assertRaises((OSError, ValueError)):
+                self.store.preview(invalid, ['appearance'])
+        self.assertEqual(json.loads(self.path.read_bytes()), self.original)
+
+    def test_shared_shell_lock_blocks_mutations(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        preview = self.store.preview(name, ['appearance'])
+        with settings_lock(self.runtime, exclusive=False):
+            with self.assertRaises(BlockingIOError):
+                self.store.create()
+            with self.assertRaises(BlockingIOError):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_noop_and_capacity(self):
+        name = self.store.create()
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(self.store.restore(name, ['appearance'], preview['token'])['before'], None)
+        self.write(dict(self.original, flavour='Cream'))
+        preview = self.store.preview(name, ['appearance'])
+        with patch.object(snapshots, 'MAX_SNAPSHOTS', 1):
+            with self.assertRaises(ValueError):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(json.loads(self.path.read_bytes())['flavour'], 'Cream')
+        self.assertEqual(len(self.store.list()), 1)
+
+    def test_exclusive_lock_blocks_guarded_start(self):
+        display = self.runtime / 'wayland-0'
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(display))
+            with settings_lock(self.runtime, exclusive=True):
+                with patch.object(guard, '_child') as child:
+                    self.assertEqual(guard.run(self.runtime, guard.session_key(display), ['fixture']), guard.BUSY)
+                    child.assert_not_called()
+
+    def test_untouched_precision_loss_refused(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Cream","unknown":0.1234567890123456789}'
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, 'precision'):
+            self.store.preview(name, ['appearance'])
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_cli_requires_apply_and_token(self):
+        script = Path(snapshots.__file__)
+        env = {**os.environ, 'XDG_CONFIG_HOME': str(self.config), 'XDG_RUNTIME_DIR': str(self.runtime)}
+        def cli(*args):
+            return subprocess.run([sys.executable, '-B', str(script), *args], env=env,
+                                  capture_output=True, text=True, timeout=5)
+        result = cli('create')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = json.loads(result.stdout)['id']
+        self.write(dict(self.original, flavour='Cream'))
+        result = cli('preview', name, 'appearance')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        token = json.loads(result.stdout)['token']
+        self.assertNotEqual(cli('restore', name, 'appearance', '--token', token).returncode, 0)
+        result = cli('restore', name, 'appearance', '--token', token, '--apply')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.path.read_bytes())['flavour'], 'Mint')
+
+    def test_archive_failure_never_overwrites(self):
+        name = self.store.create()
+        self.write(dict(self.original, flavour='Cream'))
+        preview = self.store.preview(name, ['appearance'])
+        before = self.path.read_bytes()
+        with patch.object(self.store, '_archive', side_effect=OSError('fixture disk full')):
+            with self.assertRaises(OSError):
+                self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

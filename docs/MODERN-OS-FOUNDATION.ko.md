@@ -220,3 +220,12 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 기존 doctor --json 단일 비동기 QProcess, 15초 watchdog/64KiB 표시 데이터/64개 검사 상한, 필수 실패도 유효 진단으로 처리, schema/exit code 검증, plain text. 결과 기록 없음. 진단 종료 후 UI 닫을 수 있음. 자식 doctor만 종료하며 하위 시스템 I/O/프로세스 전체 종료 기한 보장은 없음.
 - 검증: 로컬 일반 사용자 모델 RED import 실패 후 8/8, 실제 런처+Unix socket 대역 기존 2개 및 신규 1개 3/3, 총 11/11. sh -n 통과. 실제 Qt offscreen 입력/진단/재시도 회귀 추가, Qt 미설치로 미실행. 실 Wayland 및 전체 CI는 release gate.
 - 후속: 명시적 설정 snapshot/선택 복원, 업데이트 진단/롤백 연결, 복구 센터 통합. 자동 전환 및 compositor 고장 자체 복구는 이번 범위 외.
+
+## 20. OS-08 3단계: 수동 설정 스냅샷 및 선택적 복원 CLI
+
+- 기존 SettingsSchema.rescueHelper의 자동 .last-good/손상 격리 및 전체 복원 유지. 별도 offline settings_snapshots.py의 create/list/preview/restore, schemaVersion 5 정확 일치, 4MiB/32개 상한, 파일 0600/폴더 0700. 스냅샷은 전체 원본이며 개인 메모 등이 포함될 수 있어 로컬 보관만; 자동 삭제/전송 없음.
+- 3개 명시적 허용 그룹(appearance 5, accessibility 3, graphics 5 필드), 타입/범위/enum 검증. 누락 필드 유지, 메모/할 일/잠금/전원/알림 및 미지 필드 미변경. JSON duplicate/nonfinite/새 schema 거절, 미선택 값의 수치 정밀도 손실 시 거절. 파일 포맷은 재직렬화됨. 손상 원본 자체의 선택 복원 미지원.
+- preview: 필드 이름+SHA256 토큰(현재/스냅샷 바이트, ID, 선택 그룹), restore: 동일 토큰 및 --apply 필수. 적용 전 원본 바이트의 추가 스냅샷, fsync, 재확인, 원자 replace. 백업 실패/오래된 미리보기 거절; 변경 없음은 무작업. 고정 경로/ID/no-follow, 소유권 및 권한 검사. list는 파일 적격성만 표시.
+- 동일 XDG_RUNTIME_DIR의 guarded run/retry 공유 잠금과 스냅샷 변경 배타 잠금, 같은 UID qs/quickshell comm 최선 검사. 기존/직접 실행/외부 쓰기 경쟁은 완전 차단 불가, 사용자 셸 전체 종료 전제. 런타임 루트 및 설정 경로는 동일 사용자의 실제 경로 사용.
+- 검증: 로컬 일반 사용자 RED 모듈 없음 확인 후 신규 12/12 + 시작 guard 8/8 + 기존 launcher 3/3 = 23/23 PASS. 실제 CLI, 잠금 양방향, 원본 보존, 토큰 경합, symlink, 용량 및 수치 정밀도 회귀. CI 등록. 실제 세션 전체 및 Qt 검증은 미실행.
+- 후속: 그래픽 복구 창에 명시적 미리보기·선택 복원 UI, 업데이트 실패 진단/롤백 연동, 복구 센터 및 실기 검증. 현재 단계는 CLI만 제공.
