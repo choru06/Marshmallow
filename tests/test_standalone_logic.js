@@ -767,3 +767,34 @@ test("Marshmallow membership enables exact filtering and opt-in moves only", () 
         assert.equal(decoded.windows[0].workspaceRef,undefined);
     }
 });
+
+
+test("window app filter groups opaque IDs and retains a disappeared selection", () => {
+    const rows=[{appId:"Blender"},{appId:"blender"},{appId:"Blender"},{appId:""},{appId:"__proto__"}];
+    assert.deepEqual(JSON.parse(JSON.stringify(context.windowAppGroups(rows,"missing"))),
+        [{id:"__proto__",count:1},{id:"Blender",count:2},{id:"blender",count:1},{id:"missing",count:0}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(context.windowAppGroups([],""))),[]);
+});
+test("window state filter distinguishes unknown from observed minimized and normal states", () => {
+    const rows=[{id:"a",appId:"blender",minimized:true},{id:"b",appId:"blender",minimized:false},
+        {id:"c",appId:"blender"},{id:"d",appId:"browser",minimized:1},{id:"e",appId:"",minimized:true}];
+    const ids=(app,state)=>Array.from(context.windowAppStateFilterRows(rows,app,state), row=>row.id);
+    assert.deepEqual(ids("",""),["a","b","c","d","e"]);
+    assert.deepEqual(ids("blender","minimized"),["a"]);
+    assert.deepEqual(ids("blender","not-minimized"),["b"]);
+    assert.deepEqual(ids("","unknown"),["c","d"]);
+    assert.deepEqual(ids("","minimized"),["a","e"]);
+    assert.deepEqual(ids("missing",""),[]);
+    assert.deepEqual(ids("","invalid"),[]);
+    assert.equal(context.windowHasMinimizedState(rows),true);
+    assert.equal(context.windowHasMinimizedState(rows.slice(2,4)),false);
+});
+test("app and state filters compose with workspace and output without reordering", () => {
+    const rows=[{id:"a",appId:"blender",minimized:true,output:"DP-1",workspaceRef:"niri:1"},
+        {id:"b",appId:"blender",minimized:true,output:"HDMI",workspaceRef:"niri:2"},
+        {id:"c",appId:"blender",minimized:false,output:"DP-1",workspaceRef:"niri:1"},
+        {id:"d",appId:"blender",minimized:true,output:"DP-1",workspaceRef:"niri:1"}];
+    const filtered=context.windowOutputFilterRows(context.workspaceFilterRows(rows,"niri:1"),"DP-1",["DP-1","HDMI"]);
+    assert.deepEqual(Array.from(context.windowAppStateFilterRows(filtered,"blender","minimized"), row=>row.id),["a","d"]);
+    assert.deepEqual(rows.map(row=>row.id),["a","b","c","d"]);
+});

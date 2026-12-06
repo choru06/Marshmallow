@@ -399,6 +399,81 @@ Item {
             tryCompare(part("windowGrid"),"count",3);
             compare(windowState.calls.length,0);
         }
+        function test_app_state_filters_compose_and_keep_unknown_distinct() {
+            root.width = 320;
+            root.height = 900;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-focus","workspace-list","workspace-focus"];
+            const ws=[{id:"niri:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"two",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=ws;
+            const a=windowRow("a","blender"); a.minimized=true; a.workspaceRef=ws[0].id;
+            const b=windowRow("b","blender"); b.minimized=false; b.workspaceRef=ws[0].id;
+            const c=windowRow("c","browser"); c.workspaceRef=ws[0].id;
+            const d=windowRow("d","blender"); d.minimized=true; d.workspaceRef=ws[1].id;
+            open([a,b,c,d],"");
+            const strip=part("windowExtraFilters");
+            verify(!strip.visible);
+            page.openFilter();
+            tryCompare(strip,"visible",true);
+            tryCompare(strip,"columns",1);
+            const app=part("windowAppFilter"), state=part("windowStateFilter");
+            tryVerify(() => app.width>=48 && app.height>=48 && state.width>=48 && state.height>=48);
+            app.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(page,"windowAppFilter","blender");
+            tryCompare(part("windowGrid"),"count",3);
+            state.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(page,"windowStateFilter","minimized");
+            tryCompare(part("windowGrid"),"count",2);
+            page.selectWorkspaceFilter(ws[0].id);
+            tryCompare(part("windowGrid"),"count",1);
+            compare(part("windowCard-a").windowId,"a");
+            page.filterText="no match";
+            tryCompare(part("windowGrid"),"count",0);
+            page.filterText="";
+            tryCompare(part("windowGrid"),"count",1);
+            page.selectWindowStateFilter("not-minimized");
+            tryCompare(part("windowGrid"),"count",1);
+            tryVerify(() => findChild(page, "windowCard-b") !== null);
+            compare(part("windowCard-b").windowId,"b");
+            page.selectWindowAppFilter("");
+            page.selectWindowStateFilter("unknown");
+            tryCompare(part("windowGrid"),"count",1);
+            tryVerify(() => findChild(page, "windowCard-c") !== null);
+            compare(part("windowCard-c").windowId,"c");
+            page.selectWindowAppFilter("blender");
+            windowState.windows=[c];
+            tryCompare(part("windowGrid"),"count",0);
+            compare(page.windowAppFilter,"blender");
+            compare(app.currentValue,"blender");
+            verify(page.appFilterOptions.some(option=>option.id==="blender" && option.label.includes("0")));
+            root.width=640;
+            tryCompare(strip,"columns",2);
+            part("windowFilterField").forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            tryCompare(page,"windowAppFilter","");
+            tryCompare(page,"windowStateFilter","");
+            tryCompare(strip,"visible",false);
+            compare(page.workspaceFilter,ws[0].id);
+            tryCompare(part("windowGrid"),"count",1);
+            compare(windowState.calls.length,0,"filtering must never dispatch a window action");
+            compare(root.sheetCloses,0);
+        }
+        function test_unknown_only_backend_does_not_offer_minimized_filter() {
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowCapabilities=["window-list"];
+            open([windowRow("a","one"),windowRow("b","two")],"");
+            page.openFilter();
+            tryCompare(part("windowExtraFilters"),"visible",true);
+            verify(part("windowAppFilter").visible);
+            verify(!part("windowStateFilter").visible);
+            page.selectWindowStateFilter("minimized");
+            compare(page.windowStateFilter,"");
+            compare(part("windowGrid").count,2);
+            compare(windowState.calls.length,0);
+        }
         function test_existing_workspace_move_keeps_opaque_destination_and_revalidates() {
             root.height=650;
             windowState.standaloneMode=true;

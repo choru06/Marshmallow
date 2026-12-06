@@ -175,12 +175,13 @@ Item {
     // While a filter narrows the list the sheet keeps the height it had, so
     // typing never makes it jump.
     implicitHeight: choosingPair || slide !== 0 || pairFade !== 0 ? 500
-                  : Math.max(168, Math.min(420, filtering ? heldListHeight : list.contentHeight))
+                  : Math.max(168, Math.min(420, narrowing ? heldListHeight : list.contentHeight))
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
                     + (presetBar.visible ? presetBar.implicitHeight + 10 : 0)
                     + (outputStrip.visible ? outputStrip.implicitHeight + 10 : 0)
+                    + (extraFilterStrip.visible ? extraFilterStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
         enabled: page.slideDistance > 0 && !page.snappingMotion
@@ -248,16 +249,48 @@ Item {
     property string filterText: ""
     readonly property bool filtering: filterText !== ""
     property bool filterOpen: false
-    readonly property bool filterShown: filtering || filterOpen
+    property string windowAppFilter: ""
+    property string windowStateFilter: ""
+    readonly property bool extraFiltering: windowAppFilter !== "" || windowStateFilter !== ""
+    readonly property bool narrowing: filtering || extraFiltering
+    readonly property bool filterShown: narrowing || filterOpen
+    readonly property var appGroups: Standalone.windowAppGroups(stateModel.windows || [], windowAppFilter)
+    readonly property var appFilterOptions: [{id:"",label:qsTr("모든 앱")}].concat(
+        appGroups.map(group => ({id:group.id,label:qsTr("%1 · %2개").arg(group.id).arg(group.count)})))
+    readonly property var stateFilterOptions: [
+        {id:"",label:qsTr("모든 창 상태")},
+        {id:"minimized",label:qsTr("최소화된 창")},
+        {id:"not-minimized",label:qsTr("최소화 안 됨")},
+        {id:"unknown",label:qsTr("상태 미확인")}
+    ]
+    readonly property bool showAppFilter: stateModel.standaloneMode === true
+        && (windowAppFilter !== "" || appGroups.length > 1
+            || (appGroups.length === 1 && (stateModel.windows || []).some(row => !row.appId)))
+    readonly property bool showStateFilter: stateModel.standaloneMode === true
+        && (windowStateFilter !== "" || Standalone.windowHasMinimizedState(stateModel.windows || []))
+    onWindowAppFilterChanged: if (motionReady) syncWindows()
+    onWindowStateFilterChanged: if (motionReady) syncWindows()
+    function selectWindowAppFilter(id) {
+        if (showAppFilter && appFilterOptions.some(option => option.id === id)) {
+            autoFocusPending = false;
+            windowAppFilter = id;
+        }
+    }
+    function selectWindowStateFilter(id) {
+        if (showStateFilter && stateFilterOptions.some(option => option.id === id)) {
+            autoFocusPending = false;
+            windowStateFilter = id;
+        }
+    }
     property real heldListHeight: 0
     function matchesFilter(row) { return Logic.matchesWindow(row, filterText); }
-    onFilteringChanged: if (filtering) heldListHeight = list.contentHeight
+    onNarrowingChanged: if (narrowing) heldListHeight = list.contentHeight
     onFilterTextChanged: {
         if (filterField.text !== filterText) filterField.text = filterText;
         syncWindows();
         // The first match is what Enter opens.
         if (filtering && list.count > 0) list.currentIndex = 0;
-        if (!filtering && !filterOpen && filterField.activeFocus) Qt.callLater(() => focusCard(list.currentIndex, Qt.OtherFocusReason));
+        if (!filterShown && filterField.activeFocus) Qt.callLater(() => focusCard(list.currentIndex, Qt.OtherFocusReason));
     }
     function openFilter() {
         autoFocusPending = false;
@@ -282,10 +315,14 @@ Item {
     }
     function clearFilter() {
         if (!filterShown) return false;
-        const fromField = filterField.activeFocus || filterToggle.activeFocus || filterClear.activeFocus;
+        const fromField = filterField.activeFocus || filterToggle.activeFocus || filterClear.activeFocus
+            || appChoice.activeFocus || stateChoice.activeFocus;
         filterOpen = false;
         filterText = "";
-        if (fromField) focusCard(list.currentIndex, Qt.OtherFocusReason);
+        windowAppFilter = "";
+        windowStateFilter = "";
+        if (fromField && !focusCard(list.currentIndex, Qt.OtherFocusReason))
+            filterToggle.forceActiveFocus(Qt.OtherFocusReason);
         return true;
     }
     function activateCurrent() {
@@ -305,6 +342,7 @@ Item {
             if (event.key === Qt.Key_Escape && leavePairing()) event.accepted = true;
             return;
         }
+        if (filterField.activeFocus && filterField.inputMethodComposing) return;
         const command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
         if (event.key === Qt.Key_Escape) {
             if (clearFilter()) event.accepted = true;
@@ -326,8 +364,9 @@ Item {
     // whenever one caption changes.
     ListModel { id: windowModel }
     function syncWindows() {
-        const rows = Standalone.windowOutputFilterRows(
-            Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames)
+        const scoped = Standalone.windowOutputFilterRows(
+            Standalone.workspaceFilterRows(stateModel.windows || [],workspaceFilter), outputFilter, outputNames);
+        const rows = Standalone.windowAppStateFilterRows(scoped, windowAppFilter, windowStateFilter)
             .filter(row => matchesFilter(row));
         let lostFocusAt = -1;
         for (let i = windowModel.count - 1; i >= 0; --i) {
@@ -587,10 +626,18 @@ Item {
                             Accessible.name: "창 찾기"
                             Accessible.description: "Enter로 맨 앞 창으로 전환, Esc로 지우기"
                             onTextChanged: if (page.filterText !== text) page.filterText = text
-                            Keys.onReturnPressed: page.activateCurrent()
-                            Keys.onEnterPressed: page.activateCurrent()
-                            Keys.onDownPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
-                            Keys.onUpPressed: page.focusCard(list.currentIndex, Qt.TabFocusReason)
+                            function activateMatch(event) {
+                                if (inputMethodComposing) { event.accepted = false; return; }
+                                page.activateCurrent();
+                            }
+                            function focusMatch(event) {
+                                if (inputMethodComposing) { event.accepted = false; return; }
+                                page.focusCard(list.currentIndex, Qt.TabFocusReason);
+                            }
+                            Keys.onReturnPressed: event => activateMatch(event)
+                            Keys.onEnterPressed: event => activateMatch(event)
+                            Keys.onDownPressed: event => focusMatch(event)
+                            Keys.onUpPressed: event => focusMatch(event)
                         }
                         Text {
                             objectName: "windowFilterCount"
@@ -633,9 +680,51 @@ Item {
                 iconSize: 20
                 symbol: "search"
                 label: page.filterShown ? qsTr("창 찾기 닫기") : qsTr("창 찾기")
-                Accessible.description: page.filterShown ? qsTr("찾는 말을 지우고 모든 창을 봅니다.")
+                Accessible.description: page.filterShown ? qsTr("검색어와 앱·창 상태 필터를 지웁니다.")
                     : qsTr("이름으로 창을 찾습니다. 키보드로 바로 입력해도 됩니다.")
                 onClicked: page.filterShown ? page.clearFilter() : page.openFilter()
+            }
+        }
+        GridLayout {
+            id: extraFilterStrip
+            objectName: "windowExtraFilters"
+            visible: page.filterShown && (page.showAppFilter || page.showStateFilter)
+            Layout.fillWidth: true
+            columns: width >= 440 && page.theme.typeScale.control <= 18 ? 2 : 1
+            columnSpacing: 6
+            rowSpacing: 6
+            ToolChoice {
+                id: appChoice
+                objectName: "windowAppFilter"
+                theme: page.theme
+                label: qsTr("앱으로 창 필터링 · 전체 창 개수")
+                visible: page.showAppFilter
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                model: page.appFilterOptions
+                currentIndex: page.appFilterOptions.findIndex(option => option.id === page.windowAppFilter)
+                onModelChanged: currentIndex = Qt.binding(() => page.appFilterOptions.findIndex(option => option.id === page.windowAppFilter))
+                onActivated: index => {
+                    if (index >= 0 && index < page.appFilterOptions.length)
+                        page.selectWindowAppFilter(page.appFilterOptions[index].id);
+                    currentIndex = Qt.binding(() => page.appFilterOptions.findIndex(option => option.id === page.windowAppFilter));
+                }
+            }
+            ToolChoice {
+                id: stateChoice
+                objectName: "windowStateFilter"
+                theme: page.theme
+                label: qsTr("최소화 상태로 창 필터링")
+                visible: page.showStateFilter
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                model: page.stateFilterOptions
+                currentIndex: page.stateFilterOptions.findIndex(option => option.id === page.windowStateFilter)
+                onActivated: index => {
+                    if (index >= 0 && index < page.stateFilterOptions.length)
+                        page.selectWindowStateFilter(page.stateFilterOptions[index].id);
+                    currentIndex = Qt.binding(() => page.stateFilterOptions.findIndex(option => option.id === page.windowStateFilter));
+                }
             }
         }
         // Windows are cards in a grid: an icon to recognise the app and room for a long title.
@@ -933,7 +1022,7 @@ Item {
                 objectName: "windowEmptyMascot"
                 readonly property int gap: 12
                 readonly property bool fits: parent.height >= height + gap + emptyMessage.height
-                visible: fits && list.count === 0 && page.stateModel.windowMessage !== "" && !page.filtering
+                visible: fits && list.count === 0 && page.stateModel.windowMessage !== "" && !page.narrowing
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: Math.round((parent.height - height - gap - emptyMessage.height) / 2)
                 theme: page.theme
@@ -947,7 +1036,7 @@ Item {
                 width: Math.max(0, parent.width - 20)
                 horizontalAlignment: Text.AlignHCenter
                 visible: list.count === 0
-                text: page.filtering ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업 공간에 열린 창이 없습니다.")
+                text: page.narrowing ? "맞는 창이 없습니다." : page.workspaceFilter ? qsTr("이 작업 공간에 열린 창이 없습니다.")
                     : page.outputFilter ? qsTr("이 화면에 열린 창이 없습니다.") : page.stateModel.windowMessage || qsTr("창 목록을 읽는 중…")
                 color: page.theme.secondary
                 font.family: page.theme.fontFamily
