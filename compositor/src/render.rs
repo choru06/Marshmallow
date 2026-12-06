@@ -24,7 +24,8 @@ use smithay::{
         layer_map_for_output,
         utils::{
             send_frames_surface_tree, surface_presentation_feedback_flags_from_states,
-            surface_primary_scanout_output, update_surface_primary_scanout_output,
+            surface_primary_scanout_output, take_presentation_feedback_surface_tree,
+            update_surface_primary_scanout_output,
             with_surfaces_surface_tree, OutputPresentationFeedback,
         },
         Space, Window,
@@ -297,6 +298,9 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
     if let Some((surface, _)) = scene.cursor {
         with_surfaces_surface_tree(surface, update);
     }
+    if let Some((surface, _)) = scene.dnd_icon {
+        with_surfaces_surface_tree(surface, update);
+    }
 }
 
 /// Sends `wl_surface.frame` callbacks to everything on the output.
@@ -319,8 +323,12 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
             surface_primary_scanout_output,
         );
     }
-    for (surface, _) in scene.cursor.iter().chain(scene.dnd_icon.iter()) {
-        send_frames_surface_tree(surface, output, time, throttle, surface_primary_scanout_output);
+    // Cursor and DnD surfaces use the same primary-output and throttling
+    // policy as windows. They are not composited in the protected scene.
+    if scene.lock.is_none() {
+        for (surface, _) in scene.cursor.iter().chain(scene.dnd_icon.iter()) {
+            send_frames_surface_tree(surface, output, time, throttle, surface_primary_scanout_output);
+        }
     }
 }
 
@@ -331,15 +339,33 @@ pub fn take_presentation_feedback(
 ) -> OutputPresentationFeedback {
     let output = scene.output;
     let mut feedback = OutputPresentationFeedback::new(output);
+    // A cached primary output is not proof that this particular buffer was
+    // visible in this submission. Occluded, hidden and locked-out surfaces
+    // must not receive false presentation timestamps.
+    let primary = |surface: &WlSurface, data: &smithay::wayland::compositor::SurfaceData| {
+        if states.element_was_presented(surface) {
+            surface_primary_scanout_output(surface, data)
+        } else {
+            None
+        }
+    };
+    let flags = |surface: &WlSurface, _: &smithay::wayland::compositor::SurfaceData| {
+        surface_presentation_feedback_flags_from_states(surface, states)
+    };
+    if let Some(lock_surface) = scene.lock {
+        if let Some(lock_surface) = lock_surface {
+            take_presentation_feedback_surface_tree(lock_surface.wl_surface(), &mut feedback, primary, flags);
+        }
+        return feedback;
+    }
     for window in &scene.windows {
-        window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-            surface_presentation_feedback_flags_from_states(surface, states)
-        });
+        window.take_presentation_feedback(&mut feedback, primary, flags);
     }
     for layer in layer_map_for_output(output).layers() {
-        layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-            surface_presentation_feedback_flags_from_states(surface, states)
-        });
+        layer.take_presentation_feedback(&mut feedback, primary, flags);
+    }
+    for (surface, _) in scene.cursor.iter().chain(scene.dnd_icon.iter()) {
+        take_presentation_feedback_surface_tree(surface, &mut feedback, primary, flags);
     }
     feedback
 }

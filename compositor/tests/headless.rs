@@ -49,6 +49,10 @@ use wayland_protocols::{
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
     },
+    wp::presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
@@ -184,6 +188,8 @@ struct Client {
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
     frame_callbacks: usize,
+    presentation: Option<WpPresentation>,
+    presentation_sequences: Vec<u64>,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -240,6 +246,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
@@ -412,6 +419,15 @@ impl Dispatch<WlCallback, ()> for Client {
     }
 }
 
+impl Dispatch<WpPresentationFeedback, ()> for Client {
+    fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, .. } = event {
+            state.presentation_sequences.push((u64::from(seq_hi) << 32) | u64::from(seq_lo));
+        }
+    }
+}
+
+delegate_noop!(Client: ignore WpPresentation);
 delegate_noop!(Client: ignore WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
@@ -785,6 +801,7 @@ fn vkms_scanout_presents_real_wayland_commits() {
     let compositor = Compositor::start(&["--vkms-output", &device, &connector, "--exit-after", "8"]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
+    let presentation = Client::global(&client.presentation, "wp_presentation");
     let window = create_toplevel(&client, &qh, "VKMS scanout");
     map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_ff_00_00);
     for (index, color) in [0xff_00_ff_00, 0xff_00_00_ff, 0xff_ff_00_00].into_iter().enumerate() {
@@ -792,8 +809,12 @@ fn vkms_scanout_presents_real_wayland_commits() {
         window.surface.attach(Some(&buffer), 0, 0);
         window.surface.damage_buffer(0, 0, 320, 240);
         let _callback = window.surface.frame(&qh, ());
+        let _feedback = presentation.feedback(&window.surface, &qh, ());
         window.surface.commit();
-        wait_until(&mut queue, &mut client, "VKMS scene frame", |c| c.frame_callbacks == index + 1);
+        wait_until(&mut queue, &mut client, "VKMS scene frame and completion", |c| {
+            c.frame_callbacks == index + 1 && c.presentation_sequences.len() == index + 1
+        });
     }
+    assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
     compositor.wait();
 }

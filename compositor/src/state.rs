@@ -132,6 +132,8 @@ pub struct State {
 
     // Session lock
     pub lock: LockState,
+    /// Distinguishes lock requests across asynchronous KMS completion.
+    pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
 
     // Input
@@ -326,6 +328,7 @@ impl State {
             requested_layer: None,
             usable_area,
             lock: LockState::Unlocked,
+            lock_epoch: 0,
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),

@@ -5,7 +5,7 @@
 //! GPU. There is no input device; clients still get a seat with keyboard,
 //! pointer and touch capabilities.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::{
@@ -19,15 +19,15 @@ use smithay::{
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
-            LoopHandle,
+            generic::Generic, Interest, LoopHandle, Mode as EventMode, PostAction,
         },
         pixman::Image,
     },
     utils::{Rectangle, Size, Transform},
 };
 
-use super::Backend;
-use crate::{drm_probe::VkmsOutput, render, state::State};
+use super::{Backend, PendingPresentation};
+use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -37,6 +37,7 @@ pub struct HeadlessBackend {
     target: Image<'static, 'static>,
     damage_tracker: OutputDamageTracker,
     vkms: Option<VkmsOutput>,
+    pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     interval: Duration,
 }
@@ -48,10 +49,26 @@ impl HeadlessBackend {
 
     pub fn mark_failed(&mut self) {
         self.fatal = true;
+        self.pending_presentation = None;
     }
 
     pub fn failed(&self) -> bool {
         self.fatal
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::busy)
+    }
+
+    pub(super) fn timed_out(&self) -> bool {
+        self.vkms.as_ref().is_some_and(|vkms| vkms.timed_out(Instant::now()))
+    }
+
+    pub(super) fn receive_completion(&mut self) -> Result<Option<FlipCompletion>, String> {
+        match self.vkms.as_mut() {
+            Some(vkms) => vkms.receive_completion().map_err(|err| err.to_string()),
+            None => Err("DRM event on non-VKMS backend".into()),
+        }
     }
 
     pub fn renderer(&mut self) -> &mut PixmanRenderer {
@@ -130,6 +147,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>) -> Resu
             damage_tracker,
             interval: if vkms.is_some() { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) } else { FRAME_INTERVAL },
             vkms,
+            pending_presentation: None,
             fatal: false,
         },
         output,
@@ -143,8 +161,19 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
     };
     state.shm_state.update_formats(backend.renderer.shm_formats());
     let interval = backend.interval;
+    if let Some(vkms) = &backend.vkms {
+        let file = vkms.event_file().map_err(|err| err.to_string())?;
+        handle.insert_source(Generic::new(file, Interest::READ, EventMode::Level), |_, _, state| {
+            state.handle_vkms_event();
+            Ok(PostAction::Continue)
+        }).map_err(|err| err.to_string())?;
+    }
     handle
         .insert_source(Timer::from_duration(interval), move |_, _, state| {
+            if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out()) {
+                state.fail_vkms("page flip completion timed out");
+                return TimeoutAction::Drop;
+            }
             if state.needs_redraw {
                 state.render_frame();
             }

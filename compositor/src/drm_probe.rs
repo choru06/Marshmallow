@@ -7,7 +7,7 @@ use std::{
     ffi::OsStr,
     fs::File,
     io,
-    os::fd::{AsFd, BorrowedFd},
+    os::{fd::{AsFd, BorrowedFd}, unix::fs::OpenOptionsExt},
     path::Path,
     time::{Duration, Instant},
 };
@@ -17,7 +17,7 @@ use smithay::reexports::drm::{
     self, buffer::{Buffer, DrmFourcc},
     control::{atomic::AtomicModeReq, connector, crtc, dumbbuffer::DumbBuffer, framebuffer, plane, property, AtomicCommitFlags, Event,
         Device as ControlDevice, ModeFlags, ModeTypeFlags, PlaneType, ResourceHandle},
-    ClientCapability, Device as BasicDevice,
+    ClientCapability, Device as BasicDevice, DriverCapability,
 };
 
 struct ProbeDevice(File);
@@ -547,6 +547,18 @@ fn copy_rows(source: &[u8], destination: &mut [u8], width: usize, height: usize,
 /// hardware GPU, seat/session acquisition, hotplug, or multi-output support.
 /// A failed flip permanently poisons this instance: never overwrite a
 /// buffer whose scanout lifetime is uncertain.
+#[derive(Clone, Copy, Debug)]
+struct PendingFlip {
+    buffer: usize,
+    deadline: Instant,
+}
+
+/// Completion metadata for the exact buffer submitted to KMS.
+pub struct FlipCompletion {
+    pub sequence: u64,
+    pub monotonic_time: Option<Duration>,
+}
+
 pub struct VkmsOutput {
     device: ProbeDevice,
     plan: OutputPlan,
@@ -554,22 +566,28 @@ pub struct VkmsOutput {
     front: usize,
     disable: Option<AtomicModeReq>,
     last_flip: Option<(u32, Duration)>,
+    extended_sequence: u64,
+    monotonic: bool,
+    pending: Option<PendingFlip>,
     poisoned: bool,
 }
 
 impl VkmsOutput {
     pub fn open(path: &Path, name: &str) -> io::Result<Self> {
-        let device = ProbeDevice(File::options().read(true).write(true).open(path)?);
+        let device = ProbeDevice(File::options().read(true).write(true)
+            .custom_flags(smithay::reexports::rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(path)?);
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
         device.set_client_capability(ClientCapability::Atomic, true)?;
         let plan = select_output(&device, name, true)?;
+        let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
         let disable = disable_request(&device, plan.connector, plan.crtc, plan.plane)?;
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
-            last_flip: None, poisoned: false,
+            last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false,
         };
         for slot in &mut output.buffers {
             *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
@@ -593,7 +611,22 @@ impl VkmsOutput {
             self.plan.candidate.refresh as i32)
     }
 
+    pub fn event_file(&self) -> io::Result<File> {
+        self.device.0.try_clone()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn timed_out(&self, now: Instant) -> bool {
+        self.pending.is_some_and(|flip| now >= flip.deadline)
+    }
+
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
+        if self.pending.is_some() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "page flip already pending"));
+        }
         if self.poisoned {
             return Err(io::Error::other("VKMS output has failed; refusing buffer reuse"));
         }
@@ -617,17 +650,56 @@ impl VkmsOutput {
         let mut request = AtomicModeReq::new();
         add_property(&self.device, &mut request, self.plan.plane, "FB_ID", property::Value::Framebuffer(Some(target.fb)))?;
         self.device.atomic_commit(AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, request)?;
-        let (sequence, timestamp) = wait_page_flip(&self.device, self.plan.crtc)?;
-        if self.last_flip.is_some_and(|(last, time)| !sequence_advanced(last, sequence) || timestamp <= time) {
-            return Err(io::Error::other("stale VKMS completion"));
-        }
-        if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(target.fb) {
-            return Err(io::Error::other("unexpected VKMS framebuffer after flip"));
-        }
-        self.last_flip = Some((sequence, timestamp));
-        self.front = next;
-        tracing::debug!(sequence, ?timestamp, "VKMS scene presented");
+        self.pending = Some(PendingFlip { buffer: next, deadline: Instant::now() + Duration::from_secs(3) });
         Ok(())
+    }
+
+    /// Only called from the readable DRM fd source. O_NONBLOCK protects
+    /// against spurious readiness; drain all events from each kernel read.
+    pub fn receive_completion(&mut self) -> io::Result<Option<FlipCompletion>> {
+        let result = self.receive_inner();
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
+    }
+
+    fn receive_inner(&mut self) -> io::Result<Option<FlipCompletion>> {
+        let events = match self.device.receive_events() {
+            Ok(events) => events,
+            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let mut completion = None;
+        for event in events {
+            let Event::PageFlip(event) = event else { continue };
+            if event.crtc != self.plan.crtc {
+                continue;
+            }
+            let Some(pending) = self.pending else { continue };
+            let sequence = event.frame;
+            let timestamp = event.duration;
+            let extended = match self.last_flip {
+                Some((last, time)) if sequence_advanced(last, sequence) && (!self.monotonic || timestamp >= time) =>
+                    self.extended_sequence + u64::from(sequence.wrapping_sub(last)),
+                Some(_) => return Err(io::Error::other("stale VKMS completion")),
+                None => u64::from(sequence),
+            };
+            let fb = self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb;
+            if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(fb) {
+                return Err(io::Error::other("unexpected VKMS framebuffer after flip"));
+            }
+            self.pending = None;
+            self.last_flip = Some((sequence, timestamp));
+            self.extended_sequence = extended;
+            self.front = pending.buffer;
+            tracing::debug!(sequence, ?timestamp, "VKMS scene presented");
+            completion = Some(FlipCompletion {
+                sequence: extended,
+                monotonic_time: self.monotonic.then_some(timestamp),
+            });
+        }
+        Ok(completion)
     }
 }
 

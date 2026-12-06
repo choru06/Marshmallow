@@ -14,7 +14,7 @@ use std::{path::Path, time::Duration};
 
 use smithay::{
     backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
-    desktop::utils::send_frames_surface_tree,
+    desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
         pixman::Image, wayland_protocols::wp::presentation_time::server::wp_presentation_feedback,
@@ -29,6 +29,23 @@ use crate::{
     render::{self, Scene},
     state::{LockState, State},
 };
+
+/// A submission owns its feedback until its matching kernel completion.
+/// Drop (including shutdown/failure) explicitly discards unpresented feedback.
+pub(super) struct PendingPresentation {
+    feedback: OutputPresentationFeedback,
+    lock_epoch: Option<u64>,
+}
+
+impl Drop for PendingPresentation {
+    fn drop(&mut self) {
+        self.feedback.discarded();
+    }
+}
+
+fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
+    submitted == Some(current)
+}
 
 pub enum Backend {
     Winit(winit::WinitBackend),
@@ -98,6 +115,10 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed()) {
+            // Keep dirty state while the kernel owns both scanout buffers.
+            return;
+        }
         self.needs_redraw = false;
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
@@ -108,6 +129,7 @@ impl State {
             .unwrap_or_default();
 
         let pending_lock = matches!(self.lock, LockState::Pending(_));
+        let lock_epoch = pending_lock.then_some(self.lock_epoch);
         let result = {
             let mut scene = scene!(
                 self,
@@ -123,23 +145,39 @@ impl State {
         let time = Duration::from(self.clock.now());
         let presented = match result {
             Ok(Some(states)) => {
-                self.after_render(&states, time);
-                true
+                let mut scene = scene!(
+                    self,
+                    fullscreen.as_ref(),
+                    cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+                );
+                scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+                render::update_primary_outputs(&scene, &states);
+                let feedback = render::take_presentation_feedback(&scene, &states);
+                let refresh = self.presentation_refresh();
+                if let Backend::Headless(backend) = &mut self.backend {
+                    if backend.is_vkms() {
+                        // Snapshot the feedback for this buffer now, not from
+                        // whatever commits arrive before the page flip.
+                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch });
+                        false
+                    } else {
+                        let mut feedback = feedback;
+                        feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                        true
+                    }
+                } else {
+                    let mut feedback = feedback;
+                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    true
+                }
             }
             Ok(None) => false,
             Err(err) => {
                 warn!(%err, "rendering failed");
-                if let Backend::Headless(backend) = &mut self.backend {
-                    if backend.is_vkms() {
-                        // Fail closed if scanout or its completion is uncertain.
-                        // No frame callback, presentation feedback or lock ack.
-                        backend.mark_failed();
-                        self.loop_signal.stop();
-                        return;
-                    }
+                if matches!(&self.backend, Backend::Headless(backend) if backend.is_vkms()) {
+                    self.fail_vkms(&err);
+                    return;
                 }
-                // Damage history may already have advanced before a failed
-                // submission. Retry with a fresh tracker, not stale contents.
                 match &mut self.backend {
                     Backend::Winit(backend) => backend.reset_damage(&self.output),
                     Backend::Headless(backend) => backend.reset_damage(&self.output),
@@ -149,21 +187,35 @@ impl State {
             }
         };
 
-        // Frame callbacks are due even when nothing was damaged, otherwise
-        // clients waiting for one would stall.
-        render::send_frames(&scene!(self, None, None), time);
-        if let Some((surface, _)) = &cursor {
-            send_frames_surface_tree(surface, &self.output, time, None, |_, _| None);
-        }
+        // Frame callbacks are pacing hints, not proof of presentation. Send
+        // them for this submission (or undamaged commit), not later commits.
+        let mut callback_scene = scene!(
+            self,
+            fullscreen.as_ref(),
+            cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+        );
+        callback_scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+        render::send_frames(&callback_scene, time);
 
-        // ext-session-lock: `locked` may only be sent once nothing but the
-        // lock screen is on screen, which is the case after this frame.
-        if pending_lock && !presented {
-            // Do not promise that private content is obscured until the
-            // backend has actually rendered/submitted a protected frame.
+        let queued = matches!(&self.backend, Backend::Headless(backend) if backend.busy());
+        if pending_lock && !presented && !queued {
             self.needs_redraw = true;
         }
-        if pending_lock && presented {
+        if presented {
+            self.confirm_lock(lock_epoch);
+        }
+    }
+
+    fn presentation_refresh(&self) -> Refresh {
+        self.output.current_mode()
+            .and_then(|mode| u64::try_from(mode.refresh).ok())
+            .filter(|millihertz| *millihertz > 0)
+            .map(|millihertz| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / millihertz)))
+            .unwrap_or(Refresh::Unknown)
+    }
+
+    fn confirm_lock(&mut self, epoch: Option<u64>) {
+        if confirms_lock(epoch, self.lock_epoch) && matches!(self.lock, LockState::Pending(_)) {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
@@ -171,18 +223,36 @@ impl State {
         }
     }
 
-    fn after_render(&self, states: &RenderElementStates, time: Duration) {
-        let scene = scene!(self, None, None);
-        render::update_primary_outputs(&scene, states);
-        let mut feedback = render::take_presentation_feedback(&scene, states);
-        let refresh = self
-            .output
-            .current_mode()
-            .and_then(|mode| u64::try_from(mode.refresh).ok())
-            .filter(|millihertz| *millihertz > 0)
-            .map(|millihertz| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / millihertz)))
-            .unwrap_or(Refresh::Unknown);
-        feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+    pub(super) fn fail_vkms(&mut self, error: &str) {
+        warn!(%error, "VKMS scanout failed");
+        if let Backend::Headless(backend) = &mut self.backend {
+            backend.mark_failed();
+        }
+        self.loop_signal.stop();
+    }
+
+    pub(super) fn handle_vkms_event(&mut self) {
+        let result = match &mut self.backend {
+            Backend::Headless(backend) if !backend.failed() => backend.receive_completion()
+                .map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))),
+            _ => return,
+        };
+        match result {
+            Ok(Some((completion, Some(mut pending)))) => {
+                let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
+                // VKMS is virtual; do not claim physical HW_CLOCK or HW_COMPLETION.
+                pending.feedback.presented::<_, Monotonic>(
+                    time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
+                );
+                self.confirm_lock(pending.lock_epoch);
+                if self.needs_redraw {
+                    self.render_frame();
+                }
+            }
+            Ok(Some((_, None))) => self.fail_vkms("completion without submitted presentation"),
+            Ok(None) => {}
+            Err(err) => self.fail_vkms(&err),
+        }
     }
 
     /// Writes the composited output to `path` as PNG.
@@ -206,5 +276,18 @@ impl State {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "screenshot written"),
             Err(err) => warn!(%err, path = %path.display(), "screenshot failed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::confirms_lock;
+
+    #[test]
+    fn stale_or_unprotected_flip_cannot_confirm_a_new_lock() {
+        assert!(confirms_lock(Some(8), 8));
+        assert!(!confirms_lock(Some(7), 8));
+        assert!(!confirms_lock(None, 8));
+        assert!(!confirms_lock(Some(8), 9));
     }
 }
