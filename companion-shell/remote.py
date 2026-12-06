@@ -446,7 +446,7 @@ def secret_store(server, username, password):
 def secret_clear(server):
     tool = shutil.which("secret-tool")
     if not tool:
-        return
+        raise RemoteError("no-keyring", "저장된 비밀번호를 지우려면 키링을 확인하세요.")
     # Remove legacy fields first so a failed clear cannot expose them as a
     # fallback by removing the newer pair first.
     for app_name, field in [(app, field) for app in ("marshmallow-rdp", "win-rdp")
@@ -682,12 +682,21 @@ def cmd_delete_profile(profile_id):
     if not PROFILE_ID_RE.match(profile_id or ""):
         raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
     profiles = load_profiles()
-    removed = [item for item in profiles if item["id"] == profile_id]
+    target = next((item for item in profiles if item["id"] == profile_id), None)
+    if target is None:
+        raise RemoteError("invalid-profile", "삭제할 프로필을 확인하지 못했습니다.")
     remaining = [item for item in profiles if item["id"] != profile_id]
-    write_profiles(remaining)
-    for item in removed:
-        if not any(other["server"] == item["server"] for other in remaining):
-            secret_clear(item["server"])
+    shared = any(other["server"] == target["server"] for other in remaining)
+    # Keep the last profile as the retry path until all keyring items are
+    # removed. Deleting the profile first can orphan a saved password.
+    if not shared:
+        secret_clear(target["server"])
+    try:
+        write_profiles(remaining)
+    except OSError as error:
+        message = ("프로필을 삭제하지 못했습니다. 다시 시도하세요." if shared else
+                   "저장된 비밀번호는 삭제했지만 프로필을 지우지 못했습니다. 다시 시도하세요.")
+        raise RemoteError("profile-delete-failed", message) from error
     return cmd_probe()
 
 

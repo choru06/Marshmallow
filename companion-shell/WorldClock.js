@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+.pragma library
+
+// World clock and time-zone conversion without Intl.
+//
+// Qt 6's QML JavaScript engine has no Intl object, and Date ignores the
+// `timeZone` option of toLocaleString (checked on Qt 6.12). Each city therefore
+// carries its standard UTC offset and, when it observes daylight saving time,
+// the current rule for it. Past or future years whose rules differ (for example
+// Brazil before 2019) are not modelled; the tool says so on screen.
+
+const MINUTE = 60000;
+const HOUR = 60 * MINUTE;
+
+// base: standard offset in minutes east of UTC. dst: rule name or "".
+var cities = [
+    {id: "seoul", name: "서울", zone: "Asia/Seoul", base: 540, dst: ""},
+    {id: "tokyo", name: "도쿄", zone: "Asia/Tokyo", base: 540, dst: ""},
+    {id: "beijing", name: "베이징", zone: "Asia/Shanghai", base: 480, dst: ""},
+    {id: "singapore", name: "싱가포르", zone: "Asia/Singapore", base: 480, dst: ""},
+    {id: "bangkok", name: "방콕", zone: "Asia/Bangkok", base: 420, dst: ""},
+    {id: "newdelhi", name: "뉴델리", zone: "Asia/Kolkata", base: 330, dst: ""},
+    {id: "dubai", name: "두바이", zone: "Asia/Dubai", base: 240, dst: ""},
+    {id: "london", name: "런던", zone: "Europe/London", base: 0, dst: "eu"},
+    {id: "paris", name: "파리", zone: "Europe/Paris", base: 60, dst: "eu"},
+    {id: "berlin", name: "베를린", zone: "Europe/Berlin", base: 60, dst: "eu"},
+    {id: "newyork", name: "뉴욕", zone: "America/New_York", base: -300, dst: "us"},
+    {id: "chicago", name: "시카고", zone: "America/Chicago", base: -360, dst: "us"},
+    {id: "losangeles", name: "로스앤젤레스", zone: "America/Los_Angeles", base: -480, dst: "us"},
+    {id: "honolulu", name: "호놀룰루", zone: "Pacific/Honolulu", base: -600, dst: ""},
+    {id: "saopaulo", name: "상파울루", zone: "America/Sao_Paulo", base: -180, dst: ""},
+    {id: "sydney", name: "시드니", zone: "Australia/Sydney", base: 600, dst: "au"},
+    {id: "auckland", name: "오클랜드", zone: "Pacific/Auckland", base: 720, dst: "nz"}
+];
+
+var defaultSelection = ["seoul", "london", "newyork", "sydney"];
+
+function city(id) {
+    for (let i = 0; i < cities.length; i++) if (cities[i].id === id) return cities[i];
+    return null;
+}
+
+// Day of month of the nth (1-based) or last (n = -1) weekday in a month (0-based).
+function nthWeekday(year, month, weekday, n) {
+    if (n > 0) {
+        const first = new Date(Date.UTC(year, month, 1)).getUTCDay();
+        return 1 + (weekday - first + 7) % 7 + (n - 1) * 7;
+    }
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const last = new Date(Date.UTC(year, month, lastDay)).getUTCDay();
+    return lastDay - (last - weekday + 7) % 7;
+}
+
+// UTC instant of a wall-clock time written in a fixed offset.
+function wallToUtc(year, month, day, hour, offset) {
+    return Date.UTC(year, month, day, hour) - offset * MINUTE;
+}
+
+function dstActive(rule, base, utcMs) {
+    if (!rule) return false;
+    const year = new Date(utcMs + base * MINUTE).getUTCFullYear();
+    const summer = base + 60;
+    if (rule === "eu") {
+        // Last Sunday of March to last Sunday of October, both at 01:00 UTC.
+        const start = Date.UTC(year, 2, nthWeekday(year, 2, 0, -1), 1);
+        const end = Date.UTC(year, 9, nthWeekday(year, 9, 0, -1), 1);
+        return utcMs >= start && utcMs < end;
+    }
+    if (rule === "us") {
+        // Second Sunday of March 02:00 to first Sunday of November 02:00 local.
+        const start = wallToUtc(year, 2, nthWeekday(year, 2, 0, 2), 2, base);
+        const end = wallToUtc(year, 10, nthWeekday(year, 10, 0, 1), 2, summer);
+        return utcMs >= start && utcMs < end;
+    }
+    if (rule === "au" || rule === "nz") {
+        // Southern summer: ends the first Sunday of April at 03:00 local
+        // summer time, starts again at 02:00 local standard time on the first
+        // Sunday of October (Australia) or the last Sunday of September (NZ).
+        const end = wallToUtc(year, 3, nthWeekday(year, 3, 0, 1), 3, summer);
+        const start = rule === "au"
+            ? wallToUtc(year, 9, nthWeekday(year, 9, 0, 1), 2, base)
+            : wallToUtc(year, 8, nthWeekday(year, 8, 0, -1), 2, base);
+        return utcMs < end || utcMs >= start;
+    }
+    return false;
+}
+
+// Minutes east of UTC for a city at an instant.
+function offsetAt(cityId, utcMs) {
+    const c = city(cityId);
+    if (!c || !isFinite(utcMs)) return null;
+    return c.base + (dstActive(c.dst, c.base, utcMs) ? 60 : 0);
+}
+
+function isSummerTime(cityId, utcMs) {
+    const c = city(cityId);
+    return !!c && dstActive(c.dst, c.base, utcMs);
+}
+
+// Wall-clock fields of a city at an instant.
+function localParts(cityId, utcMs) {
+    const offset = offsetAt(cityId, utcMs);
+    if (offset === null) return null;
+    const d = new Date(utcMs + offset * MINUTE);
+    return {year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(),
+            hour: d.getUTCHours(), minute: d.getUTCMinutes(), weekday: d.getUTCDay(), offset: offset};
+}
+
+// Instant of a wall-clock time in a city. Times skipped by a spring-forward
+// change resolve one hour later and report `shifted`; repeated autumn times
+// use the earlier (summer-time) instant.
+function toUtc(cityId, year, month, day, minutes) {
+    const c = city(cityId);
+    if (!c) return null;
+    const wall = Date.UTC(year, month - 1, day, 0, minutes);
+    if (!isFinite(wall)) return null;
+    const candidates = [wall - c.base * MINUTE];
+    if (c.dst) candidates.unshift(wall - (c.base + 60) * MINUTE);
+    for (let i = 0; i < candidates.length; i++) {
+        if (offsetAt(cityId, candidates[i]) * MINUTE === wall - candidates[i])
+            return {utcMs: candidates[i], shifted: false};
+    }
+    // Nonexistent local time: read it with the offset in force just before.
+    const before = candidates[candidates.length - 1];
+    return {utcMs: before, shifted: true};
+}
+
+function twoDigits(value) {
+    return (value < 10 ? "0" : "") + value;
+}
+
+function formatTime(parts) {
+    return parts ? twoDigits(parts.hour) + ":" + twoDigits(parts.minute) : "";
+}
+
+const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+
+function formatDate(parts) {
+    return parts ? parts.month + "월 " + parts.day + "일 (" + weekdays[parts.weekday] + ")" : "";
+}
+
+function formatOffset(minutes) {
+    const sign = minutes < 0 ? "-" : "+";
+    const abs = Math.abs(minutes);
+    return "UTC" + sign + Math.floor(abs / 60) + (abs % 60 ? ":" + twoDigits(abs % 60) : "");
+}
+
+// "7시간 느림", "3시간 30분 빠름", "시차 없음" for a city compared with the base.
+function differenceLabel(minutes) {
+    if (!minutes) return "시차 없음";
+    const abs = Math.abs(minutes);
+    const hours = Math.floor(abs / 60), rest = abs % 60;
+    const amount = (hours ? hours + "시간" : "") + (hours && rest ? " " : "") + (rest ? rest + "분" : "");
+    return amount + (minutes > 0 ? " 빠름" : " 느림");
+}
+
+// Calendar-day relation of a city's date to the base city's date.
+function dayRelation(parts, baseParts) {
+    if (!parts || !baseParts) return "";
+    const a = Date.UTC(parts.year, parts.month - 1, parts.day);
+    const b = Date.UTC(baseParts.year, baseParts.month - 1, baseParts.day);
+    const days = Math.round((a - b) / (24 * HOUR));
+    return days === 0 ? "같은 날" : days === 1 ? "다음 날" : days === -1 ? "전날"
+        : Math.abs(days) + (days > 0 ? "일 뒤" : "일 전");
+}
+
+// "14:30", "1430", "9", "9:5", "오후 2:30", "pm 2" -> minutes after midnight.
+function parseTime(text) {
+    let s = String(text === undefined || text === null ? "" : text).trim().toLowerCase();
+    if (!s) return null;
+    let meridiem = "";
+    const marker = /^(오전|오후|am|pm)\s*|\s*(오전|오후|am|pm)$/.exec(s);
+    if (marker) {
+        meridiem = marker[1] || marker[2];
+        s = s.replace(marker[0], "").trim();
+    }
+    let hour, minute;
+    let m = /^(\d{1,2})\s*[:.시]\s*(\d{1,2})\s*분?$/.exec(s);
+    if (m) { hour = +m[1]; minute = +m[2]; }
+    else if ((m = /^(\d{1,2})\s*시?$/.exec(s))) { hour = +m[1]; minute = 0; }
+    else if ((m = /^(\d{1,2})(\d{2})$/.exec(s))) { hour = +m[1]; minute = +m[2]; }
+    else return null;
+    if (minute > 59) return null;
+    if (meridiem) {
+        if (hour < 1 || hour > 12) return null;
+        const pm = meridiem === "오후" || meridiem === "pm";
+        hour = hour % 12 + (pm ? 12 : 0);
+    } else if (hour > 23) {
+        return null;
+    }
+    return hour * 60 + minute;
+}
+
+// One row per selected city for an instant, compared with the base city.
+function rows(cityIds, baseId, utcMs) {
+    const baseParts = localParts(baseId, utcMs);
+    if (!baseParts) return [];
+    const result = [];
+    for (let i = 0; i < cityIds.length; i++) {
+        const c = city(cityIds[i]);
+        if (!c) continue;
+        const parts = localParts(c.id, utcMs);
+        result.push({
+            id: c.id, name: c.name, time: formatTime(parts), date: formatDate(parts),
+            offset: formatOffset(parts.offset), summer: isSummerTime(c.id, utcMs),
+            difference: c.id === baseId ? "기준" : differenceLabel(parts.offset - baseParts.offset),
+            day: dayRelation(parts, baseParts)
+        });
+    }
+    return result;
+}
+
+function summary(rowList) {
+    return rowList.map(row => row.name + " " + row.date + " " + row.time
+        + (row.difference === "기준" ? " (기준)" : " · " + row.difference
+           + (row.day !== "같은 날" ? " · " + row.day : ""))).join("\n");
+}

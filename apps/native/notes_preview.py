@@ -68,6 +68,12 @@ class _PreviewHTML(HTMLParser):
         elif tag in TAGS:
             style = _safe_style(dict(attrs).get("style") or "", self.fixed_font)
             self.parts.append(f'<{tag} style="{style}">' if style else f"<{tag}>")
+            # Qt serializes task-list markers as li class=checked/unchecked.
+            # Emit only a literal marker, never pass the class or CSS through.
+            if tag == "li":
+                marker = dict(attrs).get("class")
+                if marker in ("checked", "unchecked"):
+                    self.parts.append("☑ " if marker == "checked" else "☐ ")
 
     def handle_endtag(self, tag):
         if tag == "body":
