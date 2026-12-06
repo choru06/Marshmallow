@@ -4,11 +4,11 @@
 // ShellGlyph: each file is read once and each (file, tone) data URL is built
 // once, instead of a blocking read and a new URL per glyph instance.
 var sources = Object.create(null);
-var tinted = Object.create(null);
+// Map insertion order is the LRU order; hits no longer scan or shift an array.
+var tinted = new Map();
 // A live colour mixer can generate thousands of distinct tones in one session.
 // Bound the data-URL cache without invalidating URLs held by existing glyphs.
 var toneLimit = 256;
-var toneOrder = [];
 // Files read so far, for checks.
 var reads = 0;
 
@@ -27,12 +27,14 @@ function store(file, text) {
 function url(file, tone) {
     if (!has(file) || !sources[file]) return "";
     var key = file + "|" + tone;
-    var index = toneOrder.indexOf(key);
-    if (index >= 0) toneOrder.splice(index, 1);
-    else {
-        tinted[key] = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sources[file].replace(/#212121\b|\bcurrentColor\b/gi, tone));
-        if (toneOrder.length >= toneLimit) delete tinted[toneOrder.shift()];
+    if (tinted.has(key)) {
+        var cached = tinted.get(key);
+        tinted.delete(key);
+        tinted.set(key, cached);
+        return cached;
     }
-    toneOrder.push(key);
-    return tinted[key];
+    var result = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sources[file].replace(/#212121\b|\bcurrentColor\b/gi, tone));
+    if (tinted.size >= toneLimit) tinted.delete(tinted.keys().next().value);
+    tinted.set(key, result);
+    return result;
 }

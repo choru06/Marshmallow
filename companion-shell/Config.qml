@@ -212,10 +212,18 @@ Scope {
             scaled[key] = typeof Design.typeScale[key] === "number" ? Math.round(Design.typeScale[key] * textScale) : Design.typeScale[key];
         return scaled;
     }
-    readonly property bool roundedFontReady: roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
-    readonly property string fontFamily: useSystemFont ? Application.font.family : fontChoice === "rounded" && roundedFontReady ? roundedRegular.name : suit.status === FontLoader.Ready ? suit.name : Application.font.family
+    // Wait for the committed setting before loading any bundled font. The
+    // default rounded face needs two weights, not the unrelated SUIT file.
+    readonly property bool roundedFontRequested: settingsLoaded && !useSystemFont && fontChoice === "rounded"
+    readonly property bool roundedFontReady: roundedFontRequested
+        && roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
+    readonly property bool suitFontRequested: settingsLoaded && !useSystemFont && (fontChoice !== "rounded"
+        || (roundedFontRequested && (roundedRegular.status === FontLoader.Error || roundedBold.status === FontLoader.Error)))
+    readonly property bool suitFontReady: suitFontRequested && suit.status === FontLoader.Ready
+    readonly property string fontFamily: useSystemFont ? Application.font.family
+        : roundedFontReady ? roundedRegular.name : suitFontReady ? suit.name : Application.font.family
     function fontAxes(weight) {
-        return !useSystemFont && suit.status === FontLoader.Ready && fontFamily === suit.name ? { wght: weight } : {};
+        return !useSystemFont && !roundedFontReady && suitFontReady && fontFamily === suit.name ? { wght: weight } : {};
     }
     function duration(ms) {
         return motionEnabled ? Math.round(Math.max(0, ms) * Math.max(0, Math.min(2, animationScale))) : 0;
@@ -304,11 +312,20 @@ Scope {
     function fontFile(relativePath) {
         return "file://" + Quickshell.shellPath("../typography/" + relativePath).split("/").map(encodeURIComponent).join("/");
     }
-    FontLoader { id: roundedRegular; source: config.fontFile("rounded/NanumSquareRoundR.ttf") }
-    FontLoader { id: roundedBold; source: config.fontFile("rounded/NanumSquareRoundB.ttf") }
+    FontLoader {
+        id: roundedRegular
+        objectName: "roundedRegularFont"
+        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundR.ttf") : ""
+    }
+    FontLoader {
+        id: roundedBold
+        objectName: "roundedBoldFont"
+        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundB.ttf") : ""
+    }
     FontLoader {
         id: suit
-        source: config.fontFile("SUIT-Variable.ttf")
+        objectName: "suitFont"
+        source: config.suitFontRequested ? config.fontFile("SUIT-Variable.ttf") : ""
     }
 
     readonly property string settingsPath: {

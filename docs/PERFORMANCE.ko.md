@@ -184,3 +184,29 @@ python3 -B tests/shell_smoke.py --require-runtime --latency-report
 
 두 출력에서 초기 브리지 호출 수 2→1, 네 출력에서 4→1이다.
 이는 초기 호출 수에 대한 구조적 계산으로 셸 실제 시작 시간 개선율이 아니다.
+
+## 선택된 글꼴만 초기 로딩 및 SVG URL LRU
+
+설정 확정 전에는 번들 글꼴을 요청하지 않는다. 둥근 글꼴은 두 굵기,
+SUIT는 가변 글꼴 하나, 시스템 글꼴은 번들 글꼴을 요청하지 않는다.
+둥근 글꼴 읽기 오류 때만 SUIT를 대체 글꼴로 요청하며, 둘 다 사용 불가하면
+시스템 글꼴을 사용한다. 초기 요청 파일 크기 합은 정상적인 기본 둥근 설정에서
+3,679,244→2,094,224바이트(1,585,020바이트 감소), SUIT에서
+3,679,244→1,585,020바이트, 시스템 설정에서 0바이트이다.
+이는 요청된 파일의 크기이며 실제 디스크 I/O나 RAM 사용량이 아니다.
+
+SVG 글리프의 256개 색상 URL LRU를 Map 삽입 순서로 관리한다.
+동일 SVG URL과 색상 및 용량 정책을 유지하고 히트마다 수행하던
+배열 indexOf/splice 탐색을 없앤다. Qt의 기존 이미지 캐시 키는 바뀌지 않으며,
+GPU 텍스처 디코딩/업로드 횟수 또는 프레임 시간 개선을 보장하지 않는다.
+
+```sh
+node --test tests/test_glyph_cache.js
+git show 47de098d5bfad16360defe841a0e8f5d030f76a1:companion-shell/GlyphCache.js > /tmp/mm-baseline-glyph-cache.js
+node tests/benchmark_glyph_cache.js /tmp/mm-baseline-glyph-cache.js
+python3 -B tests/shell_components.py --require-runtime --suite glyph_cache --suite settings
+```
+
+합성 V8 테스트에서 4,096개 색상 요청의 URL 결과가 일치했다.
+256개 캐시 히트 300,000회 비교에서는 481→119ms(약 4.04배)를 기록했다.
+실제 QML, GPU 및 디스크 콜드 스타트 시간은 별도 검증한다.
