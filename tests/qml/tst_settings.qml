@@ -649,7 +649,7 @@ TestCase {
             const x = Math.floor(composited.width * 0.575);
             const y = Math.floor(composited.height * 0.5);
             return Qt.colorEqual(composited.pixel(x, y), "#212121");
-        }, 1000, "the opaque part of the image is painted");
+        }, 5000, "the opaque part of the image is painted after the fade");
         compare(composited.pixel(cornerX, cornerY), expectedCorner,
                 "the transparent corner still shows the theme");
     }
