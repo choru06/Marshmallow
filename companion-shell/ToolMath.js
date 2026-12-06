@@ -334,11 +334,23 @@ function rgba(front, opacityText) {
             text: "rgba(" + source.rgb.join(", ") + ", " + format(alpha) + ")"};
 }
 
+// Reuse the same sRGB transfer function for WCAG and material color codes.
+// Input can be fractional for contrast's alpha-composited channels.
+function srgbByteToLinear(n) {
+    var s = n / 255;
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+function colorChannels(front) {
+    var source = color(front);
+    if (!source) return failure("글자 색을 올바르게 입력하세요.");
+    var srgb = source.rgb.map(n => n / 255);
+    var linear = source.rgb.map(srgbByteToLinear);
+    var channelsText = values => values.map(n => n.toFixed(8)).join(", ");
+    return {ok:true, srgb:srgb, linear:linear,
+            srgbText:channelsText(srgb), linearText:channelsText(linear)};
+}
 function luminance(rgb) {
-    var linear = rgb.map(function(n) {
-        var s = n / 255;
-        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    });
+    var linear = rgb.map(srgbByteToLinear);
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
