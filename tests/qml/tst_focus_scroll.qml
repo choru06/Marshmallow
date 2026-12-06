@@ -87,6 +87,12 @@ Item {
             width: transformedScroll.availableWidth
             implicitHeight: 620
             height: implicitHeight
+            Button {
+                id: transformedAlternate
+                x: 10; y: 8
+                width: 100; height: 40
+                text: "다른 버튼"
+            }
             Item {
                 id: transformedParent
                 width: parent.width
@@ -154,6 +160,7 @@ Item {
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
             tallScroll.scrollToTop();
+            transformedScroll.height = 240;
             transformedParent.y = 0;
             transformedParent.scale = 1;
             transformedButton.scale = 2;
@@ -227,6 +234,7 @@ Item {
                 wait(10);
             }
             verify(heldScroll.flickable.contentY > heldScroll.flickable.originY, "the page scrolled");
+            verify(!heldScroll.followFocus, "manual dragging owns the viewport");
             wait(220);
             compare(heldScroll.flickable.interactive, true, "a scroll in progress is never locked");
             finger.release(0, root, start.x, start.y - travel).commit();
@@ -406,6 +414,34 @@ Item {
             transformedParent.scale = 2;
             tryVerify(fullyVisible, 1000, "an ancestor scale change also moves painted bounds");
             verify(transformedButton.activeFocus);
+        }
+        function test_manual_scroll_survives_ancestor_updates_until_new_focus() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            wait(20);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+            const flick = transformedScroll.flickable;
+            const before = flick.contentY;
+            mouseWheel(transformedScroll, transformedScroll.width - 8, transformedScroll.height / 2, 0, -960, Qt.NoButton);
+            tryVerify(() => flick.contentY > before + 100);
+            tryCompare(flick, "moving", false);
+            verify(!transformedScroll.followFocus);
+            const position = flick.contentY;
+            transformedParent.y = 20;
+            transformedScroll.height = 220;
+            wait(50);
+            fuzzyCompare(flick.contentY, position, 1);
+            verify(transformedButton.activeFocus);
+            verify(!visibleIn(transformedButton, transformedScroll));
+            // A new keyboard focus resumes ordinary focus visibility.
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedAlternate, transformedScroll));
+            verify(transformedScroll.followFocus);
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+            transformedParent.y = 250;
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
         }
         function test_ancestor_changes_defer_reveal_while_held() {
             root.panel = "transformed";
