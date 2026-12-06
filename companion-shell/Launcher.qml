@@ -1363,6 +1363,7 @@ ColumnLayout {
         Templates.InlineConfirmBar {
             id: recentConfirm
             objectName: "recentAppsConfirmation"
+            Layout.minimumHeight: implicitHeight
             theme: library.theme
             timeoutMs: 10000
             message: library.recentDisableRequested

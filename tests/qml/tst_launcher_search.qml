@@ -200,6 +200,8 @@ Item {
             compare(colors.recentApps.length,3);
             mouseClick(clear);
             tryCompare(bar,"confirming",true);
+            tryVerify(() => bar.height >= bar.implicitHeight);
+            verify(bar.confirmButton.visible && bar.confirmButton.enabled);
             mouseClick(bar.confirmButton);
             tryVerify(() => colors.recentApps.length === 0);
             compare(colors.pinnedApps.join(","),"firefox");
@@ -207,6 +209,8 @@ Item {
             colors.recentApps = ["firefox"];
             mouseClick(recording);
             tryCompare(bar,"confirming",true);
+            tryVerify(() => bar.height >= bar.implicitHeight);
+            verify(bar.confirmButton.visible && bar.confirmButton.enabled);
             mouseClick(bar.confirmButton);
             tryCompare(colors,"recentAppsRecording",false);
             compare(colors.recentApps.length,0);
