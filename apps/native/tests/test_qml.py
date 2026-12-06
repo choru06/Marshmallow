@@ -1311,6 +1311,16 @@ class QmlTests(unittest.TestCase):
             if switch.property("paintedPosition") == 1:
                 break
         self.assertEqual(switch.property("paintedPosition"), 1)
+        thumb = self.item("switchThumb")
+        switch_point = switch.mapToScene(switch.boundingRect().center())
+        switch_pos = QPoint(round(switch_point.x()), round(switch_point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
+        settle = self.host.theme["releaseMs"]
+        QTest.qWait(settle + 100)
+        self.assertGreater(thumb.width(), 20)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
+        QTest.qWait(settle + 100)
+        self.assertEqual(thumb.width(), 20)
         tab = self.item("tabDialogs")
         point = tab.mapToScene(tab.boundingRect().center())
         pos = QPoint(round(point.x()), round(point.y()))
