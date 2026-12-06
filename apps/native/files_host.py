@@ -2,11 +2,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
 from .files import scan_directory, filter_rows
+from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 
@@ -17,6 +18,7 @@ class FilesHost(AppHost):
     busyChanged = Signal()
     previewChanged = Signal()
     placesChanged = Signal()
+    openMessageChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -31,6 +33,9 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._open_target = ''
+        self._open_message = ''
+        self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -138,6 +143,7 @@ class FilesHost(AppHost):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        self._set_open_message('')
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._error = ''
@@ -150,6 +156,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'open-file':
+            self._finish_open(future)
+            self.busyChanged.emit()
+            return
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -208,8 +218,56 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._query, self._hidden):
             self._query, self._hidden = query, hidden
+            self._open_target = ''
+            self._set_open_message('')
             self._rows = filter_rows(self._snapshot['rows'], query, hidden)
             self.snapshotChanged.emit()
+
+    @Property(str, notify=openMessageChanged)
+    def openMessage(self):
+        return self._open_message
+
+    def _set_open_message(self, message):
+        if self._open_message != message:
+            self._open_message = message
+            self.openMessageChanged.emit()
+
+    @Slot(str, result=bool)
+    def openEntry(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        if not any(row['path'] == path and row.get('canOpen') is True for row in self._rows):
+            return False
+        expected = self._snapshot.get('identities', {}).get(path)
+        if expected is None:
+            return False
+        self._open_target = path
+        self._action = 'open-file'
+        self._future = self._pool.submit(validate_open, path, expected)
+        self._set_open_message('파일을 확인하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_open(self, future):
+        target, self._open_target = self._open_target, ''
+        if self._closed or not target or not any(row['path'] == target and row.get('canOpen') is True
+                                                for row in self._rows):
+            return
+        try:
+            if future.result() != target:
+                raise ValueError('unexpected open target')
+        except (OSError, ValueError, RuntimeError):
+            self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            return
+        # Only a local URL, never an executable command or a shell argument.
+        # openUrl confirms dispatch, not the external application's success.
+        try:
+            accepted = self._open_url(QUrl.fromLocalFile(target))
+        except RuntimeError:
+            accepted = False
+        self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
+                               '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
 
     @Slot(str)
     def activateEntry(self, path):
