@@ -174,6 +174,7 @@ Scope {
         function onWindowsChanged() { scene.refreshWindows(); }
         function onConnectionMessageChanged() { scene.refreshWindows(); }
         function onActionBusyChanged() { if (!scene.taskMonitor.actionBusy) Qt.callLater(scene.nextAction); }
+        function onRadioBusyChanged() { if (!scene.taskMonitor.radioBusy) Qt.callLater(scene.nextAction); }
         function onDeviceActionFinished(owner, verb, result) {
             if (owner !== scene || action.verb !== verb || !action.mutationToken) return;
             if (verb === "wifi-join-secure") scene.finishSecureWifiJoin(result);
@@ -1344,7 +1345,7 @@ Scope {
         return standaloneMonitor && taskMonitor.canRadio(verb);
     }
     function deviceActionBlocked(verb) {
-        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && (taskMonitor.radioBusy || (nativeRadio(verb) && taskMonitor.actionBusy))));
+        return deviceVerbs.includes(verb) && (deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy));
     }
     function finishNativeRadio(result) {
         const token = action.mutationToken;
@@ -1366,7 +1367,7 @@ Scope {
     // must not. A busy shell refuses the join instead of holding it.
     function joinSecureWifi(network, password) {
         if (!wifiSecureJoinReady || action.running || action.mutationToken || actionQueue.length > 0
-                || deviceState.mutationBusy || taskMonitor.actionBusy) return false;
+                || deviceState.mutationBusy || taskMonitor.radioBusy) return false;
         actionMessage = "";
         action.verb = "wifi-join-secure";
         action.mutationToken = deviceState.beginMutation(scene);

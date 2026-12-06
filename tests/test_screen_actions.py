@@ -448,6 +448,115 @@ QtObject {
         self.assertEqual(self.worker_a.property("starts"),0)
         self.assertEqual(len(value(self.daemon,"writes")),1)
 
+    def test_window_and_secure_wifi_use_independent_reply_slots(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        finished=[]
+        QObject.connect(self.a,SIGNAL("wifiSecureJoinFinished(bool,QString,QString)"),
+                        lambda ok,error,message: finished.append((ok,error,message)))
+        self.assertTrue(call(self.a,"joinSecureWifi",{"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"},"correct horse 7"))
+        radio=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        # Even across outputs, a window request has an independent deadline.
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        window=json.loads(value(self.daemon,"writes")[-1])
+        self.assertNotEqual(radio["requestId"],window["requestId"])
+        self.assertTrue(self.monitor.property("actionBusy"))
+        self.assertFalse(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        # A mismatched kind/id or service cannot release either slot.
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":radio["requestId"],"ok":True,"completed":1}))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"bluetooth",
+            "requestId":radio["requestId"],"ok":False,"error":"unavailable","value":None}))
+        self.assertTrue(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":window["requestId"],"ok":True,"completed":1}))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(finished,[])
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":radio["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":True,"name":"Home"},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(len(finished),1)
+        self.assertTrue(finished[0][0])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_window_epoch_change_retires_only_window_reply(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        window=json.loads(value(self.daemon,"writes")[-1])
+        call(self.a,"runAction","wifi","off")
+        radio=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(radio["kind"],"device-action")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({**snapshot,"sessionEpoch":2}))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":window["requestId"],"ok":True,"completed":1}))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.reply_radio(True)
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+
+    def test_window_timeout_waits_for_radio_completion_before_restart(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"windowTimedOut")
+        self.assertTrue(self.monitor.property("windowRecoveryPending"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.daemon.property("running"))
+        self.assertFalse(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        # Keep the device reply alive, but do not revive the retired window slot.
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertFalse(self.monitor.property("ready"))
+        self.reply_radio(True)
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("windowRecoveryPending"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.daemon.property("running"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
+
+    def test_daemon_stop_releases_both_reply_slots_without_replay(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.monitor.property("actionBusy"))
+        call(self.monitor,"stopUnresponsive","test transport loss")
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("audioState",self.audio)
