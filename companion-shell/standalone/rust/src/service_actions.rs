@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Bounded mutation lanes. Never drop a started operation: secure Wi-Fi
 //! activation may still need to remove a profile on failure.
+use super::ACTION_SERVICES;
+#[cfg(test)]
 use super::{NM, BLUEZ, PPD, BACKLIGHT};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::{cell::Cell, collections::BTreeMap, future::Future, rc::Rc};
@@ -37,7 +39,7 @@ impl<R, F: Future> ServiceActions<R, F> {
 
     pub(super) fn submit(&mut self, service: &'static str, request: R,
                          execute: impl FnOnce(R, Rc<Cell<bool>>) -> F) -> Result<(), R> {
-        if ![NM, BLUEZ, PPD, BACKLIGHT].contains(&service) { return Err(request); }
+        if !ACTION_SERVICES.contains(&service) { return Err(request); }
         if let Some(lane) = self.lanes.get_mut(service) {
             if lane.invalidated.get() || lane.queued.is_some() { return Err(request); }
             lane.queued = Some(request);
