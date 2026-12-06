@@ -621,6 +621,36 @@ function windowOutputFilterRows(windows, output, names) {
 }
 
 
+// App IDs are opaque, exact identities. Unnamed windows remain in All.
+function windowAppGroups(windows, selected) {
+    const counts = new Map();
+    for (const row of windows) {
+        if (row && typeof row.appId === "string" && row.appId)
+            counts.set(row.appId, (counts.get(row.appId) || 0) + 1);
+    }
+    // Preserve an empty selected group until the user explicitly clears it.
+    if (selected && !counts.has(selected)) counts.set(selected, 0);
+    return Array.from(counts, ([id, count]) => ({id, count})).sort((a, b) => {
+        const left = a.id.toLowerCase(), right = b.id.toLowerCase();
+        return left < right ? -1 : left > right ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+}
+
+function windowHasMinimizedState(windows) {
+    return windows.some(row => row && typeof row.minimized === "boolean");
+}
+
+function windowAppStateFilterRows(windows, app, state) {
+    return windows.filter(row => {
+        if (!row || (app && row.appId !== app)) return false;
+        if (!state) return true;
+        if (state === "minimized") return row.minimized === true;
+        if (state === "not-minimized") return row.minimized === false;
+        if (state === "unknown") return typeof row.minimized !== "boolean";
+        return false;
+    });
+}
+
 // A workspace undo is a single in-memory, connection-bound inverse move.
 // It never creates a workspace or assumes a command acknowledgement is a
 // compositor observation. Treat opaque IDs as strings throughout.

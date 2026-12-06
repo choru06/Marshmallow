@@ -101,6 +101,8 @@ def cpu_percent(before, after, clock_ticks):
     """One logical CPU = 100%; unknown is None, never a fabricated zero."""
     if before is None or clock_ticks <= 0 or before["pid"] != after["pid"] or before["startTicks"] != after["startTicks"]:
         return None
+    if any(before.get(key) != after.get(key) for key in ("uid", "device", "inode")):
+        return None
     elapsed = after["sampledNs"] - before["sampledNs"]
     ticks = after["cpuTicks"] - before["cpuTicks"]
     if not 100_000_000 <= elapsed <= 5_000_000_000 or ticks < 0:
@@ -114,6 +116,11 @@ def sample_processes(root=Path("/proc"), *, clock_ticks=None, include_details=Fa
     before = _read_snapshot(root, include_cpu=True)
     time.sleep(0.35)
     after = _read_snapshot(root, include_cpu=True)
+    return combine_process_samples(before, after, clock_ticks, include_details=include_details)
+
+
+def combine_process_samples(before, after, clock_ticks, *, include_details=False):
+    """Combine actual observations without exposing raw counters to the view."""
     previous = {row["pid"]: row for row in before["rows"]}
     rows, identities = [], {}
     for row in after["rows"]:

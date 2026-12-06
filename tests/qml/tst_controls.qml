@@ -102,6 +102,7 @@ Item {
         property bool sinkReady: false
         property var outputs: []
         property var defaultSink: null
+        property var sink: null
         property var source: null
         property var sourceNodes: []
         property bool sourceSelectionBusy: false
@@ -262,6 +263,7 @@ Item {
             pipewire.sinkReady = false;
             pipewire.outputs = [];
             pipewire.defaultSink = null;
+            pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
             pipewire.sourceSelectionBusy = false;
@@ -2345,6 +2347,27 @@ Item {
             verify(findChild(controls, "openDock") === null, "the app bar has its own gesture and key");
             compare(scene.actions.length, 4);
         }
+        function test_shortcuts_show_two_rows_at_normal_width_and_reflow_for_large_type() {
+            scene.notify = {count: 2};
+            controls.width = 368;
+            const grid = findChild(controls, "shellPageShortcuts");
+            tryCompare(grid, "columns", 3);
+            const notifications = button("notificationCenter");
+            const capture = button("captureScreen");
+            compare(button("openTasks").y, notifications.y);
+            verify(capture.y > notifications.y);
+            compare(button("openTips").y, capture.y);
+            verify(notifications.stacked);
+            for (const id of ["notificationCenter", "openMemo", "openTasks", "captureScreen", "appearanceTab", "openTips"]) {
+                const tile = button(id);
+                verify(tile.width >= 48 && tile.height >= 48);
+                verify(tile.mapToItem(controls, tile.width, 0).x <= controls.width);
+            }
+            config.textScale = 1.3;
+            tryCompare(grid, "columns", 2);
+            verify(!notifications.stacked);
+            verify(button("openTips").mapToItem(controls, button("openTips").width, 0).x <= controls.width);
+        }
         function test_shortcut_editor_moves_hides_and_restores() {
             activate("editShortcuts");
             const editor = findChild(controls, "shortcutEditor");
@@ -3015,6 +3038,33 @@ Item {
             mouseRelease(bar, bar.width - 20, bar.height / 2);
             compare(volumeActions().length, count);
             compare(bar.value, 10);
+        }
+        function test_recycled_output_id_cancels_old_gesture_and_echo() {
+            pipewire.defaultSink = 3;
+            pipewire.sinkReady = true;
+            pipewire.sink = {id: 3};
+            scene.liveVolume = pipewire;
+            const bar = findChild(controls, "volumeSlider");
+            wait(20);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            verify(bar.awaitingEcho);
+            compare(bar.value, 35);
+            pipewire.sink = {id: 3};
+            compare(bar.value, 30);
+            verify(!bar.awaitingEcho);
+            const count = volumeActions().length;
+            mousePress(bar, bar.width - 20, bar.height / 2);
+            verify(bar.held);
+            pipewire.sink = {id: 3};
+            pipewire.percent = 10;
+            mouseRelease(bar, bar.width - 20, bar.height / 2);
+            compare(volumeActions().length, count);
+            compare(bar.value, 10);
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(volumeActions().length, count + 1);
+            compare(volumeActions()[count].value, "15");
         }
         function test_failed_write_shows_the_actual_level_after_waiting() {
             scene.liveVolume = pipewire;

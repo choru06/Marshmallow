@@ -57,6 +57,33 @@ class KimpanelProtocolTests(unittest.TestCase):
         self.assertEqual(panel.method_label("/Fcitx/im:English:icon::menu"), "English")
         self.assertEqual(panel.method_label("/Fcitx/other:Other"), "")
 
+    def test_utf16_budget_for_supplementary_characters(self):
+        for char in ('😀', '𠀀'):
+            with self.subTest(char=char):
+                self.assertEqual(panel.bounded(char * 129), char * 128)
+                self.assertEqual(panel.bounded('한' * 255 + char), '한' * 255)
+                self.assertEqual(panel.bounded('한' * 254 + char), '한' * 254 + char)
+
+    def test_utf16_boundary_preserves_existing_cluster_rules(self):
+        for cluster in ('👨‍👩‍👧', '👍🏽', '❤️', '한'):
+            with self.subTest(cluster=cluster):
+                units = len(cluster.encode('utf-16-le')) // 2
+                prefix = '한' * (256 - units)
+                self.assertEqual(panel.bounded(prefix + cluster + 'x'), prefix + cluster)
+                self.assertEqual(panel.bounded(prefix + '한' + cluster), prefix + '한')
+
+    def test_candidate_fields_fit_qml_limits_without_losing_indices(self):
+        rows = panel.candidate_rows(['😀' * 11, '2'], ['𠀀' * 129, '한글'])
+        for row in rows:
+            self.assertLessEqual(len(row['label'].encode('utf-16-le')) // 2, 20)
+            self.assertLessEqual(len(row['text'].encode('utf-16-le')) // 2, 256)
+        self.assertEqual(rows[0], {'index': 0, 'label': '😀' * 10, 'text': '𠀀' * 128})
+        self.assertEqual(rows[1], {'index': 1, 'label': '2', 'text': '한글'})
+        self.assertTrue(panel.valid_action({'action': 'select', 'revision': 1, 'index': 1}, 1, True, rows, False, False))
+
+    def test_method_label_fits_qml_limit(self):
+        self.assertEqual(panel.method_label('/Fcitx/im:Emoji:icon:description:menu,label=' + '😀' * 13), '😀' * 12)
+
 
 if __name__ == "__main__":
     unittest.main()

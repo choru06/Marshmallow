@@ -338,6 +338,25 @@ Item {
             input.text = "";
             verify(!selection.visible && !total.valid);
         }
+        function test_text_count_whitespace_does_not_merge_separate_graphemes() {
+            create(toolsComponent);
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const total = child("textCountResult");
+            const selection = child("textSelectionResult");
+            input.text = "🇰 🇷\nᄒ ᅡ ᆫ";
+            compare(total.value,"9자");
+            verify(total.detail.includes("공백 제외 5자"));
+            input.select(0,5);
+            verify(selection.visible);
+            compare(selection.value,"3자");
+            verify(selection.detail.includes("공백 제외 2자"));
+            compare(total.value,"9자");
+            click(findChild(selection,"copyResult"));
+            compare(Quickshell.clipboardText,"3");
+            compare(input.text,"🇰 🇷\nᄒ ᅡ ᆫ");
+        }
+
         function test_text_count_clear_undo_and_new_input_invalidates_restore() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));
@@ -491,6 +510,42 @@ Item {
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText, "2 × 3");
         }
+        function test_ratio_center_crop_exact_bounds_preview_and_copy() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            for (let i=0; i<4; i++) keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            compare(result.value,"1080 × 1080 px");
+            verify(result.detail.includes("왼쪽 420"));
+            const area = child("ratioCropArea");
+            verify(Math.abs(area.width-area.height)<0.01);
+            const copy = child("ratioCopyCropCoordinates");
+            click(copy);
+            compare(Quickshell.clipboardText,"x=420, y=0, w=1080, h=1080");
+            click(child("ratioCropPreset_9_16"));
+            compare(result.value,"603 × 1072 px");
+            verify(result.detail.includes("오른쪽 659"));
+            click(copy);
+            compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
+            typeInto("ratioCropWidth","0");
+            verify(!result.valid && !copy.visible && !child("ratioCropPreview").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            tryCompare(mode,"currentValue","scale");
+            compare(result.value,"960 × 540 px");
+            keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            compare(child("ratioCropWidth").text,"0");
+            typeInto("ratioCropWidth","9");
+            widget.width=300; widget.height=240;
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width>=48 && copy.height>=48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
+        }
         function test_copied_css_color_codes_round_trip_in_both_fields() {
             create(toolsComponent);
             click(child("toolTab_color"));
@@ -524,6 +579,44 @@ Item {
             verify(!child("copyColorComposite").enabled);
             back.text = "#fff";
             compare(child("colorContrast").text, "대비 21.00:1");
+        }
+        function test_color_normalized_linear_channels_independent_and_copy() {
+            create(toolsComponent,{width:300,height:320});
+            click(child("toolTab_color"));
+            typeInto("colorForeground","#808080");
+            const toggle=child("colorChannelsToggle");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(toggle));
+            keyClick(Qt.Key_Return);
+            const normalized=child("colorNormalizedResult");
+            const linear=child("colorLinearResult");
+            compare(normalized.value,"0.50196078, 0.50196078, 0.50196078");
+            compare(linear.value,"0.21586050, 0.21586050, 0.21586050");
+            const copyLinear=findChild(linear,"copyResult");
+            compare(copyLinear.Accessible.name,"선형 sRGB 값 복사");
+            compare(findChild(normalized,"copyResult").Accessible.name,"sRGB 0~1 값 복사");
+            copyLinear.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copyLinear));
+            verify(copyLinear.width>=48 && copyLinear.height>=48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"0.21586050, 0.21586050, 0.21586050");
+            typeInto("colorBackground","oops");
+            typeInto("colorOpacity","101");
+            verify(linear.valid && normalized.valid);
+            selectColorMode(1);
+            compare(linear.value,"0.21586050, 0.21586050, 0.21586050");
+            typeInto("colorRed","256");
+            verify(!linear.valid && !normalized.valid && !copyLinear.visible);
+            typeInto("colorRed","255");
+            compare(linear.value,"1.00000000, 0.21586050, 0.21586050");
+            const copyNormalized=findChild(normalized,"copyResult");
+            copyNormalized.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copyNormalized));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText,"1.00000000, 0.50196078, 0.50196078");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(!linear.visible && !normalized.visible);
         }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);

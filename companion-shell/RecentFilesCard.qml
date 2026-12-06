@@ -21,6 +21,7 @@ Group {
     property string previewId: ""
     property var previewValue: null
     property string previewError: ""
+    property string revealId: ""
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
@@ -54,16 +55,19 @@ Group {
         expandedId = FileView.retainedExpandedId(shownRows, expandedId);
         retainProperties();
         retainPreview();
+        retainReveal();
         syncRows();
     }
     onExpandedIdChanged: {
         retainProperties();
         retainPreview();
+        retainReveal();
     }
     onCompactChanged: {
         expandedId = "";
         clearProperties();
         clearPreview();
+        revealId = "";
     }
     property string message: ""
     property int generation: 0
@@ -174,6 +178,16 @@ Group {
         if (!row || (kind === "file" && !row.canOpen)) return;
         start("resolve", ["resolve", id, kind]);
     }
+    function retainReveal() {
+        if (revealId && !FileView.retainPropertiesId(shownRows, revealId, compact, expandedId))
+            revealId = "";
+    }
+    function revealRecord(id) {
+        if (!requested || busy || !FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return;
+        revealId = id;
+        request.recordId = id;
+        if (!start("reveal", ["reveal", id])) revealId = "";
+    }
     function copyRecord(id, kind) {
         if (!requested || busy) return;
         const row = shownRows.find(item => item.id === id);
@@ -184,6 +198,7 @@ Group {
     }
     onRequestedChanged: {
         generation++;
+        revealId = "";
         clearProperties();
         clearPreview();
         recentRows = [];
@@ -210,6 +225,15 @@ Group {
             if (generation !== card.generation) {
                 // Reopened while a previous read drained: issue a new read.
                 Qt.callLater(card.refresh);
+                return;
+            }
+            if (kind === "reveal") {
+                if (!card.revealId || recordId !== card.revealId
+                        || !FileView.retainPropertiesId(card.shownRows, recordId, card.compact, card.expandedId)) return;
+                card.revealId = "";
+                card.message = result.ok && result.value && result.value.id === recordId
+                    && result.value.requested === true ? "파일 관리자에 선택 요청을 전달했습니다."
+                    : result.message || "파일 선택 요청을 확인하지 못했습니다. 폴더 열기를 이용하세요.";
                 return;
             }
             if (kind === "preview") {
@@ -475,6 +499,15 @@ Group {
                         text: "폴더 열기"
                         label: entry.record.name + "의 폴더 열기"
                         onClicked: card.select(entry.record.id, "folder")
+                    }
+                    TouchButton {
+                        objectName: "recentReveal_" + entry.record.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy
+                        text: "파일 관리자에서 선택"
+                        label: entry.record.name + " 파일 관리자에서 선택"
+                        onClicked: card.revealRecord(entry.record.id)
                     }
                     TouchButton {
                         objectName: "recentFavoriteFolder_" + entry.record.id

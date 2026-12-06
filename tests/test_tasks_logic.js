@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks, moveTask, moveConfirmed})");
+const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks, moveTask, moveConfirmed, reopenCompleted, reopenConfirmed, restoreIndex})");
 
 test("progress counts only tasks marked done and tolerates bad input", () => {
     const items = [{done: true}, {done: false}, {done: true}, {done: "yes"}, null, {done: false}, {}];
@@ -108,4 +108,41 @@ test("reordering refuses stale neighbours, missing IDs and out-of-range moves", 
         assert.equal(logic.moveTask(items,id,step,neighbor),null);
     assert.equal(logic.moveTask(null,"a",1,"b"),null);
     assert.equal(logic.moveConfirmed(items,"a",0,"b"),false);
+});
+
+test("reopen only the confirmed completed snapshot and preserve order and unrelated edits", () => {
+    const items = [{id:"a",text:"렌더",done:true},{id:"b",text:"진행",done:false},{id:"c",text:"검수",done:true}];
+    const snapshot = [{id:"a",text:"렌더"},{id:"c",text:"검수"}];
+    const edited = [items[0],{id:"b",text:"새 진행",done:false},items[2],{id:"d",text:"추가",done:false}];
+    const next = logic.reopenCompleted(edited,snapshot);
+    assert.deepEqual(Array.from(next,x=>x.id),["a","b","c","d"]);
+    assert.deepEqual(Array.from(next,x=>x.done),[false,false,false,false]);
+    assert.equal(next[0].text,"렌더");
+    assert.equal(next[1],edited[1]);
+    assert.equal(next[3],edited[3]);
+    assert.equal(items[0].done,true);
+    assert.equal(logic.reopenConfirmed(next,snapshot),true);
+    for (const stale of [[],[snapshot[0]],snapshot.slice().reverse(),[{id:"a",text:"다른 내용"},snapshot[1]], [snapshot[0],{id:"missing",text:"검수"}]])
+        assert.equal(logic.reopenCompleted(items,stale),null);
+    assert.equal(logic.reopenCompleted(items.map(x=>({...x,done:true})),snapshot),null);
+    assert.equal(logic.reopenCompleted(items.filter(x=>x.id!=="c"),snapshot),null);
+    assert.equal(logic.reopenCompleted(null,snapshot),null);
+    assert.equal(logic.reopenConfirmed(items,snapshot),false);
+    assert.equal(logic.reopenConfirmed(next.filter(x=>x.id!=="c"),snapshot),false);
+    assert.equal(logic.reopenConfirmed(next,[]),false);
+    assert.equal(logic.reopenConfirmed(next.map(x=>x.id==="a"?{...x,text:"새 제목"}:x),snapshot),true);
+});
+
+test("undo uses surviving neighbours rather than an obsolete numeric position", () => {
+    const record = {index:1, beforeId:"a", afterId:"c"};
+    const items = (...ids) => ids.map(id => ({id}));
+    assert.equal(logic.restoreIndex(items("c","d"),record),0);
+    assert.equal(logic.restoreIndex(items("d","a"),record),2);
+    assert.equal(logic.restoreIndex(items("x","a","c","d"),record),2);
+    assert.equal(logic.restoreIndex(items("c","a","d"),record),0,"following neighbour wins after a reorder");
+    assert.equal(logic.restoreIndex(items("x","d"),record),1);
+    assert.equal(logic.restoreIndex([],record),0);
+    assert.equal(logic.restoreIndex(items("x"),{index:9,beforeId:"a",afterId:"c"}),1);
+    assert.equal(logic.restoreIndex(items("x"),{index:-1}),0);
+    assert.equal(logic.restoreIndex(items("x"),{}),1);
 });

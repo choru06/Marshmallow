@@ -40,12 +40,62 @@ Item {
             fixture.actionBusy=false;
             fixture.requests=[];
             fixture.owner=null;
+            verify(preset.selectSlot(0));
             preset.observationDeadline.interval=5000;
             fixture.snapshot=root.snapshot("niri:1","niri:2");
             verify(preset.save());
             fixture.snapshot=root.snapshot("niri:2","niri:1");
         }
         function cleanup() { preset.stop(); fixture.snapshot=null; }
+        function test_slots_restore_independently_and_block_switching_during_restore() {
+            compare(preset.savedCount,2);
+            compare(preset.summary.changed,2);
+            verify(preset.selectSlot(1));
+            compare(preset.savedCount,0);
+            verify(!preset.canRestore);
+            verify(preset.save());
+            compare(preset.summary.changed,0);
+            verify(preset.selectSlot(0));
+            compare(preset.summary.changed,2);
+            verify(preset.restore());
+            verify(!preset.selectSlot(1));
+            verify(!preset.forget());
+            compare(preset.selectedSlot,0);
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:1");
+            tryVerify(()=>fixture.requests.length===2);
+            fixture.ack(true);
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            tryCompare(preset,"busy",false);
+            verify(preset.selectSlot(1));
+            compare(preset.summary.changed,2);
+            verify(preset.restore());
+            compare(fixture.requests[2].ref,"niri:2");
+            preset.stop();
+            fixture.ack(true);
+            verify(preset.forget());
+            compare(preset.savedCount,0);
+            verify(preset.selectSlot(0));
+            compare(preset.savedCount,2);
+        }
+        function test_unselected_slot_is_invalidated_without_discarding_valid_slot() {
+            verify(preset.selectSlot(1));
+            let one=root.snapshot("niri:2","niri:1");
+            one.windows=one.windows.slice(0,1);
+            // Slot 0 becomes invalid as soon as the second window disappears.
+            fixture.snapshot=one;
+            verify(preset.save());
+            compare(preset.savedCount,1);
+            fixture.snapshot=root.snapshot("niri:2","niri:1");
+            verify(preset.selectSlot(0));
+            compare(preset.savedCount,0);
+            verify(!preset.canRestore);
+            verify(preset.selectSlot(1));
+            compare(preset.savedCount,1);
+            fixture.snapshot=null;
+            compare(preset.savedCount,0);
+            verify(!preset.canRestore);
+        }
         function test_waits_for_observed_workspace_and_checks_final_state() {
             verify(preset.restore());
             compare(fixture.requests.length,1);

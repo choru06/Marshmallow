@@ -14,6 +14,17 @@ ToolPage {
         : MathTools.hslColor(hue.text, saturation.text, lightness.text)
     readonly property var backgroundColor: MathTools.colorCode(backHex.text)
     readonly property var rgba: MathTools.rgba(foreground ? foreground.hex : "", opacityField.text)
+    readonly property var channels: MathTools.colorChannels(foreground ? foreground.hex : "")
+    property bool channelsOpen: false
+    readonly property bool foregroundComposing: mode === "hex" ? frontHex.inputMethodComposing
+        : mode === "rgb" ? red.inputMethodComposing || green.inputMethodComposing || blue.inputMethodComposing
+        : hue.inputMethodComposing || saturation.inputMethodComposing || lightness.inputMethodComposing
+    readonly property bool channelsReady: visible && enabled && channels.ok && !foregroundComposing
+    function copyChannels(linear) {
+        if (!channelsOpen || !channelsReady) return false;
+        copyRequested(linear ? channels.linearText : channels.srgbText);
+        return true;
+    }
     readonly property var result: MathTools.contrast(foreground ? foreground.hex : "", backgroundColor ? backgroundColor.hex : "", opacityField.text)
     readonly property var suggestion: result.ok && !result.aa
         ? MathTools.suggestContrast(foreground.hex, backgroundColor.hex, opacityField.text) : null
@@ -232,6 +243,54 @@ ToolPage {
             text: "겹친 색"
             label: "배경에 합성한 글자 색 HEX 복사"
             onClicked: tool.copyRequested(tool.result.compositeHex)
+        }
+    }
+    TouchButton {
+        id: channelToggle
+        objectName: "colorChannelsToggle"
+        theme: tool.theme
+        Layout.fillWidth: true
+        plain: true
+        baseHeight: 48
+        text: tool.channelsOpen ? "0~1 색상 값 접기" : "0~1 색상 값 보기"
+        Accessible.checkable: true
+        Accessible.checked: tool.channelsOpen
+        onClicked: tool.channelsOpen = !tool.channelsOpen
+    }
+    ColumnLayout {
+        visible: tool.channelsOpen
+        enabled: visible
+        Layout.fillWidth: true
+        spacing: 8
+        ToolLabel {
+            theme: tool.theme
+            text: "원본 RGB만 변환합니다. 불투명도·배경은 포함하지 않습니다."
+        }
+        ToolLabel { theme: tool.theme; heading: true; text: "sRGB 0~1" }
+        ToolResult {
+            objectName: "colorNormalizedResult"
+            theme: tool.theme
+            valid: tool.channelsReady
+            value: valid ? tool.channels.srgbText : ""
+            detail: "감마 인코딩된 R, G, B"
+            copyLabel: "sRGB 0~1 값 복사"
+            error: "글자 색을 확인하세요."
+            onCopyRequested: tool.copyChannels(false)
+        }
+        ToolLabel { theme: tool.theme; heading: true; text: "선형 sRGB" }
+        ToolResult {
+            objectName: "colorLinearResult"
+            theme: tool.theme
+            valid: tool.channelsReady
+            value: valid ? tool.channels.linearText : ""
+            detail: "선형 R, G, B (0~1)"
+            copyLabel: "선형 sRGB 값 복사"
+            error: "글자 색을 확인하세요."
+            onCopyRequested: tool.copyChannels(true)
+        }
+        ToolLabel {
+            theme: tool.theme
+            text: "선형 sRGB는 색상 입력과 선형 연산용입니다. 노멀·러프니스 등 비색상 데이터에는 감마 변환을 적용하지 마세요."
         }
     }
 }

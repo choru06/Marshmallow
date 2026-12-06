@@ -130,6 +130,32 @@ Item {
             compare(state.soundObservation(expected), null);
             compare(state.requestSound("mic-volume", "70"), null);
         }
+        function test_recycled_default_id_never_confirms_a_previous_write() {
+            const oldSink = {id: 42, ready: true, audio: outputAudio};
+            const newSink = {id: 42, ready: true, audio: inputAudio};
+            Pipewire.defaultAudioSink = oldSink;
+            const output = state.requestSound("volume", "40");
+            verify(state.soundObservation(output).matches);
+            inputAudio.volume = 0.4;
+            inputAudio.muted = false;
+            Pipewire.defaultAudioSink = newSink;
+            compare(state.soundObservation(output), null, "same ID and level are not the same output");
+            const newOutput = state.requestSound("volume", "65");
+            verify(state.soundObservation(newOutput).matches);
+            compare(outputAudio.volume, 0.4);
+            compare(inputAudio.volume, 0.65);
+
+            const oldSource = {id: 51, ready: true, audio: inputAudio};
+            const newSource = {id: 51, ready: true, audio: outputAudio};
+            Pipewire.defaultAudioSource = oldSource;
+            const mic = state.requestSound("mic-volume", "40");
+            verify(state.soundObservation(mic).matches);
+            Pipewire.defaultAudioSource = newSource;
+            compare(state.soundObservation(mic), null, "same ID and gain are not the same input");
+            const newMic = state.requestSound("mic-volume", "55");
+            verify(state.soundObservation(newMic).matches);
+            compare(inputAudio.volume, 0.4);
+        }
         function test_legacy_fallback_does_not_invent_gain() {
             state.snapshot = {mic: {available: true, muted: true}};
             verify(state.micAvailable);

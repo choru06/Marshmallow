@@ -122,6 +122,53 @@ Item {
             verify(tasks.pendingAdd !== "");
         }
 
+        function test_calendar_dday_confirmation_and_save_failure() {
+            config.settingsLoaded = true;
+            config.applyOptions(config.normalized({animationsEnabled:false,ddayDate:"2024-02-28",ddayTitle:"납품"}));
+            const first = selectedDay();
+            verify(first.goalDay);
+            verify(first.Accessible.name.includes("디데이 납품"));
+            calendar.select(new Date(2024,1,29,12),false);
+            const button = findChild(calendar,"calendarSetDday");
+            const bar = findChild(calendar,"calendarDdayConfirmation");
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.message.includes("2024-02-28") && bar.message.includes("2024-02-29"));
+            compare(store.writeCount,0);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.ddayDate,"2024-02-28");
+            verify(calendar.askDday());
+            calendar.moveDay(1);
+            verify(!bar.confirming);
+            verify(!calendar.acceptDday());
+            compare(store.writeCount,0);
+            calendar.select(new Date(2024,1,29,12),false);
+            verify(calendar.askDday());
+            bar.accept();
+            compare(config.ddayDate,"2024-02-28");
+            compare(config.currentOptions().ddayDate,"2024-02-29");
+            store.failSave();
+            tryCompare(calendar,"pendingDday","");
+            compare(config.ddayDate,"2024-02-28");
+            verify(calendar.ddayMessage.includes("저장하지 못했습니다"));
+            verify(!selectedDay().goalDay);
+            verify(calendar.askDday());
+            bar.accept();
+            finishWrites();
+            tryCompare(calendar,"pendingDday","");
+            compare(config.ddayDate,"2024-02-29");
+            compare(config.ddayTitle,"납품");
+            verify(selectedDay().goalDay);
+            verify(!button.enabled);
+            compare(config.widgetEnabled.includes("dday"),false);
+            calendar.moveDay(1);
+            config.settingsWritable = false;
+            verify(!calendar.askDday());
+            verify(!button.enabled);
+        }
         function test_calendar_jump_to_typed_date_and_cancel_without_selection() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
@@ -887,6 +934,54 @@ Item {
             compare(tasks.submissionMessage, "완료한 할 일 1개를 정리했습니다.");
             verify(!action.visible);
         }
+        function test_reopen_completed_reuses_checklist_and_checks_confirmation() {
+            config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:false,
+                tasks:[{id:"a",text:"렌더",done:true},{id:"b",text:"진행",done:false},{id:"c",text:"검수",done:true}]}));
+            root.panel = "tasks";
+            entry.text = "입력 중인 할 일";
+            const action = findChild(tasks,"taskReopenCompleted");
+            const bar = findChild(tasks,"taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled && action.width>=48 && action.height>=48);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            compare(bar.confirmText,"다시 진행");
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            keyClick(Qt.Key_Return);
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            bar.accept();
+            compare(tasks.state.items.filter(item=>item.done).length,3);
+            verify(secondScreen.toggle("b"));
+            finishWrites();
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.state.items.map(item=>item.id).join(","),"a,b,c");
+            compare(tasks.state.items.filter(item=>item.done).length,0);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            store.failSave();
+            tryCompare(tasks,"pendingClear",[]);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            verify(tasks.submissionMessage.includes("저장하지 못했습니다"));
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishWrites();
+            tryCompare(tasks,"pendingClear",[]);
+            compare(config.tasks.map(item=>item.id).join(","),"a,b,c");
+            compare(config.tasks.map(item=>item.text).join(","),"렌더,진행,검수");
+            compare(config.tasks.filter(item=>item.done).length,0);
+            compare(entry.text,"입력 중인 할 일");
+            verify(!action.visible);
+            verify(tasks.submissionMessage.includes("2개"));
+            verify(findChild(tasks,"taskToggle_a").visible);
+        }
         function test_clear_completed_not_available_on_desktop_card_or_read_only() {
             config.applyOptions(config.normalized({animationsEnabled:false,
                 tasks:[{id:"a", text:"완료", done:true}]}));
@@ -993,6 +1088,27 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: false, tasks: []}));
             wait(20);
             compare(findChild(tasks, "tasksCount").visible, false, "an empty list shows no zero counters");
+        }
+        function test_task_undo_uses_surviving_neighbour_after_other_screen_edits() {
+            config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
+                tasks: [{id:"a",text:"첫째",done:false}, {id:"b",text:"둘째",done:true},
+                    {id:"c",text:"셋째",done:false}, {id:"d",text:"넷째",done:false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("b", true);
+            finishWrites();
+            verify(secondScreen.remove("a"));
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "c,d");
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks,"taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks.map(item => item.id).join(","), "b,c,d");
+            compare(config.tasks[0].text, "둘째");
+            verify(config.tasks[0].done);
+            compare(tasks.undoStack.length, 0);
         }
         function test_tasks_never_show_other_pages_messages() {
             root.panel = "tasks";

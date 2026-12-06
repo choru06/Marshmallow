@@ -57,6 +57,9 @@ Item {
     property bool initializedFromProfile: false
     property bool savePending: false
     property string pendingDelete: ""
+    property bool followError: false
+    readonly property Item errorTarget: errorBanner.visible ? errorBanner : probeBanner.visible ? probeBanner : null
+    onErrorTargetChanged: scheduleErrorReveal()
 
     implicitHeight: Math.min(640, content.implicitHeight)
 
@@ -204,13 +207,24 @@ Item {
 
     function showValidationError(message) {
         remoteState.errorMessage = message;
-        Qt.callLater(revealError);
+        followNewError();
     }
 
-    function revealError() {
+    function followNewError() {
         if (!visible) return;
-        if (errorBanner.visible) scroller.reveal(errorBanner);
-        else if (probeBanner.visible) scroller.reveal(probeBanner);
+        followError = true;
+        scheduleErrorReveal();
+    }
+
+    function scheduleErrorReveal() {
+        // The text can become visible before ColumnLayout gives it a position.
+        // Coalesce later geometry changes until the user moves the viewport.
+        if (followError && errorReveal) errorReveal.restart();
+    }
+
+    function stopFollowingError() {
+        followError = false;
+        if (errorReveal) errorReveal.stop();
     }
 
     function monitorSummary(mon) {
@@ -237,14 +251,17 @@ Item {
             if (!remoteState.saving && profiles.length > 0 && !initializedFromProfile) loadProfile(profiles[0]);
             else if (monitors.length > 0 && !selectedMonitor) selectedMonitor = targetMonitorObj.output;
         }
-        Qt.callLater(revealError);
+        followNewError();
     }
 
     onServerTextChanged: pendingDelete = ""
     onUsernameTextChanged: pendingDelete = ""
     onVisibleChanged: {
-        if (visible) Qt.callLater(revealError);
-        else pendingDelete = "";
+        if (visible) followNewError();
+        else {
+            pendingDelete = "";
+            stopFollowingError();
+        }
     }
     onProfilesChanged: {
         if (savePending || (!initializedFromProfile && remoteState && remoteState.saving)) return;
@@ -256,6 +273,19 @@ Item {
         }
     }
     Timer { id: deleteTimeout; interval: 4000; onTriggered: panel.pendingDelete = "" }
+    Timer {
+        id: errorReveal
+        interval: 0
+        onTriggered: {
+            if (panel.errorTarget) scroller.reveal(panel.errorTarget);
+            else panel.stopFollowingError();
+        }
+    }
+    Connections {
+        target: panel.followError ? panel.errorTarget : null
+        function onYChanged() { panel.scheduleErrorReveal(); }
+        function onHeightChanged() { panel.scheduleErrorReveal(); }
+    }
 
     Connections {
         target: panel.remoteState
@@ -271,10 +301,10 @@ Item {
             if (!panel.initializedFromProfile && panel.profiles.length > 0) panel.loadProfile(panel.profiles[0]);
         }
         function onErrorMessageChanged() {
-            if (panel.remoteState.errorMessage) Qt.callLater(panel.revealError);
+            if (panel.remoteState.errorMessage) panel.followNewError();
         }
         function onProbeErrorChanged() {
-            if (panel.remoteState.probeError) Qt.callLater(panel.revealError);
+            if (panel.remoteState.probeError) panel.followNewError();
         }
         function onMonitorsChanged() {
             if (!panel.selectedMonitor && panel.targetMonitorObj)
@@ -337,6 +367,9 @@ Item {
         anchors.fill: parent
         contentWidth: width
         contentHeight: content.implicitHeight
+        onContentHeightChanged: panel.scheduleErrorReveal()
+        onHeightChanged: panel.scheduleErrorReveal()
+        onMovementStarted: panel.stopFollowingError()
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
@@ -358,6 +391,7 @@ Item {
                 let ancestor = focused;
                 while (ancestor && ancestor !== content) ancestor = ancestor.parent;
                 if (!ancestor) return;
+                panel.stopFollowingError();
                 scroller.reveal(focused);
             }
         }

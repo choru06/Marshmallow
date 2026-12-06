@@ -348,6 +348,35 @@ test("opacity composes on the background before luminance without rounding its c
     assert.equal(tint.compositeRgb.join(","), "0,63.75,191.25");
     assert.equal(tint.compositeHex, "#0040BF");
 });
+test("normalized and linear sRGB are distinct, bounded and round-trip all byte channels", () => {
+    const gray = math.colorChannels("#808080");
+    assert.equal(gray.ok,true);
+    assert.equal(gray.srgbText,"0.50196078, 0.50196078, 0.50196078");
+    assert.equal(gray.linearText,"0.21586050, 0.21586050, 0.21586050");
+    assert.equal(math.colorChannels("#000").linearText,"0.00000000, 0.00000000, 0.00000000");
+    assert.equal(math.colorChannels("#fff").srgbText,"1.00000000, 1.00000000, 1.00000000");
+    assert.equal(math.colorChannels("#ff0000").linearText,"1.00000000, 0.00000000, 0.00000000");
+    for (const invalid of ["","#12345678","oops",null,{},256,"rgb(18, 52, 86)"])
+        assert.equal(math.colorChannels(invalid).ok,false);
+    let previous = -1;
+    for (let byte=0;byte<=255;byte++) {
+        const channels = math.colorChannels(math.rgbColor(byte,byte,byte).hex);
+        const srgb = Number(channels.srgbText.split(", ")[0]);
+        const linear = Number(channels.linearText.split(", ")[0]);
+        near(srgb,byte/255,5.1e-9);
+        const reference = byte <= 10 ? byte/(255*12.92) : ((byte/255+0.055)/1.055)**2.4;
+        near(linear,reference,5.1e-9);
+        assert.ok(linear>previous);
+        previous=linear;
+        const encoded = linear<=0.0031308 ? linear*12.92 : 1.055*linear**(1/2.4)-0.055;
+        assert.equal(Math.round(encoded*255),byte);
+        assert.equal(Math.round(srgb*255),byte);
+        near(math.luminance([byte,byte,byte]),reference);
+    }
+    const color=math.colorChannels("#123456");
+    assert.equal(color.srgbText,"0.07058824, 0.20392157, 0.33725490");
+    assert.ok(color.linear[0]<color.linear[1] && color.linear[1]<color.linear[2]);
+});
 test("rounded contrast boundaries disclose why the displayed target still fails", () => {
     for (const [hex, threshold, classification, display] of [
         ["#0BA980", 3, "large", "3.00:1"], ["#008580", 4.5, "aa", "4.50:1"], ["#0C6080", 7, "aaa", "7.00:1"]]) {
@@ -492,4 +521,47 @@ test("color code input rejects alpha, malformed or unsupported CSS, never silent
     // The lower-level strict HEX parser keeps its existing contract.
     assert.equal(math.color("rgb(1, 2, 3)"), null);
 });
+
+test("center crop returns the largest exact integer ratio rectangle without resizing", () => {
+    const cases = [
+        [1920,1080,1,1,1080,1080,420,0,420,0],
+        [1920,1080,9,16,603,1072,658,4,659,4],
+        [3840,2160,16,9,3840,2160,0,0,0,0],
+        [1080,1920,16,9,1072,603,4,658,4,659],
+        [1001,1000,4,4,1000,1000,0,0,1,0],
+        [101,100,8,6,100,75,0,12,1,13],
+        [10000000,10000000,10000000,10000000,10000000,10000000,0,0,0,0]
+    ];
+    for (const [w,h,rw,rh,cw,ch,l,t,r,b] of cases) {
+        const crop = math.centerCrop(w,h,rw,rh);
+        assert.equal(crop.ok,true);
+        assert.deepEqual([crop.width,crop.height,crop.left,crop.top,crop.right,crop.bottom],[cw,ch,l,t,r,b]);
+        assert.equal(crop.width*rh,crop.height*rw);
+        assert.equal(crop.left+crop.width+crop.right,w);
+        assert.equal(crop.top+crop.height+crop.bottom,h);
+        assert.ok(Math.abs(crop.left-crop.right)<=1 && Math.abs(crop.top-crop.bottom)<=1);
+        assert.ok(crop.width+rw/gcdForTest(rw,rh)>w || crop.height+rh/gcdForTest(rw,rh)>h);
+    }
+    function gcdForTest(a,b) { return b ? gcdForTest(b,a%b) : a; }
+    assert.equal(math.centerCrop("１，９２０","1080","16","9").text,"1920 × 1080");
+    assert.equal(math.centerCrop(1920,1080,1920,1080).ratio,"16:9");
+    for (const args of [[0,1080,1,1],[1920,1080,0,1],[1920,1080,1.5,1],[1920,1080,10000001,1],[3,3,16,9],[1,1,2,3],["bad",1080,1,1],[10000001,100,1,1]])
+        assert.equal(math.centerCrop(...args).ok,false);
+});
+test("center crop invariants for small dimensions and aspect ratios", () => {
+    for (let w=1;w<=16;w++) for(let h=1;h<=16;h++)
+        for(let a=1;a<=8;a++) for(let b=1;b<=8;b++) {
+            const c=math.centerCrop(w,h,a,b);
+            let best=0;
+            for(let x=1;x<=w;x++) if(x*b%a===0 && x*b/a<=h) best=x;
+            assert.equal(c.ok,best>0);
+            if(!best) continue;
+            assert.equal(c.width,best);
+            assert.equal(c.height,best*b/a);
+            assert.equal(c.left+c.width+c.right,w);
+            assert.equal(c.top+c.height+c.bottom,h);
+            assert.ok(Math.abs(c.left-c.right)<=1 && Math.abs(c.top-c.bottom)<=1);
+        }
+});
+
 console.log(`${count} calculation cases passed`);

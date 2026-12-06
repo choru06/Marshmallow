@@ -92,12 +92,12 @@ QtObject {
     }
     // Undo a deletion: put the same task back where it was, unless it already
     // came back (another screen) or the list is full.
-    function restore(item, index) {
+    function restore(item, index, beforeId, afterId) {
         if (!item || typeof item.id !== "string" || typeof item.text !== "string") return false;
         const values = currentItems();
         if (values.some(value => value.id === item.id)) return false;
         if (values.length >= limit) { message = "할 일은 100개까지 보관할 수 있습니다."; return false; }
-        const at = Math.max(0, Math.min(values.length, Number.isInteger(index) ? index : values.length));
+        const at = Logic.restoreIndex(values, {index, beforeId, afterId});
         const next = values.slice();
         next.splice(at, 0, {id: item.id, text: item.text, done: item.done === true});
         return save(next);
@@ -113,6 +113,15 @@ QtObject {
         return Array.isArray(snapshot) && snapshot.length > 0 && current.length === snapshot.length
             && current.every((item, index) => snapshot[index] && item.id === snapshot[index].id
                 && item.text === snapshot[index].text);
+    }
+    function reopenCompleted(snapshot) {
+        if (!writable) return false;
+        const next = Logic.reopenCompleted(currentItems(), snapshot);
+        if (!next) {
+            message = "완료한 할 일이 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
+        return save(next);
     }
     function clearCompleted(snapshot) {
         if (!sameCompleted(snapshot)) {

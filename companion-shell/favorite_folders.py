@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MIT
 """Validate explicitly chosen local directories before saving or opening them."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import unicodedata
 
 
 class FolderError(ValueError):
@@ -49,7 +52,139 @@ def resolve(value):
     return {'uri': target.as_uri()}
 
 
+SEARCH_SCAN = 4096
+SEARCH_RESULTS = 40
+SEARCH_DEPTH = 16
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def search_terms(query):
+    if (not isinstance(query, str) or len(query) > 120
+            or any(unicodedata.category(c).startswith('C') for c in query)):
+        raise FolderError('검색어를 확인하세요.')
+    terms = unicodedata.normalize('NFKC', query).casefold().split()
+    if not terms:
+        raise FolderError('검색어를 입력하세요.')
+    return terms
+
+
+@contextmanager
+def scope_fd(value):
+    root = directory(value)
+    if str(root) != value:
+        raise FolderError('폴더 경로가 변경되었습니다. 즐겨찾기를 다시 등록하세요.')
+    # Open each component relative to an already opened directory. Do not
+    # follow a symlink introduced between the canonical check and traversal.
+    fd = None
+    try:
+        fd = os.open('/', DIRECTORY_FLAGS)
+        for part in root.parts[1:]:
+            child = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield root, fd, os.fstat(fd).st_dev
+    except OSError as error:
+        raise FolderError('폴더를 확인하지 못했습니다. 다시 검색하세요.') from error
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def search_folder(value, query):
+    terms = search_terms(query)
+    phrase = ' '.join(terms)
+    matches = []
+    scanned, skipped, limited = 0, 0, False
+    with scope_fd(value) as (root, root_fd, device):
+        def visit(fd, parent, depth):
+            nonlocal scanned, skipped, limited
+            try:
+                with os.scandir(fd) as entries:
+                    for entry in entries:
+                        if scanned >= SEARCH_SCAN:
+                            limited = True
+                            return
+                        scanned += 1
+                        if entry.name.startswith('.'):
+                            continue
+                        target = parent / entry.name
+                        try:
+                            checked_path(str(target))
+                            info = entry.stat(follow_symlinks=False)
+                            is_dir = stat.S_ISDIR(info.st_mode)
+                            if info.st_dev != device:
+                                limited = True
+                                continue
+                            if not is_dir and not stat.S_ISREG(info.st_mode):
+                                continue
+                            name = unicodedata.normalize('NFKC', entry.name).casefold()
+                            if all(term in name for term in terms):
+                                rank = 0 if name == phrase else 1 if name.startswith(phrase) else 2
+                                matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                            if is_dir:
+                                if depth >= SEARCH_DEPTH:
+                                    limited = True
+                                    continue
+                                child = os.open(entry.name, DIRECTORY_FLAGS, dir_fd=fd)
+                                try:
+                                    opened = os.fstat(child)
+                                    if (opened.st_dev, opened.st_ino) == (info.st_dev, info.st_ino):
+                                        visit(child, target, depth + 1)
+                                    else:
+                                        skipped += 1
+                                finally:
+                                    os.close(child)
+                                if scanned >= SEARCH_SCAN:
+                                    limited = True
+                                    return
+                        except (FolderError, OSError):
+                            skipped += 1
+            except OSError:
+                skipped += 1
+
+        visit(root_fd, root, 0)
+    matches.sort()
+    return {'rows': [{'path': path, 'kind': kind} for _, _, path, kind in matches[:SEARCH_RESULTS]],
+            'limited': limited or len(matches) > SEARCH_RESULTS, 'skipped': skipped}
+
+
+def resolve_result(value, path, kind):
+    if kind not in ('file', 'folder'):
+        raise FolderError('검색 결과를 다시 선택하세요.')
+    target = checked_path(path)
+    if str(target) != path:
+        raise FolderError('검색 결과를 다시 선택하세요.')
+    with scope_fd(value) as (root, root_fd, device):
+        try:
+            parts = target.relative_to(root).parts
+        except ValueError as error:
+            raise FolderError('검색 폴더 밖의 경로입니다.') from error
+        if (not parts or len(parts) > SEARCH_DEPTH + 1
+                or any(part.startswith('.') for part in parts)):
+            raise FolderError('검색 결과를 다시 선택하세요.')
+        fd = os.dup(root_fd)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                if os.fstat(fd).st_dev != device:
+                    raise FolderError('검색 폴더의 파일 시스템이 변경되었습니다.')
+            info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+            expected = stat.S_ISDIR if kind == 'folder' else stat.S_ISREG
+            if info.st_dev != device or not expected(info.st_mode):
+                raise FolderError('검색 결과가 변경되었습니다. 다시 검색하세요.')
+            folder = target if kind == 'folder' else target.parent
+            return {'uri': folder.as_uri()}
+        finally:
+            os.close(fd)
+
+
 def main(args):
+    if len(args) == 3 and args[0] == 'search':
+        return search_folder(args[1], args[2])
+    if len(args) == 4 and args[0] == 'resolve-result':
+        return resolve_result(args[1], args[2], args[3])
     if len(args) == 2 and args[0] == 'validate':
         return validate(args[1])
     if len(args) == 2 and args[0] == 'resolve':

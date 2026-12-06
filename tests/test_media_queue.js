@@ -47,3 +47,24 @@ test("a replaced player and an invalid observed value cannot receive an old gest
     assert.equal(second.shuffle, false);
     assert.equal(second.loopState, modes.none);
 });
+
+test("selection never transfers an explicit or recent choice to a recycled bus name", () => {
+    const first = {dbusName:"first",isPlaying:true};
+    const old = {dbusName:"second",isPlaying:false};
+    const replacement = {...old};
+    assert.equal(logic.selectedPlayer([first,old],old,null,""),old);
+    assert.equal(logic.selectedPlayer([first,replacement],old,null,"second"),first);
+    assert.equal(logic.selectedPlayer([first,replacement],null,old,"second"),first);
+    assert.equal(logic.selectedPlayer([first,replacement],replacement,null,""),replacement);
+    assert.equal(logic.selectedPlayer([],old,old,"second"),null);
+    first.isPlaying = false;
+    assert.equal(logic.selectedPlayer([first,replacement],null,null,"second"),replacement);
+});
+test("a newly playing instance takes over even when its bus name was already playing", () => {
+    const recent = {dbusName:"first"}, old = {dbusName:"second"}, replacement = {...old};
+    assert.equal(logic.hasNewPlayback([old],recent,[old]),false);
+    assert.equal(logic.hasNewPlayback([recent,old],recent,[old]),false);
+    assert.equal(logic.hasNewPlayback([replacement],recent,[old]),true);
+    assert.equal(logic.hasNewPlayback([],recent,[old]),false);
+    assert.equal(logic.hasNewPlayback([replacement],null,[old]),false);
+});

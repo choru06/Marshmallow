@@ -7,6 +7,7 @@ import Quickshell.Io
 import "icons/Fluent.js" as Fluent
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
+import "design.js" as Design
 import "BatteryLogic.js" as BatteryLogic
 import "standalone/StandaloneLogic.js" as Standalone
 
@@ -90,6 +91,8 @@ Item {
     readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
         ? liveVolume.defaultSink : device ? device.defaultSink : null
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
+    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+        ? liveVolume.sink : activeSinkId ?? null
     readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
     readonly property var wifi: (device && device.wifi) || null
     // "off" is the radio switched off in software; "blocked" is rfkill (airplane
@@ -1371,28 +1374,32 @@ Item {
     component ShortcutTile: ActionButton {
         id: shortcut
         property string note: ""
+        property bool stacked: false
         property bool wrapLabel: true
         property bool hasChevron: false
         property bool expanded: false
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         implicitWidth: 48
-        implicitHeight: Math.max(48, shortcutContent.implicitHeight + 12)
+        implicitHeight: Math.max(Design.touchTarget, shortcutContent.implicitHeight + (stacked ? Design.spacing[3] : Design.spacing[2]))
         leftPadding: 8
         rightPadding: 8
         Accessible.description: note
-        contentItem: RowLayout {
+        contentItem: GridLayout {
             id: shortcutContent
             transform: Translate {
                 x: shortcut.background.contentOffsetX
                 y: shortcut.background.contentOffset
             }
-            spacing: 6
+            columns: shortcut.stacked ? 1 : 3
+            rowSpacing: Design.spacing[0]
+            columnSpacing: 6
             ShellGlyph {
                 visible: shortcut.symbol !== ""
                 theme: controls.theme
                 source: Fluent.urlFor(shortcut.symbol)
                 tone: shortcut.background.foreground
+                Layout.alignment: shortcut.stacked ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.preferredWidth: 18
                 Layout.preferredHeight: 18
             }
@@ -1400,11 +1407,14 @@ Item {
                 Layout.fillWidth: true
                 spacing: 2
                 Text {
+                    objectName: "shortcutTileTitle"
                     Layout.fillWidth: true
+                    horizontalAlignment: shortcut.stacked ? Text.AlignHCenter : Text.AlignLeft
                     text: shortcut.text
                     textFormat: Text.PlainText
                     wrapMode: shortcut.wrapLabel ? Text.Wrap : Text.NoWrap
-                    elide: shortcut.wrapLabel ? Text.ElideNone : Text.ElideRight
+                    maximumLineCount: 2
+                    elide: shortcut.wrapLabel && !shortcut.stacked ? Text.ElideNone : Text.ElideRight
                     font.family: controls.theme.fontFamily
                     font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
                     font.weight: Font.DemiBold
@@ -1414,6 +1424,7 @@ Item {
                 Text {
                     visible: shortcut.note !== ""
                     Layout.fillWidth: true
+                    horizontalAlignment: shortcut.stacked ? Text.AlignHCenter : Text.AlignLeft
                     text: shortcut.note
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -1507,7 +1518,8 @@ Item {
         id: grid
         required property var keys
         Layout.fillWidth: true
-        columns: width >= 240 ? 2 : 1
+        readonly property bool threeAcross: keys.length >= 3 && width >= 328 && controls.theme.typeScale.control <= 17
+        columns: threeAcross ? 3 : width >= 240 ? 2 : 1
         columnSpacing: 6
         rowSpacing: 6
         Repeater {
@@ -1518,6 +1530,8 @@ Item {
                 objectName: info[0]
                 text: info[1]
                 symbol: info[2]
+                stacked: grid.threeAcross
+                Layout.fillHeight: true
                 note: controls.shortcutNote(modelData)
                 enabled: modelData !== "notifications" || !!controls.stateModel.notify
                     || (typeof controls.stateModel.openNotifications === "function" && !controls.stateModel.notificationBusy)
@@ -2545,7 +2559,7 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
-                    targetKey: controls.activeSinkId ?? null
+                    targetKey: controls.volumeTarget
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
