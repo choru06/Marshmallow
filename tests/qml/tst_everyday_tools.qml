@@ -580,6 +580,44 @@ Item {
             back.text = "#fff";
             compare(child("colorContrast").text, "대비 21.00:1");
         }
+        function test_color_normalized_linear_channels_independent_and_copy() {
+            create(toolsComponent,{width:300,height:320});
+            click(child("toolTab_color"));
+            typeInto("colorForeground","#808080");
+            const toggle=child("colorChannelsToggle");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(toggle));
+            keyClick(Qt.Key_Return);
+            const normalized=child("colorNormalizedResult");
+            const linear=child("colorLinearResult");
+            compare(normalized.value,"0.50196078, 0.50196078, 0.50196078");
+            compare(linear.value,"0.21586050, 0.21586050, 0.21586050");
+            const copyLinear=findChild(linear,"copyResult");
+            compare(copyLinear.Accessible.name,"선형 sRGB 값 복사");
+            compare(findChild(normalized,"copyResult").Accessible.name,"sRGB 0~1 값 복사");
+            copyLinear.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copyLinear));
+            verify(copyLinear.width>=48 && copyLinear.height>=48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"0.21586050, 0.21586050, 0.21586050");
+            typeInto("colorBackground","oops");
+            typeInto("colorOpacity","101");
+            verify(linear.valid && normalized.valid);
+            selectColorMode(1);
+            compare(linear.value,"0.21586050, 0.21586050, 0.21586050");
+            typeInto("colorRed","256");
+            verify(!linear.valid && !normalized.valid && !copyLinear.visible);
+            typeInto("colorRed","255");
+            compare(linear.value,"1.00000000, 0.21586050, 0.21586050");
+            const copyNormalized=findChild(normalized,"copyResult");
+            copyNormalized.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copyNormalized));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText,"1.00000000, 0.50196078, 0.50196078");
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(!linear.visible && !normalized.visible);
+        }
         function test_color_modes_preserve_values_and_reject_invalid_rgb() {
             create(toolsComponent);
             click(child("toolTab_color"));

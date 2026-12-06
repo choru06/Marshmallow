@@ -12,6 +12,7 @@ Rectangle {
     property string detail: ""
     property string error: ""
     property string copyValue: value
+    property string copyLabel: "계산 결과 복사"
     signal copyRequested(string text)
     Layout.fillWidth: true
     implicitHeight: content.implicitHeight + 2 * Design.spacing[3]
@@ -50,7 +51,7 @@ Rectangle {
             enabled: result.valid && result.copyValue !== ""
             Layout.fillWidth: true
             text: "복사"
-            label: "계산 결과 복사"
+            label: result.copyLabel
             onClicked: result.copyRequested(result.copyValue)
         }
     }
