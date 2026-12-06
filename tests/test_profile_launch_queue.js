@@ -12,8 +12,8 @@ function fixture() {
     const state = {
         queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
         dark: false, sharedLauncher: null, originId: 0, nextOriginId: 0,
-        profileQueueTimeout: 8000, Date: {now: () => now},
-        Artwork: {AppIcons: {profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
+        profileQueueTimeout: 8000, profileWindowTimeout: 10000, visibleAppIds: [], awaitingWindows: [], Date: {now: () => now},
+        Artwork: {AppIcons: {entries: {}, profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
         profileTransport: {item: {available: true, run(token, payload) {
             state.started.push(payload.appId);
             return state.accept;
@@ -30,7 +30,8 @@ function fixture() {
         setNow(value) { now = value; }
     };
     const names = ["launch", "launchFor", "registerOrigin", "receiveProfileResult", "notifyProfileResult", "reportProfileResult",
-        "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable"];
+        "flushProfiles", "hasPendingProfile", "expireQueuedProfiles", "completeProfile", "transportAvailable",
+        "hasVisibleProfileWindow", "profileWindowWaitRemaining", "pruneWindowWaits"];
     const functions = names.map(name => {
         const start = source.indexOf("    function " + name + "(");
         assert.ok(start >= 0, name);
@@ -41,7 +42,8 @@ function fixture() {
     const api = new Function("state", "with (state) {\n" + functions.join("\n")
         + "\nreturn {" + names.join(",") + "}; }")(state);
     return {state, ...api, click(id) { api.launch({id}, false, ""); },
-        complete() { api.completeProfile(state.launchToken, {ok: true}); }};
+        complete() { api.completeProfile(state.launchToken, {ok: true}); },
+        seeWindows(ids) { state.visibleAppIds = ids; api.pruneWindowWaits(now); }};
 }
 
 test("same desktop ID cannot queue another launch while active or waiting", () => {
@@ -53,6 +55,7 @@ test("same desktop ID cannot queue another launch while active or waiting", () =
     f.complete();
     assert.deepEqual(f.state.started, ["p-a", "p-b"]);
     f.complete();
+    f.seeWindows(["a"]);
     f.click("a");
     assert.deepEqual(f.state.started, ["p-a", "p-b", "p-a"]);
 });
@@ -211,7 +214,67 @@ test("removing and reattaching an output cannot cancel or inherit an old request
     assert.deepEqual(other.state.handedOff, ["b"]);
     assert.deepEqual(reattached.state.handedOff, []);
     assert.deepEqual(removed.state.handedOff, []);
+    root.seeWindows(["a"]);
     reattached.click("a");
     root.complete();
     assert.deepEqual(reattached.state.handedOff, ["a"]);
+});
+
+test("helper success protects first-window observation across outputs without blocking other apps", () => {
+    const root = fixture(), left = endpoint(root), right = endpoint(root);
+    left.click("a"); root.complete();
+    assert.ok(right.hasPendingProfile("a"));
+    right.click("a"); right.click("b");
+    assert.deepEqual(root.state.started, ["p-a", "p-b"]);
+    root.complete();
+    root.seeWindows(["a"]);
+    assert.equal(right.hasPendingProfile("a"), false);
+    right.click("a");
+    assert.deepEqual(root.state.started, ["p-a", "p-b", "p-a"]);
+});
+
+test("window reservation expires at the exact deadline even before a timer tick", () => {
+    const root = fixture(), left = endpoint(root), right = endpoint(root);
+    left.click("a"); root.complete();
+    root.state.setNow(10999);
+    right.click("a");
+    assert.deepEqual(root.state.started, ["p-a"]);
+    assert.equal(right.profileWindowWaitRemaining("a"), 1);
+    root.state.setNow(11000);
+    assert.equal(right.hasPendingProfile("a"), false);
+    right.click("a");
+    assert.deepEqual(root.state.started, ["p-a", "p-a"]);
+    assert.deepEqual(root.state.awaitingWindows, []);
+});
+
+test("an existing window permits a deliberate new window after helper success", () => {
+    const f = fixture();
+    f.seeWindows(["a"]);
+    f.click("a"); f.complete();
+    assert.equal(f.hasPendingProfile("a"), false);
+    f.click("a");
+    assert.deepEqual(f.state.started, ["p-a", "p-a"]);
+});
+
+test("only unambiguous catalog aliases release a reservation", () => {
+    const f = fixture();
+    f.state.Artwork.AppIcons.entries = {a: null, alias: {id:"a"}};
+    f.click("a"); f.complete(); f.click("A"); f.complete();
+    f.seeWindows(["a"]);
+    assert.ok(f.hasPendingProfile("a"));
+    assert.ok(f.hasPendingProfile("A"));
+    f.seeWindows(["alias"]);
+    assert.equal(f.hasPendingProfile("a"), false);
+    assert.ok(f.hasPendingProfile("A"));
+    f.seeWindows([]);
+    assert.equal(f.hasPendingProfile("a"), false, "closing an observed window cannot resurrect the reservation");
+});
+
+test("a backwards clock jump cannot leave a window reservation stuck", () => {
+    const f = fixture();
+    f.click("a"); f.complete();
+    f.state.setNow(500);
+    assert.equal(f.hasPendingProfile("a"), false);
+    f.click("a");
+    assert.deepEqual(f.state.started, ["p-a", "p-a"]);
 });

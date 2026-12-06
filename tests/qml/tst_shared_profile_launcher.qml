@@ -57,6 +57,30 @@ Item {
             compare(failedRight.signalArguments[0][0], "b");
             verify(!left.hasPendingProfile("b"));
         }
+        function test_success_does_not_release_until_window_appears() {
+            const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            tryVerify(() => findChild(shared, "appLabProcess") !== null);
+            const process = findChild(shared, "appLabProcess");
+            click(left, "a");
+            reply(process, {ok:true});
+            verify(right.hasPendingProfile("a"));
+            verify(right.profileWindowWaitRemaining("a") > 0);
+            click(right, "a");
+            compare(shared.queuedProfiles.length, 0);
+            verify(!process.running);
+            click(right, "b");
+            tryVerify(() => JSON.parse(process.command[3]).appId === "profile-b");
+            reply(process, {ok:true});
+            shared.visibleAppIds = ["a"];
+            verify(!right.hasPendingProfile("a"));
+            verify(right.hasPendingProfile("b"));
+            click(right, "a");
+            tryVerify(() => JSON.parse(process.command[3]).appId === "profile-a");
+            reply(process, {ok:true});
+            verify(!right.hasPendingProfile("a"), "an existing window allows a deliberate new window");
+            shared.visibleAppIds = [];
+            verify(!right.hasPendingProfile("a"), "closing the window cannot restore an old reservation");
+        }
         function test_removed_output_does_not_cancel_shared_request() {
             const shared = launcher(null), removed = launcher(shared), other = launcher(shared);
             const otherAccepted = spy(other, "profileLaunchAccepted");
@@ -77,6 +101,7 @@ Item {
             reply(process, {ok:true});
             compare(otherAccepted.count, 1);
             compare(accepted.count, 0);
+            shared.visibleAppIds = ["a"];
             click(reattached, "a");
             tryVerify(() => JSON.parse(process.command[3]).appId === "profile-a");
             reply(process, {ok:true});

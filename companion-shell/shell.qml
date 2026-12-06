@@ -33,7 +33,20 @@ ShellRoot {
         onBatteryPower: powerSource.onBatteryPower
     }
     // One profile execution queue survives the lifetime of any one output.
-    AppLaunch.AppLauncher { id: rootAppLauncher; dark: palette.isDark === true }
+    AppLaunch.AppLauncher {
+        id: rootAppLauncher
+        dark: palette.isDark === true
+        visibleAppIds: {
+            // Both native and Plasma monitors expose session-wide identities.
+            // The legacy per-output fallback remains usable without a monitor.
+            if (root.taskMonitor) return root.taskMonitor.appIds || [];
+            const ids = [];
+            for (let i = 0; i < outputs.instances.length; ++i)
+                for (const appId of outputs.instances[i].runningIds || [])
+                    if (!ids.includes(appId)) ids.push(appId);
+            return ids;
+        }
+    }
     StartupReveal { id: startupSequence; theme: palette }
     DeviceState {
         id: devices

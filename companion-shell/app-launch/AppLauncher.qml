@@ -22,6 +22,12 @@ Scope {
     property var drainingProfile: null
     signal launchOutcomeUnknown(string appId, string appName)
     readonly property int profileQueueTimeout: 8000
+    readonly property int profileWindowTimeout: 10000
+    // A successful helper reply is not a visible window. Keep only the exact
+    // desktop ID reserved while its first window is still being observed.
+    property var visibleAppIds: []
+    property var awaitingWindows: []
+    onVisibleAppIdsChanged: pruneWindowWaits(Date.now())
     signal profileLaunchAccepted(string appId)
     signal launchFailed(string appId, string appName, string message)
     Loader {
@@ -75,6 +81,9 @@ Scope {
             profileBusy = false;
             reportProfileResult(request, "unknown", "");
         } else {
+            if (result.ok === true && !hasVisibleProfileWindow(request.appId)) {
+                awaitingWindows = awaitingWindows.concat([{appId: request.appId, acceptedAt: Date.now()}]);
+            }
             activeProfile = null;
             profileBusy = false;
             if (result.ok !== true)
@@ -85,12 +94,49 @@ Scope {
         }
         flushProfiles();
     }
+    function hasVisibleProfileWindow(appId) {
+        // The monitor may report a normalized ID or startup-class alias.
+        // Reuse the existing catalog's identity map, which marks collisions
+        // with null, rather than releasing two case-distinct profile IDs.
+        const id = String(appId);
+        const entries = Artwork.AppIcons.entries || {};
+        return visibleAppIds.some(open => {
+            const raw = String(open);
+            const key = raw.toLowerCase();
+            if (Object.prototype.hasOwnProperty.call(entries, key)) {
+                const entry = entries[key];
+                return !!entry && String(entry.id) === id;
+            }
+            return raw === id;
+        });
+    }
+    function profileWindowWaitRemaining(appId) {
+        if (sharedLauncher) return sharedLauncher.profileWindowWaitRemaining(appId);
+        const id = String(appId);
+        const wait = awaitingWindows.find(request => request.appId === id);
+        if (!wait || hasVisibleProfileWindow(id)) return 0;
+        const elapsed = Date.now() - wait.acceptedAt;
+        return elapsed < 0 ? 0 : Math.max(0, profileWindowTimeout - elapsed);
+    }
+    function pruneWindowWaits(now) {
+        const pending = awaitingWindows.filter(request => now >= request.acceptedAt
+            && now - request.acceptedAt < profileWindowTimeout
+            && !hasVisibleProfileWindow(request.appId));
+        if (pending.length !== awaitingWindows.length) awaitingWindows = pending;
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: launcher.awaitingWindows.length > 0
+        onTriggered: launcher.pruneWindowWaits(Date.now())
+    }
     function hasPendingProfile(appId) {
         if (sharedLauncher) return sharedLauncher.hasPendingProfile(appId);
         const id = String(appId);
         return (activeProfile !== null && activeProfile.appId === id)
             || (drainingProfile !== null && drainingProfile.appId === id)
-            || queuedProfiles.some(request => request.appId === id);
+            || queuedProfiles.some(request => request.appId === id)
+            || profileWindowWaitRemaining(id) > 0;
     }
     function expireQueuedProfiles(now) {
         // A request still waiting for the helper has not launched anything.
@@ -211,8 +257,9 @@ Scope {
     }
     function launchFor(entry: var, enabled: bool, flavour: string, origin: int): void {
         if (!entry) return;
-        // Repeated clicks and stale retry actions must not queue a second
-        // styled launch while this exact desktop ID is already being prepared.
+        // Also expire old observation records before accepting a deliberate
+        // new request for an ID whose previous window never appeared.
+        pruneWindowWaits(Date.now());
         if (hasPendingProfile(entry.id)) return;
         const savedId = Object.prototype.hasOwnProperty.call(Artwork.AppIcons.profiles, entry.id)
             ? Artwork.AppIcons.profiles[entry.id] : "";

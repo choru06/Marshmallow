@@ -1187,7 +1187,7 @@ Item {
             feedback.stop();
             feedback.triggered();
             compare(scene.pendingLaunch, null);
-            verify(scene.islandNotice.includes("열리지 않았습니다"));
+            verify(scene.islandNotice.includes("창을 확인하지 못했습니다"));
             scene.retryLaunch(request);
             compare(retries, 1);
         }
@@ -1208,6 +1208,25 @@ Item {
             compare(scene.pendingLaunch.desktopId, "test.app4");
             verify(feedback.running);
             compare(scene.islandNoticeAction, null);
+        }
+        function test_successful_profile_waits_for_window_before_offering_retry() {
+            const id = "test.app3";
+            const feedback = part("dockLaunchFeedback");
+            scene.trackLaunch(id, "테스트 앱 3");
+            scene.appLauncher.awaitingProfiles = [id];
+            scene.appLauncher.profileLaunchAccepted(id);
+            verify(scene.islandNotice.includes("창을 기다리는 중"));
+            feedback.stop();
+            feedback.triggered();
+            verify(scene.pendingLaunch !== null);
+            compare(scene.islandNoticeAction, null);
+            verify(feedback.running);
+            scene.appLauncher.awaitingProfiles = [];
+            feedback.stop();
+            feedback.triggered();
+            compare(scene.pendingLaunch, null);
+            verify(scene.islandNotice.includes("창을 확인하지 못했습니다"));
+            verify(scene.islandNoticeAction !== null);
         }
         function test_duplicate_profile_request_without_local_observation_shows_no_retry() {
             scene.appLauncher.pendingProfiles = ["test.app3"];

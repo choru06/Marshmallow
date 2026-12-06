@@ -7,7 +7,9 @@ QtObject {
     signal launchOutcomeUnknown(string appId, string appName)
     signal profileLaunchAccepted(string appId)
     property var pendingProfiles: []
-    function hasPendingProfile(appId) { return pendingProfiles.includes(String(appId)); }
+    property var awaitingProfiles: []
+    function profileWindowWaitRemaining(appId) { return awaitingProfiles.includes(String(appId)) ? 1000 : 0; }
+    function hasPendingProfile(appId) { return pendingProfiles.includes(String(appId)) || profileWindowWaitRemaining(appId) > 0; }
     property int launches: 0
     function launch(entry, enabled, flavour) { launches += 1; }
 }
