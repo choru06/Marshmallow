@@ -1305,6 +1305,7 @@ Item {
             keyRelease(Qt.Key_A);
             compare(card.observation.held,[]);
             keyClick(Qt.Key_B);
+            keyClick(Qt.Key_A,Qt.ControlModifier);
             compare(card.observation.seen,["a"]);
             keyPress(Qt.Key_Left);
             compare(card.observation.held,["left"]);

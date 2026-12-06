@@ -20,10 +20,10 @@ ColumnLayout {
     function stop() {
         armed = false;
         observation = Logic.fresh();
-        if (testPad.activeFocus) testPad.focus = false;
+        if (testPad && testPad.activeFocus) testPad.focus = false;
     }
     function start() {
-        if (!requested || !visible || !enabled) return false;
+        if (!requested || !visible || !enabled || !testPad) return false;
         observation = Logic.fresh();
         armed = true;
         testPad.forceActiveFocus(Qt.TabFocusReason);
@@ -108,7 +108,7 @@ ColumnLayout {
         color: card.theme.paper
         border.color: activeFocus ? card.theme.berry : card.theme.stroke
         border.width: activeFocus ? 2 : 1
-        Accessible.role: Accessible.Pane
+        Accessible.role: Accessible.Client
         Accessible.name: qsTr("입력 테스트 영역")
         Accessible.description: instructions.text
         Accessible.focusable: true

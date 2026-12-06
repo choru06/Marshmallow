@@ -40,3 +40,10 @@ test("wheel directions use angle or pixel deltas without counting a zero or inva
     assert.deepEqual(plain(context.wheelDirections(0,0,0,0)),[]);
     assert.deepEqual(plain(context.wheelDirections(NaN,120,0,0)),[]);
 });
+
+test("observations contain no sequence information; fixed target order is independent of input order", () => {
+    let state=context.keyDown(context.keyDown(context.fresh(),"space",false),"a",false);
+    state=context.observePointer(context.observePointer(state,"wheel-right"),"left-click");
+    assert.deepEqual(plain(state),{seen:["a","space"],held:["a","space"],pointer:["left-click","wheel-right"]});
+    assert.deepEqual(plain(context.releaseKeys(state)),{seen:["a","space"],held:[],pointer:["left-click","wheel-right"]});
+});

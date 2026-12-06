@@ -7,8 +7,8 @@ var pointer = ["left-click","right-click","middle-click","wheel-up","wheel-down"
 function fresh() { return {seen:[], held:[], pointer:[]}; }
 function keyDown(state,id,repeat) {
     if (!keys.includes(id) || repeat || state.held.includes(id)) return state;
-    return {seen:state.seen.includes(id) ? state.seen : state.seen.concat(id),
-        held:state.held.concat(id),pointer:state.pointer};
+    return {seen:keys.filter(key=>key===id || state.seen.includes(key)),
+        held:keys.filter(key=>key===id || state.held.includes(key)),pointer:state.pointer};
 }
 function keyUp(state,id,repeat) {
     if (repeat || !state.held.includes(id)) return state;
@@ -19,7 +19,7 @@ function releaseKeys(state) {
 }
 function observePointer(state,id) {
     if (!pointer.includes(id) || state.pointer.includes(id)) return state;
-    return {seen:state.seen,held:state.held,pointer:state.pointer.concat(id)};
+    return {seen:state.seen,held:state.held,pointer:pointer.filter(target=>target===id || state.pointer.includes(target))};
 }
 function wheelDirections(angleX,angleY,pixelX,pixelY) {
     if (![angleX,angleY,pixelX,pixelY].every(Number.isFinite)) return [];
