@@ -14,6 +14,8 @@ Group {
     property string sortMode: "recent"
     property bool compact: false
     property string expandedId: ""
+    property string propertiesId: ""
+    property var fileProperties: null
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
@@ -23,8 +25,15 @@ Group {
     readonly property var extensionChoices: FileView.extensionChoices(recentRows, selectedExtension)
     readonly property bool searching: search.text.trim().length > 0 || selectedFolder.length > 0 || selectedExtension.length > 0
     readonly property var shownRows: FileView.visibleRows(recentRows, search.text, selectedFolder, sortMode, selectedExtension)
-    onShownRowsChanged: expandedId = FileView.retainedExpandedId(shownRows, expandedId)
-    onCompactChanged: expandedId = ""
+    onShownRowsChanged: {
+        expandedId = FileView.retainedExpandedId(shownRows, expandedId);
+        retainProperties();
+    }
+    onExpandedIdChanged: retainProperties()
+    onCompactChanged: {
+        expandedId = "";
+        clearProperties();
+    }
     property string message: ""
     property int generation: 0
     readonly property bool busy: request.running
@@ -48,6 +57,21 @@ Group {
         if (request.start(["python3", "-B", Quickshell.shellPath("recent_files.py")].concat(args))) return true;
         message = "요청을 시작하지 못했습니다. 다시 시도하세요.";
         return false;
+    }
+    function clearProperties() {
+        propertiesId = "";
+        fileProperties = null;
+    }
+    function retainProperties() {
+        if (propertiesId && !FileView.retainPropertiesId(shownRows, propertiesId, compact, expandedId))
+            clearProperties();
+    }
+    function inspect(id) {
+        if (!requested || busy || !FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return;
+        clearProperties();
+        propertiesId = id;
+        request.recordId = id;
+        if (!start("properties", ["properties", id])) clearProperties();
     }
     function refresh() {
         if (!requested || busy) return;
@@ -74,6 +98,7 @@ Group {
     }
     onRequestedChanged: {
         generation++;
+        clearProperties();
         recentRows = [];
         message = "";
         if (!requested) {
@@ -92,11 +117,25 @@ Group {
         timeoutMs: 5000
         property int generation: -1
         property string kind: ""
+        property string recordId: ""
         onFinished: result => {
             if (!card.requested) return;
             if (generation !== card.generation) {
                 // Reopened while a previous read drained: issue a new read.
                 Qt.callLater(card.refresh);
+                return;
+            }
+            if (kind === "properties") {
+                // A filter or disclosure change can invalidate the request even
+                // if the same file becomes visible again before the reply.
+                if (!card.propertiesId || recordId !== card.propertiesId
+                        || !FileView.retainPropertiesId(card.shownRows, recordId, card.compact, card.expandedId)) return;
+                if (!result.ok || !FileView.validProperties(result.value, recordId)) {
+                    card.clearProperties();
+                    card.message = result.message || "파일 속성을 확인하지 못했습니다. 다시 시도하세요.";
+                    return;
+                }
+                card.fileProperties = result.value;
                 return;
             }
             if (!result.ok || !result.value) {
@@ -337,6 +376,23 @@ Group {
                         label: entry.modelData.name + " 전체 경로 복사"
                         onClicked: card.copyRecord(entry.modelData.id, "path")
                     }
+                    TouchButton {
+                        objectName: "recentProperties_" + entry.modelData.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        enabled: !card.busy
+                        text: card.propertiesId === entry.modelData.id && card.fileProperties ? "속성 다시 확인" : "속성 확인"
+                        label: entry.modelData.name + " 파일 속성 확인"
+                        onClicked: card.inspect(entry.modelData.id)
+                    }
+                }
+                ToolLabel {
+                    objectName: "recentPropertiesText_" + entry.modelData.id
+                    theme: card.theme
+                    visible: entry.detailsVisible && card.propertiesId === entry.modelData.id && card.fileProperties !== null
+                    text: visible ? "크기: " + FileView.formatSize(card.fileProperties.sizeBytes)
+                        + "\n수정 시각: " + Qt.formatDateTime(new Date(card.fileProperties.modifiedMs), "yyyy-MM-dd hh:mm:ss") : ""
+                    Accessible.role: Accessible.StaticText
                 }
             }
         }

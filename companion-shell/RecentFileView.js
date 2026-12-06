@@ -78,3 +78,21 @@ function toggleExpandedId(rows, current, requested) {
     if (!retainedExpandedId(rows, requested)) return retained;
     return retained === requested ? "" : requested;
 }
+
+// Byte counts are decimal strings so a large off_t never loses precision.
+function validProperties(value, id) {
+    return !!value && /^[0-9a-f]{64}$/.test(id) && value.id === id
+        && typeof value.sizeBytes === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value.sizeBytes)
+        && !/\s/.test(value.sizeBytes)
+        && (value.sizeBytes.length < 19 || value.sizeBytes <= "9223372036854775807")
+        && Number.isSafeInteger(value.modifiedMs) && Math.abs(value.modifiedMs) <= 8640000000000000;
+}
+
+function formatSize(bytes) {
+    return bytes.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + " B";
+}
+
+function retainPropertiesId(rows, current, compact, expanded) {
+    if (compact && current !== expanded) return "";
+    return retainedExpandedId(rows, current);
+}
