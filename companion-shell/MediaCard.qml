@@ -112,6 +112,18 @@ Rectangle {
         }
     }
 
+    component TransportButton: TouchButton {
+        id: transport
+        required property string transportCommand
+        property real seconds: 0
+        MediaActionGuard {
+            control: transport
+            media: card.playback
+            transportCommand: transport.transportCommand
+            seconds: transport.seconds
+        }
+    }
+
     // Only a card without a host's MediaState watches MPRIS itself.
     Loader {
         id: ownMedia
@@ -158,13 +170,18 @@ Rectangle {
                     font.pixelSize: card.theme.typeScale.control
                     color: card.theme.ink
                     Accessible.role: Accessible.StaticText
+                    // The elided line is for the eye; the whole title is read out.
+                    Accessible.name: text
                     ToolTip.visible: titlePointer.hovered && truncated
                     ToolTip.text: text
                     ToolTip.delay: 600
                     HoverHandler { id: titlePointer }
                 }
                 Text {
+                    objectName: "mediaCardArtist"
                     Layout.fillWidth: true
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: text
                     text: card.playback.artist || "아티스트 정보 없음"
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
@@ -361,7 +378,8 @@ Rectangle {
             theme: card.theme
             media: card.playback
             Layout.fillWidth: true
-            visible: card.playback.duration > 0 && card.playback.positionSupported === true
+            // A live stream has no length but still shows how long it has played.
+            visible: card.playback.positionSupported === true
         }
         GridLayout {
             readonly property bool narrow: content.width < 272
@@ -369,7 +387,7 @@ Rectangle {
             columns: narrow ? 3 : 5
             columnSpacing: 8
             rowSpacing: 8
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardPrevious"
                 theme: card.theme
                 Layout.row: 0
@@ -381,9 +399,9 @@ Rectangle {
                 symbol: "skip-back"
                 label: "이전 곡"
                 enabled: card.playback.canPrevious === true
-                onClicked: card.playback.previous()
+                transportCommand: "previous"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardToggle"
                 theme: card.theme
                 Layout.row: 0
@@ -395,9 +413,9 @@ Rectangle {
                 symbol: card.playback.playing ? "pause" : "play"
                 label: card.playback.playing ? "일시 정지" : "재생"
                 enabled: card.playback.canToggle === true
-                onClicked: card.playback.toggle()
+                transportCommand: "toggle"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardNext"
                 theme: card.theme
                 Layout.row: 0
@@ -409,9 +427,9 @@ Rectangle {
                 symbol: "skip-next"
                 label: "다음 곡"
                 enabled: card.playback.canNext === true
-                onClicked: card.playback.next()
+                transportCommand: "next"
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardSeekBack"
                 theme: card.theme
                 Layout.row: parent.narrow ? 1 : 0
@@ -425,9 +443,10 @@ Rectangle {
                 text: "−" + card.seekStep + "초"
                 label: card.seekStep + "초 뒤로 이동"
                 enabled: card.playback.canSeek === true
-                onClicked: card.playback.seekBy(-card.seekStep, card.playback.trackKey)
+                transportCommand: "seekBy"
+                seconds: -card.seekStep
             }
-            TouchButton {
+            TransportButton {
                 objectName: "mediaCardSeekForward"
                 theme: card.theme
                 Layout.row: parent.narrow ? 1 : 0
@@ -441,7 +460,8 @@ Rectangle {
                 text: "+" + card.seekStep + "초"
                 label: card.seekStep + "초 앞으로 이동"
                 enabled: card.playback.canSeek === true
-                onClicked: card.playback.seekBy(card.seekStep, card.playback.trackKey)
+                transportCommand: "seekBy"
+                seconds: card.seekStep
             }
         }
     }

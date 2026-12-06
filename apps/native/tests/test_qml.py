@@ -107,6 +107,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("copy").property("enabled"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_grouped_input_keyboard_result_and_history(self):
+        self.load("calculator")
+        field = self.item("expression")
+        field.forceActiveFocus()
+        self.app.clipboard().setText("1,920 × 1,080")
+        QTest.keyClick(self.window, Qt.Key.Key_V, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(field.property("text"), "1,920 × 1,080")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.item("result").property("text"), "2073600")
+        self.assertEqual(self.host.calculationHistory[0]["expression"], "1,920 × 1,080")
+        self.click("copy")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        field.setProperty("text", "1,2")
+        field.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(self.item("error").property("text"))
+        self.assertFalse(self.item("copy").property("enabled"))
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_percent_key_and_keyboard(self):
         self.load("calculator")
         field = self.item("expression")

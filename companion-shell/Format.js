@@ -4,9 +4,17 @@
 
 function pad(value) { return (value < 10 ? "0" : "") + value; }
 
-function hms(total) {
+function hms(total, withHours) {
     var h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
-    return (h > 0 ? h + ":" : "") + pad(m) + ":" + pad(s);
+    return (h > 0 || withHours ? h + ":" : "") + pad(m) + ":" + pad(s);
+}
+
+function wholeSeconds(seconds) {
+    return typeof seconds === "number" && isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+}
+
+function knownLength(seconds) {
+    return typeof seconds === "number" && isFinite(seconds) && seconds > 0;
 }
 
 // A countdown never shows 0:00 while time remains, so it rounds up.
@@ -15,8 +23,31 @@ function countdown(seconds) {
 }
 
 // Elapsed media time shows a second only once it has passed, so it rounds down.
-function elapsed(seconds) {
-    return hms(typeof seconds === "number" && isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0);
+// Beside a track of an hour or more, the position keeps the hour field too
+// ("0:05:00 / 1:02:05"), so both labels have the same shape.
+function elapsed(seconds, length) {
+    return hms(wholeSeconds(seconds), knownLength(length) && Math.floor(length) >= 3600);
+}
+
+// A track length, or a placeholder when the player does not know it (a live
+// stream or a source that has not reported a length yet).
+function mediaLength(seconds) {
+    return knownLength(seconds) ? hms(wholeSeconds(seconds)) : "--:--";
+}
+
+// Media time read aloud: "1시간 2분 5초", "3분", "0초".
+function spokenElapsed(seconds) {
+    var total = wholeSeconds(seconds), parts = [];
+    var h = Math.floor(total / 3600), m = Math.floor(total % 3600 / 60), s = total % 60;
+    if (h > 0) parts.push(h + "시간");
+    if (m > 0) parts.push(m + "분");
+    if (s > 0 || parts.length === 0) parts.push(s + "초");
+    return parts.join(" ");
+}
+
+// The spoken value of a seek bar: "1분 20초 / 3분 5초".
+function spokenPosition(position, length) {
+    return spokenElapsed(position) + " / " + (knownLength(length) ? spokenElapsed(length) : "길이 알 수 없음");
 }
 
 // The media seek step in seconds, from the setting (5 to 60, default 10).

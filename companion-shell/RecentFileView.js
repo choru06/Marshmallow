@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+.pragma library
+
+function normalized(value) {
+    return String(value).normalize("NFKC").toLowerCase();
+}
+
+function compareText(a, b) {
+    const left = normalized(a), right = normalized(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function comparePath(a, b) {
+    return compareText(a, b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+// The last literal dot after a non-dot character defines the suffix.
+// Leading-dot names and trailing dots alone do not define an extension.
+function extensionOf(name) {
+    const dot = name.lastIndexOf(".");
+    if (dot < 0 || dot === name.length - 1 || !/[^.]/.test(name.slice(0, dot))) return "none";
+    return name.slice(dot).toLowerCase();
+}
+
+function extensionChoices(rows, selected) {
+    const extensions = Array.from(new Set(rows.map(row => extensionOf(row.name))));
+    if (selected && !extensions.includes(selected)) extensions.push(selected);
+    extensions.sort((a, b) => a === "none" ? 1 : b === "none" ? -1 : comparePath(a, b));
+    return [{id: "", label: "모든 확장자"}].concat(extensions.map(id => ({id, label: id === "none" ? "확장자 없음" : id})));
+}
+
+function visibleRows(rows, query, folder, sort, extension) {
+    const words = normalized(query).trim().split(/\s+/).filter(Boolean);
+    const result = rows.filter(row => {
+        if (folder && row.folder !== folder) return false;
+        if (extension && extensionOf(row.name) !== extension) return false;
+        const searchable = normalized(row.name + " " + row.folder);
+        return words.every(word => searchable.includes(word));
+    });
+    // Stable sort preserves the provider's recency order for equal keys.
+    if (sort === "name") result.sort((a, b) => compareText(a.name, b.name));
+    else if (sort === "folder") result.sort((a, b) => comparePath(a.folder, b.folder) || compareText(a.name, b.name));
+    return result;
+}
+
+function folderChoices(rows, selected) {
+    // Linux paths are case-sensitive. Normalize for display ordering only.
+    const paths = Array.from(new Set(rows.map(row => row.folder)));
+    // Keep a missing selection explicit instead of silently broadening a filter
+    // when the provider is being refreshed or a folder leaves the recent list.
+    if (selected && !paths.includes(selected)) paths.push(selected);
+    paths.sort(comparePath);
+    return [{id: "", label: "모든 폴더"}].concat(paths.map(path => ({id: path, label: path})));
+}
+
+// Copy the displayed snapshot, not a URI or shell command. Never normalize
+// names: Unicode spelling and case can identify different Linux files.
+function copyValue(row, kind) {
+    if (!row || !["name", "path"].includes(kind)) return null;
+    const name = row.name, folder = row.folder;
+    const unsafe = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+    if (typeof name !== "string" || !name.length || name.length > 4096
+            || name === "." || name === ".." || name.includes("/") || unsafe.test(name)) return null;
+    if (typeof folder !== "string" || !folder.startsWith("/") || folder.length > 8192
+            || unsafe.test(folder) || folder.includes("//")
+            || (folder !== "/" && folder.endsWith("/"))
+            || folder.split("/").some(part => part === "." || part === "..")) return null;
+    return kind === "name" ? name : (folder === "/" ? folder : folder + "/") + name;
+}
+
+// Expansion belongs to one visible record, never to a delegate index.
+function retainedExpandedId(rows, current) {
+    return rows.some(row => row.id === current) ? current : "";
+}
+
+function toggleExpandedId(rows, current, requested) {
+    const retained = retainedExpandedId(rows, current);
+    if (!retainedExpandedId(rows, requested)) return retained;
+    return retained === requested ? "" : requested;
+}
+
+// Byte counts are decimal strings so a large off_t never loses precision.
+function validProperties(value, id) {
+    return !!value && /^[0-9a-f]{64}$/.test(id) && value.id === id
+        && typeof value.sizeBytes === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value.sizeBytes)
+        && !/\s/.test(value.sizeBytes)
+        && (value.sizeBytes.length < 19 || value.sizeBytes <= "9223372036854775807")
+        && Number.isSafeInteger(value.modifiedMs) && Math.abs(value.modifiedMs) <= 8640000000000000;
+}
+
+function formatSize(bytes) {
+    return bytes.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + " B";
+}
+
+function retainPropertiesId(rows, current, compact, expanded) {
+    if (compact && current !== expanded) return "";
+    return retainedExpandedId(rows, current);
+}

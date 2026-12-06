@@ -34,6 +34,21 @@ Slider {
     // Optional identity of the device whose level this control edits.
     property var targetKey: null
     onTargetKeyChanged: resetTarget()
+    onEnabledChanged: if (!enabled) cancelGesture()
+    onVisibleChanged: if (!visible) cancelGesture()
+    // An interrupted contact is not a release. Keep writes already sent,
+    // but discard the unsent preview and never commit on cancellation.
+    function cancelGesture() {
+        if (!grab || !whileDragging || !echoWait) return;
+        if (held) resetTarget();
+        else {
+            grab.dragging = false;
+            grab.jumped = false;
+            grab.scrolling = true;
+            whileDragging.stop();
+            wheelRemainder = 0;
+        }
+    }
     function resetTarget() {
         if (!grab || !whileDragging || !echoWait) return;
         // A contact that started on another device must never resume on this one.
@@ -104,6 +119,7 @@ Slider {
     Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
     function commit() {
+        if (!enabled || !visible) return;
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
@@ -195,6 +211,7 @@ Slider {
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
+            if (!pressed || !bar.enabled || !bar.visible) return;
             const moved = mouse.x - startX;
             if (!dragging) {
                 if (scrolling) return;
@@ -209,6 +226,7 @@ Slider {
         }
         function finish() {
             if (!dragging && !jumped) return;
+            if (!bar.enabled || !bar.visible) { bar.cancelGesture(); return; }
             dragging = false;
             jumped = false;
             whileDragging.stop();
@@ -217,7 +235,7 @@ Slider {
             bar.held = false;
         }
         onReleased: finish()
-        onCanceled: finish()
+        onCanceled: bar.cancelGesture()
     }
 
     background: Rectangle {

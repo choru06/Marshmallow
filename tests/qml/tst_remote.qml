@@ -173,6 +173,27 @@ Item {
             verify(!mockRemote.active);
         }
 
+        function test_changed_account_requires_a_password_but_keeps_clear_action() {
+            create(panelComponent);
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            verify(!widget.hasSavedSecret);
+            verify(child("remoteClearSecret").visible);
+            widget.submitConnect();
+            verify(!mockRemote.active);
+            compare(mockRemote.calls.length, 0);
+            verify(mockRemote.errorMessage.includes("비밀번호"));
+            widget.usernameText = "tester";
+            verify(widget.hasSavedSecret);
+            widget.usernameText = "other-user";
+            widget.passwordText = "new password";
+            widget.submitConnect();
+            verify(mockRemote.active);
+            const call = mockRemote.calls.find(c => c.fn === "connect");
+            compare(call.profile.username, "other-user");
+            compare(call.password, "new password");
+        }
+
         function test_surface_opens_remote_page_with_title_and_dark_theme() {
             sampleTheme.isDark = true;
             create(surfaceComponent);
@@ -243,6 +264,26 @@ Item {
             profile.clicked();
             compare(mockRemote.calls[1].fn, "delete");
             compare(mockRemote.calls[1].id, "rdp-home");
+        }
+
+        function test_delete_confirmation_changes_when_server_is_shared() {
+            create(panelComponent);
+            const button = child("remoteDeleteProfile");
+            const warning = child("remoteDeleteProfileWarning");
+            button.clicked();
+            verify(warning.visible);
+            verify(warning.text.includes("함께 지워요"));
+            mockRemote.profiles = mockRemote.initialProfiles.concat([
+                Object.assign({}, mockRemote.initialProfiles[0], {id: "rdp-other", name: "다른 프로필"})
+            ]);
+            compare(widget.pendingDelete, "");
+            button.clicked();
+            verify(warning.visible);
+            verify(warning.text.includes("비밀번호는 유지해요"));
+            compare(mockRemote.calls.length, 0);
+            button.clicked();
+            compare(mockRemote.calls[0].fn, "delete");
+            compare(mockRemote.calls[0].id, "rdp-home");
         }
 
         function test_cancel_ignores_late_connect_events_and_finishes_once() {

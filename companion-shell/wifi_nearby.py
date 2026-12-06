@@ -93,7 +93,7 @@ def scan(run):
     # One visible row per name/security class; keep the connected/strongest AP.
     unique = {}
     for item in rows:
-        unique.setdefault((item["name"], item["open"]), item)
+        unique.setdefault((item["name"], item["security"]), item)
     return list(unique.values())[:40]
 
 

@@ -475,7 +475,7 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
         self.timer("captureOpenLaunchCheck")
         self.assertTrue(self.state.property("opening"))
-        self.timer("captureOpenDeadline")
+        self.timer("captureOpenResultDrain")
         self.assertFalse(self.state.property("opening"))
         self.assertTrue(self.state.property("errorMessage"))
         self.assertEqual(variant(self.opener.property("kills")), [])
@@ -485,15 +485,48 @@ class CaptureStateTests(CaptureFixture):
         QTest.qWait(5)
         self.assertFalse(self.state.property("opening"))
 
+    def test_opener_timeout_does_not_accept_late_success(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "copyLastImage"))
+        self.timer("captureOpenDeadline")
+        call(self.opener, "output", '{"ok":true}')
+        self.assertTrue(self.state.property("opening"))
+        call(self.opener, "finish", 0, 0)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertIn("초과", self.state.property("errorMessage"))
+        self.assertEqual(self.state.property("statusText"), "")
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+        self.start_capture()
+        self.complete()
+
+    def test_open_failure_replaces_previous_success_feedback(self):
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertEqual(self.state.property("statusText"), "열기 요청을 보내고 있습니다.")
+        call(self.opener, "complete", '{"ok":false,"message":"파일이 없습니다."}', 1, 0)
+        QTest.qWait(5)
+        self.assertEqual(self.state.property("statusText"), "")
+        self.assertEqual(self.state.property("errorMessage"), "파일이 없습니다.")
+        self.assertEqual(variant(self.state.property("lastCapture")), IMAGE)
+
     def test_opener_timeout_cannot_replace_still_running_job(self):
         self.start_capture()
         self.complete()
         call(self.state, "openLastFile")
         self.timer("captureOpenDeadline")
         self.assertEqual(variant(self.opener.property("kills")), [9])
+        self.assertTrue(self.state.property("opening"))
         self.assertFalse(call(self.state, "openLastFolder"))
+        self.assertFalse(call(self.state, "start", "full", 0, False))
+        self.assertFalse(call(self.state, "clearRecent"))
+        self.assertFalse(call(self.state, "copyLastPath"))
         call(self.opener, "finish", 137, 1)
         QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+        self.assertIn("초과", self.state.property("errorMessage"))
         self.assertTrue(call(self.state, "openLastFolder"))
         call(self.opener, "complete", '{"ok":true}', 0, 0)
         QTest.qWait(5)
@@ -919,6 +952,113 @@ QtObject {
         self.timer("captureSettle")
         self.assertEqual(self.worker.property("starts"), 1)
         self.complete()
+
+    def set_clock(self, expression):
+        component = QQmlComponent(self.engine)
+        component.setData(("import QtQml\nQtObject { property var date: " + expression + " }").encode(), QUrl())
+        clock = component.create()
+        self.components.append(component)
+        self.objects.append(clock)
+        self.panel.setProperty("clock", clock)
+        return clock
+
+    def two_captures(self):
+        self.start_capture()
+        self.complete()
+        file = "marshmallow-20261202-123900-new.png"
+        newer = {**IMAGE, "file": file, "path": IMAGE["folder"] + "/" + file}
+        self.start_capture()
+        self.complete(newer)
+        return newer
+
+    def test_empty_history_explains_itself_until_the_first_capture(self):
+        QTest.qWait(30)
+        self.assertTrue(self.button("captureHistoryEmpty").isVisible())
+        self.assertFalse(self.button("captureHistoryToggle").isVisible())
+        self.start_capture()
+        self.complete()
+        QTest.qWait(30)
+        self.assertFalse(self.button("captureHistoryEmpty").isVisible())
+        self.click("captureHistoryToggle")
+        self.click("captureClearHistory")
+        QTest.qWait(30)
+        self.assertTrue(self.button("captureHistoryEmpty").isVisible())
+
+    def test_history_shows_relative_time_from_the_shared_clock(self):
+        clock = self.set_clock("new Date(2026, 11, 2, 12, 40, 0)")
+        self.two_captures()
+        self.click("captureHistoryToggle")
+        self.assertTrue(self.button("captureHistory_0").property("text").startswith("1. 1분 전 · "))
+        self.assertTrue(self.button("captureHistory_1").property("text").startswith("2. 5분 전 · 20261202-123456"))
+        self.assertIn("5분 전 캡처", self.button("captureHistory_1").property("label"))
+        self.assertEqual(self.button("captureSelectedTime").property("text"), "1분 전 촬영")
+        # The binding follows the clock; no timer of its own.
+        engine = QQmlEngine.contextForObject(clock).engine()
+        clock.setProperty("date", engine.evaluate("new Date(2026, 11, 2, 14, 40, 0)"))
+        QTest.qWait(5)
+        self.assertTrue(self.button("captureHistory_1").property("text").startswith("2. 2시간 전 · "))
+        self.panel.setProperty("clock", None)
+        QTest.qWait(5)
+        self.assertEqual(self.button("captureSelectedTime").property("text"), "12월 2일 12:39 촬영")
+
+    def test_history_keyboard_moves_selection_and_enter_opens(self):
+        newer = self.two_captures()
+        self.click("captureHistoryToggle")
+        first = self.button("captureHistory_0")
+        first.forceActiveFocus(Qt.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key_Up)  # Already at the top: stays.
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistory_0")
+        QTest.keyClick(self.window, Qt.Key_Down)
+        QTest.qWait(5)
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistory_1")
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        QTest.keyClick(self.window, Qt.Key_Down)  # Bottom: stays.
+        self.assertEqual(self.window.activeFocusItem().objectName(), "captureHistory_1")
+        QTest.keyClick(self.window, Qt.Key_Return)
+        self.assertEqual(variant(self.opener.property("command"))[-3:], ["open-path", "file", IMAGE["path"]])
+        self.assertTrue(self.state.property("opening"))
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(10)
+        QTest.keyClick(self.window, Qt.Key_Up)
+        QTest.keyClick(self.window, Qt.Key_Enter, Qt.KeypadModifier)
+        self.assertEqual(variant(self.opener.property("command"))[-1], newer["path"])
+        call(self.opener, "complete", '{"ok":true}', 0, 0)
+        QTest.qWait(10)
+        self.assertEqual(self.opener.property("starts"), 2)
+
+    def test_countdown_is_announced_at_milestones(self):
+        call(self.state, "start", "full", 17, False)
+        QTest.qWait(30)
+        notice = self.button("captureCountdownNotice")
+        self.assertEqual(notice.property("text"), "17초 뒤 캡처합니다.")
+        self.assertTrue(notice.isVisible())
+        self.assertFalse(self.button("captureStatus").isVisible(), "the frozen status is not repeated")
+        for seconds, expected in ((16, "17초"), (12, "17초"), (10, "10초"), (7, "10초"), (3, "3초")):
+            self.state.setProperty("remainingSeconds", seconds)
+            self.assertTrue(notice.property("text").startswith(expected), seconds)
+        call(self.state, "cancel")
+        QTest.qWait(30)
+        self.assertEqual(notice.property("text"), "")
+        self.assertFalse(notice.isVisible())
+        self.assertTrue(self.button("captureStatus").isVisible())
+
+    def test_failed_capture_offers_retry_but_cancel_does_not(self):
+        QTest.qWait(30)
+        self.assertFalse(self.button("captureRetry").isVisible())
+        self.start_capture()
+        self.complete(raw='{"ok":false,"message":"저장 실패"}', code=1)
+        QTest.qWait(30)
+        retry = self.button("captureRetry")
+        self.assertTrue(retry.isVisible())
+        self.assertGreaterEqual(retry.width(), 48)
+        self.assertGreaterEqual(retry.height(), 48)
+        self.click("captureRetry")
+        self.assertEqual(self.worker.property("starts"), 1, "settling before the helper runs")
+        self.assertTrue(self.state.property("busy"))
+        self.assertFalse(retry.isVisible())
+        call(self.state, "cancel")
+        QTest.qWait(30)
+        self.assertFalse(self.button("captureRetry").isVisible())
 
 
 if __name__ == "__main__":

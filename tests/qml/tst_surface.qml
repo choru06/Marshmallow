@@ -475,6 +475,18 @@ Item {
             release(next);
             compare(state.page, "controls");
         }
+        function test_shortcut_guide_is_a_sub_page_of_controls() {
+            state.openPage("shortcuts");
+            wait(100);
+            compare(findChild(surface, "sheetTitle").text, "키보드 단축키");
+            const loader = findChild(surface, "sheetPage");
+            tryCompare(loader, "status", Loader.Ready);
+            tryVerify(() => findChild(loader.item, "shortcutGuideScroll") !== null);
+            verify(findChild(loader.item, "shortcut_global_apps") !== null);
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Escape);
+            compare(state.page, "controls", "Esc returns to the control center first");
+        }
         function test_predictive_back_releases_destination_on_recipe_edit() {
             state.openPage("tips");
             wait(100);

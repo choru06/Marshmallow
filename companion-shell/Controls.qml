@@ -170,6 +170,13 @@ Item {
         const list = device && Array.isArray(device.wifiList) ? device.wifiList : [];
         return list.some(row => row && row.name === name);
     }
+    // Saved profiles are addressed by name, not by the scanned BSSID or
+    // security kind. A same-name security collision cannot safely identify
+    // which saved profile the user intended from a nearby row.
+    function ambiguousSavedWifi(row) {
+        return savedWifi(row.name) && radioDrawer.nearbyRows.some(item =>
+            item.name === row.name && nearbySecurity(item) !== nearbySecurity(row));
+    }
     function openSecureJoin(row, opener) {
         const kind = nearbySecurity(row);
         if (kind === "enterprise" || kind === "other") {
@@ -266,11 +273,14 @@ Item {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
                 || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
-                    && item.open === row.open && !item.active)) return;
+                    && item.open === row.open && nearbySecurity(item) === nearbySecurity(row) && !item.active)) return;
         if (!row.open) {
             if (secureJoinReady) {
                 // A saved profile is joined by name, never added a second time.
-                if (savedWifi(row.name)) connectWifi(row.name);
+                if (ambiguousSavedWifi(row)) {
+                    closeSecureJoin(false);
+                    radioDrawer.nearbyMessage = "같은 이름에 다른 보안 방식이 있습니다. 저장된 네트워크 목록에서 직접 선택하세요.";
+                } else if (savedWifi(row.name)) connectWifi(row.name);
                 else openSecureJoin(row, opener);
             } else if (radioDrawer.moduleReady) openModule(radioDrawer.module);
             return;
@@ -1865,14 +1875,17 @@ Item {
                                     readonly property string security: controls.nearbySecurity(modelData)
                                     readonly property bool inlineJoin: !modelData.open && controls.secureJoinReady
                                     readonly property bool unsupported: inlineJoin && (security === "enterprise" || security === "other")
+                                    readonly property bool ambiguousSaved: inlineJoin && controls.ambiguousSavedWifi(modelData)
                                     readonly property string kindText: modelData.open ? "암호 없음"
                                         : !inlineJoin ? "보안 설정"
+                                        : ambiguousSaved ? "보안 방식 확인 필요"
                                         : unsupported ? "지원하지 않는 보안"
                                         : controls.savedWifi(modelData.name) ? "저장됨" : "암호 필요"
                                     objectName: "wifiNearby_" + modelData.bssid
                                     text: modelData.name
                                     label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결"
-                                        : !inlineJoin ? " 보안 설정 열기" : unsupported ? " 지원하지 않는 보안 방식"
+                                        : !inlineJoin ? " 보안 설정 열기" : ambiguousSaved ? " 저장된 네트워크 목록에서 선택 필요"
+                                        : unsupported ? " 지원하지 않는 보안 방식"
                                         : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
                                     current: modelData.active
                                     enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
@@ -3193,6 +3206,20 @@ Item {
                 objectName: "deviceInfoSection"
                 expanded: controls.infoExpanded && infoToggle.visible
                 opener: () => { controls.infoExpanded = true; }
+
+                Group {
+                    objectName: "keyboardShortcutsGroup"
+                    theme: controls.theme
+                    ListRow {
+                        objectName: "openShortcutGuide"
+                        theme: controls.theme
+                        text: "키보드 단축키"
+                        symbol: "input-keyboard"
+                        divider: false
+                        Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
+                        onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
 
                 Group {
                     theme: controls.theme

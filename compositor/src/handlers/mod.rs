@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Smithay protocol handlers that need little or no compositor policy.
+//!
+//! Larger handlers live in the submodules: surfaces and buffers
+//! (`compositor`), xdg-shell (`xdg`), layer-shell (`layer`) and
+//! ext-session-lock (`lock`).
+//
+// Handler wiring follows Smithay's anvil `state.rs` (MIT); see PROVENANCE.md.
+
+mod compositor;
+mod layer;
+mod lock;
+mod xdg;
+
+use std::{os::fd::OwnedFd, sync::Arc};
+
+use smithay::{
+    delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_data_control,
+    delegate_data_device, delegate_ext_data_control, delegate_foreign_toplevel_list,
+    delegate_fractional_scale, delegate_idle_inhibit, delegate_idle_notify,
+    delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit, delegate_output,
+    delegate_presentation, delegate_primary_selection, delegate_seat, delegate_security_context,
+    delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
+    delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
+    delegate_xdg_toplevel_icon, delegate_xdg_toplevel_tag,
+    desktop::{PopupKind, PopupManager},
+    input::{pointer::CursorImageStatus, Seat, SeatHandler, SeatState},
+    reexports::wayland_server::{
+        protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
+        Resource,
+    },
+    utils::{Logical, Rectangle},
+    wayland::{
+        compositor::with_states,
+        foreign_toplevel_list::{ForeignToplevelListHandler, ForeignToplevelListState},
+        fractional_scale::{with_fractional_scale, FractionalScaleHandler},
+        idle_inhibit::IdleInhibitHandler,
+        idle_notify::{IdleNotifierHandler, IdleNotifierState},
+        input_method::{InputMethodHandler, PopupSurface as ImePopupSurface},
+        keyboard_shortcuts_inhibit::{
+            KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
+        },
+        output::OutputHandler,
+        security_context::{SecurityContext, SecurityContextHandler, SecurityContextListenerSource},
+        selection::{
+            data_device::{
+                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
+                ServerDndGrabHandler,
+            },
+            ext_data_control::{
+                DataControlHandler as ExtDataControlHandler, DataControlState as ExtDataControlState,
+            },
+            primary_selection::{set_primary_focus, PrimarySelectionHandler, PrimarySelectionState},
+            wlr_data_control::{
+                DataControlHandler as WlrDataControlHandler, DataControlState as WlrDataControlState,
+            },
+            SelectionHandler,
+        },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
+        xdg_system_bell::XdgSystemBellHandler,
+        xdg_toplevel_icon::XdgToplevelIconHandler,
+        xdg_toplevel_tag::XdgToplevelTagHandler,
+    },
+};
+use tracing::{debug, warn};
+
+use crate::state::{ClientState, State};
+
+impl SeatHandler for State {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<State> {
+        &mut self.seat_state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        let dh = &self.display_handle;
+        let client = focused.and_then(|surface| dh.get_client(surface.id()).ok());
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.backend.update_cursor(&image);
+        self.cursor_status = image;
+        self.needs_redraw = true;
+    }
+}
+delegate_seat!(State);
+
+impl SelectionHandler for State {
+    type SelectionUserData = ();
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&self) -> &DataDeviceState {
+        &self.data_device_state
+    }
+}
+
+impl ClientDndGrabHandler for State {
+    fn started(&mut self, _source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+        self.dnd_icon = icon;
+    }
+
+    fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
+        self.dnd_icon = None;
+        self.needs_redraw = true;
+    }
+}
+
+// The compositor never starts drag-and-drop itself.
+impl ServerDndGrabHandler for State {
+    fn send(&mut self, _mime_type: String, _fd: OwnedFd, _seat: Seat<Self>) {}
+}
+delegate_data_device!(State);
+
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+delegate_primary_selection!(State);
+
+impl WlrDataControlHandler for State {
+    fn data_control_state(&self) -> &WlrDataControlState {
+        &self.wlr_data_control_state
+    }
+}
+delegate_data_control!(State);
+
+impl ExtDataControlHandler for State {
+    fn data_control_state(&self) -> &ExtDataControlState {
+        &self.ext_data_control_state
+    }
+}
+delegate_ext_data_control!(State);
+
+impl OutputHandler for State {}
+delegate_output!(State);
+
+delegate_presentation!(State);
+delegate_viewporter!(State);
+delegate_single_pixel_buffer!(State);
+delegate_cursor_shape!(State);
+delegate_alpha_modifier!(State);
+delegate_content_type!(State);
+delegate_text_input_manager!(State);
+delegate_virtual_keyboard_manager!(State);
+
+// No tablet input before stage 2; cursor-shape requires the trait anyway.
+impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+
+impl FractionalScaleHandler for State {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        // Stage 0 has a single output, so its scale is everyone's preferred scale.
+        let scale = self.output.current_scale().fractional_scale();
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
+        });
+    }
+}
+delegate_fractional_scale!(State);
+
+impl InputMethodHandler for State {
+    fn new_popup(&mut self, surface: ImePopupSurface) {
+        if let Err(err) = self.popups.track_popup(PopupKind::from(surface)) {
+            warn!(%err, "cannot track input-method popup");
+        }
+    }
+
+    fn dismiss_popup(&mut self, surface: ImePopupSurface) {
+        if let Some(parent) = surface.get_parent().map(|parent| parent.surface.clone()) {
+            let _ = PopupManager::dismiss_popup(&parent, &PopupKind::from(surface));
+        }
+    }
+
+    fn popup_repositioned(&mut self, _surface: ImePopupSurface) {
+        self.needs_redraw = true;
+    }
+
+    fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
+        self.surface_geometry(parent).unwrap_or_default()
+    }
+}
+delegate_input_method_manager!(State);
+
+impl KeyboardShortcutsInhibitHandler for State {
+    fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
+        &mut self.keyboard_shortcuts_inhibit_state
+    }
+
+    fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
+        // Remote desktop and VM viewers ask for this; quitting the compositor
+        // stays possible because `Quit` ignores inhibitors.
+        inhibitor.activate();
+    }
+}
+delegate_keyboard_shortcuts_inhibit!(State);
+
+impl IdleNotifierHandler for State {
+    fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
+        &mut self.idle_notifier_state
+    }
+}
+delegate_idle_notify!(State);
+
+impl IdleInhibitHandler for State {
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.insert(surface);
+        self.idle_notifier_state.set_is_inhibited(true);
+    }
+
+    fn uninhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.remove(&surface);
+        self.idle_inhibitors.retain(|surface| surface.is_alive());
+        let inhibited = !self.idle_inhibitors.is_empty();
+        self.idle_notifier_state.set_is_inhibited(inhibited);
+    }
+}
+delegate_idle_inhibit!(State);
+
+impl ForeignToplevelListHandler for State {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
+        &mut self.foreign_toplevel_state
+    }
+}
+delegate_foreign_toplevel_list!(State);
+
+impl XdgForeignHandler for State {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+delegate_xdg_foreign!(State);
+
+impl XdgSystemBellHandler for State {
+    fn ring(&mut self, _surface: Option<WlSurface>) {
+        debug!("system bell");
+    }
+}
+delegate_xdg_system_bell!(State);
+
+impl XdgToplevelIconHandler for State {}
+delegate_xdg_toplevel_icon!(State);
+
+impl XdgToplevelTagHandler for State {}
+delegate_xdg_toplevel_tag!(State);
+
+impl SecurityContextHandler for State {
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
+        let result = self.loop_handle.insert_source(source, move |stream, _, state| {
+            let client_state = ClientState {
+                security_context: Some(context.clone()),
+                ..ClientState::default()
+            };
+            if let Err(err) = state
+                .display_handle
+                .insert_client(stream, Arc::new(client_state))
+            {
+                warn!(%err, "cannot add sandboxed client");
+            }
+        });
+        if let Err(err) = result {
+            warn!(%err, "cannot listen on security-context socket");
+        }
+    }
+}
+delegate_security_context!(State);
