@@ -62,7 +62,7 @@ ColumnLayout {
         onSavedValueChanged: if (dirty && rejected && !activeFocus && !submitting && !saveError)
             discardDraft()
         readonly property string writeStatus: submitting ? "저장 중…"
-            : conflicted ? "다른 곳에서 값이 바뀌었습니다. Esc로 현재 값 불러오기."
+            : conflicted ? "다른 곳에서 값이 바뀌었습니다. 현재 값을 불러온 뒤 수정하세요."
             : saveError
 
         Layout.fillWidth: true
@@ -147,12 +147,32 @@ ColumnLayout {
         }
     }
 
-    component WriteStatus: Caption {
+    component WriteStatus: ColumnLayout {
+        id: status
         required property var field
+        readonly property string text: field.writeStatus
+        Layout.fillWidth: true
         visible: text !== ""
-        text: field.writeStatus
-        color: field.submitting ? settings.theme.secondary : settings.theme.berry
-        Accessible.role: field.submitting ? Accessible.StaticText : Accessible.AlertMessage
+        spacing: 4
+        Caption {
+            text: status.text
+            color: status.field.submitting ? settings.theme.secondary : settings.theme.berry
+            Accessible.role: status.field.submitting ? Accessible.StaticText : Accessible.AlertMessage
+        }
+        TouchButton {
+            objectName: status.field.objectName + "Reload"
+            theme: settings.theme
+            Layout.fillWidth: true
+            visible: status.field.conflicted
+            plain: true
+            text: "현재 값 불러오기"
+            label: "입력 초안을 버리고 현재 설정값 불러오기"
+            onClicked: {
+                const restoreFocus = activeFocus;
+                status.field.discardDraft();
+                if (restoreFocus) status.field.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
     }
     Component {
         id: ddayFields

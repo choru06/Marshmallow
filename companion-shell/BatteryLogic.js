@@ -7,8 +7,18 @@ function valid(value) {
     return !!value && value.present === true && typeof value.plugged === "boolean"
         && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100;
 }
+function estimateMinutes(seconds) {
+    return Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 604800 ? Math.ceil(seconds / 60) : 0;
+}
 function copy(value) {
-    return {present: true, plugged: value.plugged, percent: value.percent};
+    const result = {present: true, plugged: value.plugged, percent: value.percent};
+    const states = value.plugged ? ["charging", "full", "pending-charge"] : ["discharging", "empty", "pending-discharge"];
+    if (states.includes(value.state)) {
+        result.state = value.state;
+        if ((value.state === "charging" || value.state === "discharging") && estimateMinutes(value.remainingSeconds))
+            result.remainingSeconds = value.remainingSeconds;
+    }
+    return result;
 }
 function reading(native, daemon) {
     if (daemon === null) return null;

@@ -16,6 +16,11 @@ FocusScope {
     property bool floating: false
     // Popup owners pause the reading window while the card is clipped or scrolling.
     property bool expiryPaused: false
+    // NotifyCenter advances the delivery revision even when replaces_id keeps
+    // the same object and the stack deliberately keeps its delegate.
+    readonly property double presentationRevision: center && center.arrivalOrder && note
+        ? Number(center.arrivalOrder[note.id] || 0) : 0
+    onPresentationRevisionChanged: refreshReadingWindow()
     // Expansion is a reading affordance, not a gesture or activation.
     // Keep it independent of motion preferences and bound the visible text.
     property bool bodyExpanded: false
@@ -153,7 +158,26 @@ FocusScope {
         if (dismissalReason === "expired") expired();
         else swiped();
     }
+    function refreshReadingWindow() {
+        if (!card.floating || !card.motionReady || card.presentationRevision <= 0) return;
+        if (card.dismissing) {
+            // A user swipe is explicit. Only an automatic exit of the previous
+            // presentation can be interrupted by the new content.
+            if (card.dismissalReason !== "expired" || card.dismissalReported) return;
+            const velocity = card.paintedVelocity;
+            departure.stop();
+            card.departurePlan = null;
+            expiryRecovery.restart();
+            card.dismissing = false;
+            card.returnToRest(velocity);
+        } else if (expiry.running) {
+            expiry.restart();
+        }
+        // While clipped, hovered, expanded or otherwise paused, the existing
+        // running binding starts a fresh interval when reading is possible.
+    }
     function finishMotion() {
+        expiryRecovery.stop();
         // Cancel the old pointer session before settling the recipe. A held
         // notification must never be dismissed by lifting after a style change.
         swipe.cancel();
@@ -190,6 +214,7 @@ FocusScope {
     }
     function dismissWithSwipe(direction) {
         if (dismissing) return;
+        expiryRecovery.stop();
         activationBlocked = true;
         dismissing = true;
         dismissalReason = "swipe";
@@ -208,7 +233,7 @@ FocusScope {
         if (departurePlan.duration === 0) restingOffset = destination;
     }
     function expirePopup() {
-        if (dismissing || interacting || expiryPaused || bodyExpanded) return;
+        if (dismissing || interacting || expiryPaused || bodyExpanded || expiryRecovery.running) return;
         // Stop the return writer before starting a programmatic departure.
         rebound.stop();
         dismissing = true;
@@ -273,12 +298,17 @@ FocusScope {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: [card.note.appName || "", card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
-        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼으로 지울 수 있습니다."
-            : card.floating ? "옆으로 밀거나 닫기 버튼으로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼으로 지울 수 있습니다."
+        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
         Accessible.onPressAction: card.activate()
         Keys.onReturnPressed: card.activate()
         Keys.onEnterPressed: card.activate()
         Keys.onSpacePressed: card.activate()
+        // Same request and guards as the close button, without tabbing to it.
+        Keys.onDeletePressed: event => {
+            event.accepted = true;
+            if (!card.activationBlocked && !card.dismissing) card.closeRequested();
+        }
 
         Loader {
             anchors.fill: parent
@@ -551,6 +581,37 @@ FocusScope {
         easing.bezierCurve: notificationMotion.bezierCurve("settle")
         easing.overshoot: notificationMotion.overshoot
     }
+    // Return from the current painted pose rather than replaying an entrance.
+    // The horizontal axis uses the existing kinetic rebound and its velocity;
+    // the Effects track stays monotonic and reduced motion uses no geometry.
+    ParallelAnimation {
+        id: expiryRecovery
+        NumberAnimation {
+            target: card
+            property: "dismissalY"
+            to: 0
+            duration: notificationMotion.spatial ? notificationMotion.duration("settle") : 0
+            easing.type: notificationMotion.easing("settle")
+            easing.bezierCurve: notificationMotion.bezierCurve("settle")
+            easing.overshoot: notificationMotion.overshoot
+        }
+        NumberAnimation {
+            target: card
+            property: "dismissalScale"
+            to: 1
+            duration: notificationMotion.spatial ? notificationMotion.duration("settle") : 0
+            easing.type: notificationMotion.easing("settle")
+            easing.bezierCurve: notificationMotion.bezierCurve("settle")
+            easing.overshoot: notificationMotion.overshoot
+        }
+        NumberAnimation {
+            target: card
+            property: "dismissalOpacity"
+            to: 1
+            duration: notificationMotion.fade ? notificationMotion.duration("fade") : 0
+            easing.bezierCurve: notificationMotion.fadeCurve(true)
+        }
+    }
     SequentialAnimation {
         id: departure
         ParallelAnimation {
@@ -607,9 +668,11 @@ FocusScope {
     }
     // Give a fresh reading window after a touch, keyboard focus, or pointer hover.
     Timer {
+        id: expiry
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning && !card.bodyExpanded && !card.expandingBody
+        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning
+            && !expiryRecovery.running && !card.bodyExpanded && !card.expandingBody
         onTriggered: card.expirePopup()
     }
 }
