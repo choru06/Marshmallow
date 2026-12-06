@@ -17,6 +17,22 @@ Group {
     property bool pinnedOnly: false
     property var clearSnapshot: null
     property bool keepPins: true
+    // Only one exact recorded value may be expanded. The view is destroyed
+    // and the reference cleared when it no longer belongs to this history.
+    property string previewValue: ""
+    function closePreview() { previewValue = ""; }
+    function togglePreview(value) {
+        if (!visible || !extras.recordingUsable() || !extras.recordingReady) {
+            closePreview();
+            return;
+        }
+        previewValue = previewValue === value ? "" : Logic.previewTarget(visibleHistory, value, true);
+    }
+    function validatePreview() {
+        if (previewValue && (!visible || !extras.recording
+                || Logic.previewTarget(visibleHistory, previewValue, extras.recordingReady) === ""))
+            closePreview();
+    }
     function askClear(preserve, opener) {
         if (!extras.recordingReady || !(preserve ? extras.clipboardHistory.recent.length : extras.history.length)) return;
         keepPins = preserve;
@@ -33,7 +49,7 @@ Group {
         if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
         clearSnapshot = null;
     }
-    onVisibleChanged: if (!visible) cancelClear()
+    onVisibleChanged: if (!visible) { cancelClear(); closePreview(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
     readonly property var visibleHistory: extras.recording
         ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
@@ -43,7 +59,7 @@ Group {
     function syncRecords() {
         ListSync.syncKeyed(recordModel, "entryText", visibleHistory);
     }
-    onVisibleHistoryChanged: syncRecords()
+    onVisibleHistoryChanged: { validatePreview(); syncRecords(); }
     Component.onCompleted: syncRecords()
     function focusEntry(value, action) {
         Qt.callLater(() => {
@@ -76,11 +92,18 @@ Group {
         function onRecordingChanged() {
             if (!card.extras.recording) {
                 card.cancelClear();
+                card.closePreview();
                 card.resetFilter();
             }
         }
         function onClipboardHistoryChanged() {
             if (clearBar.confirming && card.clearSnapshot !== card.extras.clipboardHistory) card.cancelClear();
+            card.validatePreview();
+        }
+        function onRecordingReadyChanged() { card.validatePreview(); }
+        function onRecordingDeadlineChanged() {
+            if (card.extras.recordingDeadline > 0 && card.extras.recordingDeadline <= Date.now())
+                card.closePreview();
         }
     }
     ColumnLayout {
@@ -278,6 +301,7 @@ Group {
                 readonly property bool pinned: card.extras.pinnedHistory.includes(entryText)
                 property alias pinButton: pin
                 property alias copyButton: copyEntry
+                readonly property bool expanded: card.previewValue === entryText && card.extras.recordingReady
                 Layout.fillWidth: true
                 spacing: 4
                 TouchButton {
@@ -328,6 +352,81 @@ Group {
                         symbol: "window-close"
                         label: "이 기록만 지우기: " + record.preview
                         onClicked: card.removeEntry(record.entryText, visualFocus)
+                    }
+                    TouchButton {
+                        id: previewButton
+                        objectName: "clipboardPreviewEntry"
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: record.expanded ? "미리보기 닫기" : "미리보기"
+                        label: text + ": " + record.preview
+                        enabled: card.extras.recordingReady
+                        accent: record.expanded
+                        Accessible.checkable: true
+                        Accessible.checked: record.expanded
+                        onClicked: card.togglePreview(record.entryText)
+                        Keys.onEscapePressed: event => {
+                            if (!record.expanded) { event.accepted = false; return; }
+                            card.closePreview();
+                            event.accepted = true;
+                        }
+                    }
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: active ? 176 : 0
+                    visible: active
+                    active: record.expanded && card.visible
+                    sourceComponent: Rectangle {
+                        radius: Math.min(14, card.theme.radius)
+                        color: card.theme.paper
+                        border.color: viewport.activeFocus ? card.theme.berry : card.theme.stroke
+                        border.width: viewport.activeFocus ? 2 : 1
+                        Flickable {
+                            id: viewport
+                            objectName: "clipboardPreviewViewport"
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            clip: true
+                            contentWidth: width
+                            contentHeight: fullText.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            flickableDirection: Flickable.VerticalFlick
+                            activeFocusOnTab: true
+                            Accessible.name: "클립보드 원문 미리보기"
+                            function step(delta) {
+                                contentY = Math.max(0, Math.min(Math.max(0, contentHeight - height), contentY + delta));
+                            }
+                            Keys.onUpPressed: step(-32)
+                            Keys.onDownPressed: step(32)
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_PageUp) step(-height);
+                                else if (event.key === Qt.Key_PageDown) step(height);
+                                else if (event.key === Qt.Key_Home) contentY = 0;
+                                else if (event.key === Qt.Key_End) contentY = Math.max(0, contentHeight - height);
+                                else { event.accepted = false; return; }
+                                event.accepted = true;
+                            }
+                            Keys.onEscapePressed: event => {
+                                previewButton.forceActiveFocus(Qt.TabFocusReason);
+                                card.closePreview();
+                                event.accepted = true;
+                            }
+                            ScrollBar.vertical: ScrollBar {}
+                            Text {
+                                id: fullText
+                                objectName: "clipboardPreviewText"
+                                width: Math.max(1, viewport.width - 12)
+                                text: record.expanded ? record.entryText : ""
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: card.theme.ink
+                                font.family: card.theme.fontFamily
+                                font.pixelSize: card.theme.typeScale.control
+                                Accessible.role: Accessible.StaticText
+                            }
+                        }
                     }
                 }
             }
