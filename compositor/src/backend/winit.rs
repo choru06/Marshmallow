@@ -33,7 +33,11 @@ use crate::{render, state::State};
 const REFRESH_MILLIHERTZ: i32 = 60_000;
 
 fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
-    size.w > 0 && size.h > 0 && scale.is_finite() && scale > 0.0
+    drawable_dimensions(size.w, size.h, scale)
+}
+
+fn drawable_dimensions(width: i32, height: i32, scale: f64) -> bool {
+    width > 0 && height > 0 && scale.is_finite() && scale > 0.0
 }
 
 pub struct WinitBackend {
@@ -235,7 +239,9 @@ mod tests {
         assert!(drawable_size((1920, 1080).into(), 1.25));
         assert!(!drawable_size((0, 1080).into(), 1.0));
         assert!(!drawable_size((1920, 0).into(), 1.0));
-        assert!(!drawable_size((-1, 1080).into(), 1.0));
+        // Smithay Size rejects negative dimensions at construction in debug builds.
+        assert!(!drawable_dimensions(-1, 1080, 1.0));
+        assert!(!drawable_dimensions(1920, -1, 1.0));
         assert!(!drawable_size((1920, 1080).into(), 0.0));
         assert!(!drawable_size((1920, 1080).into(), f64::NAN));
         assert!(!drawable_size((1920, 1080).into(), f64::INFINITY));
