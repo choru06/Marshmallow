@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
+const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+
 // Never preserve stale compositor state after a failed or malformed record.
 function decode(line) {
     try { return decodeValue(JSON.parse(String(line))); }
@@ -781,7 +783,6 @@ function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
 
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
 // BlueZ state; these helpers only validate its records and word them.
-const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 const btKinds = ["audio", "keyboard", "mouse", "gamepad", "phone", "computer", "other"];
 function btText(value, max) {
     return typeof value === "string" && value.trim() !== "" && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
