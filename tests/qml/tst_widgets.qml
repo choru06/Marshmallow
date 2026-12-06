@@ -1083,6 +1083,22 @@ Item {
             mouseClick(settings);
             compare(scene.openedPage, "appearance");
         }
+        function test_timer_subtract_minute_in_widget() {
+            theme.widgetEnabled = ["timer"];
+            countdown.start(3);
+            countdown.pause();
+            const less = findChild(board,"widgetTimerSubtractMinute");
+            tryVerify(() => less && less.visible && less.enabled && less.width >= 48 && less.height >= 48);
+            less.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.total,120);
+            mouseClick(less);
+            compare(countdown.total,60);
+            verify(!less.enabled && countdown.paused && !countdown.finished);
+            mouseClick(findChild(board,"widgetTimerAddMinute"));
+            verify(less.enabled);
+            compare(countdown.total,120);
+        }
         function test_board_has_one_settings_entry_and_states_instead_of_filler() {
             theme.widgetEnabled = ["clock", "timer", "memo", "media"];
             wait(20);
