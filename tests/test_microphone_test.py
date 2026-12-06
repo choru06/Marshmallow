@@ -18,7 +18,10 @@ class MicrophoneTest(unittest.TestCase):
         args = meter.command("18446744073709551615")
         self.assertEqual(args[args.index("--target")+1], "18446744073709551615")
         self.assertEqual(args[-1], "-")
-        self.assertIn("--raw", args)
+        self.assertNotIn("--raw", args)
+        self.assertEqual(args[args.index("--format")+1], "s16")
+        self.assertEqual(args[args.index("--channels")+1], "1")
+        self.assertEqual(args[args.index("--rate")+1], "16000")
         props = json.loads(args[args.index("--properties")+1])
         for key in ("node.dont-fallback", "node.dont-reconnect", "node.dont-move"):
             self.assertIs(props[key], True)

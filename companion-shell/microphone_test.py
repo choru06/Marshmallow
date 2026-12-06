@@ -23,7 +23,8 @@ def command(serial):
         raise ValueError("invalid source serial")
     properties = {"node.dont-fallback": True, "node.dont-reconnect": True, "node.dont-move": True,
                   "application.name": "Marshmallow microphone test", "media.name": "Microphone level check"}
-    return ["pw-record", "--raw", "--target", serial, "--rate", str(RATE),
+    # pw-cat documents "-" as raw stdout; older versions have no --raw flag.
+    return ["pw-record", "--target", serial, "--rate", str(RATE),
             "--channels", "1", "--format", "s16", "--latency", "100ms",
             "--properties", json.dumps(properties, separators=(",", ":")), "-"]
 

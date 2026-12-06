@@ -18,6 +18,7 @@ ColumnLayout {
     property bool accepting: false
     property bool awaitingExit: false
     property int runId: 0
+    property bool stopRequested: false
     property bool hasSample: false
     property int peak: 0
     property int maximum: 0
@@ -50,6 +51,7 @@ ColumnLayout {
         message = qsTr("마이크 신호를 기다리는 중…");
         accepting = true;
         awaitingExit = true;
+        stopRequested = false;
         runId = runId >= 2147483647 ? 1 : runId + 1;
         worker.command = ["python3","-B",Quickshell.shellPath("microphone_test.py"),targetSerial,String(runId)];
         worker.running = true;
@@ -64,9 +66,11 @@ ColumnLayout {
         targetSerial = "";
         endReason = "";
         message = reason;
-        if (worker && worker.running) {
+        if (worker && worker.running && !stopRequested) {
+            stopRequested = true;
             try { worker.write("STOP\n"); } catch (_) {}
             worker.signal(15);
+            stopCheck.restart();
         }
         if (launchCheck && !awaitingExit) launchCheck.stop();
         if (deadline) deadline.stop();
@@ -88,6 +92,7 @@ ColumnLayout {
     function finish(code,status) {
         launchCheck.stop();
         deadline.stop();
+        stopCheck.stop();
         if (!awaitingExit) return;
         awaitingExit = false;
         if (!accepting) return;
@@ -116,6 +121,15 @@ ColumnLayout {
         id: launchCheck
         interval: 1000
         onTriggered: if (meter.awaitingExit && !worker.running) meter.finish(-1,0)
+    }
+    // A wedged helper must not leave a capture alive indefinitely.
+    Timer {
+        id: stopCheck
+        interval: 1000
+        onTriggered: {
+            if (meter.awaitingExit && worker.running) worker.signal(9);
+            else if (meter.awaitingExit) meter.finish(-1,0);
+        }
     }
     Timer {
         id: deadline

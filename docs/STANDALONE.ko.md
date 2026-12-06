@@ -381,4 +381,4 @@ CLI와 동일한 Store를 사용하므로 파일·스키마·권한·잠금·백
 
 제어 센터 → 소리 장치와 앱 음량 → 마이크 테스트에서 사용자가 시작한 경우에만 현재 기본 하드웨어 마이크의 입력 신호를 최대 10초 동안 읽습니다. PipeWire에서 확인한 object.serial을 대상으로 지정하고 자동 대체·재연결·이동을 요청하지 않는 스트림 속성을 사용합니다. 기본 입력 전환, 마이크 음소거/분리, 패널 닫기에서 중지하며 입력 설정과 음소거 상태를 바꾸지 않습니다. pw-record의 raw PCM을 작은 메모리 블록에서 피크 백분율로 변환하고 폐기합니다. 파일 저장·재생·음성 인식·네트워크 전송 없음. 0% 샘플과 수신 실패는 구분합니다. 숫자는 선형 full-scale 피크이며 감도/시스템 볼륨과 다르고, 0%만으로 물리적 고장을 판정하지 않습니다. 필요한 pw-record 옵션이 없는 환경은 실패 안내하며 다른 마이크로 재시도하지 않습니다. 외부 세션 정책 또는 PipeWire 서버 재시작과 대상 검증 사이까지 원자적으로 보장할 수는 없습니다. 실제 라우팅/장치 및 런타임은 별도 검증합니다.
 
-참고: https://pipewire.pages.freedesktop.org/pipewire/page_man_pw-cat_1.html
+참고: https://docs.pipewire.org/1.4/page_man_pw-cat_1.html (파일명 `-`는 raw 표준 출력), https://pipewire.pages.freedesktop.org/wireplumber/policies/linking.html
