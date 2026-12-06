@@ -170,6 +170,20 @@ Item {
             tryVerify(() => part("appSearch").activeFocus);
             verify(!clear.visible);
         }
+        function test_recent_history_async_save_failure_restores_list() {
+            testTheme.recentApps = ["test.app0"];
+            const clear = part("clearRecentApps");
+            tryVerify(() => clear.visible);
+            mouseClick(clear);
+            mouseClick(clear);
+            verify(launcher.recentClearPending);
+            // Simulate Config's rollback and failure notification after acceptance.
+            testTheme.recentApps = ["test.app0"];
+            testTheme.optionsSaveFailed();
+            verify(!launcher.recentClearPending);
+            verify(part("recentClearMessage").visible);
+            verify(clear.visible);
+        }
         function test_recent_history_save_failure_and_recording_off() {
             testTheme.recentApps = ["test.app0"];
             testTheme.failRecentSave = true;

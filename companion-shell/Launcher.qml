@@ -238,7 +238,7 @@ ColumnLayout {
     property bool recentClearPending: false
     property string recentClearMessage: ""
     function clearRecentApps(expected) {
-        if (!recentRecording || !browsing || !expected.length
+        if (!recentRecording || !browsing || !Array.isArray(expected) || !expected.length
                 || !Logic.sameRecentApps(expected, savedList("recentApps"))) return false;
         recentClearPending = true;
         recentClearMessage = "";
@@ -254,7 +254,9 @@ ColumnLayout {
         target: library.theme
         ignoreUnknownSignals: true
         function onOptionsSaved(snapshot) {
-            if (library.recentClearPending && Array.isArray(snapshot.recentApps) && snapshot.recentApps.length === 0)
+            // A later launch can be composed over the clear in Config's queue.
+            // Keep listening until the last queued write is acknowledged.
+            if (library.recentClearPending && !library.theme.queuedOptions)
                 library.recentClearPending = false;
         }
         function onOptionsSaveFailed() {
