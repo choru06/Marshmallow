@@ -87,3 +87,32 @@ test('compact and enlarged text cards preserve the current-window label inline',
     }
     assert.equal(logic.cardTitle('작업 문서', true, true), '작업 문서');
 });
+
+
+test('window context describes only reported workspace, output and minimized state', () => {
+    assert.equal(logic.windowContext({output:'DP-1',minimized:true},'2'),'최소화 · 작업 공간 2 · DP-1');
+    assert.equal(logic.windowContext({output:'HDMI-A-1'},'작업'),'작업 공간 작업 · HDMI-A-1');
+    assert.equal(logic.windowContext({workspace:3,output:'DP-1'},''),'작업 공간 3 · DP-1');
+    assert.equal(logic.windowContext({output:null,minimized:false},''),'');
+    assert.equal(logic.windowContext({workspace:0,output:'',minimized:'true'},''),'');
+    assert.equal(logic.windowContext({workspace:10000},''),'');
+});
+
+test('context band fits with title, icon and active badge, yielding on compact outputs', () => {
+    const normal = logic.metrics(1024,720,16,16,4,13,true);
+    assert.ok(normal.contextHeight > 0);
+    assert.equal(normal.showBadge,true);
+    for (const [w,h] of [[1024,720],[320,240],[240,320],[180,120],[96,96],[48,48],[0,0]]) {
+        for (const scale of [1,1.3,2]) {
+            const m = logic.metrics(w,h,16*scale,16*scale,4,13*scale,true);
+            assert.ok(m.contextHeight >= 0 && m.contextGap >= 0);
+            assert.ok(m.iconSize+m.iconGap+m.titleHeight+m.contextHeight+m.contextGap+m.badgeBand
+                <= Math.max(0,m.cardHeight-2*m.cardInset));
+            if (w >= 48 && h >= 48) assert.ok(m.cardWidth >= 48 && m.cardHeight >= 48);
+        }
+    }
+    const tiny = logic.metrics(96,96,16,16,4,13,true);
+    assert.equal(tiny.contextHeight,0);
+    assert.equal(tiny.contextGap,0);
+    assert.equal(logic.metrics(1024,720,16,16,4).contextHeight,0);
+});

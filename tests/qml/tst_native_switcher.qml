@@ -44,6 +44,7 @@ Item {
             output.width = 320;
             output.height = 240;
             root.activated = [];
+            testMonitor.snapshot = {sessionEpoch:1};
             testMonitor.windows = Array.from({length: 10}, (_, i) => ({
                 id: "window-" + i, title: "작업 문서 " + i + " — 긴 창 제목", appId: "app",
                 active: i === 0, output: "test"
@@ -144,6 +145,43 @@ Item {
             const content = findChild(card, "nativeSwitcherCardContent");
             compare(title.text, testMonitor.windows[0].title);
             verify(badge.y + badge.height <= content.y, "badge does not cover the icon or title");
+        }
+        function test_window_context_disambiguates_same_titles_and_yields_on_small_output() {
+            testMonitor.snapshot = {sessionEpoch:1,workspaces:[
+                {id:"hyprland:1",name:"모델링",index:1},{id:"hyprland:2",name:"렌더링",index:2}
+            ]};
+            testMonitor.windows = [
+                {id:"a",title:"Blender",appId:"blender",output:"DP-1",workspaceRef:"hyprland:1",active:true},
+                {id:"b",title:"Blender",appId:"blender",output:"HDMI-A-1",workspaceRef:"hyprland:2",minimized:true,active:false}
+            ];
+            output.width = 1024;
+            output.height = 720;
+            testTheme.applyOptions(testTheme.normalized({animationsEnabled:false,textScale:1}));
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const selected = strip.itemAtIndex(1);
+            verify(!!selected);
+            const context = findChild(selected,"nativeSwitcherCardContext");
+            const title = findChild(selected,"nativeSwitcherCardTitle");
+            verify(!!context && context.visible);
+            compare(title.text,"Blender");
+            compare(context.text,"최소화 · 작업 공간 렌더링 · HDMI-A-1");
+            verify(selected.Accessible.name.includes(context.text));
+            const content = findChild(selected,"nativeSwitcherCardContent");
+            verify(content.height <= selected.height);
+            assertBounds();
+            output.width = 180;
+            output.height = 120;
+            tryVerify(() => inView(1));
+            const compact = strip.itemAtIndex(1);
+            verify(!!compact);
+            tryCompare(findChild(compact,"nativeSwitcherCardContext"),"visible",false);
+            verify(compact.Accessible.name.includes("HDMI-A-1"));
+            assertBounds();
+            compare(switcher.currentRow.id,"b");
+            keyClick(Qt.Key_Return);
+            tryCompare(switcher,"shown",false);
+            compare(root.activated,["b"]);
         }
         function test_removed_selection_never_activates_another_window() {
             show();
