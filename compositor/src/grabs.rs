@@ -290,6 +290,14 @@ impl PointerGrab<State> for ResizeGrab {
             return;
         }
         handle.unset_grab(self, state, event.serial, event.time, true);
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> {
+        &self.start
+    }
+
+    // Also finalize on external cancellation (e.g. entering a session lock).
+    fn unset(&mut self, _state: &mut State) {
         if let Some(toplevel) = self.window.toplevel() {
             toplevel.with_pending_state(|pending| {
                 pending.states.unset(xdg_toplevel::State::Resizing);
@@ -302,12 +310,6 @@ impl PointerGrab<State> for ResizeGrab {
             });
         }
     }
-
-    fn start_data(&self) -> &PointerGrabStartData<State> {
-        &self.start
-    }
-
-    fn unset(&mut self, _state: &mut State) {}
 
     forward_pointer_grab_methods!();
 }
@@ -382,6 +384,9 @@ impl State {
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
         let ResizeStart { window, edges, start } = request;
+        if self.lock.is_locked() || !self.stack.is_visible(&window) {
+            return;
+        }
         let Some(pointer) = seat.get_pointer() else {
             return;
         };
