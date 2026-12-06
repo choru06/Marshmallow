@@ -21,6 +21,12 @@ ColumnLayout {
     readonly property string placeName: weather && weather.locationName ? weather.locationName : ""
     signal configureRequested()
     spacing: compact ? 8 : 12
+    MotionStyle {
+        id: motion
+        theme: widget.theme
+        channel: "controls"
+        onSignatureChanged: if (sceneGlyph) sceneGlyph.settle()
+    }
     // Coming back into view (for example after waking the laptop) catches up
     // at once when the reading is due; refreshIfDue() never adds requests.
     onVisibleChanged: if (visible && weather && typeof weather.refreshIfDue === "function") weather.refreshIfDue()
@@ -33,6 +39,31 @@ ColumnLayout {
         spacing: 12
         Text {
             Layout.preferredWidth: 52
+            id: sceneGlyph
+            function settle() {
+                sceneSwap.stop();
+                scale = 1;
+                opacity = 1;
+            }
+            onVisibleChanged: if (!visible && sceneSwap) settle()
+            onTextChanged: if (visible && motion.spatial && sceneSwap) sceneSwap.restart()
+            SequentialAnimation {
+                id: sceneSwap
+                ParallelAnimation {
+                    NumberAnimation { target: sceneGlyph; property: "scale"; to: 0.84; duration: motion.duration("press"); easing.type: Easing.OutCubic }
+                    NumberAnimation { target: sceneGlyph; property: "opacity"; to: motion.fade ? 0.5 : 1; duration: motion.duration("press"); easing.type: Easing.OutCubic }
+                }
+                ParallelAnimation {
+                    NumberAnimation {
+                        target: sceneGlyph; property: "scale"; to: 1
+                        duration: motion.duration("settle")
+                        easing.type: motion.easing("settle")
+                        easing.bezierCurve: motion.bezierCurve("settle")
+                        easing.overshoot: motion.overshoot
+                    }
+                    NumberAnimation { target: sceneGlyph; property: "opacity"; to: 1; duration: motion.duration("fade"); easing.type: Easing.OutCubic }
+                }
+            }
             text: widget.scene === "clear" ? widget.reading && !widget.reading.isDay ? "☾" : "☀"
                 : widget.scene === "rain" ? "☂" : widget.scene === "snow" ? "❄"
                 : widget.scene === "storm" ? "ϟ" : widget.scene === "fog" ? "≋" : "☁"
