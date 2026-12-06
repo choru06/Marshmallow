@@ -84,8 +84,8 @@ TestCase {
         compare(appearance.optionsSnapshot.roundedEdges, false);
         store.finishSave();
         appearance.visible = true;
-        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
         appearance.selectedSection = "behavior";
+        tryCompare(findChild(appearance, "graphicsQuality"), "current", "detail");
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", false);
         verify(config.setOption("roundedEdges", true));
         tryCompare(findChild(appearance, "edgeRadiusSlider"), "enabled", true);
@@ -360,6 +360,9 @@ TestCase {
         verify(findChild(page, "widgetBoardChoices") !== null);
         compare(findChild(page, "themeStudio"), null, "opening 위젯 does not build the theme studio");
         compare(findChild(page, "presetSettings"), null);
+        const behavior = findChild(page, "behaviorSection");
+        verify(behavior !== null);
+        compare(behavior.item, null, "opening widgets does not construct behavior controls");
         page.selectedSection = "profiles";
         const presets = findChild(page, "presetSettings");
         verify(presets !== null);
@@ -370,6 +373,36 @@ TestCase {
         page.selectedSection = "profiles";
         compare(findChild(page, "presetSettings"), presets, "a visited section keeps its state");
         verify(presets.canUndo);
+        compare(behavior.item, null);
+        page.selectedSection = "behavior";
+        const grid = behavior.item;
+        verify(grid !== null);
+        verify(findChild(page, "highContrastToggle") !== null);
+        verify(findChild(page, "reduceTransparencyToggle") !== null);
+        verify(findChild(page, "reducedMotionToggle") !== null);
+        page.selectedSection = "appearance";
+        page.selectedSection = "motion";
+        compare(behavior.item, grid, "the motion alias reuses the first behavior grid");
+        compare(findChild(page, "presetSettings"), presets);
+    }
+
+    function test_direct_behavior_route_only_builds_its_section() {
+        const page = createTemporaryObject(lazyAppearance, test, {selectedSection: "behavior"});
+        verify(page !== null);
+        compare(findChild(page, "themeStudio"), null);
+        compare(findChild(page, "widgetBoardChoices"), null);
+        const loader = findChild(page, "behaviorSection");
+        const grid = loader.item;
+        verify(grid !== null);
+        const contrast = findChild(page, "highContrastToggle");
+        verify(contrast !== null && contrast.visible && contrast.enabled);
+        verify(config.setOption("highContrast", true));
+        tryCompare(contrast, "current", true);
+        flushAll();
+        page.selectedSection = "appearance";
+        compare(loader.item, grid, "the initial behavior page survives its first tab switch");
+        page.selectedSection = "behavior";
+        compare(findChild(page, "highContrastToggle"), contrast);
     }
     function test_unrelated_save_notifies_only_what_changed() {
         config.setOptions({effectLayers: ["prism"], pinnedApps: ["firefox"], colorMode: "accent", customAccent: "#3978BA"});

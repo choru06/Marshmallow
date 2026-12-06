@@ -23,6 +23,7 @@ ColumnLayout {
     Component.onCompleted: {
         optionsReady = true;
         refreshOptions();
+        rememberSection();
     }
     onThemeChanged: refreshOptions()
     Connections {
@@ -39,12 +40,15 @@ ColumnLayout {
     function sectionVisited(name) {
         return activeSection === name || visitedSections[name] === true;
     }
-    onActiveSectionChanged: {
+    function rememberSection() {
+        // The initial selection may not emit a change signal during creation.
+        // Remember it too, so a tab switch never discards the first page.
         if (visitedSections[activeSection] === true) return;
         const next = Object.assign({}, visitedSections);
         next[activeSection] = true;
         visitedSections = next;
     }
+    onActiveSectionChanged: rememberSection()
     readonly property string motionSummary: {
         const base = Recipes.bases.find(item => item.id === optionsSnapshot.motionBase);
         const dessert = Recipes.desserts.find(item => item.id === optionsSnapshot.motionDessert);
@@ -358,8 +362,8 @@ ColumnLayout {
             id: behaviorPage
             objectName: "behaviorSection"
             name: "behavior"
-            // Keep setting targets mounted for callers that look them up by name.
-            active: true
+            // Search routes select behavior before requesting control focus.
+            // Other tabs need not construct this entire settings grid.
             sourceComponent: GridLayout {
                 id: behaviorGrid
                 columns: width >= 620 ? 2 : 1

@@ -361,3 +361,28 @@ python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-rep
 ```
 
 실기기 전체 시작 시간 및 100배 목표는 미검증이다.
+
+## 14차: 화면 동작 설정 탭 최초 생성 지연
+
+설정의 화면 동작 탭은 다른 탭을 열어도 강제로 생성되던 예외였다.
+기존 SectionLoader의 방문 기반 정책에 통합하여 첫 진입까지 내부 UI를
+생성하지 않는다. 초기 선택 탭도 방문 기록에 명시적으로 포함하므로
+첫 전환 이후에도 사용자가 열었던 탭과 상태를 보존한다.
+검색의 고대비/투명도 줄이기/움직임 줄이기 결과는 이미 behavior 탭을
+선택한 후 포커스를 요청하므로 대상 컨트롤은 동기 생성된다.
+motion 별칭도 같은 behavior 인스턴스를 사용한다.
+
+정적 소스 기준 미방문 탭에서 ListRow 11개, Segmented 2개,
+AdjustRow 1개, InteractionPreview 1개와 기타 레이아웃/자식 객체의
+생성을 생략한다. 전체 Qt 객체 수나 로딩 시간 측정값은 아니다.
+V8에서 실제 방문 기록 함수의 초기/탭 전환/재방문 상태를 검증하고,
+설정 검색의 behavior 대상 3개가 해당 탭에 존재함을 확인했다.
+Qt 회귀 테스트는 직접 진입, 초기 탭 재사용, 설정 변경 반영, motion 별칭,
+탭 전환 이후 프로필 undo 유지 및 미방문 탭 미생성을 검사한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite settings --suite settings_sweep --suite launcher_search
+```
+
+첫 화면 로딩 일부가 첫 behavior 진입으로 이동하는 절충이며
+실제 Qt 로딩 개선율과 전체 100배 목표는 미측정이다.
