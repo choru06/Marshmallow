@@ -429,6 +429,21 @@ Item {
             compare(ring.visible, false);
         }
 
+        function test_list_row_press_takes_pressed_tone_and_releases() {
+            const face = findChild(toggleRow, "listRowFace");
+            verify(face !== null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => face.color.a === 0, 1000, "an idle row has no tint");
+            const was = toggleRow.current;
+            mousePress(toggleRow, 20, toggleRow.height / 2);
+            tryVerify(() => Qt.colorEqual(face.color, theme.pressed), 1000, "pressing tints the row");
+            mouseRelease(toggleRow, 20, toggleRow.height / 2);
+            compare(toggleRow.current, !was);
+            mouseMove(button, 1, 1);
+            tryVerify(() => face.color.a === 0, 1000, "the tint clears after release");
+            toggleRow.current = was;
+        }
+
         function test_return_and_enter_activate_buttons_once() {
             pressed.clear();
             button.forceActiveFocus(Qt.TabFocusReason);
