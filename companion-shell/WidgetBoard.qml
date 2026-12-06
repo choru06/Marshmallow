@@ -189,6 +189,18 @@ FocusScope {
         font.pixelSize: board.theme.typeScale.body
         elide: Text.ElideRight
     }
+    // Match the control centre and island: a gesture belongs to the
+    // track/player it began on, even when MPRIS changes underneath it.
+    component WidgetTransportButton: TouchButton {
+        id: transport
+        required property string transportCommand
+        MediaActionGuard {
+            control: transport
+            media: board.media
+            transportCommand: transport.transportCommand
+        }
+    }
+
     component Frame: MaterialSurface {
         id: frame
         theme: board.theme
@@ -651,17 +663,6 @@ FocusScope {
     Component {
         id: mediaCard
         Frame {
-            // Match the control centre and island: a gesture belongs to the
-            // track/player it began on, even when MPRIS changes underneath it.
-            component WidgetTransportButton: TouchButton {
-                id: transport
-                required property string transportCommand
-                MediaActionGuard {
-                    control: transport
-                    media: board.media
-                    transportCommand: transport.transportCommand
-                }
-            }
             title: "미디어"
             widgetId: "media"
             Label {
