@@ -1,5 +1,6 @@
 .pragma library
 .import "motion.js" as Motion
+.import "FavoriteFolderLogic.js" as Folders
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 5;
@@ -299,6 +300,7 @@ function normalize(data, design) {
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
         surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
         favoriteThemes: favoriteIds(data.favoriteThemes),
+        favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),

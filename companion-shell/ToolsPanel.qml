@@ -10,7 +10,7 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["random", "뽑기"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
@@ -120,6 +120,7 @@ ColumnLayout {
         TextCountTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         WorldClockTool { theme: tools.theme; now: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
         SplitTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
+        RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
     }
     ToolLabel {
         objectName: "toolsCopyMessage"
