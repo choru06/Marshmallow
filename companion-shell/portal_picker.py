@@ -4,6 +4,7 @@
 No service activation during discovery; never retry a submitted request.
 The connection and Request handle belong to this invocation only.
 """
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -33,7 +34,9 @@ class PortalCancelled(ValueError):
 
 def patterns(kind):
     extensions = EXTENSIONS + (('svg',) if kind == 'wallpaper' else ())
-    return ['*.' + extension for ext in extensions for extension in (ext, ext.upper())]
+    # Literal variants work with both portal and Zenity glob implementations.
+    return ['*.' + ''.join(case) for ext in extensions
+            for case in product(*[(char, char.upper()) for char in ext])]
 
 
 def local_selection(value):
@@ -58,6 +61,8 @@ def selected_uri(response):
     parsed = urlsplit(uri)
     if parsed.scheme != 'file' or parsed.netloc not in ('', 'localhost') or parsed.query or parsed.fragment:
         raise ValueError('Only local files are supported')
+    if re.search(r'%(?![0-9a-fA-F]{2})', parsed.path):
+        raise ValueError('Invalid file URI escape')
     return local_selection(unquote(parsed.path, errors='strict'))
 
 
