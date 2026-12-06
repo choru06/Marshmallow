@@ -344,15 +344,24 @@ mod tests {
 
     #[test]
     fn show_desktop_binding_can_be_reassigned_or_disabled() {
-        assert_eq!(action_for(&Config::default(), "Super+D"), Some(Action::ToggleDesktop));
-        let config = parse(r#"
+        assert_eq!(
+            action_for(&Config::default(), "Super+D"),
+            Some(Action::ToggleDesktop)
+        );
+        let config = parse(
+            r#"
             default_bindings = false
             [[binding]]
             keys = "Ctrl+Alt+D"
             action = "toggle-desktop"
-            "#).unwrap();
+            "#,
+        )
+        .unwrap();
         assert_eq!(action_for(&config, "Super+D"), None);
-        assert_eq!(action_for(&config, "Ctrl+Alt+D"), Some(Action::ToggleDesktop));
+        assert_eq!(
+            action_for(&config, "Ctrl+Alt+D"),
+            Some(Action::ToggleDesktop)
+        );
     }
 
     #[test]

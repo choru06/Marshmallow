@@ -451,10 +451,16 @@ impl State {
         self.update_focus();
     }
 
+    /// Do not interrupt a move, resize, or popup grab.
+    pub fn can_toggle_desktop(&self) -> bool {
+        !self.lock.is_locked()
+            && !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
+    }
+
     /// Show the desktop or restore the exact batch hidden by this action.
-    /// Do not interrupt a pointer grab (such as moving or resizing a window).
     pub fn toggle_desktop(&mut self) {
-        if self.lock.is_locked() || self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+        if !self.can_toggle_desktop() {
             return;
         }
         match self.stack.toggle_desktop() {

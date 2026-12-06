@@ -130,6 +130,9 @@ impl State {
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
