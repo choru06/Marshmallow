@@ -8,6 +8,7 @@ import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
 import "FavoriteFolderLogic.js" as Folders
+import "design.js" as Design
 import "templates" as Templates
 
 ColumnLayout {
@@ -133,20 +134,40 @@ ColumnLayout {
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
     readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
-    // "설정에서 찾기" switches the field to settings without putting syntax into
-    // it; a typed "설정: 글꼴" still works.
-    property bool settingsMode: false
-    // Typing searches every app; the chips only narrow browsing.
-    readonly property bool searching: settingsMode || search.text.trim() !== ""
-    readonly property var settingQuery: Logic.settingQuery(search.text)
-        ?? (settingsMode ? search.text.trim() : null)
+    property string searchScope: ""
+    readonly property bool filePlacesAvailable: typeof stateModel.openFilePlace === "function"
+    readonly property bool favoritesAvailable: typeof stateModel.openFavoriteFolder === "function"
+    readonly property var searchContext: {
+        if (searchScope !== "") return {scope: searchScope, query: searchScope === "folder" ? search.text : search.text.trim()};
+        // Typed prefixes and commands from other shell surfaces remain valid.
+        const candidates = [
+            ["settings", Logic.settingQuery(search.text)],
+            ["files", filePlacesAvailable ? Logic.fileQuery(search.text) : null],
+            ["folder", filePlacesAvailable ? Logic.folderQuery(search.text) : null],
+            ["favorites", favoritesAvailable ? Folders.favoriteQuery(search.text) : null],
+            ["recent", stateModel.standaloneMode === true ? Logic.recentFileQuery(search.text) : null],
+            ["windows", Logic.windowQuery(search.text)]
+        ];
+        const match = candidates.find(candidate => candidate[1] !== null);
+        return match ? {scope: match[0], query: match[1]} : {scope: "", query: search.text};
+    }
+    readonly property string activeScope: searchContext.scope
+    readonly property var searchScopes: [
+        {id: "", label: "전체", icon: "apps", hint: "앱 이름을 입력하세요", available: true},
+        {id: "settings", label: "설정", icon: "settings", hint: "설정 이름을 입력하세요", available: true},
+        {id: "windows", label: "열린 창", icon: "windows", hint: "창 제목이나 앱 이름을 입력하세요", available: windowSearchReady},
+        {id: "recent", label: "최근 파일", icon: "memo", hint: "파일 이름을 입력하세요", available: stateModel.standaloneMode === true},
+        {id: "favorites", label: "즐겨찾는 폴더", icon: "heart", hint: "폴더 이름을 입력하세요", available: favoritesAvailable},
+        {id: "files", label: "파일 위치", icon: "home", hint: "위치 이름을 입력하세요", available: filePlacesAvailable},
+        {id: "folder", label: "폴더 경로", icon: "home", hint: "~/문서/프로젝트", available: filePlacesAvailable}
+    ]
+    readonly property var selectedScope: searchScopes.find(scope => scope.id === activeScope)
+    readonly property bool searching: activeScope !== "" || search.text.trim() !== ""
+    readonly property var settingQuery: activeScope === "settings" ? searchContext.query : null
     readonly property bool settingsSearching: settingQuery !== null
-    readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
-        ? Logic.fileQuery(search.text) : null
-    readonly property var folderQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
-        ? Logic.folderQuery(search.text) : null
-    readonly property var favoriteQuery: !settingsSearching && typeof stateModel.openFavoriteFolder === "function"
-        ? Folders.favoriteQuery(search.text) : null
+    readonly property var fileQuery: activeScope === "files" ? searchContext.query : null
+    readonly property var folderQuery: activeScope === "folder" ? searchContext.query : null
+    readonly property var favoriteQuery: activeScope === "favorites" ? searchContext.query : null
     readonly property bool favoriteSearching: favoriteQuery !== null
     readonly property var favoritePaths: favoriteSearching && theme.settingsLoaded === true
         ? Folders.favoriteMatches(theme.favoriteFolders, favoriteQuery) : []
@@ -162,10 +183,9 @@ ColumnLayout {
                 || stateModel.filePlaceBusy === true) return false;
         return stateModel.openFilePlace("folder:" + path);
     }
-    readonly property var recentQuery: !settingsSearching && stateModel.standaloneMode === true
-        ? Logic.recentFileQuery(search.text) : null
+    readonly property var recentQuery: activeScope === "recent" ? searchContext.query : null
     readonly property bool recentSearching: recentQuery !== null
-    readonly property var windowQuery: !settingsSearching && !fileSearching && !recentSearching ? Logic.windowQuery(search.text) : null
+    readonly property var windowQuery: activeScope === "windows" ? searchContext.query : null
     readonly property bool windowSearching: windowQuery !== null
     readonly property var windowMonitor: stateModel.standaloneMonitor === true ? stateModel.taskMonitor : null
     readonly property bool windowSearchReady: !!windowMonitor && windowMonitor.ready === true && windowMonitor.canActivate === true
@@ -195,7 +215,7 @@ ColumnLayout {
         const continuing = !gesture && (categoryPose.running || categoryKinetic.running);
         appMenu.close();
         finishMotion(continuing);
-        settingsMode = false;
+        searchScope = "";
         category = categories[index][0];
         if (gesture) {
             // A committed swipe owns horizontal position and velocity.
@@ -404,7 +424,7 @@ ColumnLayout {
         if (typed.length === 0) return [];
         if (stateModel.standaloneMode === true && ["최근 파일", "recent files", "recent file"].includes(Logic.normalized(typed)))
             return [{label: "최근 파일 찾기", hint: "파일 이름으로 검색", symbol: "search", exact: true,
-                run: () => library.replaceSearch("최근 파일: ")}];
+                run: () => library.setSearchScope("recent", "")}];
         const s = stateModel;
         const found = [];
         const accessibility = Logic.accessibilityNavigation(typed);
@@ -757,20 +777,31 @@ ColumnLayout {
         search.cursorPosition = search.length;
         search.forceActiveFocus(Qt.OtherFocusReason);
     }
+    function setSearchScope(scope, query) {
+        searchScope = scope;
+        replaceSearch(query);
+    }
     // Keeps the typed words when some setting matches them, else lists them all.
     function findInSettings() {
         const words = Logic.settingQuery(search.text) ?? search.text.trim();
-        settingsMode = true;
-        replaceSearch(Logic.settingMatches(words, settingFeatures).length > 0 ? words : "");
-    }
-    function leaveSettings() {
-        const words = settingQuery ?? "";
-        settingsMode = false;
-        replaceSearch(words);
+        setSearchScope("settings", Logic.settingMatches(words, settingFeatures).length > 0 ? words : "");
     }
     function clearSearch() {
-        if (settingsSearching) settingsMode = true;
-        replaceSearch(windowSearching ? "창:" : recentSearching ? "최근 파일: " : favoriteSearching ? "즐겨찾기:" : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
+        setSearchScope(activeScope, "");
+    }
+    function backFromSearch() {
+        if (searchScope === "" && !settingsSearching) {
+            if (search.text.length === 0) return false;
+            replaceSearch("");
+            return true;
+        }
+        if (searchContext.query.length > 0) {
+            clearSearch();
+            return true;
+        }
+        if (activeScope === "") return false;
+        setSearchScope("", "");
+        return true;
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -1068,21 +1099,22 @@ ColumnLayout {
         onActivated: search.forceActiveFocus(Qt.ShortcutFocusReason)
     }
     RowLayout {
+        id: searchToolbar
+        readonly property bool compact: library.width < 400
         Layout.fillWidth: true
-        spacing: 8
+        spacing: searchToolbar.compact ? Design.spacing[0] : Design.spacing[1]
         TextField {
             id: search
             objectName: "appSearch"
             Layout.fillWidth: true
-            Layout.preferredHeight: 56
-            leftPadding: 54
-            rightPadding: 20
-            placeholderText: library.settingsSearching ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: Design.touchTarget + Design.spacing[1]
+            leftPadding: searchToolbar.compact ? Design.spacing[2] : Design.spacing[5] + Design.spacing[2]
+            rightPadding: Design.touchTarget + Design.spacing[0]
+            placeholderText: library.selectedScope.hint
             maximumLength: 120
-            Accessible.name: library.windowSearching ? "열린 창 검색" : library.recentSearching ? "최근 파일 검색" : library.favoriteSearching ? "즐겨찾는 폴더 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
-            Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
-                : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "") + (library.windowSearchReady ? "창:을 입력하면 열린 창을 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+            Accessible.name: library.activeScope === "" ? "앱 검색" : library.selectedScope.label + " 검색"
+            Accessible.description: "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -1097,13 +1129,29 @@ ColumnLayout {
                 curve: height / 2
             }
             ShellGlyph {
+                visible: !searchToolbar.compact
                 theme: library.theme
-                x: 20
+                x: Design.spacing[3]
                 tone: library.theme.berry
                 anchors.verticalCenter: parent.verticalCenter
-                width: 22
-                height: 22
+                width: 20
+                height: width
                 source: Qt.resolvedUrl("icons/search.svg")
+            }
+            TouchButton {
+                objectName: "clearLauncherSearch"
+                theme: library.theme
+                anchors.right: parent.right
+                anchors.rightMargin: Design.spacing[0]
+                anchors.verticalCenter: parent.verticalCenter
+                width: Design.touchTarget
+                height: width
+                visible: search.text.length > 0
+                curve: height / 2
+                plain: true
+                symbol: "dismiss"
+                label: "검색어 지우기"
+                onClicked: library.clearSearch()
             }
             Component.onCompleted: {
                 forceActiveFocus(Qt.OtherFocusReason);
@@ -1132,50 +1180,69 @@ ColumnLayout {
             // field it is not handled, so the sheet closes as everywhere else.
             Keys.onEscapePressed: event => {
                 if (inputMethodComposing) { event.accepted = true; return; }
-                if (text.length === 0 && !library.settingsMode) { event.accepted = false; return; }
-                if (text.length === 0) library.settingsMode = false;
-                else {
-                    if (library.settingsSearching) library.settingsMode = true;
-                    clear();
+                event.accepted = library.backFromSearch();
+            }
+        }
+        ToolChoice {
+            id: scopeChoice
+            objectName: "searchScopeControl"
+            theme: library.theme
+            label: "검색 범위 · " + library.selectedScope.label
+            Layout.fillWidth: false
+            Layout.preferredWidth: searchToolbar.compact ? 56 : 164
+            Layout.preferredHeight: Design.touchTarget + Design.spacing[1]
+            leftPadding: searchToolbar.compact ? Design.spacing[1] : Design.spacing[2]
+            rightPadding: searchToolbar.compact ? Design.spacing[4] : 30
+            popupWidth: Math.min(264, x + width)
+            popupMaximumHeight: 380
+            model: library.searchScopes.filter(entry => entry.available)
+            currentIndex: model.findIndex(entry => entry.id === library.activeScope)
+            contentItem: RowLayout {
+                ShellGlyph {
+                    theme: library.theme
+                    tone: library.theme.berry
+                    source: Fluent.urlFor(library.selectedScope.icon)
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    Accessible.ignored: true
                 }
-                forceActiveFocus(Qt.OtherFocusReason);
-                event.accepted = true;
+                Text {
+                    visible: !searchToolbar.compact
+                    Layout.fillWidth: true
+                    text: library.activeScope === "" ? "전체 검색" : library.selectedScope.label
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: library.theme.fontFamily
+                    font.variableAxes: library.theme.fontAxes(Font.DemiBold)
+                    font.pixelSize: library.theme.typeScale.control
+                    color: library.theme.ink
+                    Accessible.ignored: true
+                }
+            }
+            Keys.onPressed: event => {
+                if (!popup.visible && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
+                    event.accepted = true;
+            }
+            Keys.onReleased: event => {
+                if (!popup.visible && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                    event.accepted = true;
+                    if (!event.isAutoRepeat) popup.open();
+                }
+            }
+            onActivated: index => {
+                library.setSearchScope(model[index].id, library.searchContext.query);
+                Qt.callLater(search.forceActiveFocus, Qt.OtherFocusReason);
             }
         }
         TouchButton {
             theme: library.theme
-            visible: search.text.length > 0
-            text: "지우기"
-            label: "검색어 지우기"
-            onClicked: library.clearSearch()
-        }
-        TouchButton {
-            theme: library.theme
-            Layout.preferredWidth: 56
+            Layout.preferredWidth: searchToolbar.compact ? Design.touchTarget : 56
             Layout.preferredHeight: 56
             curve: 28
             symbol: "window-close"
             label: "앱 보관함 닫기"
             onClicked: library.stateModel.page = ""
         }
-    }
-    Text {
-        objectName: "searchCaption"
-        visible: search.text === "" && search.preeditText === "" && !library.settingsMode
-        Layout.fillWidth: true
-        Layout.leftMargin: 20
-        Layout.topMargin: -8
-        text: library.stateModel.standaloneMode === true
-            ? "최근 파일: · 파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
-            : typeof library.stateModel.openFilePlace === "function"
-            ? "파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
-            : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
-        textFormat: Text.PlainText
-        elide: Text.ElideRight
-        color: library.theme.secondary
-        font.family: library.theme.fontFamily
-        font.variableAxes: library.theme.fontAxes(Font.Normal)
-        font.pixelSize: library.theme.typeScale.caption
     }
     Text {
         objectName: "trashOpenStatus"
@@ -1188,36 +1255,21 @@ ColumnLayout {
         font.pixelSize: library.theme.typeScale.caption
         Accessible.role: Accessible.StaticText
     }
-    RowLayout {
-        objectName: "settingsModeHeader"
-        visible: library.settingsSearching
+    Text {
+        objectName: "settingsResultCount"
+        visible: library.settingsSearching && library.actions.length > 0
         Layout.fillWidth: true
-        spacing: 8
-        TouchButton {
-            objectName: "settingsModeChip"
-            theme: library.theme
-            accent: true
-            curve: height / 2
-            text: "설정 ×"
-            label: "설정 검색 끝내기"
-            onClicked: library.leaveSettings()
-        }
-        Text {
-            Layout.fillWidth: true
-            objectName: "settingsResultCount"
-            text: qsTr("설정 %1개").arg(library.actions.length)
-            Accessible.role: Accessible.StaticText
-            elide: Text.ElideRight
-            color: library.theme.secondary
-            font.family: library.theme.fontFamily
-            font.variableAxes: library.theme.fontAxes(Font.Normal)
-            font.pixelSize: library.theme.typeScale.caption + 1
-        }
+        text: qsTr("설정 %1개").arg(library.actions.length)
+        Accessible.role: Accessible.StaticText
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.variableAxes: library.theme.fontAxes(Font.Normal)
+        font.pixelSize: library.theme.typeScale.caption
     }
     Flickable {
         id: filterStrip
         objectName: "categoryStrip"
-        visible: !library.navigationSearching
+        visible: !library.searching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -1233,27 +1285,6 @@ ColumnLayout {
             id: filters
             y: 2
             spacing: 4
-            TouchButton {
-                objectName: "findWindows"
-                theme: library.theme
-                visible: library.windowSearchReady && !library.settingsSearching
-                text: "창 찾기"
-                label: "열린 창 검색"
-                plain: true
-                curve: height / 2
-                onClicked: library.replaceSearch("창:")
-            }
-            TouchButton {
-                objectName: "settingsSearchEntry"
-                theme: library.theme
-                text: qsTr("설정 검색")
-                label: qsTr("시스템 설정에서 찾기")
-                symbol: "search"
-                plain: true
-                curve: height / 2
-                onActiveFocusChanged: if (activeFocus) filterStrip.contentX = 0
-                onClicked: library.findInSettings()
-            }
             Repeater {
                 id: categoryButtons
                 model: library.categories
@@ -1274,7 +1305,6 @@ ColumnLayout {
                             filterStrip.contentX = x + width - filterStrip.width;
                     }
                     onClicked: {
-                        library.settingsMode = false;
                         library.chooseCategory(index, index > library.categoryIndex ? 1 : -1);
                     }
                 }
@@ -1880,75 +1910,97 @@ ColumnLayout {
                     }
                 }
             }
-            Mascot {
-                opacity: library.emptyOpacity
-                scale: library.emptyScale
-                transform: Translate { y: library.emptyLift }
-                visible: library.noResults
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(0, parent.height / 2 - height - 22)
-                theme: library.theme
-            }
-            Text {
-                id: noResultsText
-                objectName: "noResultsText"
-                opacity: library.emptyOpacity
-                scale: library.emptyScale
-                transform: Translate { y: library.emptyLift }
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height / 2 + 2
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                visible: library.noResults
-                text: library.windowSearching ? (library.windowSearchReady ? "맞는 열린 창이 없습니다." : "창 전환을 사용할 수 없습니다.")
-                : library.recentSearching ? "일치하는 최근 파일이 없습니다."
-                    : library.favoriteSearching ? (library.theme.settingsLoaded !== true ? "즐겨찾기를 불러오는 중입니다."
-                        : !library.theme.favoriteFolders || library.theme.favoriteFolders.length === 0
-                            ? "제어 센터에서 즐겨찾는 폴더를 추가하세요." : "맞는 즐겨찾는 폴더가 없습니다.")
-                    : library.folderQuery !== null ? (search.length >= search.maximumLength
-                    ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
-                    : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")
-                    : library.fileSearching ? "맞는 파일 위치가 없습니다."
-                    : library.settingsSearching ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                color: library.theme.secondary
-                font.family: library.theme.fontFamily
-                font.variableAxes: library.theme.fontAxes(Font.Normal)
-                font.pixelSize: library.theme.typeScale.body
-            }
         }
-        // Above the swipe area, so a tap on a button is never taken as a swipe.
-        Flow {
-            objectName: "noResultsActions"
+        Flickable {
+            id: emptyScroll
+            anchors.fill: parent
             visible: library.noResults
             z: 2
-            width: Math.min(parent.width, clearSearchButton.implicitWidth
-                + (findSettingButton.visible ? findSettingButton.implicitWidth + spacing : 0))
-            opacity: library.emptyOpacity
-            scale: library.emptyScale
-            transform: Translate { y: library.emptyLift }
-            anchors.horizontalCenter: parent.horizontalCenter
-            y: Math.min(parent.height - height, parent.height / 2 + noResultsText.height + 14)
-            spacing: 8
-            TouchButton {
-                id: clearSearchButton
-                objectName: "noResultsClear"
-                theme: library.theme
-                text: "검색어 지우기"
-                onClicked: library.clearSearch()
-                Keys.onUpPressed: library.focusResult(-1)
-                Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            contentWidth: width
+            contentHeight: emptyStack.implicitHeight
+            interactive: contentHeight > height
+            function revealAction(action) {
+                if (!interactive) return;
+                const top = action.mapToItem(contentItem, 0, 0).y;
+                if (top < contentY) contentY = top;
+                else if (top + action.height > contentY + height)
+                    contentY = top + action.height - height;
             }
-            TouchButton {
-                id: findSettingButton
-                objectName: "noResultsSettings"
-                theme: library.theme
-                text: "설정에서 찾기"
-                visible: !library.navigationSearching
-                onClicked: library.findInSettings()
-                Keys.onUpPressed: library.focusResult(-1)
-                Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)
+            opacity: library.emptyOpacity
+            transform: [
+                Translate { y: library.emptyLift },
+                Scale { origin.x: emptyScroll.width / 2; origin.y: emptyScroll.height / 2
+                        xScale: library.emptyScale; yScale: library.emptyScale }
+            ]
+            ColumnLayout {
+                id: emptyStack
+                width: parent.width
+                y: Math.max(0, (emptyScroll.height - implicitHeight) / 2)
+                spacing: Design.spacing[2]
+                Mascot {
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: emptyScroll.height >= 240
+                    theme: library.theme
+                }
+                Text {
+                    objectName: "noResultsText"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Design.spacing[1]
+                    Layout.rightMargin: Design.spacing[1]
+                    horizontalAlignment: Text.AlignHCenter
+                    text: library.windowSearching ? (library.windowSearchReady ? "맞는 열린 창이 없습니다." : "창 전환을 사용할 수 없습니다.")
+                        : library.recentSearching ? "일치하는 최근 파일이 없습니다."
+                        : library.favoriteSearching ? (library.theme.settingsLoaded !== true ? "즐겨찾기를 불러오는 중입니다."
+                            : !library.theme.favoriteFolders || library.theme.favoriteFolders.length === 0
+                                ? "제어 센터에서 즐겨찾는 폴더를 추가하세요." : "맞는 즐겨찾는 폴더가 없습니다.")
+                        : library.folderQuery !== null ? (search.length >= search.maximumLength
+                            ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
+                            : "홈 안의 폴더 경로를 입력하세요.")
+                        : library.fileSearching ? "맞는 파일 위치가 없습니다."
+                        : library.settingsSearching ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: library.theme.ink
+                    font.family: library.theme.fontFamily
+                    font.variableAxes: library.theme.fontAxes(Font.DemiBold)
+                    font.pixelSize: library.theme.typeScale.body
+                    Accessible.role: Accessible.StaticText
+                }
+                GridLayout {
+                    objectName: "noResultsActions"
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.maximumWidth: emptyStack.width
+                    columns: findSettingButton.visible && clearSearchButton.implicitWidth
+                             + findSettingButton.implicitWidth + columnSpacing <= emptyStack.width ? 2 : 1
+                    columnSpacing: Design.spacing[1]
+                    rowSpacing: Design.spacing[1]
+                    TouchButton {
+                        id: clearSearchButton
+                        objectName: "noResultsClear"
+                        theme: library.theme
+                        Layout.fillWidth: true
+                        text: "검색어 지우기"
+                        onClicked: library.clearSearch()
+                        onActiveFocusChanged: if (activeFocus) emptyScroll.revealAction(this)
+                        Keys.onUpPressed: library.focusResult(-1)
+                        Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                    TouchButton {
+                        id: findSettingButton
+                        objectName: "noResultsSettings"
+                        theme: library.theme
+                        Layout.fillWidth: true
+                        text: "설정에서 찾기"
+                        visible: !library.navigationSearching
+                        onClicked: library.findInSettings()
+                        onActiveFocusChanged: if (activeFocus) emptyScroll.revealAction(this)
+                        Keys.onUpPressed: library.focusResult(-1)
+                        Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                }
             }
         }
     }
