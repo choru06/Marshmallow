@@ -125,8 +125,9 @@ Item {
         id: artwork
         objectName: "nativeWallpaperTheme"
         anchors.fill: parent
-        // Hidden under a finished photo or the weather scene, never unloaded.
-        visible: !(root.effectiveMode === "weather") && !root.mediaReady
+        // Keep a complete backdrop until the decoded photograph is opaque.
+        visible: root.effectiveMode !== "weather"
+            && !(root.mediaReady && (root.media.kind !== "image" || still.opacity >= 1))
         readonly property real span: Math.max(width, height)
         // 0..1 drift phase; at rest the artwork sits at its composed position.
         property real phase: 0
@@ -278,6 +279,31 @@ Item {
         anchors.fill: parent
         source: root.effectiveMode === "media" && root.media.kind === "image" ? root.media.source : ""
         visible: status === Image.Ready
+        opacity: 0
+        function settle() {
+            photoFade.stop();
+            opacity = status === Image.Ready ? 1 : 0;
+        }
+        onStatusChanged: {
+            if (status === Image.Ready && root.active && root.motionAllowed && photoFade.duration > 0)
+                photoFade.restart();
+            else settle();
+        }
+        Connections {
+            target: ambientMotion
+            function onSignatureChanged() { still.settle(); }
+        }
+        Connections {
+            target: root
+            function onActiveChanged() { if (!root.active) still.settle(); }
+        }
+        NumberAnimation {
+            id: photoFade
+            target: still; property: "opacity"
+            from: 0; to: 1
+            duration: ambientMotion.duration("fade")
+            easing.type: Easing.OutCubic
+        }
         fillMode: Image.PreserveAspectCrop
         sourceSize: root.decodeSize
         asynchronous: true
