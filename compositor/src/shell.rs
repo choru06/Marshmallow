@@ -37,7 +37,7 @@ use crate::{
 struct WindowExtra {
     /// Original floating geometry, preserved across snap/maximize/fullscreen.
     placement: PlacementMemory,
-    /// Where the window was when it got minimized.
+    /// Where the window was when minimized or hidden on another workspace.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
     foreign: Option<ForeignToplevelHandle>,
@@ -257,6 +257,16 @@ impl State {
 
     /// Raises a window and gives it keyboard focus (click, activation).
     pub fn activate_window(&mut self, window: &Window) {
+        if self.lock.is_locked() {
+            return;
+        }
+        let Some(workspace) = self.stack.workspace_of(window) else { return; };
+        if workspace != self.stack.active_workspace() {
+            // Only existing activation-policy-approved requests reach here.
+            if !self.switch_workspace(workspace) {
+                return;
+            }
+        }
         if self.stack.is_minimized(window) {
             self.restore(window);
             return;
@@ -265,6 +275,54 @@ impl State {
             self.requested_layer = None;
             self.sync_space();
             self.update_focus();
+        }
+    }
+
+    /// Hide a window in Space without changing its stack/minimized state.
+    fn hide_workspace_window(&mut self, window: &Window) {
+        if let Some(location) = self.space.element_location(window) {
+            with_extra(window, |extra| extra.minimized_at = Some(location));
+        }
+        self.space.unmap_elem(window);
+    }
+
+    pub fn switch_workspace(&mut self, workspace: u8) -> bool {
+        if !self.can_toggle_desktop() {
+            return false;
+        }
+        let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        if !self.stack.switch_workspace(workspace) {
+            return false;
+        }
+        for window in old {
+            self.hide_workspace_window(&window);
+        }
+        let usable = self.usable_area();
+        let new: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        for window in new {
+            let location = with_extra(&window, |extra| extra.minimized_at.take())
+                .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+            self.space.map_element(window, location, false);
+        }
+        self.requested_layer = None;
+        self.refit_windows();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        debug!(workspace, "workspace switched");
+        true
+    }
+
+    pub fn move_focused_to_workspace(&mut self, workspace: u8) {
+        if !self.can_toggle_desktop() {
+            return;
+        }
+        let Some(window) = self.focused_window() else { return; };
+        if self.stack.move_visible_to_workspace(&window, workspace) {
+            self.hide_workspace_window(&window);
+            self.sync_space();
+            self.update_focus();
+            self.refresh_workspace_pointer();
+            debug!(workspace, "window moved to workspace");
         }
     }
 
@@ -403,7 +461,7 @@ impl State {
     // A hidden client can still send maximize/fullscreen requests. Update its
     // remembered position, not Space, until an explicit restore.
     fn move_or_remember(&mut self, window: &Window, location: Point<i32, Logical>) {
-        if self.stack.is_minimized(window) {
+        if !self.stack.is_visible(window) {
             with_extra(window, |extra| extra.minimized_at = Some(location));
         } else {
             self.space.map_element(window.clone(), location, false);
@@ -422,7 +480,7 @@ impl State {
     }
 
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        if !self.stack.contains(window) || self.stack.is_minimized(window)
+        if !self.stack.is_visible(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
             return;
@@ -540,7 +598,7 @@ impl State {
                 state.size = Some(output.size);
             });
             self.move_or_remember(window, output.loc);
-            if !self.stack.is_minimized(window) {
+            if self.stack.is_visible(window) {
                 self.stack.raise(window);
             }
         } else {
@@ -597,12 +655,10 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
-        let location = self.space.element_location(window);
         if !self.stack.minimize(window) {
             return;
         }
-        with_extra(window, |extra| extra.minimized_at = location);
-        self.space.unmap_elem(window);
+        self.hide_workspace_window(window);
         self.needs_redraw = true;
         self.update_focus();
     }
@@ -611,16 +667,15 @@ impl State {
         if !self.stack.restore(window) {
             return;
         }
+        if !self.stack.is_visible(window) {
+            return;
+        }
         let usable = self.usable_area();
         let location = with_extra(window, |extra| extra.minimized_at.take())
             .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
         self.space.map_element(window.clone(), location, false);
         self.requested_layer = None;
-        if self.is_snapped(window) {
-            self.refit_windows();
-        } else {
-            self.sync_space();
-        }
+        self.refit_windows();
         self.update_focus();
     }
 
