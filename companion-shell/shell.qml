@@ -246,8 +246,13 @@ ShellRoot {
             }
         }
     }
+    CapabilityMonitor {
+        id: sharedCapabilities
+        standaloneMode: root.standaloneMode
+    }
     CaptureState {
         id: sharedCapture
+        available: sharedCapabilities.state.capture
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput
@@ -462,6 +467,7 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
+            capabilityMonitor: sharedCapabilities
             startupReveal: startupSequence
             blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock

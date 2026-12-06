@@ -4,7 +4,7 @@
 //! discovery and pairing live in bt_pairing.rs and only start on an explicit request.
 //! The only secret handled is a Wi-Fi passphrase passed through to NetworkManager
 //! once (see wifi_join.rs); it never appears in a published record.
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, fs, io::{self, BufRead, BufReader}, path::Path, time::{Duration, Instant}};
 use tokio::sync::mpsc;
@@ -166,9 +166,14 @@ fn label(service: &str) -> &str {
 
 pub(crate) async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-    let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
-    if !present {return Ok(None);}
-    let owner: String = proxy.call("GetNameOwner", &(service,)).await?;
+    // GetNameOwner itself reports absence. A preceding NameHasOwner adds
+    // a round trip for every live service and creates an ownership race.
+    let owner: String = match proxy.call("GetNameOwner", &(service,)).await {
+        Ok(owner) => owner,
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" => return Ok(None),
+        Err(error) => return Err(error),
+    };
     // Never address a well-known activatable name after an ownership race.
     if !owner.starts_with(':') {return Err(zbus::Error::Failure("expected unique bus owner".into()));}
     Ok(Some(owner))
@@ -414,16 +419,30 @@ fn relevant_logind(message: &Message) -> bool {
     fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
 }
 
+async fn session_service_status(conn: &Connection) -> zbus::Result<serde_json::Map<String, Value>> {
+    let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
+    // One coherent snapshot instead of four sequential ownership requests.
+    // Never publish other bus names, and do not activate any service.
+    let names: zbus::Result<Vec<String>> = proxy.call("ListNames", &()).await;
+    if let Ok(names) = names {
+        return Ok(SESSION_SERVICES.into_iter().map(|(key, name)| {
+            let state = if names.iter().any(|owned| owned == name) { "owned" } else { "unowned" };
+            (key.into(), json!(state))
+        }).collect());
+    }
+    // A restricted bus may refuse ListNames while allowing specific queries.
+    let mut services = serde_json::Map::new();
+    for (key, name) in SESSION_SERVICES {
+        let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
+        services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
+    }
+    Ok(services)
+}
+
 async fn session_services() -> Value {
     let result = tokio::time::timeout(DEADLINE, async {
         let conn = Connection::session().await?;
-        let proxy = Proxy::new(&conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-        let mut services = serde_json::Map::new();
-        for (key, name) in SESSION_SERVICES {
-            let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
-            services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
-        }
-        Ok::<_, zbus::Error>(services)
+        session_service_status(&conn).await
     }).await;
     let (available, services) = match result {
         Ok(Ok(services)) => (true, services),
@@ -749,6 +768,19 @@ async fn subscribe(conn: &Connection, service: &str) -> zbus::Result<MessageStre
     MessageStream::for_match_rule(rule,conn,Some(128)).await
 }
 
+// Start all four reads together, but yield each result independently. The
+// shell can show a fast service while another reaches its bounded deadline.
+fn initial_readings<F, Fut>(mut read: F) -> impl futures_util::Stream<Item = (&'static str, Reading)>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Reading>,
+{
+    SERVICES.into_iter().map(|service| {
+        let future = read(service);
+        async move { (service, future.await) }
+    }).collect::<FuturesUnordered<_>>()
+}
+
 async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Receiver<RadioRequest>) -> Option<()> {
     let conn = tokio::time::timeout(DEADLINE,Connection::system()).await.ok()?.ok()?;
     let mut nm = subscribe(&conn,NM).await.ok()?;
@@ -761,11 +793,14 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
     let mut last = BTreeMap::new();
     let mut recovery: BTreeMap<&str,Recovery> = SERVICES.into_iter().map(|s|(s,Recovery::default())).collect();
     // Subscribe before initial reads, so changes during startup are not lost.
-    let (network, bluetooth, battery, profiles) = tokio::join!(read_service(&conn,NM),read_service(&conn,BLUEZ),read_service(&conn,POWER),read_service(&conn,PPD));
-    for (service,reading) in [(NM,network),(BLUEZ,bluetooth),(POWER,battery),(PPD,profiles)] {
-        let v = record(service,recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now()));
-        publish(&v).ok()?;
-        last.insert(service,v);
+    {
+        let reads = initial_readings(|service| read_service(&conn, service));
+        tokio::pin!(reads);
+        while let Some((service, reading)) = reads.next().await {
+            let v = record(service,recovery.get_mut(service)?.observe(reading,tokio::time::Instant::now()));
+            publish(&v).ok()?;
+            last.insert(service,v);
+        }
     }
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
@@ -905,6 +940,37 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn initial_readings_do_not_wait_for_slowest_service() {
+        // No timing thresholds: hold one service on a channel while the
+        // other three finish, then explicitly release the held service.
+        let (release, slow) = tokio::sync::oneshot::channel();
+        let mut slow = Some(slow);
+        let reads = initial_readings(|service| {
+            let gate = if service == NM { slow.take() } else { None };
+            async move {
+                if let Some(gate) = gate { gate.await.unwrap(); }
+                Reading::Ready(json!({"service": service}))
+            }
+        });
+        tokio::pin!(reads);
+        let mut received = Vec::new();
+        for _ in 0..3 {
+            let (service, reading) = tokio::time::timeout(Duration::from_secs(1), reads.next())
+                .await.expect("fast readings must not wait for NM").unwrap();
+            assert!(matches!(reading, Reading::Ready(_)));
+            received.push(service);
+        }
+        received.sort_unstable();
+        let mut expected = [BLUEZ, POWER, PPD];
+        expected.sort_unstable();
+        assert_eq!(received.as_slice(), &expected);
+        release.send(()).unwrap();
+        assert_eq!(reads.next().await.unwrap().0, NM);
+        assert!(reads.next().await.is_none());
+    }
+
     #[test]
     fn battery_estimates_require_matching_state_and_positive_bounded_seconds() {
         assert_eq!(battery_details(true, 1, Some(3601)), Some(("charging", Some(3601))));
@@ -1020,6 +1086,30 @@ mod tests {
         pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_owner_and_session_snapshot_follow_live_names() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let name = SESSION_SERVICES[0].1;
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        let empty = session_service_status(&client).await.unwrap();
+        assert_eq!(empty.len(), SESSION_SERVICES.len());
+        assert!(empty.values().all(|value| value == "unowned"));
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(name).unwrap().build().await.unwrap();
+        let owner = unique_owner(&client, name).await.unwrap().unwrap();
+        assert_eq!(owner.as_str(), server.unique_name().unwrap().as_str());
+        let owned = session_service_status(&client).await.unwrap();
+        assert_eq!(owned[SESSION_SERVICES[0].0], "owned");
+        for (key, _) in SESSION_SERVICES.into_iter().skip(1) {
+            assert_eq!(owned[key], "unowned");
+        }
+        server.release_name(name).await.unwrap();
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        assert_eq!(session_service_status(&client).await.unwrap(), empty);
     }
 
     use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};

@@ -126,6 +126,21 @@ Item {
             finger.release(0, item, x + dx, y + dy).commit();
             wait(0);
         }
+        function test_catalog_is_shared_and_invalidates_when_applications_change() {
+            const before = launcher.searchIndex;
+            const beforeRanking = launcher.ranking;
+            launcher.destroy();
+            wait(0);
+            launcher = createTemporaryObject(launcherComponent, root);
+            verify(launcher !== null);
+            verify(launcher.searchIndex === before, "closing and reopening must reuse the index");
+            verify(launcher.ranking === beforeRanking, "reopening must reuse the default ranking");
+
+            DesktopEntries.applications = {values: [{id: "replacement", name: "Replacement", keywords: [], categories: []}]};
+            tryVerify(() => launcher.searchIndex !== before);
+            tryVerify(() => launcher.entries.length === 1);
+            compare(launcher.entries[0].id, "replacement");
+        }
         function test_tap_launches_but_options_only_opens_menu() {
             mouseClick(part("appOptions-0"));
             tryCompare(part("appContextMenu"), "opened", true);

@@ -40,6 +40,42 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_only_selected_font_family_requests_files() {
+        tryCompare(config, "settingsLoaded", true);
+        const regular = findChild(config, "roundedRegularFont");
+        const bold = findChild(config, "roundedBoldFont");
+        const suit = findChild(config, "suitFont");
+        verify(regular && bold && suit);
+        verify(config.roundedFontRequested);
+        verify(String(regular.source).endsWith("NanumSquareRoundR.ttf"));
+        verify(String(bold.source).endsWith("NanumSquareRoundB.ttf"));
+        tryCompare(config, "roundedFontReady", true);
+        verify(!config.suitFontRequested);
+        compare(String(suit.source), "");
+        compare(config.fontFamily, regular.name);
+        compare(config.fontAxes(700), {});
+        verify(config.setOption("fontChoice", "suit"));
+        verify(config.roundedFontRequested, "uncommitted selection does not change fonts");
+        store.finishSave();
+        verify(!config.roundedFontRequested);
+        compare(String(regular.source), "");
+        compare(String(bold.source), "");
+        verify(String(suit.source).endsWith("SUIT-Variable.ttf"));
+        tryCompare(config, "suitFontReady", true);
+        compare(config.fontFamily, suit.name);
+        compare(config.fontAxes(700), {wght: 700});
+        verify(config.setOption("fontChoice", "system"));
+        store.finishSave();
+        verify(!config.roundedFontRequested && !config.suitFontRequested);
+        compare(String(suit.source), "");
+        compare(config.fontAxes(700), {});
+        verify(config.setOption("fontChoice", "rounded"));
+        store.finishSave();
+        tryCompare(config, "roundedFontReady", true);
+        compare(config.fontFamily, regular.name);
+        compare(String(suit.source), "");
+    }
+
     function test_hidden_appearance_uses_current_snapshot_when_opened() {
         appearance.visible = false;
         verify(config.setOptions({roundedEdges: false, graphicsQuality: "detail"}));

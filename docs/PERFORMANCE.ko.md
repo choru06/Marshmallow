@@ -77,3 +77,136 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-fin
 - `visibleSamples`: 유효한 프레임 콜백 중 Canvas가 표시되고 사용 가능한 샘플 수. `heldSamples`: 그중 유효한 래스터 크기를 hold한 샘플 수. `comparedPairs`: 같은 모핑에서 연속으로 관찰된 hold 샘플 쌍 수. `rasterChanges`: 그 쌍 사이의 캐시 크기·반경 변경 횟수.
 - `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
 - 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 비교 가능한 연속 샘플 쌍 1개 이상, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
+
+## 앱 보관함 재개방 및 아이콘 인덱싱
+
+앱 보관함의 QML 인스턴스가 닫힐 때 해제되더라도 검색 인덱스와 최근 16개 검색 결과는
+엔진의 LauncherCatalog 싱글턴이 재사용한다. DesktopEntries 변경 시 인덱스와 검색 캐시를
+함께 교체하며, 검색 순서·초성·오타 복구와 카테고리 필터는 그대로 유지한다.
+아이콘 인덱서는 유효한 우선순위 후보가 이미 있는 경우 하위 후보의 파일 검사와 URI 생성을
+건너뛴다. 첫 후보가 깨져 있으면 다음 후보를 검사한다.
+
+```sh
+node --test tests/test_launcher_logic.js
+node tests/benchmark_launcher_catalog.js
+python3 -B tests/test_app_icons.py
+python3 -B tests/shell_components.py --require-runtime --suite launcher --suite launcher_search
+```
+
+합성 벤치마크는 앱 1,500개, 빈 검색의 앱 보관함 100회 재개방에 해당하는 JS 작업량만 비교한다.
+기존 경로는 매회 인덱스 및 순위를 만들고, 공유 경로는 최초 인덱스 구축을 포함한다.
+실제 셸 시작·첫 페인트·아이콘 I/O·QML 객체 생성·Wayland 렌더링 시간은 포함하지 않는다.
+실제 장치에서는 동일한 카탈로그와 화면 조건에서 앱 보관함의 첫 개방과 반복 개방,
+설정·제어 센터·독의 표시 지연을 별도로 측정하고 p50/p95 및 냉/온 캐시를 구분한다.
+전체 셸 로딩 100배 개선 여부는 이 실측 없이는 판정하지 않는다.
+
+## 공통 모션 레시피 및 화면 로딩 측정
+
+Config는 여섯 모션 채널의 해석 결과를 바인딩으로 공유한다. 설정과 채널이 달라지면
+해당 값을 다시 평가하며, 미리 보기·외부 테마는 기존 resolver를 이용한다.
+모션 설정의 숫자·선택 정의도 사전 인덱싱하여 매번 배열을 탐색하지 않는다.
+모션 시간과 가속도, 접근성 옵션, 재질을 변경하지 않는다.
+
+```sh
+node --test tests/test_hig_motion.js
+node tests/benchmark_motion_profiles.js
+python3 -B tests/shell_components.py --require-runtime --suite motion
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20
+```
+
+JS 벤치마크는 타임라인 레시피를 여섯 채널, 12,000회 해석하는 합성 작업과
+6회 해석한 뒤 재사용하는 작업을 비교한다. 실제 UI 수치가 아니다.
+가상 KWin smoke의 `MM-LATENCY` JSON은 셸 시작 명령부터 IPC 대상 등록까지,
+각 페이지의 첫 요청 및 앱 보관함·제어 센터·모양 설정·모션 설정의 반복 요청부터
+`pageState` 준비 응답까지의 시간(ms), 원시 샘플 및 nearest-rank p50/p95를 기록한다.
+기존 격리 테스트 환경을 이용하며 IPC 실행 및 100ms 폴링 오차를 포함한다.
+첫 요청은 같은 세션 안에서의 첫 호출이며 콜드 부팅/첫 화면 페인트가 아니다.
+실패한 측정은 누락시키고 complete=false를 출력하며 전체 smoke는 실패한다.
+물리 장치의 독립 Wayland 세션에서 첫 페인트·입력 준비·렌더링을 별도 계측해야 한다.
+
+## 제어 센터 지연 생성 및 페이지 준비 응답
+
+저장된 Wi-Fi/블루투스 행, 소리 출력 행과 디스플레이 지도/상세 행은
+해당 공개 영역을 처음 펼칠 때 생성한다. 이후 페이지가 살아 있는 동안 유지하여
+닫힘 모션 및 기존 포커스 경로를 보호하고, 기기 변경 시 최신 데이터로 갱신한다.
+클립보드·세션 도우미 카드는 '더 보기' 또는 명시적 클립보드 요청 때 생성한다.
+공유 서비스와 안전 관련 동작은 지연시키지 않는다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite controls --suite surface
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 20
+```
+
+지연 측정은 기존 `pageState` 대신 `pageLoadState`를 사용하여 요청한 페이지의
+Loader.Ready 및 itemPage 일치까지 기다린다. 기존 IPC 호환 동작은 보존한다.
+비교하려면 양쪽 리비전에 같은 측정 기준을 사용해야 하며, 구 리비전의 외곽 시트
+준비 응답과 새 리비전의 실제 페이지 준비 응답을 직접 비교하면 안 된다.
+이 응답도 물리 화면에 표시된 첫 프레임을 의미하지 않는다.
+
+## 네이티브 장치 서비스의 초기 응답
+
+데몬은 NetworkManager, BlueZ, UPower, PowerProfiles 읽기를 동시에 시작한다.
+이전에는 네 서비스가 모두 끝난 뒤 고정된 순서로 상태를 전송했지만,
+이제 각 서비스의 읽기 완료 즉시 전송한다. 최대 4초의 서비스별 제한,
+최초 읽기 전 신호 구독, 읽기 후 소유자 재검증, 실패 복구는 그대로 유지한다.
+전체 초기 조회 종료 시간이나 셸 첫 페인트를 4초 단축한다는 의미는 아니다.
+
+활성 D-Bus 서비스 소유자 확인은 NameHasOwner + GetNameOwner 대신
+GetNameOwner 한 번으로 처리한다. 명확한 NameHasNoOwner 오류만 부재로
+인정하고 다른 오류는 기존 실패 경로로 보낸다.
+세션 서비스 상태는 ListNames의 단일 스냅샷에서 허용된 네 이름만 읽으며,
+호출 실패 시 기존 NameHasOwner 조회로 돌아간다. 서비스는 활성화하지 않는다.
+
+```sh
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml initial_readings_do_not_wait_for_slowest_service
+cargo test --manifest-path companion-shell/standalone/rust/Cargo.toml private_bus_owner_and_session_snapshot_follow_live_names -- --ignored
+```
+
+첫 테스트는 느린 조회를 명시적으로 보류하여 나머지 세 응답이 독립적으로
+도착하는지 검사한다. 두 번째는 격리된 D-Bus에서 소유자 등록/해제와
+허용된 세션 서비스 상태를 검사한다. 물리 장치의 응답 지연은 별도 실측한다.
+
+## 출력 수에 독립적인 기능 탐색
+
+셸 시작 시 capabilities 브리지 요청을 ScreenShell마다 실행하는 대신
+ShellRoot의 CapabilityMonitor 한 곳에서 실행한다. 출력이 N개이면
+초기 실행 수는 N회에서 1회로 감소하며, 출력 추가/제거도 이미 완료한
+탐색 결과를 버리지 않는다. 모든 출력은 동일한 상태를 바인딩으로 읽는다.
+기존 Plasma 기능 병합, standalone 세션 권한의 실패 시 폐기, 재시도 지수
+백오프와 명시적 새로 고침은 유지한다. 공통 BridgeProcess의 종료 및
+JSON 검증을 거치므로 실패한 프로세스의 ok:true 출력은 수용하지 않는다.
+
+```sh
+node --test tests/test_shell_logic.js
+python3 -B tests/shell_components.py --require-runtime --suite capability_monitor
+python3 -B tests/shell_smoke.py --require-runtime --latency-report
+```
+
+두 출력에서 초기 브리지 호출 수 2→1, 네 출력에서 4→1이다.
+이는 초기 호출 수에 대한 구조적 계산으로 셸 실제 시작 시간 개선율이 아니다.
+
+## 선택된 글꼴만 초기 로딩 및 SVG URL LRU
+
+설정 확정 전에는 번들 글꼴을 요청하지 않는다. 둥근 글꼴은 두 굵기,
+SUIT는 가변 글꼴 하나, 시스템 글꼴은 번들 글꼴을 요청하지 않는다.
+둥근 글꼴 읽기 오류 때만 SUIT를 대체 글꼴로 요청하며, 둘 다 사용 불가하면
+시스템 글꼴을 사용한다. 초기 요청 파일 크기 합은 정상적인 기본 둥근 설정에서
+3,679,244→2,094,224바이트(1,585,020바이트 감소), SUIT에서
+3,679,244→1,585,020바이트, 시스템 설정에서 0바이트이다.
+이는 요청된 파일의 크기이며 실제 디스크 I/O나 RAM 사용량이 아니다.
+
+SVG 글리프의 256개 색상 URL LRU를 Map 삽입 순서로 관리한다.
+동일 SVG URL과 색상 및 용량 정책을 유지하고 히트마다 수행하던
+배열 indexOf/splice 탐색을 없앤다. Qt의 기존 이미지 캐시 키는 바뀌지 않으며,
+GPU 텍스처 디코딩/업로드 횟수 또는 프레임 시간 개선을 보장하지 않는다.
+
+```sh
+node --test tests/test_glyph_cache.js
+git show 47de098d5bfad16360defe841a0e8f5d030f76a1:companion-shell/GlyphCache.js > /tmp/mm-baseline-glyph-cache.js
+node tests/benchmark_glyph_cache.js /tmp/mm-baseline-glyph-cache.js
+python3 -B tests/shell_components.py --require-runtime --suite glyph_cache --suite settings
+```
+
+합성 V8 테스트에서 4,096개 색상 요청의 URL 결과가 일치했다.
+256개 캐시 히트 300,000회 비교에서는 481→119ms(약 4.04배)를 기록했다.
+실제 QML, GPU 및 디스크 콜드 스타트 시간은 별도 검증한다.

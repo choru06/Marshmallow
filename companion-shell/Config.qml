@@ -160,6 +160,26 @@ Scope {
     property var motionOverrides: ({})
     property var motionRecipes: []
     readonly property bool motionCustomized: Motion.customized(config)
+
+    // Every button, sheet, widget and output uses the same committed theme.
+    // Share a read-only recipe per channel instead of resolving it for every
+    // MotionStyle. These bindings retain dependencies on all motion settings.
+    readonly property var motionControlsProfile: Motion.resolve(config, "controls")
+    readonly property var motionDockProfile: Motion.resolve(config, "dock")
+    readonly property var motionSheetProfile: Motion.resolve(config, "sheet")
+    readonly property var motionLauncherProfile: Motion.resolve(config, "launcher")
+    readonly property var motionNotificationsProfile: Motion.resolve(config, "notifications")
+    readonly property var motionAmbientProfile: Motion.resolve(config, "ambient")
+    function resolveMotionProfile(channel) {
+        switch (Motion.normalizeChannel(channel)) {
+        case "dock": return motionDockProfile;
+        case "sheet": return motionSheetProfile;
+        case "launcher": return motionLauncherProfile;
+        case "notifications": return motionNotificationsProfile;
+        case "ambient": return motionAmbientProfile;
+        default: return motionControlsProfile;
+        }
+    }
     // Includes the brief store reload after a failed write; optionsSaving
     // below keeps its original meaning of "a snapshot awaits the disk".
     readonly property bool savingSettings: pendingOptions !== null || queuedOptions !== null || recoveringStore
@@ -192,10 +212,18 @@ Scope {
             scaled[key] = typeof Design.typeScale[key] === "number" ? Math.round(Design.typeScale[key] * textScale) : Design.typeScale[key];
         return scaled;
     }
-    readonly property bool roundedFontReady: roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
-    readonly property string fontFamily: useSystemFont ? Application.font.family : fontChoice === "rounded" && roundedFontReady ? roundedRegular.name : suit.status === FontLoader.Ready ? suit.name : Application.font.family
+    // Wait for the committed setting before loading any bundled font. The
+    // default rounded face needs two weights, not the unrelated SUIT file.
+    readonly property bool roundedFontRequested: settingsLoaded && !useSystemFont && fontChoice === "rounded"
+    readonly property bool roundedFontReady: roundedFontRequested
+        && roundedRegular.status === FontLoader.Ready && roundedBold.status === FontLoader.Ready
+    readonly property bool suitFontRequested: settingsLoaded && !useSystemFont && (fontChoice !== "rounded"
+        || (roundedFontRequested && (roundedRegular.status === FontLoader.Error || roundedBold.status === FontLoader.Error)))
+    readonly property bool suitFontReady: suitFontRequested && suit.status === FontLoader.Ready
+    readonly property string fontFamily: useSystemFont ? Application.font.family
+        : roundedFontReady ? roundedRegular.name : suitFontReady ? suit.name : Application.font.family
     function fontAxes(weight) {
-        return !useSystemFont && suit.status === FontLoader.Ready && fontFamily === suit.name ? { wght: weight } : {};
+        return !useSystemFont && !roundedFontReady && suitFontReady && fontFamily === suit.name ? { wght: weight } : {};
     }
     function duration(ms) {
         return motionEnabled ? Math.round(Math.max(0, ms) * Math.max(0, Math.min(2, animationScale))) : 0;
@@ -284,11 +312,20 @@ Scope {
     function fontFile(relativePath) {
         return "file://" + Quickshell.shellPath("../typography/" + relativePath).split("/").map(encodeURIComponent).join("/");
     }
-    FontLoader { id: roundedRegular; source: config.fontFile("rounded/NanumSquareRoundR.ttf") }
-    FontLoader { id: roundedBold; source: config.fontFile("rounded/NanumSquareRoundB.ttf") }
+    FontLoader {
+        id: roundedRegular
+        objectName: "roundedRegularFont"
+        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundR.ttf") : ""
+    }
+    FontLoader {
+        id: roundedBold
+        objectName: "roundedBoldFont"
+        source: config.roundedFontRequested ? config.fontFile("rounded/NanumSquareRoundB.ttf") : ""
+    }
     FontLoader {
         id: suit
-        source: config.fontFile("SUIT-Variable.ttf")
+        objectName: "suitFont"
+        source: config.suitFontRequested ? config.fontFile("SUIT-Variable.ttf") : ""
     }
 
     readonly property string settingsPath: {

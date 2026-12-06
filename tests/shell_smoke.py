@@ -5,6 +5,8 @@
 A page whose contents stall never finishes loading. That has happened once, so this
 check opens each page the way a user would and asks the shell whether the sheet exists.
 Nothing here touches the caller's session, settings or devices."""
+import argparse
+import math
 import os
 import json
 from motion_report import one_report, island_geometry_pass, island_finish_cache_pass
@@ -29,7 +31,17 @@ WARNINGS = ("Binding loop detected", "TypeError", "ReferenceError", "Unable to a
 
 def main():
     # A skip must never look like coverage: CI asks for the runtime explicitly.
-    require = "--require-runtime" in sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-runtime", action="store_true")
+    parser.add_argument("--latency-report", action="store_true",
+                        help="report IPC-observed startup and first/repeated page-open latency")
+    parser.add_argument("--latency-repeats", type=int, default=20,
+                        help="repeated opens per selected page (2–100)")
+    args = parser.parse_args()
+    if not 2 <= args.latency_repeats <= 100:
+        parser.error("--latency-repeats must be 2–100")
+    require = args.require_runtime
+    latency = {"startupIpcMs": None, "firstPageMs": {}, "repeatPageMs": {}}
     for tool in ("qs", "kwin_wayland", "dbus-daemon"):
         if not shutil.which(tool):
             print(f"{'실패' if require else '건너뜀'}: {tool}을(를) 찾을 수 없습니다.")
@@ -116,6 +128,7 @@ def main():
             raise SystemExit("가상 KWin이 시작되지 않았습니다.")
         env["WAYLAND_DISPLAY"] = "mm-smoke"
         time.sleep(1.5)
+        startup_at = time.monotonic()
         start(["qs", "--path", str(SHELL)], "qs.log")
         target = ""
 
@@ -126,16 +139,45 @@ def main():
 
         if not wait(found, 20):
             raise SystemExit("셸이 시작되지 않았습니다.\n" + (work / "qs.log").read_text(errors="replace")[-2000:])
+        latency["startupIpcMs"] = round((time.monotonic() - startup_at) * 1000, 3)
         for call, page in PAGES:
             ipc("call", target, "closePage")
             time.sleep(0.5)
+            opened_at = time.monotonic()
             ipc("call", target, call)
             expected = page + ":ready" if page else ":empty"
-            ready = wait(lambda: ipc("call", target, "pageState") == expected, 5)
+            endpoint = "pageLoadState" if args.latency_report else "pageState"
+            ready = wait(lambda: ipc("call", target, endpoint) == expected, 5)
+            if args.latency_report and ready and page:
+                latency["firstPageMs"][call] = round((time.monotonic() - opened_at) * 1000, 3)
             print(("통과" if ready else "실패"), call)
             if not ready:
                 failures.append(call)
                 break  # a stalled shell answers nothing further
+        if not failures and args.latency_report:
+            # Start each measured request with the previous sheet destroyed.
+            # Include IPC round trips and polling, not compositor presentation.
+            for call, page in (("showApps", "apps"), ("showControls", "controls"),
+                               ("showAppearance", "appearance"), ("showMotion", "motion")):
+                samples = []
+                for _ in range(args.latency_repeats):
+                    ipc("call", target, "closePage")
+                    if not wait(lambda: ipc("call", target, "pageState") == ":empty", 5):
+                        failures.append("latency close " + page)
+                        break
+                    opened_at = time.monotonic()
+                    ipc("call", target, call)
+                    if not wait(lambda: ipc("call", target, "pageLoadState") == page + ":ready", 5):
+                        failures.append("latency open " + page)
+                        break
+                    samples.append(round((time.monotonic() - opened_at) * 1000, 3))
+                if len(samples) == args.latency_repeats:
+                    ordered = sorted(samples)
+                    latency["repeatPageMs"][page] = {
+                        "samples": samples, "p50": ordered[math.ceil(len(ordered) * 0.50) - 1],
+                        "p95": ordered[math.ceil(len(ordered) * 0.95) - 1]}
+                if failures:
+                    break
         if not failures:
             # Global toggles reach the output in use and close what they opened.
             ipc("call", target, "closePage")
@@ -200,6 +242,8 @@ def main():
                 proc.kill()
         shutil.rmtree(runtime, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
+    if args.latency_report:
+        print("MM-LATENCY " + json.dumps({"complete": not failures, **latency}, separators=(",", ":")))
     return 1 if failures else 0
 
 

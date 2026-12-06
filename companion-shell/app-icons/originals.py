@@ -124,13 +124,18 @@ def collect(folder, icons):
     for path in files:
         if path.suffix.lower() not in {".svg", ".svgz", ".png", ".xpm"}:
             continue
+        # Directories and extensions are already in preference order. Once
+        # a valid winner exists, lower-priority copies cannot change it.
+        stem = path.stem
+        if stem in icons:
+            continue
         try:
             if not path.is_file():
                 continue
             url = path.as_uri()
         except (OSError, ValueError):
             continue
-        icons.setdefault(path.stem, url)
+        icons[stem] = url
 
 
 def read_desktop_entry(desktop):
@@ -188,7 +193,7 @@ def original_icons(environment=None):
         for desktop in desktop_files(root / "applications"):
             try:
                 for name in desktop_icon_names(desktop):
-                    if name.startswith(("/", "file:///")):
+                    if name.startswith(("/", "file:///")) and name not in icons:
                         path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
                         if path.is_file():
                             icons[name] = path.as_uri()

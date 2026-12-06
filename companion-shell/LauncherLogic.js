@@ -278,6 +278,26 @@ function ranked(index, text, category, recover = true) {
     return korean.length ? korean : recoverApps(index, query, category);
 }
 
+// Cache only the current catalog's most recent queries. Replacing the index
+// creates a new ranker, so removed or renamed apps cannot survive a refresh.
+// Results are read-only, like the index itself.
+function createRanker(index) {
+    const recent = new Map();
+    return function(text, category) {
+        const key = JSON.stringify([String(text || ""), String(category || "")]);
+        if (recent.has(key)) {
+            const result = recent.get(key);
+            recent.delete(key);
+            recent.set(key, result);
+            return result;
+        }
+        const result = ranked(index, text, category);
+        recent.set(key, result);
+        if (recent.size > 16) recent.delete(recent.keys().next().value);
+        return result;
+    };
+}
+
 function matches(index, text, category) {
     return ranked(index, text, category).map(result => result.entry);
 }
