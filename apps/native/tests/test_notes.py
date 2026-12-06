@@ -92,6 +92,83 @@ class NotesTests(unittest.TestCase):
         self.assertEqual([n["id"] for n in self.store.list("STRASSE")], [body_hit["id"]])
         self.assertEqual(self.store.get(body_hit["id"])["body"], original)
 
+    def test_title_and_tag_search_skips_unnecessary_bodies(self):
+        title_hit = self.store.save("", 0, "프로젝트 Café", "private")
+        excluded = self.store.save("", 0, "other", "프로젝트 Café")
+        self.store.set_tags(title_hit["id"], 1, "Work")
+        self.store.set_tags(excluded["id"], 1, "Personal")
+
+        def deny_body(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and table == "notes" and column == "body":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.store.db.set_authorizer(deny_body)
+        try:
+            found = self.store.list("프로젝트 CAFE\u0301", tag="work")
+            self.assertEqual([note["id"] for note in found], [title_hit["id"]])
+            self.assertTrue(all("body" not in note for note in found))
+        finally:
+            self.store.db.set_authorizer(None)
+        self.assertEqual({note["id"] for note in self.store.list("프로젝트 Café")},
+                         {title_hit["id"], excluded["id"]})
+
+    def test_search_metadata_and_body_share_snapshot(self):
+        note = self.store.save("", 0, "old", "needle")
+        self.store.db.execute("PRAGMA journal_mode=WAL")
+        with closing(NotesStore(self.path)) as other:
+            changed = []
+
+            def update_before_body(sql):
+                if sql.startswith("SELECT body FROM notes") and not changed:
+                    changed.append(other.save(note["id"], 1, "new", "gone"))
+
+            self.store.db.set_trace_callback(update_before_body)
+            try:
+                found = self.store.list("needle")
+            finally:
+                self.store.db.set_trace_callback(None)
+            self.assertEqual(len(changed), 1)
+            self.assertEqual([(row["title"], row["revision"]) for row in found], [("old", 1)])
+            self.assertEqual(self.store.list("needle"), [])
+            self.assertEqual(self.store.get(note["id"]), changed[0])
+            self.assertFalse(self.store.db.in_transaction)
+
+    def test_failed_search_releases_read_snapshot(self):
+        note = self.store.save("", 0, "old", "needle")
+
+        def deny_body(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and table == "notes" and column == "body":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.store.db.set_authorizer(deny_body)
+        try:
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.store.list("needle")
+        finally:
+            self.store.db.set_authorizer(None)
+        self.assertFalse(self.store.db.in_transaction)
+        self.assertEqual([row["id"] for row in self.store.list("needle")], [note["id"]])
+
+    def test_search_limit_checked_before_reading_bodies(self):
+        self.store.db.executemany(
+            "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
+            [(f"{i:032x}", "", "needle", 1, i) for i in range(MAX_NOTES + 1)])
+
+        def deny_body(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and table == "notes" and column == "body":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        self.store.db.set_authorizer(deny_body)
+        try:
+            with self.assertRaisesRegex(NotesError, "limit"):
+                self.store.list("needle")
+        finally:
+            self.store.db.set_authorizer(None)
+        self.assertFalse(self.store.db.in_transaction)
+
     def test_list_limit_applies_even_if_no_body_matches(self):
         self.store.db.executemany(
             "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
