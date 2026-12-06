@@ -492,4 +492,47 @@ test("color code input rejects alpha, malformed or unsupported CSS, never silent
     // The lower-level strict HEX parser keeps its existing contract.
     assert.equal(math.color("rgb(1, 2, 3)"), null);
 });
+
+test("center crop returns the largest exact integer ratio rectangle without resizing", () => {
+    const cases = [
+        [1920,1080,1,1,1080,1080,420,0,420,0],
+        [1920,1080,9,16,603,1072,658,4,659,4],
+        [3840,2160,16,9,3840,2160,0,0,0,0],
+        [1080,1920,16,9,1072,603,4,658,4,659],
+        [1001,1000,4,4,1000,1000,0,0,1,0],
+        [101,100,8,6,100,75,0,12,1,13],
+        [10000000,10000000,10000000,10000000,10000000,10000000,0,0,0,0]
+    ];
+    for (const [w,h,rw,rh,cw,ch,l,t,r,b] of cases) {
+        const crop = math.centerCrop(w,h,rw,rh);
+        assert.equal(crop.ok,true);
+        assert.deepEqual([crop.width,crop.height,crop.left,crop.top,crop.right,crop.bottom],[cw,ch,l,t,r,b]);
+        assert.equal(crop.width*rh,crop.height*rw);
+        assert.equal(crop.left+crop.width+crop.right,w);
+        assert.equal(crop.top+crop.height+crop.bottom,h);
+        assert.ok(Math.abs(crop.left-crop.right)<=1 && Math.abs(crop.top-crop.bottom)<=1);
+        assert.ok(crop.width+rw/gcdForTest(rw,rh)>w || crop.height+rh/gcdForTest(rw,rh)>h);
+    }
+    function gcdForTest(a,b) { return b ? gcdForTest(b,a%b) : a; }
+    assert.equal(math.centerCrop("１，９２０","1080","16","9").text,"1920 × 1080");
+    assert.equal(math.centerCrop(1920,1080,1920,1080).ratio,"16:9");
+    for (const args of [[0,1080,1,1],[1920,1080,0,1],[1920,1080,1.5,1],[1920,1080,10000001,1],[3,3,16,9],[1,1,2,3],["bad",1080,1,1],[10000001,100,1,1]])
+        assert.equal(math.centerCrop(...args).ok,false);
+});
+test("center crop invariants for small dimensions and aspect ratios", () => {
+    for (let w=1;w<=16;w++) for(let h=1;h<=16;h++)
+        for(let a=1;a<=8;a++) for(let b=1;b<=8;b++) {
+            const c=math.centerCrop(w,h,a,b);
+            let best=0;
+            for(let x=1;x<=w;x++) if(x*b%a===0 && x*b/a<=h) best=x;
+            assert.equal(c.ok,best>0);
+            if(!best) continue;
+            assert.equal(c.width,best);
+            assert.equal(c.height,best*b/a);
+            assert.equal(c.left+c.width+c.right,w);
+            assert.equal(c.top+c.height+c.bottom,h);
+            assert.ok(Math.abs(c.left-c.right)<=1 && Math.abs(c.top-c.bottom)<=1);
+        }
+});
+
 console.log(`${count} calculation cases passed`);

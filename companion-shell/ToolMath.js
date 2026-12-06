@@ -229,6 +229,27 @@ function fitSize(widthText, heightText, maxWidthText, maxHeightText, allowUpscal
     return result;
 }
 
+// Largest integer rectangle with the exact requested aspect ratio. Reducing
+// the ratio first avoids discarding usable pixels for equivalent large ratios.
+// Odd leftover pixels go to the right/bottom, keeping the crop centered.
+function centerCrop(widthText, heightText, ratioWidthText, ratioHeightText) {
+    const width = number(widthText), height = number(heightText);
+    const rw = number(ratioWidthText), rh = number(ratioHeightText);
+    if (![width, height, rw, rh].every(n => Number.isInteger(n) && n >= 1 && n <= 10000000))
+        return failure("크기와 비율은 1~10,000,000 사이의 정수로 입력하세요.");
+    const divisor = gcd(rw, rh), a = rw / divisor, b = rh / divisor;
+    const multiple = Math.min(Math.floor(width / a), Math.floor(height / b));
+    if (multiple < 1) return failure("원본 안에 정확한 비율의 정수 픽셀 영역이 없습니다.");
+    const w = a * multiple, h = b * multiple;
+    const left = Math.floor((width - w) / 2), top = Math.floor((height - h) / 2);
+    const right = width - w - left, bottom = height - h - top;
+    return {ok:true, width:w, height:h, ratio:a + ":" + b,
+            sourceWidth:width, sourceHeight:height, left:left, top:top, right:right, bottom:bottom,
+            text:w + " × " + h,
+            boundsText:"왼쪽 " + left + " · 위 " + top + " · 오른쪽 " + right + " · 아래 " + bottom + " px",
+            coordinates:"x=" + left + ", y=" + top + ", w=" + w + ", h=" + h};
+}
+
 function percent(baseText, amountText, mode) {
     var base = number(baseText), amount = number(amountText);
     if (base === null) return failure(numberError(baseText));

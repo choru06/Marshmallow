@@ -491,6 +491,42 @@ Item {
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText, "2 × 3");
         }
+        function test_ratio_center_crop_exact_bounds_preview_and_copy() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            const mode = child("ratioAxis"), result = child("ratioResult");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            for (let i=0; i<4; i++) keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            compare(result.value,"1080 × 1080 px");
+            verify(result.detail.includes("왼쪽 420"));
+            const area = child("ratioCropArea");
+            verify(Math.abs(area.width-area.height)<0.01);
+            const copy = child("ratioCopyCropCoordinates");
+            click(copy);
+            compare(Quickshell.clipboardText,"x=420, y=0, w=1080, h=1080");
+            click(child("ratioCropPreset_9_16"));
+            compare(result.value,"603 × 1072 px");
+            verify(result.detail.includes("오른쪽 659"));
+            click(copy);
+            compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
+            typeInto("ratioCropWidth","0");
+            verify(!result.valid && !copy.visible && !child("ratioCropPreview").visible);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            tryCompare(mode,"currentValue","scale");
+            compare(result.value,"960 × 540 px");
+            keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            compare(child("ratioCropWidth").text,"0");
+            typeInto("ratioCropWidth","9");
+            widget.width=300; widget.height=240;
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            verify(copy.width>=48 && copy.height>=48);
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
+        }
         function test_copied_css_color_codes_round_trip_in_both_fields() {
             create(toolsComponent);
             click(child("toolTab_color"));
