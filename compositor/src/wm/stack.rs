@@ -16,6 +16,15 @@ pub struct Stack<T> {
     entries: Vec<Entry<T>>,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
+    /// Windows hidden by the last show-desktop action, bottom to top.
+    desktop_hidden: Vec<T>,
+}
+
+/// A single transactional change in the visible window set.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DesktopChange<T> {
+    Hidden(Vec<T>),
+    Restored(Vec<T>),
 }
 
 impl<T> Default for Stack<T> {
@@ -23,6 +32,7 @@ impl<T> Default for Stack<T> {
         Self {
             entries: Vec::new(),
             minimize_order: Vec::new(),
+            desktop_hidden: Vec::new(),
         }
     }
 }
@@ -60,6 +70,7 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     pub fn remove(&mut self, item: &T) -> bool {
         self.minimize_order.retain(|other| other != item);
+        self.desktop_hidden.retain(|other| other != item);
         match self.position(item) {
             Some(index) => {
                 self.entries.remove(index);
@@ -79,6 +90,9 @@ impl<T: Clone + PartialEq> Stack<T> {
         let Some(index) = self.position(item) else {
             return false;
         };
+        // An explicit minimize request supersedes the desktop batch, even
+        // if the window was already hidden by that batch.
+        self.desktop_hidden.retain(|other| other != item);
         if self.entries[index].minimized {
             return false;
         }
@@ -97,6 +111,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
         self.entries[index].minimized = false;
         self.minimize_order.retain(|other| other != item);
+        self.desktop_hidden.retain(|other| other != item);
         self.raise(item)
     }
 
@@ -144,6 +159,29 @@ impl<T: Clone + PartialEq> Stack<T> {
         true
     }
 
+    /// Hide the currently visible windows, or restore only those still owned
+    /// by the previous desktop action. Keep the stack order on restore, so
+    /// a window opened or explicitly raised meanwhile stays above them.
+    pub fn toggle_desktop(&mut self) -> DesktopChange<T> {
+        if !self.desktop_hidden.is_empty() {
+            let batch = std::mem::take(&mut self.desktop_hidden);
+            for item in &batch {
+                if let Some(index) = self.position(item) {
+                    self.entries[index].minimized = false;
+                }
+            }
+            self.minimize_order.retain(|item| !batch.contains(item));
+            DesktopChange::Restored(batch)
+        } else {
+            let batch: Vec<T> = self.visible_bottom_to_top().cloned().collect();
+            for item in &batch {
+                self.minimize(item);
+            }
+            self.desktop_hidden = batch.clone();
+            DesktopChange::Hidden(batch)
+        }
+    }
+
     /// Every window, minimized or not, from bottom to top.
     pub fn all(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().map(|entry| &entry.item)
@@ -152,7 +190,7 @@ impl<T: Clone + PartialEq> Stack<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::Stack;
+    use super::{DesktopChange, Stack};
 
     fn stack_of(items: &[u32]) -> Stack<u32> {
         let mut stack = Stack::default();
@@ -276,6 +314,67 @@ mod tests {
         assert!(!stack.cycle_visible(true));
         assert_eq!(visible(&stack), vec![1]);
         assert_eq!(stack.last_minimized(), Some(&2));
+    }
+
+    #[test]
+    fn show_desktop_restores_only_the_batch_in_original_order() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.minimize(&2);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1, 3, 4]));
+        assert!(visible(&stack).is_empty());
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![1, 3, 4]));
+        assert_eq!(visible(&stack), vec![1, 3, 4]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(stack.last_minimized(), Some(&2));
+    }
+
+    #[test]
+    fn desktop_restore_does_not_resurrect_closed_or_manually_hidden_windows() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.toggle_desktop();
+        assert!(stack.remove(&2));
+        assert!(!stack.minimize(&3));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![1, 4]));
+        assert_eq!(visible(&stack), vec![1, 4]);
+        assert!(!stack.contains(&2));
+        assert_eq!(stack.last_minimized(), Some(&3));
+    }
+
+    #[test]
+    fn new_and_individually_restored_windows_keep_their_order() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.toggle_desktop();
+        assert!(stack.restore(&1));
+        stack.push(4);
+        assert_eq!(visible(&stack), vec![1, 4]);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![2, 3]));
+        assert_eq!(visible(&stack), vec![2, 3, 1, 4]);
+        assert_eq!(stack.top_visible(), Some(&4));
+    }
+
+    #[test]
+    fn reopened_identity_does_not_rejoin_the_previous_batch() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.toggle_desktop();
+        stack.remove(&1);
+        stack.push(1);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Restored(vec![2]));
+        assert_eq!(visible(&stack), vec![2, 1]);
+    }
+
+    #[test]
+    fn empty_batch_never_restores_previously_minimized_windows() {
+        let mut stack = stack_of(&[1]);
+        stack.minimize(&1);
+        for _ in 0..2 {
+            assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![]));
+            assert!(visible(&stack).is_empty());
+        }
+        assert_eq!(stack.last_minimized(), Some(&1));
+        stack.restore(&1);
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
+        assert!(stack.restore(&1));
+        assert_eq!(stack.toggle_desktop(), DesktopChange::Hidden(vec![1]));
     }
 
     #[test]

@@ -109,6 +109,11 @@ impl State {
                 }
                 return FilterResult::Forward;
             }
+            // A consumed press owns the matching release. Ignore repeated
+            // presses even if modifiers or keyboard focus have since changed.
+            if state.suppressed_keys.contains(&keycode) {
+                return FilterResult::Intercept(None);
+            }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
             let Some(binding) = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms) else {
@@ -123,6 +128,9 @@ impl State {
             // A layer surface or an empty desktop must not consume the window
             // cycle shortcut or let it change the hidden stacking order.
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
+                return FilterResult::Forward;
+            }
+            if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
             state.suppressed_keys.push(keycode);
@@ -168,6 +176,7 @@ impl State {
                 }
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
+            Action::ToggleDesktop => self.toggle_desktop(),
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);
