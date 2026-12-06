@@ -118,6 +118,32 @@ impl<T: Clone + PartialEq> Stack<T> {
             .map(|entry| &entry.item)
     }
 
+    /// Cycle visible windows in stacking order without restoring minimized ones.
+    /// Forward moves the topmost window behind the other visible windows;
+    /// reverse brings the bottommost visible window to the top.
+    /// Minimized entries stay in their slots and keep their restore order.
+    pub fn cycle_visible(&mut self, reverse: bool) -> bool {
+        let slots: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| (!entry.minimized).then_some(index))
+            .collect();
+        if slots.len() < 2 {
+            return false;
+        }
+        if reverse {
+            for pair in slots.windows(2) {
+                self.entries.swap(pair[0], pair[1]);
+            }
+        } else {
+            for pair in slots.windows(2).rev() {
+                self.entries.swap(pair[0], pair[1]);
+            }
+        }
+        true
+    }
+
     /// Every window, minimized or not, from bottom to top.
     pub fn all(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().map(|entry| &entry.item)
@@ -201,6 +227,55 @@ mod tests {
         stack.minimize(&2);
         stack.remove(&2);
         assert_eq!(stack.last_minimized(), None);
+    }
+
+    #[test]
+    fn cycling_reaches_every_visible_window_and_wraps() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        for expected in [3, 2, 1, 4] {
+            assert!(stack.cycle_visible(false));
+            assert_eq!(stack.top_visible(), Some(&expected));
+        }
+        assert_eq!(visible(&stack), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn reverse_cycle_undoes_forward_cycle() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.cycle_visible(true));
+        assert_eq!(visible(&stack), vec![2, 3, 1]);
+        assert!(stack.cycle_visible(false));
+        assert_eq!(visible(&stack), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn cycling_skips_minimized_entries_and_preserves_restore_order() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        assert!(stack.minimize(&2));
+        assert!(stack.minimize(&5));
+        assert!(stack.cycle_visible(false));
+        assert_eq!(visible(&stack), vec![4, 1, 3]);
+        assert_eq!(stack.all().copied().collect::<Vec<_>>(), vec![4, 2, 1, 3, 5]);
+        assert_eq!(stack.last_minimized(), Some(&5));
+        assert!(stack.cycle_visible(true));
+        assert_eq!(visible(&stack), vec![1, 3, 4]);
+        assert!(stack.restore(&5));
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert_eq!(stack.top_visible(), Some(&5));
+    }
+
+    #[test]
+    fn cycling_empty_or_single_visible_stack_is_a_noop() {
+        let mut stack = stack_of(&[]);
+        assert!(!stack.cycle_visible(false));
+        assert!(!stack.cycle_visible(true));
+        stack.push(1);
+        stack.push(2);
+        stack.minimize(&2);
+        assert!(!stack.cycle_visible(false));
+        assert!(!stack.cycle_visible(true));
+        assert_eq!(visible(&stack), vec![1]);
+        assert_eq!(stack.last_minimized(), Some(&2));
     }
 
     #[test]

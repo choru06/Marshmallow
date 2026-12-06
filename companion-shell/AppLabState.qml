@@ -194,7 +194,9 @@ QtObject {
         if (!pending || token !== pending.token) return;
         inFlight = null;
         if (!result || typeof result !== "object" || Array.isArray(result) || result.ok !== true) {
-            fail(result && typeof result.message === "string" ? result.message : "실험실 작업을 마치지 못했습니다. 다시 시도해 주세요.");
+            fail(pending.op === "launch" && (!result || result.outcomeUnknown === true)
+                ? "앱 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요."
+                : result && typeof result.message === "string" ? result.message : "실험실 작업을 마치지 못했습니다. 다시 시도해 주세요.");
             return;
         }
         if (pending.op === "list") {

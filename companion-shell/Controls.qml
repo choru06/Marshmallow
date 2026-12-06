@@ -648,6 +648,7 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
@@ -871,6 +872,7 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        startupAppsExpanded = false;
         recentFilesExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
@@ -3401,6 +3403,173 @@ Item {
                                         onClicked: controls.openModule(modelData[0])
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                DisclosureRow {
+                    id: startupToggle
+                    objectName: "startupAppsToggle"
+                    visible: controls.stateModel.startupAppsAvailable === true
+                    text: qsTr("자동 시작 앱")
+                    label: text
+                    symbol: "apps"
+                    expanded: controls.startupAppsExpanded
+                    onClicked: controls.startupAppsExpanded = !controls.startupAppsExpanded
+                }
+                Reveal {
+                    expanded: controls.startupAppsExpanded && startupToggle.visible && controls.infoExpanded
+                    opener: () => { controls.startupAppsExpanded = true; }
+                    Group {
+                        id: startupCard
+                        objectName: "startupAppsCard"
+                        theme: controls.theme
+                        readonly property bool requested: controls.visible && controls.infoExpanded && controls.startupAppsExpanded && startupToggle.visible
+                        property int generation: 0
+                        property var snapshot: null
+                        property string choice: ""
+                        property string message: ""
+                        function validRow(row) {
+                            return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                                && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                                && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
+                        }
+                        function valid(value) {
+                            if (!value || !Array.isArray(value.selected) || value.selected.length > 20
+                                    || !Array.isArray(value.apps) || value.apps.length > 300 || typeof value.truncated !== "boolean"
+                                    || !value.selected.every(row => validRow(row) && typeof row.available === "boolean")
+                                    || !value.apps.every(validRow)) return false;
+                            const ids = value.selected.concat(value.apps).map(row => row.id);
+                            return new Set(ids).size === ids.length;
+                        }
+                        function start(kind, key) {
+                            if (!requested || startupRequest.running) return false;
+                            const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps"];
+                            let expected = [];
+                            if (kind !== "list") {
+                                if (!snapshot || !["add", "remove"].includes(kind)) return false;
+                                expected = snapshot.selected.map(row => row.id);
+                                if (kind === "add" && (expected.length >= 20 || !snapshot.apps.some(row => row.id === key))) return false;
+                                if (kind === "remove" && !expected.includes(key)) return false;
+                                args.push(kind, key, JSON.stringify(expected));
+                            }
+                            startupRequest.generation = generation;
+                            startupRequest.kind = kind;
+                            startupRequest.expected = kind === "add" ? expected.concat([key])
+                                : kind === "remove" ? expected.filter(id => id !== key) : [];
+                            choice = "";
+                            message = qsTr("확인하는 중입니다.");
+                            if (startupRequest.start(args)) return true;
+                            snapshot = null;
+                            message = qsTr("요청을 시작하지 못했습니다. 다시 시도하세요.");
+                            return false;
+                        }
+                        onRequestedChanged: {
+                            generation++;
+                            snapshot = null;
+                            choice = "";
+                            message = "";
+                            if (requested && !startupRequest.running) start("list", "");
+                        }
+                        BridgeProcess {
+                            id: startupRequest
+                            objectName: "startupAppsRequest"
+                            timeoutMs: 10000
+                            property int generation: -1
+                            property string kind: ""
+                            property var expected: []
+                            onFinished: result => {
+                                if (!startupCard.requested) return;
+                                if (generation !== startupCard.generation) {
+                                    Qt.callLater(() => startupCard.start("list", ""));
+                                    return;
+                                }
+                                if (!result.ok || !startupCard.valid(result.value)
+                                        || (kind !== "list" && JSON.stringify(result.value.selected.map(row => row.id)) !== JSON.stringify(expected))) {
+                                    startupCard.snapshot = null;
+                                    startupCard.message = result.message || qsTr("자동 시작 목록을 확인하지 못했습니다. 새로 고침하세요.");
+                                    return;
+                                }
+                                startupCard.snapshot = result.value;
+                                startupCard.message = kind !== "list" ? qsTr("저장했습니다. 다음 로그인부터 적용됩니다.") : "";
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            spacing: 8
+                            ToolLabel {
+                                theme: controls.theme
+                                text: qsTr("이 프로필로 다음 로그인할 때 선택한 앱을 한 번 실행합니다. 지금 실행 중인 앱은 닫지 않습니다.")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                heading: true
+                                text: startupCard.snapshot ? qsTr("자동 시작 앱 %1/20").arg(startupCard.snapshot.selected.length) : qsTr("자동 시작 앱")
+                            }
+                            Repeater {
+                                model: startupCard.snapshot ? startupCard.snapshot.selected : []
+                                ColumnLayout {
+                                    id: startupRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        text: startupRow.modelData.label + " (" + startupRow.modelData.id + ")"
+                                    }
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        visible: !startupRow.modelData.available
+                                        text: qsTr("설치된 앱을 찾을 수 없습니다.")
+                                    }
+                                    TouchButton {
+                                        objectName: "startupRemove_" + startupRow.modelData.id
+                                        theme: controls.theme
+                                        Layout.fillWidth: true
+                                        text: qsTr("자동 시작에서 제외")
+                                        label: startupRow.modelData.label + " · " + text
+                                        enabled: startupCard.requested && !startupRequest.running
+                                        onClicked: startupCard.start("remove", startupRow.modelData.id)
+                                    }
+                                }
+                            }
+                            ToolChoice {
+                                objectName: "startupAppChoice"
+                                theme: controls.theme
+                                label: qsTr("자동 시작에 추가할 앱")
+                                model: [{id:"", label:qsTr("앱 선택")}].concat(startupCard.snapshot
+                                    ? startupCard.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                                currentIndex: Math.max(0, model.findIndex(row => row.id === startupCard.choice))
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && !startupRequest.running
+                                onActivated: startupCard.choice = currentValue
+                            }
+                            TouchButton {
+                                objectName: "startupAppAdd"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("자동 시작에 추가")
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && startupCard.choice !== "" && !startupRequest.running
+                                onClicked: startupCard.start("add", startupCard.choice)
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: !!startupCard.snapshot && startupCard.snapshot.truncated
+                                text: qsTr("설치된 앱 중 처음 300개를 표시합니다.")
+                            }
+                            TouchButton {
+                                objectName: "startupAppsRefresh"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("새로 고침")
+                                enabled: startupCard.requested && !startupRequest.running
+                                onClicked: startupCard.start("list", "")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: startupCard.message !== ""
+                                text: startupCard.message
+                                Accessible.role: Accessible.AlertMessage
                             }
                         }
                     }

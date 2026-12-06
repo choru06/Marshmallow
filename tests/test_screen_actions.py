@@ -191,7 +191,8 @@ QtObject {
 """)
         for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
-        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
+        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
+                     "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
         for folder in (work, work.parent):
             shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
@@ -668,6 +669,19 @@ QtObject {
         self.complete(worker, {"ok": False, "message": "missing"})
         self.assertTrue(self.a.property("filePlaceMessage"))
         self.assertEqual(self.a.property("page"), "apps")
+
+    def test_literal_folder_uses_existing_cancelable_navigation_request(self):
+        self.a.setProperty("page", "apps")
+        self.assertTrue(call(self.a, "openFilePlace", "folder:~/Work/Case #1"))
+        request = self.a.findChild(QObject, "filePlaceRequest")
+        worker = request.findChild(QObject, "bridgeWorker")
+        self.assertEqual(value(worker, "command")[-2:], ["file-folder", "~/Work/Case #1"])
+        self.assertFalse(call(self.a, "openFilePlace", "folder:~/Other"))
+        call(self.a, "cancelFilePlace")
+        self.complete(worker, {"ok": False, "message": "late"})
+        self.assertEqual(self.a.property("filePlaceMessage"), "")
+        self.assertFalse(self.a.property("filePlaceBusy"))
+        self.assertFalse(call(self.a, "openFilePlace", "folder:"))
 
     def test_destroyed_screen_releases_its_mutation_for_another_output(self):
         self.a.setProperty("page", "controls")

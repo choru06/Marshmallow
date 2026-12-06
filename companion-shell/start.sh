@@ -65,7 +65,7 @@ for tool in qs python3 busctl; do
 done
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || fail 'Python 3.9 이상이 필요합니다.'
 for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml SystemWidget.qml SystemMetrics.qml SystemMetrics.js SystemMetricFeed.js \
-            standalone/NativeSwitcher.qml standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
+            standalone/NativeSwitcher.qml standalone/SwitcherLayout.js standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
             shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
@@ -87,7 +87,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml Syste
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml \
             window-state/WindowStateLogic.js \
-            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/LockScreen.qml standalone/LockScreenController.qml standalone/LockSurface.qml standalone/LockRouter.qml standalone/LockScreenSettings.qml standalone/lock_capability.py standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
+            standalone/StandaloneWindowMonitor.qml standalone/IdleInhibitState.qml standalone/LockScreen.qml standalone/LockScreenController.qml standalone/LockSurface.qml standalone/LockRouter.qml standalone/LockScreenSettings.qml standalone/lock_capability.py standalone/NightLightState.qml standalone/NightLightSettings.qml standalone/NightLightLogic.js standalone/ScreenIdleAdapter.qml standalone/StandaloneLogic.js standalone/WorkspacePresetState.qml standalone/WorkspacePresetLogic.js standalone/PolkitAgentGate.qml standalone/PolkitAgentHost.qml standalone/PolkitPrompt.qml standalone/PolkitLogic.js standalone/backend.py standalone/daemon.py standalone/gesture.sh standalone/session_profile.py standalone/session_diagnostics.py standalone/session_supervisor.py standalone/outputctl.py \
             pairing/backend/pairctl.py pairing/backend/windowpair.js \
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \

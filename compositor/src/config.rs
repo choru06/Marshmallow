@@ -27,6 +27,7 @@ pub enum Action {
     RestoreMinimized,
     ToggleMaximize,
     ToggleFullscreen,
+    CycleWindows { reverse: bool },
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -197,6 +198,8 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "restore-minimized" => Action::RestoreMinimized,
         "toggle-maximize" => Action::ToggleMaximize,
         "toggle-fullscreen" => Action::ToggleFullscreen,
+        "cycle-windows" => Action::CycleWindows { reverse: false },
+        "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => return Err(error(&format!("unknown action {other:?}"))),
@@ -262,7 +265,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 7] = [
+    let table: [(&str, Action); 9] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -270,6 +273,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Shift+M", Action::RestoreMinimized),
         ("Super+Up", Action::ToggleMaximize),
         ("Super+F", Action::ToggleFullscreen),
+        ("Alt+Tab", Action::CycleWindows { reverse: false }),
+        ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
     ];
     table
         .into_iter()
@@ -296,6 +301,42 @@ mod tests {
         assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
         assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
         assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn window_cycle_bindings_are_directional_and_configurable() {
+        let config = Config::default();
+        assert_eq!(
+            action_for(&config, "Alt+Tab"),
+            Some(Action::CycleWindows { reverse: false })
+        );
+        assert_eq!(
+            action_for(&config, "Alt+Shift+Tab"),
+            Some(Action::CycleWindows { reverse: true })
+        );
+        assert_eq!(action_for(&config, "Alt+Ctrl+Tab"), None);
+
+        let config = parse(
+            r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Super+Tab"
+            action = "cycle-windows"
+            [[binding]]
+            keys = "Super+Shift+Tab"
+            action = "cycle-windows-reverse"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(action_for(&config, "Alt+Tab"), None);
+        assert_eq!(
+            action_for(&config, "Super+Tab"),
+            Some(Action::CycleWindows { reverse: false })
+        );
+        assert_eq!(
+            action_for(&config, "Super+Shift+Tab"),
+            Some(Action::CycleWindows { reverse: true })
+        );
     }
 
     #[test]
