@@ -168,6 +168,110 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("liveRunning"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_selection_survives_refresh_only_for_same_identity(self):
+        from unittest.mock import patch
+
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        other = dict(row, pid=43, name="Firefox", rssBytes=4096)
+        state = {"rows": [row, other], "identities": {
+            42: dict(row, uid=1000, startTicks=10, device=1, inode=42),
+            43: dict(other, uid=1000, startTicks=11, device=1, inode=43)}}
+
+        def reader():
+            return dict(state, skipped=0, limited=False)
+
+        def wait_for_snapshot():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(30)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        wait_for_snapshot()
+        self.click("processRow42")
+        self.assertEqual(self.window.property("selectedPid"), 42)
+        old_token = self.window.property("selectedToken")
+
+        # CPU/RSS changes and reordering do not identify a different process.
+        state["rows"] = [dict(row, rssBytes=1024, cpuPercent=30.0), other]
+        self.host.refreshProcesses()
+        wait_for_snapshot()
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        self.assertEqual(self.window.property("selectedPid"), 42)
+        self.assertTrue(self.item("processRow42").property("highlighted"))
+        fresh_token = self.window.property("selectedToken")
+        self.assertNotEqual(fresh_token, old_token)
+        self.assertEqual(fresh_token, self.host.rows[1]["selectionToken"])
+        with patch("apps.native.process_host.StopRequest.prepare") as prepare:
+            self.assertFalse(self.host.prepareStop(42, old_token))
+            prepare.assert_not_called()
+
+        # PID reuse, even with the same name, must never inherit selection.
+        state["identities"] = dict(state["identities"])
+        state["identities"][42] = dict(state["identities"][42], startTicks=99)
+        self.host.refreshProcesses()
+        wait_for_snapshot()
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.assertEqual(self.window.property("selectedToken"), "")
+        self.assertFalse(self.item("stopProcess").property("enabled"))
+        self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
+
+        self.click("processRow42")
+        self.assertEqual(self.window.property("selectedPid"), 42)
+        self.host.searchProcesses("Firefox")
+        QTest.qWait(30)
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.host.searchProcesses("")
+        QTest.qWait(30)
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.click("processRow42")
+        self.assertEqual(self.window.property("selectedPid"), 42)
+        state["rows"] = [other]
+        state["identities"] = {43: state["identities"][43]}
+        self.host.refreshProcesses()
+        wait_for_snapshot()
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_selection_clears_on_refresh_failure(self):
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        calls = []
+
+        def reader():
+            calls.append(True)
+            if len(calls) > 1:
+                raise OSError("fixture failure")
+            return {"rows": [row], "identities": {
+                42: dict(row, uid=1000, startTicks=10, device=1, inode=42)},
+                "skipped": 0, "limited": False}
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(30)
+        self.click("processRow42")
+        self.assertEqual(self.window.property("selectedPid"), 42)
+        self.host.refreshProcesses()
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.failed)
+        self.assertEqual(self.window.property("selectedPid"), -1)
+        self.assertEqual(self.window.property("selectedToken"), "")
+        self.assertFalse(self.item("stopProcess").property("enabled"))
+        self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
+        self.assertEqual(self.warnings, [])
+
     def test_process_resource_view(self):
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,

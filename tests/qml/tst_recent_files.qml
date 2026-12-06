@@ -41,6 +41,38 @@ Item {
         function row(canOpen) {
             return {id: key, name: "한글.blend", folder: "/home/user/Documents", canOpen: canOpen};
         }
+        function test_favorite_folder_action_uses_visible_literal_path_only() {
+            let chosen = [];
+            card.favoriteReady = true;
+            card.addFavoriteFolder = path => { chosen = chosen.concat([path]); return true; };
+            card.requested = true;
+            const first = {id:key,name:"model.blend",folder:"/home/user/작업 #%",canOpen:true};
+            const second = {id:"b".repeat(64),name:"script.sh",folder:"/home/user/다른 작업",canOpen:false};
+            reply({ok:true,value:{rows:[first,second]}});
+            tryCompare(card,"busy",false);
+            const button = findChild(card,"recentFavoriteFolder_" + key);
+            verify(!!button);
+            tryVerify(() => button.visible && button.enabled && button.width >= 48 && button.height >= 48);
+            const serial = request.serial;
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(chosen,[first.folder]);
+            compare(request.serial,serial);
+            compare(opened,"");
+            compare(copied,"");
+            card.favoriteFolders = [first.folder];
+            tryCompare(button,"enabled",false);
+            compare(button.text,"등록됨");
+            verify(!card.favoriteRecord(key,first.folder));
+            verify(!card.favoriteRecord(second.id,first.folder));
+            findChild(card,"recentFilesSearch").text = "model";
+            verify(!card.favoriteRecord(second.id,second.folder));
+            findChild(card,"recentFilesSearch").text = "";
+            verify(card.favoriteRecord(second.id,second.folder));
+            compare(chosen,[first.folder,second.folder]);
+            card.requested = false;
+            verify(!card.favoriteRecord(second.id,second.folder));
+        }
         function test_explicit_read_and_file_open() {
             verify(!request.running);
             card.requested = true;

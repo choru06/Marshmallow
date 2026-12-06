@@ -93,6 +93,24 @@ Item {
             store.finish(true);
             compare(card.folders.length, 0);
         }
+        function test_external_folder_add_preserves_manual_draft_and_reports_failure() {
+            const input = findChild(card,"favoriteFolderPath");
+            input.text = "/home/user/다음 프로젝트";
+            verify(card.addPath("/home/user/현재 프로젝트"));
+            compare(worker.command.slice(-2),["validate","/home/user/현재 프로젝트"]);
+            reply({ok:true,value:{path:"/home/user/현재 프로젝트"}});
+            verify(store.savingSettings);
+            store.finish(false);
+            compare(input.text,"/home/user/다음 프로젝트");
+            compare(card.folders.length,0);
+            verify(card.addPath("/home/user/현재 프로젝트"));
+            reply({ok:true,value:{path:"/home/user/현재 프로젝트"}});
+            store.finish(true);
+            compare(card.folders,["/home/user/현재 프로젝트"]);
+            compare(input.text,"/home/user/다음 프로젝트");
+            verify(!card.addPath("/home/user/현재 프로젝트"));
+            verify(!request.running);
+        }
         function test_open_only_matches_selected_path_and_drops_closed_reply() {
             store.favoriteFolders = ["/home/user/Work #"];
             card.select("/not-saved");

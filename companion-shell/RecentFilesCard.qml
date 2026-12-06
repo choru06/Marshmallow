@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "RecentFileView.js" as FileView
 import "ListSync.js" as ListSync
+import "FavoriteFolderLogic.js" as Folders
 
 Group {
     id: card
@@ -62,6 +63,19 @@ Group {
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
     property var copyText: text => { Quickshell.clipboardText = text; }
+    // The control center owns the existing validated favorite-folder writer.
+    property var favoriteFolders: []
+    property bool favoriteReady: false
+    property var addFavoriteFolder: null
+    function favoriteCandidate(id, expected) {
+        return Folders.recentFolderCandidate(shownRows, id, expected, favoriteFolders);
+    }
+    function favoriteRecord(id, expected) {
+        if (!requested || busy || !favoriteReady || typeof addFavoriteFolder !== "function") return false;
+        const path = favoriteCandidate(id, expected);
+        if (!path) return false;
+        return addFavoriteFolder(path) === true;
+    }
 
     function validRows(value) {
         return Array.isArray(value) && value.length <= 20
@@ -414,6 +428,28 @@ Group {
                         text: "폴더 열기"
                         label: entry.record.name + "의 폴더 열기"
                         onClicked: card.select(entry.record.id, "folder")
+                    }
+                    TouchButton {
+                        objectName: "recentFavoriteFolder_" + entry.record.id
+                        theme: card.theme
+                        Layout.fillWidth: true
+                        visible: typeof card.addFavoriteFolder === "function"
+                        enabled: !card.busy && card.favoriteReady
+                            && !!card.favoriteCandidate(entry.record.id, entry.record.folder)
+                        text: card.favoriteFolders.includes(entry.record.folder) ? "등록됨" : "폴더 즐겨찾기"
+                        label: entry.record.folder + (card.favoriteFolders.includes(entry.record.folder)
+                            ? " 즐겨찾기 등록됨" : " 즐겨찾기에 추가")
+                        disabledReason: card.favoriteFolders.includes(entry.record.folder) ? "이미 등록된 폴더"
+                            : card.favoriteFolders.length >= Folders.limit ? "즐겨찾기 한도 도달"
+                            : !card.favoriteReady ? "설정 저장 상태를 확인하세요." : ""
+                        property var pressedTarget: null
+                        onPressed: pressedTarget = {id:entry.record.id, folder:entry.record.folder}
+                        onCanceled: pressedTarget = null
+                        onClicked: {
+                            const target = pressedTarget || {id:entry.record.id, folder:entry.record.folder};
+                            pressedTarget = null;
+                            card.favoriteRecord(target.id, target.folder);
+                        }
                     }
                     TouchButton {
                         objectName: "recentCopyName_" + entry.record.id
