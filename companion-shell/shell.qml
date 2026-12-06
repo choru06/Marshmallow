@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "weather" as Weather
 import "window-state/WindowStateLogic.js" as WindowLogic
 import "standalone/StandaloneLogic.js" as Standalone
+import "standalone" as StandaloneUi
 
 ShellRoot {
     id: root
@@ -107,6 +108,22 @@ ShellRoot {
             when: idleChoice.item !== null
         }
     }
+    // Standalone only: the session's polkit authentication agent (password
+    // prompts for privileged actions). Plasma keeps polkit-kde-agent.
+    StandaloneUi.PolkitAgentGate {
+        id: polkitAgent
+        standaloneMode: root.standaloneMode
+        theme: palette
+        outputName: root.activeOutput
+    }
+    // Night light lives in the standalone session only: Plasma and KWin keep
+    // their own night colour, so nothing here touches the display there.
+    Loader {
+        id: nightLightChoice
+        active: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
+        source: Quickshell.shellPath("standalone/NightLightState.qml")
+        Binding { target: nightLightChoice.item; property: "theme"; value: palette; when: nightLightChoice.item !== null }
+    }
     NotifierState {
         id: notifier
         standaloneMode: root.standaloneMode
@@ -129,6 +146,65 @@ ShellRoot {
         }
     }
     SystemClock { id: minuteClock; precision: SystemClock.Minutes }
+    // ---- Marshmallow lock screen (standalone only, opt-in) ------------------
+    // LockScreen.qml needs Quickshell.Wayland's session lock and
+    // Quickshell.Services.Pam. If either is missing the load fails, the router
+    // sees no native lock and every request keeps the swaylock path.
+    Loader {
+        id: nativeLockChoice
+        active: false
+        Component.onCompleted: {
+            if (!root.standaloneMode) return;
+            setSource(Quickshell.shellPath("standalone/LockScreen.qml"), {theme: palette, weather: currentWeather});
+            active = true;
+        }
+        onStatusChanged: if (status === Loader.Error)
+            console.info("Marshmallow: native lock screen unavailable; swaylock stays the lock provider.")
+    }
+    StandaloneUi.LockRouter {
+        id: lockRouter
+        theme: palette
+        nativeLock: root.standaloneMode && nativeLockChoice.status === Loader.Ready ? nativeLockChoice.item : null
+        onNotice: text => {
+            const scene = root.sceneFor("");
+            if (scene) scene.showNotice(text);
+        }
+    }
+    Connections {
+        target: root.standaloneMode ? root.taskMonitor : null
+        ignoreUnknownSignals: true
+        function onSessionRequested(request) { lockRouter.sessionRequest(request); }
+    }
+    // "미리 보기": the lock design in an ordinary window. Nothing is locked
+    // and nothing typed there is checked or kept.
+    Loader {
+        id: lockPreview
+        active: lockRouter.previewOpen
+        sourceComponent: FloatingWindow {
+            implicitWidth: 960
+            implicitHeight: 600
+            title: "마시멜로 잠금 화면 미리 보기"
+            color: palette.paper
+            visible: true
+            onVisibleChanged: if (!visible) lockRouter.previewOpen = false
+            StandaloneUi.LockSurface {
+                anchors.fill: parent
+                theme: palette
+                weather: currentWeather
+                preview: true
+                userName: Quickshell.env("USER") || ""
+            }
+            TouchButton {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 16
+                theme: palette
+                text: "미리 보기 닫기"
+                symbol: "dismiss"
+                onClicked: lockRouter.previewOpen = false
+            }
+        }
+    }
     CaptureState {
         id: sharedCapture
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
@@ -318,6 +394,11 @@ ShellRoot {
             const scene = root.sceneFor("");
             if (scene) scene.runAction("session", "lock");
         }
+        // For the bridge's suspend recheck and the sleep guards. "secure" is
+        // only ever the compositor's confirmation of the Marshmallow lock.
+        // There is deliberately no unlock request here.
+        function lockState(): string { return lockRouter.lockState; }
+        function lockForSleep(): string { return lockRouter.lockForSleep(); }
         function toggleDock(): void {
             const scene = root.sceneFor("");
             if (scene) scene.toggleDock();
@@ -350,6 +431,7 @@ ShellRoot {
             notificationState: notifier
             idleInhibit: idleChoice.item
             powerPolicy: root.standaloneMode ? autoPower : null
+            nightLight: nightLightChoice.item
             appLab: appLaboratory
             weather: currentWeather
             notify: notifyCenter.item
@@ -365,6 +447,7 @@ ShellRoot {
             taskMonitor: root.taskMonitor
             activeOutput: root.activeOutput
             imeOutput: root.imeOutput
+            lockRouter: lockRouter
         }
     }
 }

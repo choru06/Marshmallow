@@ -101,7 +101,16 @@ test('capability answers only add features and report whether shortcuts are know
     assert.equal(ready.windowState, true, 'a found module is never turned off');
     assert.equal(ready.pairing, true);
     assert.deepEqual(plain(queue.capabilities(null, null)), {shortcuts: [], homeAction: '', modules: [], session: [],
-        capture: false, pairing: false, windowState: false, notifications: false, complete: false});
+        nativeSuspend: false, capture: false, pairing: false, windowState: false, notifications: false, complete: false});
+});
+
+test('the Marshmallow lock suspend permission is standalone-only and revocable', () => {
+    const answer = nativeSuspend => ({ok: true, value: {session: ['lock'], nativeSuspend, pending: []}});
+    assert.equal(queue.capabilities({}, answer(true), true).nativeSuspend, true);
+    assert.equal(queue.capabilities({}, answer(true), false).nativeSuspend, false, 'never in Plasma');
+    assert.equal(queue.capabilities({nativeSuspend: true}, answer(false), true).nativeSuspend, false, 'a later answer revokes it');
+    assert.equal(queue.capabilities({nativeSuspend: true}, {ok: false}, true).nativeSuspend, false, 'a failed probe revokes it');
+    assert.equal(queue.capabilities({}, answer('yes'), true).nativeSuspend, false);
 });
 
 test('partial capability replies merge names rather than replacing equally sized lists', () => {
@@ -159,6 +168,27 @@ test('session actions cannot enter the delayed action queue', () => {
         [['brightness', '60'], ['volume', '70']]);
 });
 
+test('changing the microphone discards only pending microphone gain writes', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function discardPendingMicLevels(');
+    const end = source.indexOf('\n    }', start);
+    assert.ok(start >= 0 && end > start);
+    const scope = {actionQueue: [['volume', '20'], ['mic-volume', '80'], ['wifi', 'on'], ['mic-volume', '30'], ['sound', 'mute']]};
+    const original = scope.actionQueue;
+    const discard = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return discardPendingMicLevels;}')(scope);
+    discard();
+    assert.deepEqual(scope.actionQueue, [['volume', '20'], ['wifi', 'on'], ['sound', 'mute']]);
+    assert.equal(original.length, 5);
+    discard();
+    assert.deepEqual(scope.actionQueue, [['volume', '20'], ['wifi', 'on'], ['sound', 'mute']]);
+    assert.match(source, /onMicrophoneTargetChanged: discardPendingMicLevels\(\)/);
+    assert.match(source, /onMicrophoneSelectionBusyChanged: if \(microphoneSelectionBusy\) discardPendingMicLevels\(\)/);
+    const runStart = source.indexOf('    function runAction(');
+    const runEnd = source.indexOf('\n    }', runStart);
+    const run = new Function('scope', 'with (scope) {' + source.slice(runStart, runEnd + 6) + '; return runAction;}')({microphoneSelectionBusy: true});
+    assert.equal(run('mic-volume', '95'), false);
+});
+
 test('production session dispatch refuses busy requests in Plasma and standalone', () => {
     const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
     const start = source.indexOf('    function runAction(');
@@ -172,7 +202,7 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 const pending = busy === 'queue' ? [['volume', '65']] : [];
                 const calls = [];
                 const scope = {
-                    standaloneMode, sessionActions: kinds, actionMessage: '',
+                    standaloneMode, sessionActions: kinds, actionMessage: '', lockRouter: null, page: '', microphoneSelectionBusy: false,
                     action: {running: busy === 'running', mutationToken: busy === 'mutationToken' ? 1 : 0},
                     actionQueue: pending.slice(), deviceState: {mutationBusy: busy === 'shared'},
                     ActionQueue: queue, deviceActionBlocked: () => false,
@@ -191,6 +221,16 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 assert.deepEqual(calls, []);
                 assert.equal(run('session', kind), true);
                 assert.deepEqual(calls, [['session', kind]]);
+                // The Marshmallow lock takes lock/suspend only in standalone mode,
+                // after the same busy checks; everything else keeps the bridge.
+                const routed = [];
+                scope.lockRouter = {handles: k => k === 'lock' || k === 'suspend', request(k) { routed.push(k); return true; }};
+                calls.length = 0;
+                assert.equal(run('session', kind), true);
+                const native = standaloneMode && (kind === 'lock' || kind === 'suspend');
+                assert.deepEqual(routed, native ? [kind] : []);
+                assert.deepEqual(calls, native ? [] : [['session', kind]]);
+                scope.lockRouter = null;
             }
         }
     }
