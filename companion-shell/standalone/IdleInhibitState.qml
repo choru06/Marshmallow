@@ -15,6 +15,13 @@ Scope {
     property string mode: ""
     property double screenDeadline: 0
     property double lastScreenTick: 0
+    // The system helper owns its actual monotonic deadline. These values
+    // are only a local, approximate readout after its active acknowledgement.
+    property double systemDeadline: 0
+    property double lastSystemTick: 0
+    readonly property int remainingMinutes: phase !== "active" ? 0
+        : mode === "screen" ? Math.max(0, Math.ceil((screenDeadline-lastScreenTick)/60000))
+        : mode === "system" ? Math.max(0, Math.ceil((systemDeadline-lastSystemTick)/60000)) : 0
     readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable
     onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
     function startScreen(duration) {
@@ -43,11 +50,22 @@ Scope {
         lastScreenTick=now;
         if (now>=screenDeadline) releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
     }
+    function tickSystem(now) {
+        if (mode!=="system" || phase!=="active" || !Number.isFinite(now)) return;
+        if (now<lastSystemTick) systemDeadline-=lastSystemTick-now;
+        lastSystemTick=now;
+        // A wall-clock jump is not evidence that the logind FD was released.
+        // Only the helper's terminal reply/exit can change this lease's phase.
+    }
     Timer {
         interval:1000
         repeat:true
-        running:lease.screenRequested
-        onTriggered:lease.tickScreen(Date.now())
+        running:lease.screenRequested || (lease.mode==="system" && lease.phase==="active")
+        onTriggered: {
+            const now=Date.now();
+            if (lease.screenRequested) lease.tickScreen(now);
+            else lease.tickSystem(now);
+        }
     }
     property int ticket: 0
     readonly property bool busy: phase !== "idle" || worker.running
@@ -80,6 +98,8 @@ Scope {
         if (!value || value.version!==1 || value.kind!=="idle-inhibit") return;
         if (value.state==="active" && phase==="starting" && value.minutes===minutes) {
             startup.stop();
+            lastSystemTick=Date.now();
+            systemDeadline=lastSystemTick+minutes*60000;
             phase="active";
             message=minutes+"분 동안 시스템 유휴 절전 억제 중";
         } else if (["expired","unavailable","cancelled"].includes(value.state)) {
@@ -99,6 +119,8 @@ Scope {
         phase="idle";
         mode="";
         minutes=0;
+        systemDeadline=0;
+        lastSystemTick=0;
     }
     Process {
         id: worker

@@ -134,6 +134,31 @@ async fn private_bus_reports_sleep_resume_and_active_changes_without_duplicates(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn private_bus_forwards_only_this_sessions_lock_and_unlock_requests() {
+    let bus = PrivateBus::start();
+    let state = State::default();
+    state.active.store(true, Ordering::SeqCst);
+    let server = fixture(&bus, &state).await;
+    let client = bus.client().await;
+    let stranger = bus.client().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let task = tokio::spawn(async move {
+        stream(&client, |value| tx.send(value.clone()).map_err(io::Error::other)).await
+    });
+    assert_eq!(next(&mut rx).await["available"], true);
+    // Another sender, another session or another interface is not a request.
+    stranger.emit_signal(None::<&str>, TARGET, SESSION, "Unlock", &()).await.unwrap();
+    server.emit_signal(None::<&str>, OTHER, SESSION, "Unlock", &()).await.unwrap();
+    server.emit_signal(None::<&str>, TARGET, MANAGER, "Unlock", &()).await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(100), rx.recv()).await.is_err());
+    server.emit_signal(None::<&str>, TARGET, SESSION, "Lock", &()).await.unwrap();
+    assert_eq!(next(&mut rx).await, json!({"version":1,"kind":"session-request","request":"lock"}));
+    server.emit_signal(None::<&str>, TARGET, SESSION, "Unlock", &()).await.unwrap();
+    assert_eq!(next(&mut rx).await, json!({"version":1,"kind":"session-request","request":"unlock"}));
+    task.abort();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn remote_or_changed_session_is_not_adopted() {
     let bus = PrivateBus::start();
     let state = State::default();

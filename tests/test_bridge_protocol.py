@@ -316,6 +316,76 @@ class BridgeProtocolTests(unittest.TestCase):
                     bridge.main(["settings", "kcm_keys"])
                 launch.assert_not_called()
 
+    def test_plasma_session_actions_follow_xdg_data_dirs_rules(self):
+        # XDG: an empty XDG_DATA_DIRS means the default, and relative entries are
+        # ignored rather than resolved against the helper's working directory.
+        service = "dbus-1/services/org.kde.LogoutPrompt.service"
+        for value, present in (("", "/usr/share/" + service),
+                               ("share:/usr/share", "share/" + service)):
+            with self.subTest(xdg_data_dirs=value), \
+                    patch.dict(os.environ, {"XDG_DATA_DIRS": value}, clear=True), \
+                    patch.object(bridge.shutil, "which", return_value=None), \
+                    patch.object(bridge, "shortcut_names", return_value=[]), \
+                    patch.object(bridge, "pairing_available", return_value=False), \
+                    patch.object(bridge.os.path, "isfile", side_effect=lambda path: path == present):
+                expected = ["logout", "reboot", "shutdown"] if present.startswith("/") else []
+                self.assertEqual(bridge.capabilities()["session"], expected)
+
+    def test_default_app_selection_revalidates_and_never_launches_an_app(self):
+        class App:
+            def __init__(self, key, label, show=True, uris=True):
+                self.key, self.label, self.show, self.uris = key, label, show, uris
+            def get_id(self): return self.key
+            def get_display_name(self): return self.label
+            def should_show(self): return self.show
+            def supports_uris(self): return self.uris
+            def set_as_default_for_type(self, mime):
+                writes.append((mime, self.key))
+                current[mime] = self
+                return True
+        mime = "application/pdf"
+        a, b = App("a.desktop", "A"), App("b.desktop", "B")
+        hidden = App("hidden.desktop", "Hidden", show=False)
+        invalid = App("../unsafe.desktop", "Invalid")
+        writes, current = [], {mime: a}
+        class Provider:
+            @staticmethod
+            def get_default_for_type(mime, uris): return current.get(mime)
+            @staticmethod
+            def get_recommended_for_type(mime): return [a, b, hidden, invalid, b]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmp, "MARSHMALLOW_STANDALONE": "1"}, clear=True), \
+                patch.object(bridge, "default_app_api", return_value=Provider):
+            result = bridge.main(["default-app", mime])
+            self.assertEqual(result["current"]["id"], "a.desktop")
+            self.assertEqual([row["id"] for row in result["apps"]], ["a.desktop", "b.desktop"])
+            for args in (["set-default-app", mime, "b.desktop", ""],
+                         ["set-default-app", mime, "hidden.desktop", "a.desktop"],
+                         ["set-default-app", mime, "../unsafe.desktop", "a.desktop"],
+                         ["set-default-app", "application/x-executable", "b.desktop", "a.desktop"]):
+                with self.subTest(args=args), self.assertRaises(bridge.BridgeError):
+                    bridge.main(args)
+            self.assertEqual(writes, [])
+            result = bridge.main(["set-default-app", mime, "b.desktop", "a.desktop"])
+            self.assertEqual(result["current"]["id"], "b.desktop")
+            self.assertEqual(writes, [(mime, "b.desktop")])
+            bridge.main(["set-default-app", mime, "b.desktop", "b.desktop"])
+            self.assertEqual(len(writes), 1)
+            with patch.object(a, "set_as_default_for_type", return_value=True):
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["set-default-app", mime, "a.desktop", "b.desktop"])
+                self.assertEqual(error.exception.code, "association-unconfirmed")
+            lock = Path(tmp) / "marshmallow-default-apps.lock"
+            with lock.open("rb") as fd:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["set-default-app", mime, "a.desktop", "b.desktop"])
+            self.assertEqual(len(writes), 1)
+            scheme = "x-scheme-handler/https"
+            b.uris = False
+            self.assertEqual([row["id"] for row in bridge.main(["default-app", scheme])["apps"]], ["a.desktop"])
+
     def reply(self, payload):
         with patch.object(bridge, "output", return_value=json.dumps(payload)):
             return bridge.dbus("service", "/path", "interface", "method")

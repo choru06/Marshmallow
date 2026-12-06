@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+// Keyboard movement between pinned apps across shortcuts-widget pages.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const load = require("./qml_js_loader.js");
+const nav = load("ShortcutsNavigation.js");
+
+// 8 pins, 5 per page (a 6-cell card minus the pager), 3 columns:
+// page 0: 0 1 2 / 3 4 [pager]    page 1: 5 6 7
+test("left and right step through pins and cross page edges", () => {
+    assert.equal(nav.target("right", 0, 8, 5, 3), 1);
+    assert.equal(nav.target("right", 4, 8, 5, 3), 5);
+    assert.equal(nav.target("left", 5, 8, 5, 3), 4);
+    assert.equal(nav.target("left", 0, 8, 5, 3), -1, "the first pin does not wrap");
+    assert.equal(nav.target("right", 7, 8, 5, 3), -1, "the last pin does not wrap");
+});
+
+test("home and end reach the first and last pin on any page", () => {
+    assert.equal(nav.target("home", 6, 8, 5, 3), 0);
+    assert.equal(nav.target("end", 1, 8, 5, 3), 7);
+    assert.equal(nav.target("home", 0, 8, 5, 3), -1);
+    assert.equal(nav.target("end", 7, 8, 5, 3), -1);
+});
+
+test("up and down keep the column and continue on the next page", () => {
+    assert.equal(nav.target("down", 1, 8, 5, 3), 4);
+    assert.equal(nav.target("down", 2, 8, 5, 3), 4, "an empty cell below falls back to the last pin of the row");
+    assert.equal(nav.target("down", 4, 8, 5, 3), 6, "the bottom row continues on the next page, same column");
+    assert.equal(nav.target("down", 3, 8, 5, 3), 5);
+    assert.equal(nav.target("up", 4, 8, 5, 3), 1);
+    assert.equal(nav.target("up", 6, 8, 5, 3), 4, "the top row continues on the previous page's bottom row");
+    assert.equal(nav.target("up", 7, 8, 5, 3), 2, "an empty cell above steps up one more row");
+    assert.equal(nav.target("up", 0, 8, 5, 3), -1);
+    assert.equal(nav.target("down", 7, 8, 5, 3), -1);
+});
+
+test("a short next page clamps the column to its last pin", () => {
+    // 6 pins, 5 per page: page 1 holds only pin 5.
+    assert.equal(nav.target("down", 4, 6, 5, 3), 5);
+});
+
+test("one wide row and a single page", () => {
+    assert.equal(nav.target("down", 1, 3, 4, 8), -1);
+    assert.equal(nav.target("right", 1, 3, 4, 8), 2);
+    assert.equal(nav.target("down", 2, 7, 5, 8), 6, "wider than the page: one row per page");
+    assert.equal(nav.target("up", 6, 7, 5, 8), 1);
+});
+
+test("bad input and unknown keys do not move", () => {
+    assert.equal(nav.target("tab", 0, 3, 4, 2), -1);
+    assert.equal(nav.target("right", -1, 3, 4, 2), -1);
+    assert.equal(nav.target("right", 3, 3, 4, 2), -1);
+    assert.equal(nav.target("right", 0, 0, 4, 2), -1);
+    assert.equal(nav.target("right", 0, 3, 0, 2), -1);
+    assert.equal(nav.target("down", 0, 3, 2, 0), 1, "zero columns behaves as one column");
+});

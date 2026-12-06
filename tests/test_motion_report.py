@@ -67,6 +67,36 @@ class MotionReport(unittest.TestCase):
                     self.assertEqual(report.main([str(path), "--require-island-geometry", "--json"]), code)
                 self.assertEqual(json.loads(output.getvalue())["islandGeometryPass"], code == 0)
 
+    def test_finish_cache_gate_requires_visible_held_samples_and_sanitizes_counts(self):
+        raw = sample()
+        raw["context"].update(channel="island", source="live", scenario="morph", captureTargetHz=120)
+        raw["ownerGeometry"] = {"widthChanges": 0, "heightChanges": 0, "morphRuns": 2}
+        self.assertFalse(report.island_finish_cache_pass(report.one_report(raw)))
+        raw["finishRaster"] = {"visibleSamples": 8, "heldSamples": 8, "comparedPairs": 6, "rasterChanges": 0,
+                               "paintedDuringMorph": 2, "private": "secret"}
+        result = report.one_report(raw)
+        self.assertTrue(report.island_finish_cache_pass(result))
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertEqual(result["finishRaster"]["paintedDuringMorph"], 2)
+        for changed in (dict(visibleSamples=0, heldSamples=0, comparedPairs=0), dict(heldSamples=7),
+                        dict(rasterChanges=1), dict(comparedPairs=0),
+                        dict(visibleSamples=1, heldSamples=1, comparedPairs=0)):
+            data = dict(raw, finishRaster=dict(raw["finishRaster"], **changed))
+            self.assertFalse(report.island_finish_cache_pass(report.one_report(data)))
+        for changed in (dict(visibleSamples=9), dict(heldSamples=9), dict(rasterChanges=8), dict(comparedPairs=8),
+                        dict(paintedDuringMorph=True), dict(paintedDuringMorph=-1)):
+            data = dict(raw, finishRaster=dict(raw["finishRaster"], **changed))
+            with self.assertRaises(ValueError):
+                report.one_report(data)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "finish.json"
+            for data, code in ((raw, 0), (dict(raw, finishRaster=dict(raw["finishRaster"], rasterChanges=1)), 1)):
+                path.write_text(json.dumps(data), encoding="utf-8")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(report.main([str(path), "--require-island-finish-cache", "--json"]), code)
+                self.assertEqual(json.loads(output.getvalue())["islandFinishCachePass"], code == 0)
+
     def test_rejects_invalid_report(self):
         for key,value in [("version",2),("version",True),("targetHz",float("nan")),
                           ("intervals",[]),("intervals",[1]*241),("intervals",[True]),

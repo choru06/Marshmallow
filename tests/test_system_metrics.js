@@ -66,4 +66,16 @@ test("invalid or unsafe memory counters cannot appear as RAM usage", () => {
     assert.deepEqual({...metrics.reading(first, next, "MemTotal: invalid")},
         {cpuPercent: 50, memPercent: null, memUsedMb: null, memTotalMb: null});
 });
+test("sparkline history keeps a fixed window and skips invalid samples", () => {
+    let history = [];
+    for (const value of [10, NaN, -1, null, undefined, "x", 150, 20]) history = metrics.pushSample(history, value, 3);
+    assert.deepEqual([...history], [10, 100, 20]);
+    history = metrics.pushSample(history, 30, 3);
+    assert.deepEqual([...history], [100, 20, 30]);
+    const original = [1, 2];
+    metrics.pushSample(original, 3, 5);
+    assert.deepEqual(original, [1, 2]);
+    assert.equal(metrics.trendSummary([5], "CPU"), "");
+    assert.equal(metrics.trendSummary([12.4, 80, 40], "CPU"), "CPU 최근 1분 최저 12%, 최고 80%");
+});
 console.log(count + " system metrics tests passed");

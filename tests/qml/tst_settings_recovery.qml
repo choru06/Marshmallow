@@ -16,6 +16,8 @@ Item {
     Component { id: memoState; QtObject { property var theme: null; property string page: "memo" } }
     Component { id: memoFactory; Shell.Memo { width: 300; height: 300 } }
     Component { id: cardFactory; Shell.AppearanceSettings { width: 460 } }
+    Component { id: presetFactory; Shell.PresetSettings { width: 300; backupOpen: true } }
+    Component { id: islandFactory; Shell.IslandSettings { width: 460 } }
 
     TestCase {
         name: "SettingsRecovery"
@@ -120,6 +122,54 @@ Item {
             reply(theme, 0, {ok: true, path: path + ".last-good"});
             compare(theme.lastGoodAvailable, true);
             compare(theme.rescueBusy, false);
+        }
+        function test_manual_recovery_backup_uses_saved_file_and_reports_outcome() {
+            const theme = config(precious);
+            const page = createTemporaryObject(presetFactory, root, {theme:theme});
+            verify(page !== null);
+            const button = findChild(page,"createRecoveryBackup");
+            const status = findChild(page,"manualBackupStatus");
+            verify(button.visible);
+            verify(button.enabled);
+            verify(theme.createRecoveryBackup());
+            compare(rescueOf(theme).command[4],"backup");
+            compare(rescueOf(theme).command[5],path);
+            verify(!button.enabled);
+            verify(!theme.createRecoveryBackup());
+            reply(theme,1,{ok:false,error:"space"});
+            compare(theme.manualBackupState,"failed");
+            verify(status.text.includes("확인하지 못했습니다"));
+            verify(button.enabled);
+            verify(theme.createRecoveryBackup());
+            reply(theme,0,{ok:true,path:path+".last-good"});
+            compare(theme.manualBackupState,"saved");
+            verify(status.text.includes("만들었습니다"));
+            compare(TestFileStore.writes.length,0);
+            compare(TestFileStore.files[path],precious);
+            theme.memoDraft = "미저장 메모";
+            verify(!button.enabled);
+            verify(status.text.includes("먼저 저장하세요"));
+            verify(!theme.createRecoveryBackup());
+            theme.memoDraft = null;
+            verify(button.enabled);
+            page.destroy();
+            wait(0);
+        }
+        function test_manual_recovery_backup_preserves_existing_good_copy_on_fresh_start() {
+            const theme = config("{}");
+            verify(theme.createRecoveryBackup());
+            compare(rescueOf(theme).command[4],"seed");
+            reply(theme,0,{ok:true,path:path+".last-good",kept:true});
+            compare(theme.manualBackupState,"kept");
+            compare(TestFileStore.files[path],"{}");
+            compare(TestFileStore.writes.length,0);
+            theme.destroy();
+            wait(0);
+            const broken = config("{oops");
+            verify(!broken.createRecoveryBackup());
+            reply(broken,0,{ok:true,lastGood:true});
+            verify(!broken.createRecoveryBackup());
+            compare(broken.manualBackupState,"");
         }
         function test_defaults_never_replace_a_last_good_copy() {
             // No file (a fresh install), a file holding only defaults, and a
@@ -612,6 +662,59 @@ Item {
             compare(disk.timerSession, null);
             compare(timer.quietRestore, null);
             compare(timer.completions, 1, "the completion is not repeated");
+        }
+        function test_applied_preset_is_marked_with_a_check() {
+            const theme = config(JSON.stringify({schemaVersion: 5}));
+            const page = createTemporaryObject(presetFactory, root, {theme: theme});
+            const mark = findChild(page, "presetCurrent_focus");
+            verify(mark !== null);
+            compare(mark.visible, false);
+            verify(theme.applyPreset("focus"));
+            tryCompare(mark, "visible", true, 3000);
+            compare(findChild(page, "presetCurrent_soft").visible, false, "only the preset in effect");
+            verify(findChild(page, "preset_focus").Accessible.description.indexOf("지금 적용됨") === 0);
+            tryCompare(theme, "savingSettings", false, 3000);
+            verify(theme.setOption("flavour", "Strawberry"));
+            tryCompare(mark, "visible", false, 3000);
+            page.destroy();
+            wait(0);
+        }
+        function test_island_settings_reset_asks_twice_and_restores_defaults() {
+            const theme = config(JSON.stringify({schemaVersion: 5, islandWidth: 440, islandSize: "large",
+                islandShowMedia: false, mediaSeekStep: 30}));
+            const page = createTemporaryObject(islandFactory, root, {theme: theme});
+            const reset = findChild(page, "resetIslandSettings");
+            verify(reset.enabled);
+            verify(reset.height >= 48);
+            mouseClick(reset);
+            compare(page.confirmReset, true);
+            compare(theme.editingOptions.islandWidth, 440, "the first tap only asks");
+            verify(reset.text.indexOf("확인") >= 0);
+            mouseClick(reset);
+            tryCompare(theme.editingOptions, "islandWidth", 360, 3000);
+            compare(theme.editingOptions.islandSize, "standard");
+            compare(theme.editingOptions.islandShowMedia, true);
+            compare(theme.editingOptions.mediaSeekStep, 10);
+            tryCompare(reset, "enabled", false, 3000);
+            compare(page.confirmReset, false);
+            page.destroy();
+            wait(0);
+        }
+        function test_island_choice_label_stacks_above_its_choices_when_narrow() {
+            const theme = config(JSON.stringify({schemaVersion: 5}));
+            const page = createTemporaryObject(islandFactory, root, {theme: theme, width: 320});
+            wait(20);
+            const row = findChild(page, "islandSizeRow");
+            const label = findChild(page, "islandSizeLabel");
+            const choice = findChild(page, "islandSizeChoice");
+            compare(row.columns, 1);
+            verify(choice.mapToItem(row, 0, 0).y >= label.mapToItem(row, 0, label.height).y - 0.5, "choices sit below the label");
+            compare(choice.width, row.width, "choices keep the full width");
+            page.width = 460;
+            wait(20);
+            compare(row.columns, 2);
+            page.destroy();
+            wait(0);
         }
         function test_paused_timer_resumes_paused() {
             const theme = config(JSON.stringify({schemaVersion: 5}));

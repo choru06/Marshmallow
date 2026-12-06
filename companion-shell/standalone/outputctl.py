@@ -8,6 +8,7 @@ No enable/disable, mode changes, arbitrary compositor commands or config edits.
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -189,6 +190,12 @@ def check_identity(backend,original,state):
         raise ValueError("mode/position changed; manual recovery required")
 
 
+def state_fingerprint(backend, state):
+    """Bind a GUI gesture to the exact read-only state it displayed."""
+    payload = json.dumps([backend, state], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def matches_settings(state,scale,rotation):
     return abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation
 
@@ -319,10 +326,15 @@ def main(argv=None):
     parser.add_argument("--rotation",choices=ROTATIONS)
     parser.add_argument("--apply",action="store_true",help="apply then require TTY confirmation; default is preview")
     parser.add_argument("--gui-confirm", action="store_true")
+    parser.add_argument("--expected-state", help="state fingerprint from --preview (required for GUI apply)")
     parser.add_argument("--preview", action="store_true", help="emit display eligibility for Controls")
     args=parser.parse_args(argv)
     if args.gui_confirm and not args.apply:
         parser.error("--gui-confirm requires --apply")
+    if args.gui_confirm and not args.expected_state:
+        parser.error("--gui-confirm requires --expected-state from --preview")
+    if args.expected_state is not None and (not args.apply or not re.fullmatch(r"[a-f0-9]{64}", args.expected_state)):
+        parser.error("--expected-state requires --apply and a valid preview fingerprint")
     try:
         backend=os.environ.get("MARSHMALLOW_COMPOSITOR")
         if os.environ.get("MARSHMALLOW_STANDALONE")!="1" or backend not in BACKENDS or not os.environ.get("WAYLAND_DISPLAY"):
@@ -333,6 +345,8 @@ def main(argv=None):
                 raise ValueError("an output name is required")
             reason = apply_reason(backend, states)
             value = {"backend": backend, "outputs": states, "canApply": not reason, "reason": reason}
+            if args.preview and not reason:
+                value["expectedState"] = state_fingerprint(backend, states[0])
             print(json.dumps({"ok": True, "value": value} if args.preview else value, ensure_ascii=False))
             return 0
         matches=[s for s in states if s["name"]==args.output]
@@ -357,7 +371,10 @@ def main(argv=None):
             # A competing tool may have changed scale/rotation since preview.
             # Refuse rather than overwrite an unrequested attribute.
             current=single_output(backend,args.output)
-            if current!=original:
+            if current!=original or (args.expected_state is not None and
+                    args.expected_state != state_fingerprint(backend, current)):
+                if args.gui_confirm:
+                    print(json.dumps({"event": "stale"}), flush=True)
                 raise ValueError("output changed before transaction; run again with current state")
             if managed_socket()!=endpoint:
                 raise ValueError("managed session changed before transaction")

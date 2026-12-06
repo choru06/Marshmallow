@@ -1,0 +1,542 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Black-box protocol tests: start the compositor binary with the headless
+//! backend on a private socket and drive it with a real Wayland client.
+
+// Setup failures in tests should abort loudly.
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::{
+    fs::{self, File},
+    io::Write as _,
+    os::{fd::AsFd, unix::{fs::PermissionsExt, net::UnixStream}},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+use wayland_client::{
+    delegate_noop,
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
+        wl_output::WlOutput,
+        wl_registry::{self, WlRegistry},
+        wl_seat::{self, WlSeat},
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface,
+    },
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+};
+use wayland_protocols::{
+    ext::{
+        foreign_toplevel_list::v1::client::{
+            ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+            ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+        },
+        session_lock::v1::client::{
+            ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+            ext_session_lock_v1::{self, ExtSessionLockV1},
+        },
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
+
+const OUTPUT_SIZE: (i32, i32) = (1280, 800);
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+/// A compositor process on a private XDG_RUNTIME_DIR; killed on drop.
+struct Compositor {
+    child: Child,
+    runtime_dir: PathBuf,
+    socket: PathBuf,
+}
+
+impl Compositor {
+    fn start(extra_args: &[&str]) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let runtime_dir =
+            std::env::temp_dir().join(format!("mm-compositor-test-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime_dir);
+        fs::create_dir_all(&runtime_dir).expect("create runtime dir");
+        fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
+        let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
+        let child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+            .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
+            .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
+            .args(["--exit-after", "60"])
+            .args(extra_args)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env_remove("WAYLAND_DISPLAY")
+            .env("RUST_LOG", "warn")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start compositor");
+        let socket = runtime_dir.join("wayland-test");
+        let deadline = Instant::now() + TIMEOUT;
+        while !socket.exists() {
+            assert!(Instant::now() < deadline, "compositor socket did not appear");
+            thread::sleep(Duration::from_millis(20));
+        }
+        Self {
+            child,
+            runtime_dir,
+            socket,
+        }
+    }
+
+    fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
+        let stream = UnixStream::connect(&self.socket).expect("connect to compositor");
+        let connection = Connection::from_socket(stream).expect("wayland connection");
+        let mut queue = connection.new_event_queue();
+        let qh = queue.handle();
+        connection.display().get_registry(&qh, ());
+        let mut client = Client {
+            shm_dir: self.runtime_dir.clone(),
+            ..Client::default()
+        };
+        queue.roundtrip(&mut client).expect("registry roundtrip");
+        queue.roundtrip(&mut client).expect("seat roundtrip");
+        (connection, queue, client)
+    }
+
+    /// Waits for the process to exit (after `--exit-after`).
+    fn wait(mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "compositor did not exit");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+#[derive(Default)]
+struct Client {
+    shm_dir: PathBuf,
+    compositor: Option<WlCompositor>,
+    shm: Option<WlShm>,
+    seat: Option<WlSeat>,
+    keyboard: Option<WlKeyboard>,
+    wm_base: Option<XdgWmBase>,
+    layer_shell: Option<ZwlrLayerShellV1>,
+    lock_manager: Option<ExtSessionLockManagerV1>,
+    output: Option<WlOutput>,
+    toplevel_list: Option<ExtForeignToplevelListV1>,
+
+    keyboard_focus: Option<WlSurface>,
+    /// Last xdg_surface configure serial not yet acknowledged.
+    xdg_configure: Option<(XdgSurface, u32)>,
+    toplevel_size: Option<(i32, i32)>,
+    toplevel_states: Vec<xdg_toplevel::State>,
+    layer_configure: Option<(u32, u32, u32)>,
+    lock_configure: Option<(u32, u32, u32)>,
+    locked: bool,
+    foreign_titles: Vec<String>,
+    pending_title: Option<String>,
+}
+
+impl Client {
+    fn global<T: Clone>(value: &Option<T>, name: &str) -> T {
+        value.clone().unwrap_or_else(|| panic!("compositor does not advertise {name}"))
+    }
+
+    /// An shm buffer filled with one ARGB colour.
+    fn buffer(&self, qh: &QueueHandle<Self>, width: i32, height: i32, argb: u32) -> WlBuffer {
+        let stride = width * 4;
+        let size = stride * height;
+        let path: PathBuf = self
+            .shm_dir
+            .join(format!("buffer-{}", NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+        let mut file = File::options()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("create shm file");
+        let pixel = argb.to_le_bytes();
+        let data: Vec<u8> = pixel.iter().copied().cycle().take(size as usize).collect();
+        file.write_all(&data).expect("fill shm file");
+        let _ = fs::remove_file(&path);
+        let shm = Self::global(&self.shm, "wl_shm");
+        let pool = shm.create_pool(file.as_fd(), size, qh, ());
+        let buffer = pool.create_buffer(0, width, height, stride, wl_shm::Format::Argb8888, qh, ());
+        pool.destroy();
+        buffer
+    }
+}
+
+fn wait_until(queue: &mut EventQueue<Client>, client: &mut Client, what: &str, done: impl Fn(&Client) -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !done(client) {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        queue.roundtrip(client).expect("roundtrip");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+impl Dispatch<WlRegistry, ()> for Client {
+    fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        let wl_registry::Event::Global { name, interface, version } = event else {
+            return;
+        };
+        match interface.as_str() {
+            "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
+            "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+            "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+            "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+            "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
+            "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
+            "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlSeat, ()> for Client {
+    fn event(state: &mut Self, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(caps) } = event {
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Client {
+    fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface),
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for Client {
+    fn event(_: &mut Self, wm_base: &XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm_base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Client {
+    fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            state.xdg_configure = Some((surface.clone(), serial));
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(state: &mut Self, _: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_toplevel::Event::Configure { width, height, states } = event {
+            state.toplevel_size = Some((width, height));
+            state.toplevel_states = states
+                .chunks_exact(4)
+                .filter_map(|raw| {
+                    let value = u32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                    xdg_toplevel::State::try_from(value).ok()
+                })
+                .collect();
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for Client {
+    fn event(state: &mut Self, _: &ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, width, height } = event {
+            state.layer_configure = Some((serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for Client {
+    fn event(state: &mut Self, _: &ExtSessionLockV1, event: ext_session_lock_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_v1::Event::Locked = event {
+            state.locked = true;
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for Client {
+    fn event(state: &mut Self, _: &ExtSessionLockSurfaceV1, event: ext_session_lock_surface_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            state.lock_configure = Some((serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for Client {
+    fn event(_: &mut Self, _: &ExtForeignToplevelListV1, _: ext_foreign_toplevel_list_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+
+    wayland_client::event_created_child!(Client, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for Client {
+    fn event(state: &mut Self, _: &ExtForeignToplevelHandleV1, event: ext_foreign_toplevel_handle_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::Title { title } => state.pending_title = Some(title),
+            ext_foreign_toplevel_handle_v1::Event::Done => {
+                if let Some(title) = state.pending_title.take() {
+                    state.foreign_titles.push(title);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Client: ignore WlCompositor);
+delegate_noop!(Client: ignore WlSurface);
+delegate_noop!(Client: ignore WlShm);
+delegate_noop!(Client: ignore WlShmPool);
+delegate_noop!(Client: ignore WlBuffer);
+delegate_noop!(Client: ignore WlOutput);
+delegate_noop!(Client: ignore ZwlrLayerShellV1);
+delegate_noop!(Client: ignore ExtSessionLockManagerV1);
+
+const BAR_HEIGHT: u32 = 40;
+
+/// A top-layer bar anchored to the top edge with an exclusive zone, mapped.
+fn create_bar(queue: &mut EventQueue<Client>, client: &mut Client, height: u32, argb: u32) -> (WlSurface, ZwlrLayerSurfaceV1) {
+    let qh = queue.handle();
+    let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let bar = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Top,
+        "test-bar".into(),
+        &qh,
+        (),
+    );
+    bar.set_size(0, height);
+    bar.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right,
+    );
+    bar.set_exclusive_zone(height as i32);
+    surface.commit();
+    wait_until(queue, client, "layer configure", |c| c.layer_configure.is_some());
+    let (serial, width, configured_height) = client.layer_configure.take().unwrap_or_default();
+    assert_eq!((width, configured_height), (OUTPUT_SIZE.0 as u32, height));
+    bar.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, argb);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    queue.roundtrip(client).expect("roundtrip");
+    (surface, bar)
+}
+
+struct Toplevel {
+    surface: WlSurface,
+    xdg_surface: XdgSurface,
+    toplevel: XdgToplevel,
+}
+
+fn create_toplevel(client: &Client, qh: &QueueHandle<Client>, title: &str) -> Toplevel {
+    let surface = Client::global(&client.compositor, "wl_compositor").create_surface(qh, ());
+    let xdg_surface = Client::global(&client.wm_base, "xdg_wm_base").get_xdg_surface(&surface, qh, ());
+    let toplevel = xdg_surface.get_toplevel(qh, ());
+    toplevel.set_title(title.to_owned());
+    Toplevel {
+        surface,
+        xdg_surface,
+        toplevel,
+    }
+}
+
+/// Initial commit, ack of the first configure, then a buffer: the window maps.
+fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), argb: u32) {
+    let qh = queue.handle();
+    client.xdg_configure = None;
+    window.surface.commit();
+    wait_until(queue, client, "initial xdg configure", |c| c.xdg_configure.is_some());
+    if let Some((xdg_surface, serial)) = client.xdg_configure.take() {
+        assert_eq!(xdg_surface, window.xdg_surface);
+        xdg_surface.ack_configure(serial);
+    }
+    let buffer = client.buffer(&qh, size.0, size.1, argb);
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, size.0, size.1);
+    window.surface.commit();
+}
+
+#[test]
+fn new_toplevel_is_configured_focused_and_listed() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let _list = Client::global(&client.toplevel_list, "ext_foreign_toplevel_list_v1");
+
+    let window = create_toplevel(&client, &qh, "hello marshmallow");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_ff_00_00);
+
+    wait_until(&mut queue, &mut client, "keyboard focus on the new window", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    wait_until(&mut queue, &mut client, "activated state", |c| {
+        c.toplevel_states.contains(&xdg_toplevel::State::Activated)
+    });
+    wait_until(&mut queue, &mut client, "foreign toplevel entry", |c| {
+        c.foreign_titles.iter().any(|title| title == "hello marshmallow")
+    });
+}
+
+#[test]
+fn maximized_window_fills_area_left_by_exclusive_zone() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+
+    let _bar = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_20_20_80);
+    queue.roundtrip(&mut client).expect("roundtrip");
+
+    let window = create_toplevel(&client, &qh, "maximized");
+    window.toplevel.set_maximized();
+    client.toplevel_size = None;
+    window.surface.commit();
+    wait_until(&mut queue, &mut client, "maximized configure", |c| {
+        c.toplevel_states.contains(&xdg_toplevel::State::Maximized)
+    });
+    assert_eq!(
+        client.toplevel_size,
+        Some((OUTPUT_SIZE.0, OUTPUT_SIZE.1 - BAR_HEIGHT as i32))
+    );
+}
+
+#[test]
+fn session_lock_moves_focus_to_lock_surface_and_back() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+
+    let window = create_toplevel(&client, &qh, "behind the lock");
+    map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "window focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+
+    let lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    let lock_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    wait_until(&mut queue, &mut client, "locked event", |c| c.locked);
+    assert!(
+        client.keyboard_focus.as_ref() != Some(&window.surface),
+        "a locked session must not leave the window focused"
+    );
+
+    let output = Client::global(&client.output, "wl_output");
+    let lock_role = lock.get_lock_surface(&lock_surface, &output, &qh, ());
+    wait_until(&mut queue, &mut client, "lock surface configure", |c| c.lock_configure.is_some());
+    let (serial, width, height) = client.lock_configure.take().unwrap_or_default();
+    assert_eq!((width, height), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));
+    lock_role.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_00_00_00);
+    lock_surface.attach(Some(&buffer), 0, 0);
+    lock_surface.commit();
+    wait_until(&mut queue, &mut client, "lock surface focus", |c| {
+        c.keyboard_focus.as_ref() == Some(&lock_surface)
+    });
+
+    lock.unlock_and_destroy();
+    wait_until(&mut queue, &mut client, "focus back on window", |c| {
+        c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+}
+
+#[test]
+fn screenshot_shows_window_contents() {
+    let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("screenshot dir");
+    let path = dir.join("shot.png");
+    let _ = fs::remove_file(&path);
+    let path_arg = path.to_string_lossy().into_owned();
+    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "1.5"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+
+    let _bar = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_00_00_ff);
+    let window = create_toplevel(&client, &qh, "red");
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
+    queue.roundtrip(&mut client).expect("roundtrip");
+
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "screenshot was not written");
+        queue.roundtrip(&mut client).expect("roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    drop(compositor);
+
+    let image = read_png(&path);
+    assert_eq!((image.width, image.height), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [255, 0, 0, 255], "centred window should be red");
+    assert_eq!(image.pixel(10, 10), [0, 0, 255, 255], "top bar should be blue (image not flipped)");
+    assert_ne!(image.pixel(10, image.height - 10), [0, 0, 255, 255], "bottom must not show the bar");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+struct Png {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Png {
+    fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
+        let offset = ((y * self.width + x) * 4) as usize;
+        let mut pixel = [0; 4];
+        pixel.copy_from_slice(&self.rgba[offset..offset + 4]);
+        pixel
+    }
+}
+
+fn read_png(path: &Path) -> Png {
+    let decoder = png::Decoder::new(File::open(path).expect("open screenshot"));
+    let mut reader = decoder.read_info().expect("png header");
+    let mut rgba = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut rgba).expect("png frame");
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    Png {
+        width: info.width,
+        height: info.height,
+        rgba,
+    }
+}
+
+#[test]
+fn compositor_exits_after_requested_time() {
+    let compositor = Compositor::start(&["--exit-after", "0.5"]);
+    compositor.wait();
+}

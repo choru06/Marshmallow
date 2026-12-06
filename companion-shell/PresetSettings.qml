@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "SettingsSchema.js" as SettingsSchema
 
 ColumnLayout {
     id: settings
@@ -46,6 +47,13 @@ ColumnLayout {
         return false;
     }
     Timer { id: deleteTimeout; interval: 4000; onTriggered: settings.pendingDelete = "" }
+    // A preset is in effect while every value it sets is still the saved one.
+    function presetInEffect(key) {
+        const values = SettingsSchema.preset(key);
+        const options = theme.editingOptions;
+        if (!values || !options) return false;
+        return Object.keys(values).every(name => SettingsSchema.sameValue(options[name], values[name]));
+    }
 
     // Keep the content mounted while its visible height and pose settle.
     component RevealPanel: Item {
@@ -187,6 +195,7 @@ ColumnLayout {
             Button {
                 id: presetButton
                 required property var modelData
+                readonly property bool current: settings.presetInEffect(modelData.key)
                 objectName: "preset_" + modelData.key
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
@@ -195,12 +204,12 @@ ColumnLayout {
                 rightPadding: 12
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.name
-                Accessible.description: modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
+                Accessible.description: (current ? "지금 적용됨. " : "") + modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
                 onClicked: settings.applyWithUndo(() => settings.theme.applyPreset(modelData.key), modelData.name)
                 background: Rectangle {
                     radius: Math.max(4, Math.min(settings.theme.radius, 18))
                     color: presetButton.down || presetButton.visualFocus ? settings.theme.pressed : settings.theme.card
-                    border.width: presetButton.visualFocus ? 2 : 0
+                    border.width: presetButton.visualFocus || presetButton.current ? 2 : 0
                     border.color: settings.theme.berry
                 }
                 contentItem: RowLayout {
@@ -233,6 +242,17 @@ ColumnLayout {
                             font.pixelSize: 12
                             wrapMode: Text.Wrap
                         }
+                    }
+                    // The applied preset shows a check, not only a border colour.
+                    Text {
+                        objectName: "presetCurrent_" + presetButton.modelData.key
+                        visible: presetButton.current
+                        Layout.alignment: Qt.AlignTop
+                        text: "✓"
+                        color: settings.theme.berry
+                        font.family: settings.theme.fontFamily
+                        font.pixelSize: 16
+                        Accessible.ignored: true
                     }
                 }
             }
@@ -305,7 +325,7 @@ ColumnLayout {
         theme: settings.theme
         expanded: settings.backupOpen
         spacing: 10
-        Caption { text: "메모·사용 기록 제외" }
+        Caption { text: "개인화 설정 내보내기 · 메모·사용 기록 제외" }
         TouchButton {
             id: backupMore
             property bool open: false
@@ -390,6 +410,52 @@ ColumnLayout {
             Layout.topMargin: 8
             implicitHeight: 1
             color: settings.theme.stroke
+        }
+        ColumnLayout {
+            objectName: "localRecoveryBackup"
+            Layout.fillWidth: true
+            spacing: 8
+            visible: typeof settings.theme.createRecoveryBackup === "function"
+            Caption {
+                text: "로컬 복구 백업"
+                Accessible.role: Accessible.Heading
+            }
+            Caption {
+                text: "저장된 메모·할 일·타이머·설정과 앱 사용 기록이 포함될 수 있습니다. 로컬 설정 폴더에 보관하며 개인화 내보내기와 다릅니다. 작성 중인 초안은 먼저 저장하세요."
+            }
+            TouchButton {
+                objectName: "createRecoveryBackup"
+                theme: settings.theme
+                Layout.fillWidth: true
+                text: settings.theme.manualBackupState === "running" ? "백업 중…" : "저장된 작업 지금 백업"
+                enabled: settings.theme.canCreateRecoveryBackup === true
+                label: "저장된 작업의 로컬 복구 백업 만들기"
+                onClicked: settings.theme.createRecoveryBackup()
+            }
+            Caption {
+                objectName: "manualBackupStatus"
+                visible: parent.visible && text !== ""
+                text: {
+                    const state = settings.theme.manualBackupState;
+                    if (state === "running") return "저장된 설정 파일을 확인하고 복구 백업을 만드는 중입니다.";
+                    if (settings.theme.settingsQuarantined === true) return "설정 파일 복구를 먼저 진행하세요.";
+                    if (settings.theme.saveStatus === "failed" || typeof settings.theme.memoDraft === "string")
+                        return "저장하지 못한 내용을 먼저 저장하세요.";
+                    if (settings.theme.savingSettings === true || settings.theme.rescueBusy === true) return "저장 또는 복구 작업이 끝난 뒤 다시 시도하세요.";
+                    if (state === "saved") return "복구 백업을 만들었습니다. 이후 변경 내용은 포함되지 않을 수 있습니다.";
+                    if (state === "kept") return "기존 정상 백업을 보존했습니다. 현재 파일로 교체하지 않았습니다.";
+                    if (state === "failed") return "복구 백업을 확인하지 못했습니다. 저장 공간과 설정 폴더를 확인하고 다시 시도하세요.";
+                    return "";
+                }
+                Accessible.role: settings.theme.manualBackupState === "failed" ? Accessible.AlertMessage : Accessible.StaticText
+            }
+        }
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            implicitHeight: 1
+            color: settings.theme.stroke
+            visible: typeof settings.theme.createRecoveryBackup === "function"
         }
         Caption { text: "꾸밈만 초기화" }
         TouchButton {
