@@ -10,6 +10,9 @@ const api = new Function(raw.replace(/^\s*\.pragma library\s*$/m, "")
 const shell = fs.readFileSync(path.join(__dirname, "../companion-shell/shell.qml"), "utf8");
 const main = fs.readFileSync(path.join(ui, "main.qml"), "utf8");
 const native = fs.readFileSync(path.join(__dirname, "../companion-shell/standalone/NativeSwitcher.qml"), "utf8");
+const loadQmlJs = require("./qml_js_loader.js");
+const Layout = loadQmlJs("standalone/SwitcherLayout.js");
+const Standalone = loadQmlJs("standalone/StandaloneLogic.js");
 
 // An INI mirror as shell.qml writes it, read the way QSettings returns it (strings).
 function mirror(values) {
@@ -139,6 +142,7 @@ test("no hardcoded switcher timing remains", () => {
 // checks; this harness tests the selection and activation decisions.
 function switcherFixture(windows, recent = []) {
     const scope = {
+        Layout, Standalone,
         rows: [], recent: recent.slice(), currentIndex: -1, shown: false, presentationRevision: 0,
         holdToCommit: false, ready: true, canActivate: true,
         monitor: {ready: true, windows: windows.slice()},
@@ -249,4 +253,23 @@ test("session invalidation clears MRU, cancels the held shortcut and rejects old
     assert.deepEqual(f.scope.calls, ["b"]);
     for (const hook of ["Monitor", "Ready", "SessionEpoch", "CanActivate"])
         assert.match(native, new RegExp("on" + hook + "Changed: [^\\n]*resetSession\\("));
+});
+
+
+test("same-title windows expose their captured location and minimized state without changing MRU", () => {
+    const a = {...firstWindow,title:"Blender",output:"DP-1",workspaceRef:"hyprland:1",workspace:1};
+    const b = {...secondWindow,title:"Blender",output:"HDMI-A-1",workspaceRef:"hyprland:2",workspace:2,minimized:true};
+    const f = switcherFixture([a,b]);
+    f.scope.monitor.snapshot = {workspaces:[{id:"hyprland:1",name:"모델링",index:1},{id:"hyprland:2",index:2}]};
+    f.open(false,true);
+    assert.deepEqual(f.scope.rows.map(r=>r.id),["a","b"]);
+    assert.equal(f.scope.rows[0].context,"작업 공간 모델링 · DP-1");
+    assert.equal(f.scope.currentRow.context,"최소화 · 작업 공간 2 · HDMI-A-1");
+    f.scope.monitor.windows = [a,{...b,output:"DP-1",minimized:false}];
+    f.prune();
+    assert.equal(f.scope.currentRow.context,"최소화 · 작업 공간 2 · HDMI-A-1");
+    assert.equal(f.commit(),"activated");
+    assert.deepEqual(f.scope.calls,["b"]);
+    f.open(false,true);
+    assert.equal(f.scope.currentRow.context,"작업 공간 2 · DP-1");
 });
