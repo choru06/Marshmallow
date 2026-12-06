@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FocusDirection, SnapSide, ThirdSpan, TileMode}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl Action {
             Action::RestoreSnapped => "restore-snapped",
             Action::ToggleAutoLayout => "toggle-auto-layout",
             Action::Snap(SnapSide::Fill) => "snap-fill",
+            Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
             Action::RestoreFloating => "restore-floating",
             Action::Spawn(_) => "spawn",
             Action::SwitchWorkspace(number) => return format!("workspace-{number}"),
@@ -339,8 +340,10 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
                 Action::MoveToWorkspace(number)
+            } else if let Some(cell) = GridCell::parse(other) {
+                Action::Snap(SnapSide::Grid(cell))
             } else {
-                return Err(error(&format!("unknown action {other:?}")));
+                return Err(error(&format!("unknown or invalid action {other:?}")));
             }
         }
     };
@@ -571,6 +574,23 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn grid_snap_action_is_canonical_validated_and_reportable() {
+        let config = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Alt+F1"
+            action = "snap-grid-2-3-1-2"
+        "#).unwrap();
+        assert_eq!(action_for(&config, "Alt+F1"),
+            Some(Action::Snap(SnapSide::Grid(GridCell::new(1, 3, 0, 2).unwrap()))));
+        assert_eq!(binding_report(&config), "keys\taction\nAlt+F1\tsnap-grid-2-3-1-2\n");
+        for name in ["snap-grid-0-3-1-2", "snap-grid-4-3-1-2", "snap-grid-1-17-1-2",
+                     "snap-grid-1-3-1-0", "snap-grid-01-3-1-2", "snap-grid-1-3-1-2-3"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).is_err());
+        }
     }
 
     #[test]

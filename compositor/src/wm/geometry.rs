@@ -192,7 +192,45 @@ impl ThirdSpan {
     }
 }
 
-/// Half-, quarter- or third-screen placements within the current usable area.
+/// Bound layout work and the number of configured clients per reflow.
+pub const MAX_AUTO_WINDOWS: usize = 16;
+
+/// Relative grid placement, retained across output/usable-area changes.
+/// Indices are zero-based internally, one-based in public action names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridCell {
+    column: u8,
+    columns: u8,
+    row: u8,
+    rows: u8,
+}
+
+impl GridCell {
+    pub fn new(column: u8, columns: u8, row: u8, rows: u8) -> Option<Self> {
+        (column < columns && row < rows
+            && usize::from(columns) <= MAX_AUTO_WINDOWS
+            && usize::from(rows) <= MAX_AUTO_WINDOWS)
+            .then_some(Self { column, columns, row, rows })
+    }
+
+    pub fn action_name(self) -> String {
+        format!("snap-grid-{}-{}-{}-{}", self.column + 1, self.columns, self.row + 1, self.rows)
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        let mut parts = name.strip_prefix("snap-grid-")?.split('-');
+        let mut next = || parts.next()?.parse::<u8>().ok();
+        let column = next()?.checked_sub(1)?;
+        let columns = next()?;
+        let row = next()?.checked_sub(1)?;
+        let rows = next()?;
+        let cell = Self::new(column, columns, row, rows)?;
+        // Require canonical decimal spelling and reject additional components.
+        (cell.action_name() == name).then_some(cell)
+    }
+}
+
+/// Half-, quarter-, third-screen or grid placements within the usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
     Left,
@@ -206,12 +244,13 @@ pub enum SnapSide {
     Columns(ThirdSpan),
     Rows(ThirdSpan),
     Fill,
+    Grid(GridCell),
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) | Self::Fill => None,
+            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -219,7 +258,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) | Self::Fill => None,
+            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -267,6 +306,19 @@ fn third_axis(origin: i32, length: i32, span: ThirdSpan) -> Option<(i32, i32)> {
     Some((i32::try_from(i64::from(origin) + start).ok()?, i32::try_from(end - start).ok()?))
 }
 
+/// Partition an axis with shared integer boundaries. Reject impossible cells
+/// and endpoints outside the logical coordinate domain rather than overflow.
+fn grid_axis(origin: i32, length: i32, index: u8, divisions: u8) -> Option<(i32, i32)> {
+    if index >= divisions || length < i32::from(divisions) {
+        return None;
+    }
+    let start = i64::from(length) * i64::from(index) / i64::from(divisions);
+    let end = i64::from(length) * (i64::from(index) + 1) / i64::from(divisions);
+    let location = i32::try_from(i64::from(origin) + start).ok()?;
+    i32::try_from(i64::from(origin) + end).ok()?;
+    Some((location, i32::try_from(end - start).ok()?))
+}
+
 /// A strict split: do not overlap adjacent regions or violate client size hints.
 /// Right and bottom get the spare pixel when dimensions are odd.
 pub fn snap_rect(
@@ -276,6 +328,13 @@ pub fn snap_rect(
 ) -> Option<Rectangle<i32, Logical>> {
     if usable.size.w < 1 || usable.size.h < 1 {
         return None;
+    }
+    if let SnapSide::Grid(cell) = side {
+        let (x, width) = grid_axis(usable.loc.x, usable.size.w, cell.column, cell.columns)?;
+        let (y, height) = grid_axis(usable.loc.y, usable.size.h, cell.row, cell.rows)?;
+        let size = limits.clamp(width, height);
+        return (size.w == width && size.h == height)
+            .then(|| Rectangle::new((x, y).into(), size));
     }
     if let SnapSide::Columns(span) | SnapSide::Rows(span) = side {
         let (x, width, y, height) = match side {
@@ -345,14 +404,55 @@ pub fn tile_plan(
         .then(|| sides.to_vec())
 }
 
-/// Persistent balanced layout: zero windows is a valid empty workspace;
-/// one fills the usable area without entering fullscreen/maximized state.
-pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) -> Option<Vec<SnapSide>> {
-    match limits {
-        [] => Some(Vec::new()),
-        [limit] => snap_rect(usable, SnapSide::Fill, *limit).map(|_| vec![SnapSide::Fill]),
-        _ => tile_plan(usable, limits, TileMode::Balanced),
+/// Distribute windows among equally sized bands, with one extra cell in the
+/// first remainder bands. Every band spans the full perpendicular axis;
+/// incomplete final rows never leave unused holes. Transpose for portrait.
+fn grid_plan(count: usize, bands: usize, transpose: bool) -> Option<Vec<SnapSide>> {
+    let mut sides = Vec::with_capacity(count);
+    for band in 0..bands {
+        let cells = count / bands + usize::from(band < count % bands);
+        for cell in 0..cells {
+            let (column, columns, row, rows) = if transpose {
+                (band, bands, cell, cells)
+            } else {
+                (cell, cells, band, bands)
+            };
+            sides.push(SnapSide::Grid(GridCell::new(
+                column as u8, columns as u8, row as u8, rows as u8,
+            )?));
+        }
     }
+    Some(sides)
+}
+
+/// Persistent balanced layout. Preserve successful legacy 1–4 placements.
+/// Otherwise try near-square bands first, then other band counts and the
+/// opposite orientation. A candidate is accepted only if every size hint
+/// fits. Never permute the user's stable window order. At most 32 candidates
+/// of at most 16 cells are examined, only on an explicit reflow.
+pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) -> Option<Vec<SnapSide>> {
+    let count = limits.len();
+    match count {
+        0 => return Some(Vec::new()),
+        1 => return snap_rect(usable, SnapSide::Fill, limits[0]).map(|_| vec![SnapSide::Fill]),
+        2..=MAX_AUTO_WINDOWS => {},
+        _ => return None,
+    }
+    if let Some(plan) = tile_plan(usable, limits, TileMode::Balanced) {
+        return Some(plan);
+    }
+    let portrait = usable.size.h > usable.size.w;
+    let mut bands: Vec<_> = (1..=count).collect();
+    bands.sort_by_key(|&n| (count.abs_diff(n * n), n));
+    for bands in bands {
+        for transpose in [portrait, !portrait] {
+            let plan = grid_plan(count, bands, transpose)?;
+            if plan.iter().zip(limits).all(|(&side, &limit)| snap_rect(usable, side, limit).is_some()) {
+                return Some(plan);
+            }
+        }
+    }
+    None
 }
 
 /// Physical output edges trigger a drop; the usable rectangle determines
@@ -765,8 +865,82 @@ mod tests {
         for count in 2..=4 {
             assert_eq!(auto_tile_plan(area, &limits[..count]), tile_plan(area, &limits[..count], TileMode::Balanced));
         }
-        assert_eq!(auto_tile_plan(area, &limits), None);
+        assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn grid_covers_odd_outputs_for_every_supported_window_count() {
+        for area in [rect(-50, 40, 1001, 701), rect(40, -50, 701, 1001)] {
+            for count in 1..=MAX_AUTO_WINDOWS {
+                let limits = vec![SizeLimits::default(); count];
+                let plan = auto_tile_plan(area, &limits).unwrap();
+                assert_eq!(plan.len(), count);
+                let rects: Vec<_> = plan.into_iter()
+                    .map(|side| snap_rect(area, side, SizeLimits::default()).unwrap()).collect();
+                let mut total = 0;
+                for (i, cell) in rects.iter().enumerate() {
+                    assert!(cell.size.w > 0 && cell.size.h > 0);
+                    assert!(cell.loc.x >= area.loc.x && cell.loc.y >= area.loc.y);
+                    assert!(cell.loc.x + cell.size.w <= area.loc.x + area.size.w);
+                    assert!(cell.loc.y + cell.size.h <= area.loc.y + area.size.h);
+                    total += cell.size.w * cell.size.h;
+                    for other in &rects[..i] {
+                        assert!(cell.loc.x + cell.size.w <= other.loc.x
+                            || other.loc.x + other.size.w <= cell.loc.x
+                            || cell.loc.y + cell.size.h <= other.loc.y
+                            || other.loc.y + other.size.h <= cell.loc.y);
+                    }
+                }
+                assert_eq!(total, area.size.w * area.size.h);
+            }
+        }
+        assert_eq!(auto_tile_plan(rect(0, 0, 1200, 800),
+            &vec![SizeLimits::default(); MAX_AUTO_WINDOWS + 1]), None);
+    }
+
+    #[test]
+    fn grid_tries_alternative_partitions_without_reordering_windows() {
+        let area = rect(0, 40, 1000, 700);
+        let wide = SizeLimits { min: (700, 0).into(), max: (0, 0).into() };
+        let normal = SizeLimits::default();
+        let limits = [wide, normal];
+        let plan = auto_tile_plan(area, &limits).unwrap();
+        assert_eq!(snap_rect(area, plan[0], wide), Some(rect(0, 40, 1000, 350)));
+        assert_eq!(snap_rect(area, plan[1], normal), Some(rect(0, 390, 1000, 350)));
+        let too_large = SizeLimits { min: (1001, 0).into(), max: (0, 0).into() };
+        assert_eq!(auto_tile_plan(area, &[too_large, normal]), None);
+        assert_eq!(auto_tile_plan(rect(0, 0, 1, 1), &[normal; 5]), None);
+    }
+
+    #[test]
+    fn grid_cells_reject_invalid_indices_and_unrepresentable_coordinates() {
+        assert!(GridCell::new(0, 0, 0, 1).is_none());
+        assert!(GridCell::new(2, 2, 0, 1).is_none());
+        assert!(GridCell::new(0, 1, 0, 17).is_none());
+        let cell = GridCell::new(2, 3, 1, 2).unwrap();
+        assert_eq!(GridCell::parse(&cell.action_name()), Some(cell));
+        assert_eq!(GridCell::parse("snap-grid-01-3-2-2"), None);
+        assert_eq!(GridCell::parse("snap-grid-1-3-0-2"), None);
+        assert_eq!(snap_rect(rect(0, 0, 2, 10), SnapSide::Grid(cell), SizeLimits::default()), None);
+        assert_eq!(snap_rect(rect(i32::MAX - 1, 0, 10, 10), SnapSide::Grid(cell), SizeLimits::default()), None);
+        assert_eq!(snap_rect(rect(-30, 40, 1001, 701), SnapSide::Grid(cell), SizeLimits::default()),
+                   Some(rect(637, 390, 334, 351)));
+    }
+
+    #[test]
+    fn grid_five_windows_have_no_empty_cells_and_resize_from_relative_placement() {
+        let area = rect(0, 0, 1000, 600);
+        let plan = auto_tile_plan(area, &[SizeLimits::default(); 5]).unwrap();
+        assert_eq!(snap_rect(area, plan[0], SizeLimits::default()), Some(rect(0, 0, 333, 300)));
+        assert_eq!(snap_rect(area, plan[4], SizeLimits::default()), Some(rect(500, 300, 500, 300)));
+        assert_eq!(snap_rect(rect(0, 40, 1200, 800), plan[4], SizeLimits::default()),
+                   Some(rect(600, 440, 600, 400)));
+        let mut memory = PlacementMemory::default();
+        let original = rect(30, 40, 400, 300);
+        memory.enter(Some(original), Some(plan[4]));
+        memory.enter(Some(area), Some(SnapSide::Fill));
+        assert_eq!(memory.restore(), Some(original));
     }
 
     #[test]

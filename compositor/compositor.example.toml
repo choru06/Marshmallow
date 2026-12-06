@@ -23,7 +23,8 @@ autostart = [
 # Super+grave switches back to the last workspace.
 # Super+Alt+T balances 2–4 visible windows; Super+Ctrl+T main + stack (2–3).
 # Super+Alt+R restores every snapped window on the active workspace.
-# Super+Shift+T toggles persistent balanced tiling on this workspace.
+# Super+Shift+T toggles persistent balanced tiling (1–16 windows) on this workspace.
+# Custom grid action example: snap-grid-2-3-1-2 = column 2 of 3, row 1 of 2.
 # A binding below with the same keys
 # replaces the default one.
 default_bindings = true

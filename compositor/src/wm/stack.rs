@@ -4,6 +4,8 @@
 //! The stack is the single source of truth for z-order; the Smithay `Space`
 //! is re-synchronised from it after every change.
 
+use super::geometry::MAX_AUTO_WINDOWS;
+
 #[derive(Debug, Clone)]
 struct Entry<T> {
     item: T,
@@ -89,12 +91,12 @@ impl<T: Clone + PartialEq> Stack<T> {
     }
 
     /// Stable map order independent of the z-order. Bound sorting and cloning
-    /// to four windows; a fifth makes the entire layout ineligible.
+    /// to MAX_AUTO_WINDOWS; one additional entry detects overflow.
     pub fn layout_candidates(&self) -> Option<Vec<T>> {
         let mut entries: Vec<_> = self.entries.iter()
             .filter(|entry| entry.workspace == self.active_workspace && !entry.minimized)
-            .take(5).collect();
-        if entries.len() > 4 {
+            .take(MAX_AUTO_WINDOWS + 1).collect();
+        if entries.len() > MAX_AUTO_WINDOWS {
             return None;
         }
         entries.sort_by_key(|entry| entry.layout_order);
@@ -350,17 +352,19 @@ mod tests {
 
     #[test]
     fn dynamic_layout_excludes_other_workspaces_and_rejects_overflow() {
-        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        let items: Vec<u32> = (1..=17).collect();
+        let mut stack = stack_of(&items);
         assert_eq!(stack.layout_candidates(), None);
         assert!(stack.move_visible_to_workspace(&2, 2));
-        assert_eq!(stack.layout_candidates(), Some(vec![1, 3, 4, 5]));
+        let expected: Vec<_> = items.into_iter().filter(|&item| item != 2).collect();
+        assert_eq!(stack.layout_candidates(), Some(expected));
         stack.switch_workspace(2);
-        stack.push(6);
-        assert_eq!(stack.layout_candidates(), Some(vec![2, 6]));
+        stack.push(18);
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 18]));
         stack.toggle_desktop();
         assert_eq!(stack.layout_candidates(), Some(Vec::new()));
         stack.toggle_desktop();
-        assert_eq!(stack.layout_candidates(), Some(vec![2, 6]));
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 18]));
     }
 
     #[test]
