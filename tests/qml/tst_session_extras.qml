@@ -381,6 +381,47 @@ Item {
             compare(Quickshell.clipboardText, "현재 클립보드");
             stop(watcher);
         }
+        function test_clipboard_search_index_lifetime_and_updates() {
+            card = cardComponent.createObject(root,{extras:extras});
+            const watcher=process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher,{ready:true});
+            send(watcher,{text:"ＦＯＯ 한글"});
+            send(watcher,{text:"foo bar"});
+            const search=findChild(card,"clipboardHistorySearch");
+            compare(card.searchIndex,null);
+            search.text="f";
+            verify(card.searchIndex !== null);
+            const index=card.searchIndex;
+            search.text="foo";
+            verify(card.searchIndex === index);
+            compare(card.visibleHistory,["foo bar","ＦＯＯ 한글"]);
+            search.text="foo bar";
+            verify(card.searchIndex === index);
+            compare(card.visibleHistory,["foo bar"]);
+            extras.togglePin("foo bar");
+            verify(card.searchIndex !== index);
+            card.pinnedOnly=true;
+            compare(card.visibleHistory,["foo bar"]);
+            extras.forgetText("foo bar");
+            compare(card.visibleHistory.length,0);
+            card.visible=false;
+            compare(card.searchIndex,null);
+            card.visible=true;
+            compare(search.text,"");
+            compare(card.searchIndex,null);
+            search.text="foo";
+            verify(card.searchIndex !== null);
+            search.text="";
+            compare(card.searchIndex,null);
+            search.text="foo";
+            verify(card.searchIndex !== null);
+            extras.setRecording(false);
+            compare(card.searchIndex,null);
+            compare(card.visibleHistory.length,0);
+            compare(search.text,"");
+            stop(watcher);
+        }
         function test_clipboard_filter_empty_recovery_and_compact_buttons() {
             card = cardComponent.createObject(root, {extras: extras, width: 300,
                 stateModel: {pastePrevious: function(value) {}}});
