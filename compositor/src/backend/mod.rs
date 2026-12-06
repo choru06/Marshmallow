@@ -189,9 +189,58 @@ impl State {
         }
     }
 
+    fn recording_geometry(&self) -> Option<crate::recording::Geometry> {
+        let mode = self.output.current_mode()?;
+        Some(crate::recording::Geometry {
+            width: mode.size.w,
+            height: mode.size.h,
+            scale: self.output.current_scale().fractional_scale(),
+        })
+    }
+
+    pub fn begin_recording(&mut self, path: &Path, seconds: u32) -> std::io::Result<()> {
+        if self.lock.is_locked() || self.recording.is_some() {
+            return Err(std::io::Error::other("recording is unavailable"));
+        }
+        let geometry = self.recording_geometry()
+            .ok_or_else(|| std::io::Error::other("output mode unavailable"))?;
+        self.recording = Some(crate::recording::Recording::start(path, geometry, seconds)?);
+        Ok(())
+    }
+
+    // The timer exists only for an explicitly started recording. Check the
+    // lease before every readback and again before publishing the worker result.
+    pub fn tick_recording(&mut self) -> bool {
+        let Some(mut recording) = self.recording.take() else {
+            return false;
+        };
+        if self.lock.is_locked() {
+            recording.abort();
+        }
+        if let Some(slot) = recording.next_slot(std::time::Instant::now(), self.recording_geometry()) {
+            match self.capture_frame(false) {
+                Ok(frame) => recording.submit(slot, frame),
+                Err(err) => {
+                    warn!(%err, "recording capture failed");
+                    recording.abort();
+                }
+            }
+        }
+        if let Some(result) = recording.complete() {
+            match result {
+                Ok(path) => info!(path = %path.display(), captured = recording.captured, "recording saved"),
+                Err(err) => warn!(%err, "recording discarded"),
+            }
+            false
+        } else {
+            self.recording = Some(recording);
+            true
+        }
+    }
+
     /// Native Print Screen: one in-flight job, no external capture client.
     pub fn take_user_screenshot(&mut self) {
-        if self.lock.is_locked() {
+        if self.lock.is_locked() || self.recording.is_some() {
             return;
         }
         if self.screenshot_job.as_ref().is_some_and(|job| !job.is_finished()) {
