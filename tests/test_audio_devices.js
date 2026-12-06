@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/AudioDeviceLogic.js'), 'utf8');
 const logic = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
     + '\n({deviceCandidates, hardwareDevices, playbackStreams, isVirtual, deviceLabel, deviceKind, kindText,'
-    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode})');
+    + ' kindSymbol, streamLabel, streamDisplayLabel, streamIconKeys, percent, liveNode, adjustableNode, microphoneTestSerial, microphoneTestLevel})');
 
 // Arrays made inside the vm context have another Array prototype.
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -140,7 +140,7 @@ test('ambiguous or unsafe media labels fall back to a distinct live stream ID', 
 test("microphone test only accepts a live unmuted hardware source with exact serial", () => {
     const node={id:42,ready:true,isSink:false,isStream:false,name:"alsa_input.usb",
         audio:{muted:false,volume:0.5},properties:{"device.api":"alsa","media.class":"Audio/Source","object.serial":"18446744073709551615"}};
-    const serial=(source, nodes=[source], pending=null, ready=true)=>context.microphoneTestSerial(ready,nodes,source,pending);
+    const serial=(source, nodes=[source], pending=null, ready=true)=>logic.microphoneTestSerial(ready,nodes,source,pending);
     assert.equal(serial(node),"18446744073709551615");
     assert.equal(serial({...node,properties:{...node.properties,"object.serial":42}}),"42");
     for (const raw of ["0","auto","01","18446744073709551616",1.5,Number.MAX_SAFE_INTEGER+1,undefined])
@@ -152,7 +152,7 @@ test("microphone test only accepts a live unmuted hardware source with exact ser
     assert.equal(serial(node,[{...node}]),"");
     assert.equal(serial(node,[node],{}),"");
     assert.equal(serial(node,[node],null,false),"");
-    for (const peak of [0,25,100]) assert.equal(context.microphoneTestLevel({event:"level",peak}),peak);
-    for (const peak of [-1,101,1.5,"50",null]) assert.equal(context.microphoneTestLevel({event:"level",peak}),null);
-    assert.equal(context.microphoneTestLevel({event:"end",peak:50}),null);
+    for (const peak of [0,25,100]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),peak);
+    for (const peak of [-1,101,1.5,"50",null]) assert.equal(logic.microphoneTestLevel({event:"level",peak}),null);
+    assert.equal(logic.microphoneTestLevel({event:"end",peak:50}),null);
 });

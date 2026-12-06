@@ -147,23 +147,29 @@ Item {
             micAudio.muted=false;
             tryVerify(()=>toggle.enabled && toggle.height>=48);
             verify(card.start());
-            compare(worker.command.slice(-2),[worker.command[worker.command.length-2],"150"]);
+            compare(worker.command.slice(-2),["150",String(card.runId)]);
+            const firstRun=String(card.runId);
+            function report(record, run) {
+                worker.stdout.read(JSON.stringify(Object.assign({},record,{run:run || String(card.runId)})));
+            }
             verify(!card.hasSample);
-            worker.stdout.read(JSON.stringify({event:"level",peak:0}));
+            report({event:"level",peak:0});
             verify(card.hasSample);
-            worker.stdout.read(JSON.stringify({event:"level",peak:62}));
+            report({event:"level",peak:62});
             compare(card.maximum,62);
-            worker.stdout.read(JSON.stringify({event:"level",peak:200}));
+            report({event:"level",peak:200});
             compare(card.peak,62);
-            worker.stdout.read(JSON.stringify({event:"end",reason:"finished"}));
+            report({event:"end",reason:"finished"});
             worker.running=false;
             worker.exited(0,0);
             verify(card.message.includes("62%"));
             verify(card.start());
+            report({event:"level",peak:99},firstRun);
+            verify(!card.hasSample,"late prior-run samples are ignored");
             Pipewire.defaultAudioSource=root.headset;
             tryCompare(card,"accepting",false);
             verify(worker.sentSignals.includes(15));
-            worker.stdout.read(JSON.stringify({event:"level",peak:90}));
+            report({event:"level",peak:90});
             verify(!card.hasSample);
             worker.running=false;
             worker.exited(0,0);

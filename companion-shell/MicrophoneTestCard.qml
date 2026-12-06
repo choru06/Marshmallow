@@ -16,18 +16,22 @@ ColumnLayout {
     property var target: null
     property string targetSerial: ""
     property bool accepting: false
+    property bool awaitingExit: false
+    property int runId: 0
     property bool hasSample: false
     property int peak: 0
     property int maximum: 0
     property string message: ""
     property string endReason: ""
-    readonly property bool busy: worker.running || accepting
+    readonly property bool busy: awaitingExit || worker.running || accepting
     readonly property bool eligible: requested && visible && enabled && serial !== ""
     readonly property bool validTarget: eligible && target !== null && source === target && serial === targetSerial
     Layout.fillWidth: true
     spacing: 6
 
     onValidTargetChanged: if (!validTarget && accepting) stop(qsTr("마이크 상태가 바뀌어 테스트를 중지했습니다."))
+    onSerialChanged: if (!accepting && hasSample) { clearReading(); message = ""; }
+    onSourceChanged: if (!accepting && hasSample) { clearReading(); message = ""; }
     onRequestedChanged: if (!requested) stop("")
     onVisibleChanged: if (!visible) stop("")
     onEnabledChanged: if (!enabled) stop("")
@@ -45,7 +49,9 @@ ColumnLayout {
         endReason = "";
         message = qsTr("마이크 신호를 기다리는 중…");
         accepting = true;
-        worker.command = ["python3","-B",Quickshell.shellPath("microphone_test.py"),targetSerial];
+        awaitingExit = true;
+        runId = runId >= 2147483647 ? 1 : runId + 1;
+        worker.command = ["python3","-B",Quickshell.shellPath("microphone_test.py"),targetSerial,String(runId)];
         worker.running = true;
         deadline.restart();
         launchCheck.restart();
@@ -58,17 +64,18 @@ ColumnLayout {
         targetSerial = "";
         endReason = "";
         message = reason;
-        if (worker.running) {
+        if (worker && worker.running) {
             try { worker.write("STOP\n"); } catch (_) {}
             worker.signal(15);
         }
-        if (launchCheck) launchCheck.stop();
+        if (launchCheck && !awaitingExit) launchCheck.stop();
         if (deadline) deadline.stop();
     }
     function read(line) {
         if (!accepting || !validTarget || endReason !== "") return;
         let record;
         try { record = JSON.parse(line); } catch (_) { return; }
+        if (!record || record.run !== String(runId)) return;
         const value = Logic.microphoneTestLevel(record);
         if (value !== null) {
             hasSample = true;
@@ -81,6 +88,8 @@ ColumnLayout {
     function finish(code,status) {
         launchCheck.stop();
         deadline.stop();
+        if (!awaitingExit) return;
+        awaitingExit = false;
         if (!accepting) return;
         const measured = validTarget && code === 0 && status === 0 && endReason === "finished" && hasSample;
         accepting = false;
@@ -106,7 +115,7 @@ ColumnLayout {
     Timer {
         id: launchCheck
         interval: 1000
-        onTriggered: if (meter.accepting && !worker.running) meter.finish(-1,0)
+        onTriggered: if (meter.awaitingExit && !worker.running) meter.finish(-1,0)
     }
     Timer {
         id: deadline

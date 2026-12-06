@@ -85,15 +85,16 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
 
 
 def main(argv):
+    run = argv[1] if len(argv) == 2 else ""
     def emit(value):
-        print(json.dumps(value, separators=(",", ":")), flush=True)
+        print(json.dumps({**value, "run": run}, separators=(",", ":")), flush=True)
     def interrupted(*_):
         raise SystemExit(1)
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
-        if len(argv) != 1:
-            raise ValueError("source serial required")
+        if len(argv) != 2 or not re.fullmatch(r"[1-9][0-9]{0,9}", run) or int(run) > 2147483647:
+            raise ValueError("source serial and run identity required")
         reason = measure(command(argv[0]), sys.stdin.fileno(), emit)
         emit({"event": "end", "reason": reason})
         return 0
