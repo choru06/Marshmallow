@@ -1,4 +1,4 @@
-"""Qt host for the read-only file browser; one scan runs outside the UI thread."""
+"""Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -35,6 +35,9 @@ class FilesHost(AppHost):
         self._preview_future = None
         self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        # A cancelled preview may still be reading or decoding. Never queue
+        # folder navigation behind it; each lane admits only one in-flight job.
+        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
@@ -246,7 +249,7 @@ class FilesHost(AppHost):
             return False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -281,7 +284,9 @@ class FilesHost(AppHost):
             self._preview_poll.stop()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
+        self._preview_pool.shutdown(wait=True)
