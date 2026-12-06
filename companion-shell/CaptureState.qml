@@ -31,6 +31,7 @@ Scope {
     property var failedRequest: null
     property bool opening: false
     readonly property bool copyingImage: opening && opener.copyImage
+    readonly property bool editingImage: opening && opener.editSource !== null
     readonly property string helper: Quickshell.shellPath("capture.py")
     property double scheduledAt: 0
     property bool cancelRequested: false
@@ -300,9 +301,12 @@ Scope {
         failedRequest = null;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";
+        opener.editSource = args[0] === "edit-copy" ? lookupCapture(args[1]) : null;
+        opener.editKind = args[0] === "edit-copy" ? args[2] : "";
         opener.timedOut = false;
         opening = true;
-        statusText = copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
+        statusText = editingImage ? "편집본을 저장하고 있습니다."
+            : copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
         opener.ticket++;
         opener.reply = "";
         opener.outputDone = false;
@@ -318,6 +322,11 @@ Scope {
     function copyCaptureImage(path) {
         const entry = lookupCapture(path);
         return !!entry && runResultAction(["copy-image", entry.path]);
+    }
+    function editCapture(path, kind) {
+        const entry = lookupCapture(path);
+        return !!entry && ["rotate-left", "rotate-right", "crop-square"].includes(kind)
+            && runResultAction(["edit-copy", entry.path, kind]);
     }
     function copyLastImage() { return !!lastCapture && copyCaptureImage(lastCapture.path); }
     function copyLastPath() { return !!lastCapture && copyCapturePath(lastCapture.path); }
@@ -337,12 +346,26 @@ Scope {
             ? {ok: false, message: "결과 작업 시간이 초과되었습니다. 다시 시도하세요."}
             : decode(opener.reply, exitCode, exitStatus);
         const copied = copyingImage;
-        if (result.ok) statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
-        else {
+        const edited = editingImage;
+        const source = opener.editSource;
+        const validEdit = edited && result.ok && validImage(result.value)
+            && result.value.folder === source.folder
+            && result.value.path !== source.path
+            && result.value.file.includes("-" + opener.editKind + "-")
+            && !lookupCapture(result.value.path);
+        if (validEdit) {
+            recentCaptures = History.remember(recentCaptures, result.value);
+            statusText = "편집본을 저장했습니다 · " + result.value.file;
+        } else if (result.ok && !edited) {
+            statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
+        } else {
             statusText = "";
-            errorMessage = result.message || (copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
+            errorMessage = result.message || (edited ? "편집본을 확인하지 못했습니다. 저장 폴더를 확인하세요."
+                : copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
         }
         opening = false;
+        opener.editSource = null;
+        opener.editKind = "";
     }
 
     Timer { id: countdown; objectName: "captureCountdown"; onTriggered: capture.prepareCapture(true) }
@@ -427,6 +450,8 @@ Scope {
     Process {
         id: opener; objectName: "captureOpener"
         property bool copyImage: false
+        property var editSource: null
+        property string editKind: ""
         property bool timedOut: false
         property int ticket: 0
         property string reply: ""

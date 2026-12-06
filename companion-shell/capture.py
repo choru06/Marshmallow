@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -317,6 +318,94 @@ def copy_image(filename):
         os.close(fd)
 
 
+EDIT_MAX_PIXELS = 16_000_000
+EDIT_MAX_BYTES = 64 * 1024 * 1024
+EDIT_KINDS = ("rotate-left", "rotate-right", "crop-square")
+
+
+def edit_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def edit_copy(filename, kind):
+    """Create a new private PNG; never replace or modify the selected capture."""
+    if kind not in EDIT_KINDS:
+        raise CaptureError("invalid-options", "편집 방법을 다시 선택하세요.")
+    target = Path(filename)
+    folder = screenshot_folder()
+    if target.parent != folder or not FILENAME.fullmatch(target.name):
+        raise CaptureError("invalid-file", "캡처 결과를 다시 선택하세요.")
+    if CANCEL_REQUESTED:
+        raise CaptureCancelled()
+    try:
+        from PIL import Image
+    except ImportError as error:
+        raise CaptureError("edit-unavailable", "이미지 편집에는 Pillow가 필요합니다.") from error
+    try:
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise CaptureError("missing-folder", "캡처 저장 폴더를 확인하세요.") from error
+    stage = None
+    try:
+        try:
+            fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except OSError as error:
+            raise CaptureError("missing-file", "캡처 파일을 확인하세요.") from error
+        with os.fdopen(fd, "rb") as stream:
+            before = validate_image(stream.fileno())
+            if before.st_size > EDIT_MAX_BYTES:
+                raise CaptureError("edit-too-large", "이미지가 너무 큽니다. 외부 편집기를 이용하세요.")
+            try:
+                with Image.open(stream, formats=["PNG"]) as image:
+                    if image.width * image.height > EDIT_MAX_PIXELS:
+                        raise CaptureError("edit-too-large", "이미지가 너무 큽니다. 외부 편집기를 이용하세요.")
+                    if getattr(image, "n_frames", 1) != 1:
+                        raise CaptureError("invalid-image", "일반 PNG 캡처만 편집할 수 있습니다.")
+                    if kind == "crop-square":
+                        side = min(image.size)
+                        left, top = (image.width - side) // 2, (image.height - side) // 2
+                        edited = image.crop((left, top, left + side, top + side))
+                    else:
+                        direction = Image.Transpose.ROTATE_90 if kind == "rotate-left" else Image.Transpose.ROTATE_270
+                        edited = image.transpose(direction)
+                    # Preserve pixels and alpha but not the source metadata.
+                    clean = Image.new("RGBA", edited.size)
+                    clean.paste(edited.convert("RGBA"))
+                    token = secrets.token_hex(16)
+                    name = datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-") + kind + "-" + token + ".png"
+                    temporary = ".marshmallow-edit-" + token + ".tmp"
+                    output_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                        0o600, dir_fd=directory)
+                    stage = temporary
+                    with os.fdopen(output_fd, "wb") as output:
+                        clean.save(output, format="PNG")
+                        output.flush()
+                        os.fsync(output.fileno())
+                        if os.fstat(output.fileno()).st_size > EDIT_MAX_BYTES:
+                            raise CaptureError("edit-too-large", "편집 결과가 너무 큽니다.")
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+                raise CaptureError("edit-failed", "이미지를 편집하지 못했습니다. 파일과 저장 공간을 확인하세요.") from error
+            if CANCEL_REQUESTED:
+                raise CaptureCancelled()
+            current = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+            if (edit_signature(before) != edit_signature(os.fstat(stream.fileno()))
+                    or edit_signature(before) != edit_signature(current)):
+                raise CaptureError("invalid-image", "캡처 파일이 변경되었습니다. 다시 선택하세요.")
+            opened_folder, current_folder = os.fstat(directory), folder.stat()
+            if (opened_folder.st_dev, opened_folder.st_ino) != (current_folder.st_dev, current_folder.st_ino):
+                raise CaptureError("folder-changed", "캡처 저장 폴더가 바뀌었습니다.")
+            # Publish complete pixels without overwriting an existing name.
+            os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            result = folder / name
+            return {"file": name, "path": str(result), "folder": str(folder), "url": result.as_uri()}
+    finally:
+        try:
+            if stage is not None:
+                os.unlink(stage, dir_fd=directory)
+        finally:
+            os.close(directory)
+
+
 def capture_portal():
     if (os.environ.get("MARSHMALLOW_STANDALONE") != "1"
             or os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") != "portal"):
@@ -344,6 +433,8 @@ def main(args):
         return open_result(args[1], args[2])
     if len(args) == 3 and args[0] == "open-path":
         return open_result_path(args[1], args[2])
+    if len(args) == 3 and args[0] == "edit-copy":
+        return edit_copy(args[1], args[2])
     if len(args) == 2 and args[0] == "copy-image":
         return copy_image(args[1])
     raise CaptureError("invalid-options", "알 수 없는 캡처 요청입니다.")
