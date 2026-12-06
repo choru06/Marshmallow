@@ -9,6 +9,17 @@ Scope {
     id: center
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
+    // Explicit, session-only display-name groups; never modify app settings.
+    property var mutedApps: []
+    function setAppMuted(app, muted) {
+        const key = Policy.muteKey(app);
+        if (!key || (muted && !list.some(note=>Policy.muteKey(note.appName) === key))) return false;
+        const next = Policy.changeMutedApps(mutedApps,key,muted);
+        if (next === mutedApps) return false;
+        mutedApps = next;
+        return true;
+    }
+    onMutedAppsChanged: suppressOrdinaryPopups()
     readonly property var tracked: server.trackedNotifications.values.slice()
     // Newest presentation first, including in-place updates.
     readonly property var list: Policy.historyNewestFirst(tracked, arrivalOrder)
@@ -32,7 +43,7 @@ Scope {
     onQuietChanged: if (quiet) suppressOrdinaryPopups()
     onTrackedChanged: Qt.callLater(pruneHistory)
     function suppressOrdinaryPopups() {
-        const plan=Policy.quietPopups(popups,NotificationUrgency.Critical);
+        const plan=Policy.suppressedPopups(popups,NotificationUrgency.Critical,quiet,mutedApps);
         // Remove cards first: expiry can synchronously change trackedNotifications.
         popups=plan.retained;
         for (const note of plan.expire)
@@ -67,7 +78,7 @@ Scope {
         const times = Object.assign({}, arrived);
         times[note.id] = Date.now();
         arrived = times;
-        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, quiet);
+        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, quiet, mutedApps);
         // Keep existing delegates and reading time when the order is unchanged.
         if (plan.retained.length !== popups.length || plan.retained.some((item, index) => item !== popups[index]))
             popups = plan.retained;

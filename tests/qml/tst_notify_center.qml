@@ -91,6 +91,36 @@ Item {
             center.pruneHistory();
             compare(Object.keys(center.readOrder).length, 0);
         }
+        function test_app_popup_mute_keeps_history_and_critical_alerts() {
+            const mail=deliver({appName:"메일"});
+            const other=deliver({appName:"메신저"});
+            const transient=deliver({appName:"메일",transient:true});
+            const critical=deliver({appName:"메일",urgency:2});
+            verify(center.setAppMuted("메일",true));
+            compare(center.popups.length,2);
+            verify(center.popups.includes(critical));
+            verify(center.popups.includes(other));
+            verify(center.list.includes(mail));
+            compare(transient.expireCalls,1);
+            compare(center.unreadCount,3);
+            const next=deliver({appName:"메일"});
+            verify(!center.popups.includes(next));
+            verify(center.list.includes(next));
+            next.body="갱신";
+            verify(!center.popups.includes(next));
+            next.urgency=2;
+            tryVerify(()=>center.popups.includes(next));
+            next.urgency=1;
+            tryVerify(()=>!center.popups.includes(next));
+            center.clearAll();
+            compare(center.count,0);
+            compare(center.mutedApps.join(","),"메일");
+            verify(center.setAppMuted("메일",false));
+            compare(center.popups.length,0);
+            const again=deliver({appName:"메일"});
+            verify(center.popups.includes(again));
+            verify(!center.setAppMuted("존재하지 않는 앱",true));
+        }
         // C2: replaces_id updates the same object without a new signal.
         function test_replaced_notification_pops_up_again_and_refreshes_age() {
             const note = deliver();
