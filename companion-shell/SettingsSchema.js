@@ -1,5 +1,6 @@
 .pragma library
 .import "motion.js" as Motion
+.import "FavoriteFolderLogic.js" as Folders
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 5;
@@ -148,6 +149,9 @@ function appIds(values, fallback, limit) {
 // stored as a plain path so a literal # or ? never becomes a URL suffix. The
 // photo is personal, like the weather location, and never part of a profile.
 var wallpaperModes = ["theme", "weather", "media"];
+var nightLightSchedules = ["off", "custom", "sun"];
+// The standalone lock provider. Never exported in a profile.
+var lockProviders = ["swaylock", "native"];
 function wallpaperPath(value) {
     if (typeof value !== "string") return "";
     var path = value.trim();
@@ -296,6 +300,7 @@ function normalize(data, design) {
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
         surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
         favoriteThemes: favoriteIds(data.favoriteThemes),
+        favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
@@ -334,6 +339,15 @@ function normalize(data, design) {
         weatherIntensity: Math.round(bounded(data.weatherIntensity, 60, 0, 100)),
         wallpaperMode: choice(data.wallpaperMode, wallpaperModes, "theme"),
         wallpaperMediaPath: wallpaperPath(data.wallpaperMediaPath),
+        // Night light (standalone session only). A device preference, like the
+        // weather location it may follow; never part of an appearance profile.
+        nightLightEnabled: flag(data.nightLightEnabled, false),
+        nightLightSchedule: choice(data.nightLightSchedule, nightLightSchedules, "off"),
+        nightLightTemperature: Math.round(bounded(data.nightLightTemperature, 4000, 2500, 6500)),
+        nightLightStartMinute: Math.round(bounded(data.nightLightStartMinute, 21 * 60, 0, 1439)),
+        nightLightEndMinute: Math.round(bounded(data.nightLightEndMinute, 7 * 60, 0, 1439)),
+        // Security choice for this device; swaylock unless the user opts in.
+        lockProvider: choice(data.lockProvider, lockProviders, "swaylock"),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
         islandEnabled: flag(data.islandEnabled, true),

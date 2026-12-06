@@ -14,9 +14,11 @@ Scope {
     property bool saving: false
     property var monitors: []
     property var profiles: []
-    property string phase: "idle" // idle | connecting | connected | disconnecting
-    readonly property bool active: phase === "connecting" || phase === "connected" || phase === "disconnecting"
-    readonly property bool connected: phase === "connected"
+    property string phase: "idle" // idle | connecting | client-running | disconnecting
+    readonly property bool active: phase === "connecting" || phase === "client-running" || phase === "disconnecting"
+    // The CLI exposes no verified protocol-ready event. Do not infer it from
+    // process survival, even if an older helper calls the event "connected".
+    readonly property bool clientRunning: phase === "client-running"
     property string activeServer: ""
     property string activeMonitor: ""
     property int activeDpi: 0
@@ -172,16 +174,15 @@ Scope {
             statusText = activeBrightness >= 0
                 ? "원격 PC에 연결 중… (HDR 눈부심 보정 " + activeBrightness + "%)"
                 : "원격 PC에 연결하고 있습니다…";
-        } else if (msg.event === "connected") {
+        } else if (msg.event === "client-running" || msg.event === "connected") {
             if (phase !== "connecting") return;
-            phase = "connected";
+            phase = "client-running";
             activeServer = msg.server || activeServer;
             activeMonitor = msg.monitor || activeMonitor;
             activeDpi = msg.dpi || activeDpi;
             activeCodec = msg.codec || activeCodec;
             activeBrightness = typeof msg.brightnessApplied === "number" ? msg.brightnessApplied : activeBrightness;
-            statusText = "연결됨 · " + activeServer;
-            notified("원격 연결됨 · " + activeServer);
+            statusText = "원격 클라이언트 실행 중 · 연결 상태는 원격 창에서 확인하세요.";
         } else if (msg.event === "finished" && typeof msg.ok === "boolean") {
             finishSession(msg.ok, typeof msg.message === "string" ? msg.message : "", true);
         }

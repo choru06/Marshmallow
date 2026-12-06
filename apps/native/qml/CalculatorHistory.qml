@@ -8,6 +8,19 @@ Dialog {
     id: history
     required property var theme
     required property var entries
+    required property var copyText
+    property string copyStatus: ""
+    function copyResult(entryId) {
+        const entry = entries.find(row => row.id === entryId)
+        if (!entry || !entry.answer) {
+            copyStatus = qsTr("기록을 찾지 못했습니다")
+            return false
+        }
+        const copied = copyText(entry.answer)
+        copyStatus = copied ? qsTr("결과를 복사했습니다") : qsTr("복사하지 못했습니다")
+        return copied
+    }
+    onEntriesChanged: copyStatus = ""
     property bool restoreInputFocus: false
     signal reuseRequested(int entryId, bool useAnswer)
     signal clearRequested()
@@ -49,6 +62,14 @@ Dialog {
             theme: history.theme
             Layout.fillWidth: true
             text: qsTr("최근 %1/20개 · 앱을 닫으면 지워집니다.").arg(history.entries.length)
+        }
+        MallowLabel {
+            objectName: "historyCopyFeedback"
+            theme: history.theme
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: history.copyStatus
+            Accessible.role: Accessible.AlertMessage
         }
         Flickable {
             id: historyList
@@ -123,6 +144,20 @@ Dialog {
                                     onActiveFocusChanged: if (activeFocus) history.reveal(useResult)
                                     onClicked: history.reuseRequested(entry.modelData.id, true)
                                 }
+                                MallowButton {
+                                    id: copyResultButton
+                                    theme: history.theme
+                                    objectName: "historyCopy" + entry.index
+                                    text: qsTr("복사")
+                                    Accessible.name: qsTr("%1 결과 복사").arg(entry.modelData.answer)
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 48
+                                    onActiveFocusChanged: if (activeFocus) history.reveal(copyResultButton)
+                                    onClicked: {
+                                        history.copyResult(entry.modelData.id)
+                                        history.reveal(copyResultButton)
+                                    }
+                                }
                             }
                         }
                     }
@@ -168,6 +203,7 @@ Dialog {
         }
     }
     onOpened: {
+        copyStatus = ""
         historyList.contentY = 0
         closeHistory.forceActiveFocus()
     }

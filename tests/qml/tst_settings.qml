@@ -53,6 +53,24 @@ TestCase {
         store.finishSave();
     }
 
+    function test_favorite_folders_commit_and_private_profile() {
+        verify(config.setOptions({favoriteFolders: ["/home/Work", "/home/work", "/home/Work/"]}));
+        compare(config.favoriteFolders.length, 0);
+        store.finishSave();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        compare(JSON.parse(store.persistedText).favoriteFolders, ["/home/Work", "/home/work"]);
+        compare(JSON.parse(config.exportCustomization()).settings.favoriteFolders, undefined);
+        verify(config.applyPreset("focus"));
+        flushAll();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        verify(config.resetCustomization());
+        flushAll();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+        verify(config.setOption("favoriteFolders", ["/home/work"]));
+        store.failSave();
+        compare(config.favoriteFolders, ["/home/Work", "/home/work"]);
+    }
+
     function test_graphics_quality_persists_and_presets_leave_it_alone() {
         verify(config.setOption("graphicsQuality", "simple"));
         compare(config.editingOptions.graphicsQuality, "simple");
@@ -638,23 +656,35 @@ TestCase {
         page.choose("media");
         tryCompare(mediaRow, "visible", true);
         compare(status.text, "사진을 골라 주세요.");
-        verify(page.usePath("/tmp/notes.txt"));
-        tryCompare(status, "text", "PNG·JPG·WebP·GIF 사진만 쓸 수 있어요.");
+        store.finishSave();
+        // Invalid formats are now rejected before writing settings.
+        page.editPath("/tmp/notes.txt");
+        verify(!page.usePath());
+        verify(findChild(page, "wallpaperPathProblem").text.includes("PNG"));
+        compare(config.editingOptions.wallpaperMediaPath, "");
+        compare(status.text, "사진을 골라 주세요.");
         verify(artwork.visible);
         // A local photo, given as a file URL, is saved as a plain path and covers the artwork.
-        verify(page.usePath(Qt.resolvedUrl("../../art/Lockscreen-Landscape.png").toString()));
+        page.editPath(Qt.resolvedUrl("../../art/Lockscreen-Landscape.png").toString());
+        verify(page.usePath());
         verify(config.editingOptions.wallpaperMediaPath.startsWith("/"));
         tryCompare(preview, "mediaReady", true, 5000);
         tryCompare(artwork, "visible", false);
         compare(findChild(page, "nativeWallpaperImage").fillMode, Image.PreserveAspectCrop);
         compare(status.text, "Lockscreen-Landscape.png");
+        store.finishSave();
+        tryCompare(page, "submitting", false);
+        verify(!page.draftDirty);
+        compare(config.wallpaperMediaPath, config.editingOptions.wallpaperMediaPath);
         // A missing file leaves the theme artwork in place and says so.
         ignoreWarning(/Cannot open: file:\/\/\/nonexistent-marshmallow\/photo\.png/);
-        verify(page.usePath("/nonexistent-marshmallow/photo.png"));
+        page.editPath("/nonexistent-marshmallow/photo.png");
+        verify(page.usePath());
         tryCompare(preview, "mediaError", "unreadable", 5000);
         verify(artwork.visible);
         compare(status.text, "사진을 열 수 없어요. 위치와 권한을 확인해 주세요.");
         store.finishSave();
+        tryCompare(page, "submitting", false);
         compare(config.wallpaperMode, "media");
     }
 }

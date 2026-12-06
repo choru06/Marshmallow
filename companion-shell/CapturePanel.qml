@@ -4,6 +4,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "CaptureHistory.js" as History
+import "Format.js" as Format
+import "ListSync.js" as ListSync
 
 Item {
     id: panel
@@ -16,15 +19,77 @@ Item {
     property string recheckMessage: ""
     property bool historyExpanded: false
     property string selectedPath: ""
+    readonly property var historyRows: historyExpanded ? captureState.recentCaptures : []
+    property bool historyReady: false
+    ListModel { id: historyModel }
+    // Keep a row (and its focus/press state) tied to the full file path, not
+    // its changing index in the shared, bounded history.
+    function syncHistory() {
+        const keys = historyRows.map(entry => entry.path);
+        const values = {};
+        for (const entry of historyRows) values[entry.path] = {entryFile: entry.file};
+        if (visible) {
+            for (let i = 0; i < historyRepeater.count; ++i) {
+                const row = historyRepeater.itemAt(i);
+                if (row && row.activeFocus && !keys.includes(row.entryPath)) {
+                    const target = historyToggle.visible ? historyToggle
+                        : captureState.available ? startButton : recheckButton;
+                    if (target.visible && target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
+                    break;
+                }
+            }
+        }
+        ListSync.syncKeyed(historyModel, "entryPath", keys, values);
+    }
+    onHistoryRowsChanged: if (historyReady) syncHistory()
+    Component.onCompleted: {
+        historyReady = true;
+        syncHistory();
+    }
+    // The shell's shared minute clock (SystemClock); relative capture times
+    // follow it without a timer of their own. Absent: absolute times only.
+    property var clock: null
+    readonly property var now: clock ? clock.date : null
+    // Spoken countdown: changes only at the points countdownNotice() names.
+    property string countdownNotice: ""
+    // The last capture run failed (not cancelled); offers a retry next to the error.
+    property bool captureFailed: false
+    function startCapture() {
+        return captureState.startForOutput(captureState.mode, requestedDelay, captureState.includePointer, requestingOutput);
+    }
+    readonly property var requestedDelay: Format.captureDelay(delayField.text)
+    function chooseDelay(seconds) {
+        if (captureState.busy || captureState.opening || !Format.validCaptureDelay(seconds)) return;
+        captureState.delaySeconds = seconds;
+        delayField.text = String(seconds);
+    }
     readonly property var selectedCapture: selectedPath === "" ? captureState.lastCapture
         : captureState.lookupCapture(selectedPath)
     onVisibleChanged: if (!visible) {
         if (!captureProbe.running) recheckMessage = "";
         historyExpanded = false;
         selectedPath = "";
+        if (delayField) delayField.text = String(captureState.delaySeconds);
     }
     Connections {
         target: panel.captureState
+        function onDelaySecondsChanged() {
+            // Keep a valid edit (including full-width digits) intact. A change
+            // on another screen supersedes the local value.
+            if (panel.requestedDelay !== panel.captureState.delaySeconds)
+                delayField.text = String(panel.captureState.delaySeconds);
+        }
+        function onRemainingSecondsChanged() {
+            const notice = History.countdownNotice(panel.captureState.remainingSeconds, panel.captureState.delaySeconds);
+            if (notice !== "") panel.countdownNotice = notice;
+        }
+        function onPhaseChanged() {
+            if (panel.captureState.phase !== "waiting") panel.countdownNotice = "";
+            if (panel.captureState.phase !== "idle") panel.captureFailed = false;
+        }
+        function onErrorMessageChanged() {
+            if (panel.captureState.errorMessage === "") panel.captureFailed = false;
+        }
         function onRecentCapturesChanged() {
             if (panel.captureState.recentCaptures.length === 0) {
                 panel.selectedPath = "";
@@ -32,9 +97,25 @@ Item {
             }
         }
     }
-    function historyLabel(entry) {
+    Connections {
+        target: panel.captureState
+        // Preview stand-ins have no run results; only a real failure offers a retry.
+        ignoreUnknownSignals: true
+        function onCompleted(result) {
+            panel.captureFailed = !!result && result.ok !== true && result.cancelled !== true;
+        }
+    }
+    function historyLabel(file) {
         // Keep the distinguishing timestamp and suffix even in a narrow row.
-        return entry.file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
+        return file.replace(/^marshmallow-/, "").replace(/\.png$/, "");
+    }
+    // Up/Down move focus and the selection together, like a radio group.
+    function stepHistory(from, delta) {
+        const to = from + delta;
+        const item = historyRepeater.itemAt(to);
+        if (!item || !item.enabled || to >= captureState.recentCaptures.length) return;
+        selectedPath = item.entryPath;
+        item.forceActiveFocus(Qt.TabFocusReason);
     }
     function recheck() {
         if (captureProbe.running) return false;
@@ -227,14 +308,44 @@ Item {
                         Layout.preferredWidth: 1
                         Layout.minimumWidth: 48
                         baseHeight: 50
-                        accent: panel.captureState.delaySeconds === modelData[0]
+                        accent: panel.requestedDelay === modelData[0]
                         enabled: !panel.captureState.busy && !panel.captureState.opening
                         Accessible.role: Accessible.RadioButton
                         Accessible.checkable: true
                         Accessible.checked: accent
-                        onClicked: panel.captureState.delaySeconds = modelData[0]
+                        onClicked: panel.chooseDelay(modelData[0])
                     }
                 }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ToolField {
+                    id: delayField
+                    objectName: "captureCustomDelay"
+                    theme: panel.theme
+                    label: "캡처 지연 시간, 0~60초"
+                    text: String(panel.captureState.delaySeconds)
+                    placeholderText: "0~60"
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    maximumLength: 16
+                    Layout.minimumWidth: 48
+                    enabled: !panel.captureState.busy && !panel.captureState.opening
+                    // Commit a whole valid edit on Enter/focus loss, never
+                    // broadcast an intermediate digit to the other screens.
+                    onEditingFinished: {
+                        if (panel.requestedDelay !== null && !inputMethodComposing)
+                            panel.chooseDelay(panel.requestedDelay);
+                    }
+                }
+                Caption { Layout.fillWidth: false; text: "초" }
+            }
+            Caption {
+                objectName: "captureDelayError"
+                visible: panel.requestedDelay === null
+                text: "0~60 사이의 정수를 입력하세요. 0은 즉시 캡처합니다."
+                color: panel.theme.berry
+                Accessible.role: Accessible.AlertMessage
             }
             // A switch, so "off" is visible and not just a quiet label.
             Group {
@@ -263,7 +374,8 @@ Item {
                 label: panel.captureState.busy ? text : "캡처 시작"
                 strong: true
                 enabled: panel.captureState.available && !panel.captureState.busy && !panel.captureState.opening
-                onClicked: panel.captureState.startForOutput(panel.captureState.mode, panel.captureState.delaySeconds, panel.captureState.includePointer, panel.requestingOutput)
+                    && panel.requestedDelay !== null && !delayField.inputMethodComposing
+                onClicked: panel.startCapture()
             }
             TouchButton {
                 objectName: "captureCancel"
@@ -276,8 +388,17 @@ Item {
                 onClicked: panel.captureState.cancel()
             }
             Caption {
+                objectName: "captureCountdownNotice"
+                visible: text !== "" && panel.captureState.phase === "waiting"
+                text: panel.countdownNotice
+                color: panel.theme.ink
+                Accessible.role: Accessible.AlertMessage
+                Accessible.name: text
+            }
+            Caption {
                 objectName: "captureStatus"
-                visible: text !== ""
+                // The countdown notice replaces the frozen "N초 뒤에" status.
+                visible: text !== "" && !(panel.captureState.phase === "waiting" && panel.countdownNotice !== "")
                 text: panel.captureState.statusText
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
@@ -289,6 +410,23 @@ Item {
                 color: panel.theme.berry
                 Accessible.role: Accessible.AlertMessage
                 Accessible.name: text
+            }
+            TouchButton {
+                objectName: "captureRetry"
+                theme: panel.theme
+                Layout.fillWidth: true
+                baseHeight: 50
+                visible: panel.captureFailed && panel.captureState.errorMessage !== "" && !panel.captureState.busy
+                enabled: startButton.enabled
+                symbol: "camera"
+                text: "다시 시도"
+                label: "같은 설정으로 다시 캡처"
+                onClicked: panel.startCapture()
+            }
+            Caption {
+                objectName: "captureHistoryEmpty"
+                visible: panel.captureState.recentCaptures.length === 0
+                text: "아직 저장한 캡처가 없습니다. 이 세션에서 캡처하면 최근 8개까지 여기에 모입니다."
             }
             Rectangle {
                 Layout.fillWidth: true
@@ -319,24 +457,66 @@ Item {
                         visible: panel.historyExpanded
                         spacing: 4
                         Repeater {
-                            model: panel.historyExpanded ? panel.captureState.recentCaptures : []
+                            id: historyRepeater
+                            model: historyModel
                             TouchButton {
-                                required property var modelData
+                                id: historyItem
+                                required property string entryPath
+                                required property string entryFile
                                 required property int index
+                                readonly property string age: History.relativeTime(entryFile, panel.now)
                                 objectName: "captureHistory_" + index
                                 theme: panel.theme
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 48
-                                text: (index + 1) + ". " + panel.historyLabel(modelData)
-                                label: modelData.path
-                                accent: !!panel.selectedCapture && panel.selectedCapture.path === modelData.path
+                                // Time first: an elided end only loses the file suffix.
+                                text: (index + 1) + ". " + (age ? age + " · " : "") + panel.historyLabel(entryFile)
+                                label: (age ? age + " 캡처, " : "") + entryPath
+                                Accessible.description: "위아래 화살표로 이동, Enter로 열기"
+                                Keys.onUpPressed: event => { event.accepted = true; panel.stepHistory(index, -1); }
+                                Keys.onDownPressed: event => { event.accepted = true; panel.stepHistory(index, 1); }
+                                // Space selects (button click); Enter opens the row's capture.
+                                function openOnEnter(event) {
+                                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                                    event.accepted = true;
+                                    if (event.isAutoRepeat || !enabled) return;
+                                    if (!panel.captureState.lookupCapture(entryPath)) return;
+                                    panel.selectedPath = entryPath;
+                                    panel.captureState.openCapture("file", entryPath);
+                                }
+                                Keys.onReturnPressed: event => historyItem.openOnEnter(event)
+                                Keys.onEnterPressed: event => historyItem.openOnEnter(event)
+                                accent: !!panel.selectedCapture && panel.selectedCapture.path === entryPath
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.checkable: true
                                 Accessible.checked: accent
                                 enabled: !panel.captureState.busy && !panel.captureState.opening
-                                onClicked: panel.selectedPath = modelData.path
+                                onClicked: if (panel.captureState.lookupCapture(entryPath)) panel.selectedPath = entryPath
                             }
                         }
+                    }
+                    TouchButton {
+                        objectName: "captureLatest"
+                        theme: panel.theme
+                        Layout.fillWidth: true
+                        visible: !!panel.captureState.lastCapture && panel.selectedPath !== ""
+                            && panel.selectedPath !== panel.captureState.lastCapture.path
+                        enabled: !panel.captureState.busy && !panel.captureState.opening
+                        plain: true
+                        text: "최신 캡처 보기"
+                        label: "가장 최근에 저장한 캡처 선택"
+                        onClicked: {
+                            if (activeFocus) historyToggle.forceActiveFocus(Qt.TabFocusReason);
+                            panel.selectedPath = "";
+                        }
+                    }
+                    Caption {
+                        objectName: "captureSelectedTime"
+                        readonly property string age: panel.selectedCapture
+                            ? History.relativeTime(panel.selectedCapture.file, panel.now) : ""
+                        visible: age !== ""
+                        text: age + " 촬영"
+                        color: panel.theme.ink
                     }
                     Caption {
                         objectName: "captureSelectedName"

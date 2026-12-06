@@ -46,6 +46,18 @@ Item {
         property bool finished: false
         property bool focus: false
         property bool lastWasFocus: false
+        property bool lastWasRest: false
+        property int total: 300
+        readonly property bool canRepeat: finished && !running && !paused && !lastWasFocus && !lastWasRest
+        property int repeatCalls: 0
+        function repeatCompleted() {
+            if (!canRepeat) return false;
+            repeatCalls++;
+            remaining = total;
+            running = true;
+            finished = false;
+            return true;
+        }
         property int remaining: 300
         property real progress: 0.5
         function add(minutes) { remaining += minutes * 60; }
@@ -132,6 +144,10 @@ Item {
             theme.motionOverrides = {};
             countdown.cancel();
             countdown.remaining = 300;
+            countdown.total = 300;
+            countdown.repeatCalls = 0;
+            countdown.lastWasFocus = false;
+            countdown.lastWasRest = false;
             Mpris.players.values = [];
             media.preferredPlayer = "";
             media.lastShown = "";
@@ -521,6 +537,29 @@ Item {
             compare(island.active, false);
             compare(island.expanded, false);
         }
+        function test_completed_plain_timer_repeats_in_island_and_restores_focus() {
+            openTimer();
+            countdown.total = 90;
+            countdown.finished = true;
+            countdown.running = false;
+            wait(20);
+            const repeat = findChild(island, "islandTimerRepeat");
+            const pause = findChild(island, "islandTimerPause");
+            const cancel = findChild(island, "islandTimerCancel");
+            verify(repeat.visible && repeat.solid && !cancel.solid);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            compare(findChild(island, "islandTimerClock").text, "01:30 완료");
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.repeatCalls, 1);
+            compare(countdown.remaining, 90);
+            verify(countdown.running && !countdown.finished && !repeat.visible);
+            tryVerify(() => pause.activeFocus);
+            countdown.lastWasFocus = true;
+            countdown.finished = true;
+            countdown.running = false;
+            verify(!repeat.visible && cancel.solid);
+        }
         function test_folded_media_artwork_and_spectrum() {
             theme.motionEnabled = true;
             theme.travel = 12;
@@ -577,6 +616,35 @@ Item {
             compare(media.player, second);
             Mpris.players.values = [first];
             compare(media.player, first, "selection recovers when a player disappears");
+        }
+        function test_media_transport_does_not_redirect_a_held_button() {
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayer(first.dbusName));
+            island.expand();
+            wait(30);
+            const next = findChild(island, "islandMediaNext");
+            const forward = findChild(island, "islandMediaSeekForward");
+            const guard = findChild(next, "mediaActionGuard");
+            verify(guard !== null);
+            compare(guard.transportCommand, "next");
+            compare(next.action, null, "the native Qt Button.action remains untouched");
+            mousePress(next);
+            verify(guard.held, "the actual button press was captured");
+            verify(media.selectPlayer(second.dbusName));
+            verify(guard.invalidated);
+            mouseRelease(next);
+            compare(first.nextCalls, 0);
+            compare(second.nextCalls, 0, "the newly selected player must not be skipped");
+            waitForRendering(island);
+            mousePress(forward);
+            second.uniqueId += 1;
+            mouseRelease(forward);
+            compare(second.position, 30, "the replacement track must not be sought");
+            mouseClick(next);
+            compare(second.nextCalls, 1);
+            forward.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            compare(second.position, 40);
         }
         function test_media_selection_mode_returns_to_automatic() {
             first.playbackState = MprisPlaybackState.Paused;

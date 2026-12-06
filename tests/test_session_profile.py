@@ -49,6 +49,12 @@ class SessionProfileTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError):
                     profile.generate(backend, dest, ROOT)
             self.assertIn("autostart_wf_shell = false", (parent / "wayfire/wayfire.ini").read_text())
+            # Korean input (text-input-v3 through input-method-v1), focus hand-over
+            # between apps and shortcut pass-through come from bundled plugins.
+            plugins = re.search(r"^plugins = (.*)$", (parent / "wayfire/wayfire.ini").read_text(), re.M).group(1).split()
+            for plugin in ("input-method-v1", "xdg-activation", "shortcuts-inhibit"):
+                self.assertIn(plugin, plugins)
+            self.assertEqual(len(plugins), len(set(plugins)))
             self.assertIn("spawn-at-startup", (parent / "niri/niri.kdl").read_text())
             ET.parse(parent / "labwc/labwc/rc.xml")
             self.assertIn("hyprland.start", (parent / "hyprland/hyprland.lua").read_text())
@@ -72,6 +78,21 @@ class SessionProfileTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profile.generate("kwin", parent / "kwin", ROOT, sleep_guard=True)
             self.assertFalse((parent / "kwin").exists())
+
+    def test_startup_apps_is_explicit_and_profile_local(self):
+        with tempfile.TemporaryDirectory(prefix="mm-startup-profile-") as folder:
+            parent = Path(folder)
+            for backend in profile.BACKENDS:
+                dest = profile.generate(backend, parent / backend, ROOT, startup_apps=True)
+                login = (dest / "login.sh").read_text()
+                self.assertIn("export MARSHMALLOW_STARTUP_APPS=1", login)
+                self.assertTrue(json.loads((dest / "profile.json").read_text())["startupApps"])
+                self.assertFalse((dest / "config/marshmallow-startup-apps.json").exists())
+                subprocess.run(["/bin/sh", "-n", str(dest / "login.sh")], check=True)
+            default = profile.generate("niri", parent / "default", ROOT)
+            self.assertFalse(json.loads((default / "profile.json").read_text())["startupApps"])
+            self.assertIn("unset MARSHMALLOW_STARTUP_APPS", (default / "login.sh").read_text())
+            self.assertNotIn("export MARSHMALLOW_STARTUP_APPS=1", (default / "login.sh").read_text())
 
     def test_capture_shortcuts_in_supported_profiles(self):
         gesture = ROOT / "companion-shell/standalone/gesture.sh"

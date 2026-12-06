@@ -31,11 +31,14 @@ PRODUCT = "marshmallow-touch"
 STANDALONE_PRODUCT = "marshmallow-standalone"
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
 FONT_FILES = ("NanumSquareRoundR.ttf", "NanumSquareRoundB.ttf", "LICENSE-NanumSquareRound.txt")
+PLASMA_WEATHER = "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather"
 BUNDLE_FILES = (
     "companion-shell", "native-notifications", "source/dark-palettes.json", "source/palettes.json",
     "apps/__init__.py", "apps/run_app.py", "apps/styles", "apps/lab", "apps/gtk3/gtk.css.in",
-    "data/plasma/wallpapers/org.marshmallow.lockscreen/contents/ui/weather", "typography/SUIT-Variable.ttf",
+    PLASMA_WEATHER, "typography/SUIT-Variable.ttf",
     "typography/OFL-SUIT.txt", *("typography/rounded/" + name for name in FONT_FILES),
+    # Lock screen artwork (companion-shell/standalone/LockSurface.qml).
+    *("art/%s-%s.svg" % (flavour, shape) for flavour in FLAVOURS for shape in ("Portrait", "Landscape")),
     "LICENSE", "THIRD_PARTY.md", "touch_session.py", "manage.py", "docs/TOUCH-SESSION.ko.md", "docs/UPDATES.ko.md", "docs/SESSION-COMFORT.ko.md",
 )
 STANDALONE_DOCS = ("docs/STANDALONE.ko.md", "docs/SESSION-PROFILES.ko.md")
@@ -387,7 +390,11 @@ def standalone_shell_sources(shell):
 def sources(layout, requested):
     if layout.standalone and requested:
         raise ValueError("독립 셸 설치는 공유 데스크톱 옵션을 지원하지 않습니다.")
-    names = BUNDLE_FILES + STANDALONE_DOCS if layout.standalone else BUNDLE_FILES
+    names = BUNDLE_FILES
+    if layout.standalone:
+        # The companion weather sources are already in companion-shell.
+        # A standalone distribution need not contain the Plasma mirror at all.
+        names = tuple(name for name in names if name != PLASMA_WEATHER) + STANDALONE_DOCS
     result = {"bundle": {name: SOURCE / name for name in names}}
     daemon = standalone_daemon() if layout.standalone else built_daemon()
     if layout.standalone:

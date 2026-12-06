@@ -60,10 +60,74 @@ class GuardTests(unittest.TestCase):
                 lock.assert_not_called()
         with patch.dict(os.environ, self.env, clear=True), patch.object(guard, 'active_session', return_value=self.context), \
              patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+             patch.object(guard, 'shell_ipc', return_value='unavailable'), \
              patch.object(guard.shutil, 'which', return_value='/tmp/swaylock'), \
              patch.object(guard, 'lock_before_deadline', return_value=True) as lock:
             self.assertTrue(guard.before_sleep(self.context))
             lock.assert_called_once()
+
+    def native_event(self, answers):
+        calls = []
+        def ipc(method, deadline):
+            calls.append(method)
+            answer = answers.pop(0) if answers else 'pending'
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        with patch.dict(os.environ, self.env, clear=True), patch.object(guard, 'active_session', return_value=self.context), \
+             patch.object(guard.bridge, 'managed_session_request', return_value=True), \
+             patch.object(guard, 'shell_ipc', side_effect=ipc), \
+             patch.object(guard, 'BUDGET', 0.4), \
+             patch.object(guard.shutil, 'which', return_value='/tmp/swaylock'), \
+             patch.object(guard, 'lock_before_deadline', return_value=True) as swaylock:
+            return guard.before_sleep(self.context), calls, swaylock.call_count
+
+    def test_native_lock_waits_for_compositor_confirmation(self):
+        result, calls, swaylock = self.native_event(['pending', 'pending', 'secure'])
+        self.assertTrue(result)
+        self.assertEqual(calls, ['lockForSleep', 'lockState', 'lockState'])
+        self.assertEqual(swaylock, 0)
+
+    def test_native_lock_unconfirmed_never_reports_locked_or_races_swaylock(self):
+        result, calls, swaylock = self.native_event(['pending'])
+        self.assertFalse(result)
+        self.assertEqual(calls[0], 'lockForSleep')
+        self.assertEqual(swaylock, 0)
+        result, _, swaylock = self.native_event(['pending', 'unlocked'])
+        self.assertFalse(result)
+        self.assertEqual(swaylock, 0)
+
+    def test_native_pending_retries_failed_observation_without_second_locker(self):
+        for error in (OSError('IPC unavailable'), ValueError('invalid IPC'),
+                      subprocess.TimeoutExpired('qs', 0.1), ''):
+            with self.subTest(error=error):
+                result, calls, swaylock = self.native_event(['pending', error, 'secure'])
+                self.assertTrue(result)
+                self.assertEqual(calls, ['lockForSleep', 'lockState', 'lockState'])
+                self.assertEqual(swaylock, 0)
+
+    def test_native_pending_persistent_ipc_error_never_falls_back(self):
+        for error in (subprocess.TimeoutExpired('qs', 0.1), ''):
+            with self.subTest(error=error):
+                result, calls, swaylock = self.native_event(['pending'] + [error] * 20)
+                self.assertFalse(result)
+                self.assertGreaterEqual(len(calls), 3)
+                self.assertEqual(calls.count('lockForSleep'), 1)
+                self.assertTrue(all(method == 'lockState' for method in calls[1:]))
+                self.assertEqual(swaylock, 0)
+
+    def test_late_secure_reply_is_not_confirmation_within_budget(self):
+        with patch.object(guard, 'shell_ipc', return_value='secure'), \
+             patch.object(guard.time, 'monotonic', return_value=2.0):
+            self.assertFalse(guard.native_lock_before_deadline(1.0))
+
+    def test_swaylock_provider_or_missing_shell_keeps_swaylock_path(self):
+        for answer in ('unavailable', '', 'garbage', OSError('qs unavailable')):
+            with self.subTest(answer=answer):
+                result, calls, swaylock = self.native_event([answer])
+                self.assertTrue(result)
+                self.assertEqual(calls, ['lockForSleep'])
+                self.assertEqual(swaylock, 1)
 
     def test_singleton_lock_rejects_second_instance_and_symlink(self):
         path = self.root / 'sleep-guard.lock'

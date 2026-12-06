@@ -37,6 +37,7 @@ ColumnLayout {
     Component.onCompleted: {
         motionReady = true;
         readCapabilities();
+        resetRecentSearch();
         queueAppearance();
     }
     function queueAppearance() {
@@ -144,8 +145,19 @@ ColumnLayout {
     readonly property bool settingsSearching: settingQuery !== null
     readonly property var fileQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
         ? Logic.fileQuery(search.text) : null
-    readonly property bool fileSearching: fileQuery !== null
-    readonly property bool navigationSearching: settingsSearching || fileSearching
+    readonly property var folderQuery: !settingsSearching && typeof stateModel.openFilePlace === "function"
+        ? Logic.folderQuery(search.text) : null
+    readonly property bool fileSearching: fileQuery !== null || folderQuery !== null
+    function openFolderPath(path) {
+        if (folderQuery !== path || search.length >= search.maximumLength || !Logic.validFolderPath(path)
+                || stateModel.filePlaceBusy === true) return false;
+        return stateModel.openFilePlace("folder:" + path);
+    }
+    readonly property var recentQuery: !settingsSearching && stateModel.standaloneMode === true
+        ? Logic.recentFileQuery(search.text) : null
+    readonly property bool recentSearching: recentQuery !== null
+    readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching
+    onRecentQueryChanged: if (motionReady) resetRecentSearch()
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
@@ -218,6 +230,10 @@ ColumnLayout {
             if (typeof library.stateModel.showNotice === "function")
                 library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
         }
+        onLaunchOutcomeUnknown: (appId, appName) => {
+            if (typeof library.stateModel.showNotice === "function")
+                library.stateModel.showNotice("‘" + (appName || appId) + "’: 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+        }
     }
     // The last few apps opened from here, newest first.
     readonly property var recents: {
@@ -235,6 +251,8 @@ ColumnLayout {
     readonly property bool hasBrightness: !!stateModel.device && typeof stateModel.device.brightness === "number"
         && Number.isFinite(stateModel.device.brightness)
     readonly property var settingFeatures: ({captureReady: stateModel.captureReady === true, brightness: hasBrightness,
+        startupApps: stateModel.startupAppsAvailable === true,
+        nightLight: stateModel.standaloneMode === true && !!stateModel.nightLight && stateModel.nightLight.hidden === false,
         standalone: stateModel.standaloneMode === true,
         modules: stateModel.standaloneMode === true || !Array.isArray(stateModel.modules) ? [] : stateModel.modules})
     // The scene reads devices only while a page showing them is open, so the
@@ -269,6 +287,7 @@ ColumnLayout {
             .map(settingAction)
     readonly property bool noResults: searching && entries.length === 0 && answer === ""
         && actions.length === 0 && settingRows.length === 0
+        && (!recentSearching || (recentLoaded && !recentFailed))
     // The search field also runs the shell's own actions: "타이머 10분", "어둡게", "메모", "캡처".
     // Two kinds, matched differently so a short app prefix ("da", "li", "co")
     // never changes the theme or starts a timer:
@@ -280,12 +299,30 @@ ColumnLayout {
     // "비디오" or "창원" are not about the weather or windows.
     readonly property var actions: {
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
+        if (folderQuery !== null) {
+            // A paste may have been truncated by TextField. Never open its prefix.
+            if (search.length >= search.maximumLength || !Logic.validFolderPath(folderQuery)) return [];
+            const path = folderQuery;
+            return [{label: qsTr("폴더 열기"), hint: qsTr("기본 파일 관리자"), symbol: "home", exact: true,
+                run: () => library.openFolderPath(path)}];
+        }
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
             run: () => stateModel.openFilePlace(place.id)
         }));
+        if (recentSearching) {
+            const generation = recentGeneration;
+            return recentRows.map(row => ({
+                label: row.name, hint: (row.canOpen ? "" : "폴더 열기 · ") + row.folder,
+                symbol: row.canOpen ? "memo" : "home", exact: true, recentFile: true,
+                run: () => library.selectRecent(row, generation)
+            }));
+        }
         const typed = search.text.trim().toLocaleLowerCase();
         if (typed.length === 0) return [];
+        if (stateModel.standaloneMode === true && ["최근 파일", "recent files", "recent file"].includes(Logic.normalized(typed)))
+            return [{label: "최근 파일 찾기", hint: "파일 이름으로 검색", symbol: "search", exact: true,
+                run: () => library.replaceSearch("최근 파일: ")}];
         const s = stateModel;
         const found = [];
         const accessibility = Logic.accessibilityNavigation(typed);
@@ -353,6 +390,100 @@ ColumnLayout {
         // A whole command is listed before a guess; at most three rows.
         return found.filter(action => action.exact).concat(found.filter(action => !action.exact)).slice(0, 3);
     }
+    // Read existing XBEL history only in the explicit recent-file namespace.
+    // Generation guards both search results and opening a file after a stale reply.
+    property var recentRows: []
+    property string recentMessage: ""
+    property int recentGeneration: 0
+    property bool recentLoaded: false
+    property bool recentFailed: false
+    readonly property bool recentSearchBusy: recentDelay.running || recentRequest.running
+    property var openRecentUri: uri => Qt.openUrlExternally(uri)
+
+    function resetRecentSearch() {
+        recentGeneration++;
+        recentDelay.stop();
+        recentRows = [];
+        recentLoaded = false;
+        recentFailed = false;
+        recentMessage = "";
+        // recentSearching is a dependent binding and may not have updated yet
+        // when recentQueryChanged runs. Read the authoritative query directly.
+        if (recentQuery === null || stateModel.page !== "apps") return;
+        if (!recentQuery) {
+            recentMessage = "최근 파일 기록에서 파일 이름이나 폴더를 찾습니다.";
+            return;
+        }
+        if (search.inputMethodComposing) return;
+        recentMessage = "최근 파일을 찾는 중…";
+        if (!recentRequest.running) recentDelay.restart();
+    }
+    function startRecentSearch() {
+        if (recentQuery === null || !recentQuery || stateModel.page !== "apps"
+                || search.inputMethodComposing || recentRequest.running) return false;
+        recentRequest.generation = recentGeneration;
+        recentRequest.kind = "search";
+        if (recentRequest.start(["python3", "-B", Quickshell.shellPath("recent_files.py"), "search", recentQuery]))
+            return true;
+        recentFailed = true;
+        recentMessage = "검색을 시작하지 못했습니다. 다시 검색하세요.";
+        return false;
+    }
+    function selectRecent(row, generation) {
+        if (!recentSearching || stateModel.page !== "apps" || generation !== recentGeneration
+                || recentSearchBusy || search.inputMethodComposing || !recentRows.includes(row)) return false;
+        recentRequest.generation = recentGeneration;
+        recentRequest.kind = "resolve";
+        recentFailed = false;
+        recentMessage = "파일 위치를 확인하는 중…";
+        if (recentRequest.start(["python3", "-B", Quickshell.shellPath("recent_files.py"),
+                "resolve-search", row.id, row.canOpen ? "file" : "folder", recentQuery])) return true;
+        recentFailed = true;
+        recentMessage = "열기 요청을 시작하지 못했습니다. 다시 검색하세요.";
+        return false;
+    }
+    Timer {
+        id: recentDelay
+        interval: 350
+        onTriggered: library.startRecentSearch()
+    }
+    BridgeProcess {
+        id: recentRequest
+        objectName: "launcherRecentRequest"
+        timeoutMs: 5000
+        property int generation: -1
+        property string kind: ""
+        onFinished: result => {
+            if (!library.recentSearching || library.stateModel.page !== "apps") return;
+            if (generation !== library.recentGeneration) {
+                if (library.recentQuery && !search.inputMethodComposing) recentDelay.restart();
+                return;
+            }
+            if (!result.ok || !result.value) {
+                library.recentFailed = true;
+                library.recentMessage = result.message || "최근 파일을 확인하지 못했습니다. 다시 검색하세요.";
+                return;
+            }
+            if (kind === "search") {
+                if (!Logic.validRecentRows(result.value.rows)) {
+                    library.recentFailed = true;
+                    library.recentMessage = "최근 파일 기록을 확인하지 못했습니다. 다시 검색하세요.";
+                    return;
+                }
+                library.recentRows = result.value.rows;
+                library.recentLoaded = true;
+                library.recentMessage = library.recentRows.length === 20 ? "최근 파일 · 최대 20개 표시"
+                    : "최근 파일 · " + library.recentRows.length + "개";
+            } else if (kind === "resolve") {
+                if (!Logic.validRecentUri(result.value.uri) || !library.openRecentUri(result.value.uri)) {
+                    library.recentFailed = true;
+                    library.recentMessage = "파일을 열지 못했습니다. 다시 검색하세요.";
+                    return;
+                }
+                library.stateModel.page = "";
+            }
+        }
+    }
     property bool trashPending: false
     property string trashMessage: ""
     readonly property bool trashQuery: !settingsSearching && Logic.isTrashQuery(search.text)
@@ -368,6 +499,7 @@ ColumnLayout {
         function onPageChanged() {
             library.trashPending = false;
             library.trashMessage = "";
+            if (library.motionReady) library.resetRecentSearch();
         }
     }
     function openTrash() {
@@ -410,7 +542,8 @@ ColumnLayout {
     readonly property bool showEnterTarget: search.activeFocus && enterTarget !== ""
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
-        else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)) actions[0].run();
+        else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)
+                 && (!recentSearching || !recentSearchBusy)) actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
         else if (enterTarget === "setting") settingRows[0].run();
     }
@@ -539,9 +672,18 @@ ColumnLayout {
     }
     // Keeps the typed words when some setting matches them, else lists them all.
     function findInSettings() {
-        const words = search.text.trim();
+        const words = Logic.settingQuery(search.text) ?? search.text.trim();
         settingsMode = true;
         replaceSearch(Logic.settingMatches(words, settingFeatures).length > 0 ? words : "");
+    }
+    function leaveSettings() {
+        const words = settingQuery ?? "";
+        settingsMode = false;
+        replaceSearch(words);
+    }
+    function clearSearch() {
+        if (settingsSearching) settingsMode = true;
+        replaceSearch(recentSearching ? "최근 파일: " : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -714,7 +856,9 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true
+                visible: act.modelData.recentFile !== true
                 text: act.modelData.label
+                textFormat: Text.PlainText
                 elide: Text.ElideRight
                 color: actFace.foreground
                 font.family: library.theme.fontFamily
@@ -722,10 +866,38 @@ ColumnLayout {
                 font.weight: Font.Bold
                 font.pixelSize: library.theme.typeScale.body
             }
+            ColumnLayout {
+                visible: act.modelData.recentFile === true
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: act.modelData.label
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: actFace.foreground
+                    font.family: library.theme.fontFamily
+                    font.variableAxes: library.theme.fontAxes(Font.Bold)
+                    font.weight: Font.Bold
+                    font.pixelSize: library.theme.typeScale.body
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: act.modelData.hint
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: library.theme.secondary
+                    font.family: library.theme.fontFamily
+                    font.variableAxes: library.theme.fontAxes(Font.Normal)
+                    font.pixelSize: library.theme.typeScale.caption
+                }
+            }
             EnterGlyph { visible: act.enterTarget }
             Text {
-                visible: text !== ""
+                visible: text !== "" && act.modelData.recentFile !== true
                 text: act.modelData.hint
+                textFormat: Text.PlainText
                 color: library.theme.secondary
                 font.family: library.theme.fontFamily
                 font.variableAxes: library.theme.fontAxes(Font.Normal)
@@ -843,12 +1015,12 @@ ColumnLayout {
             Layout.preferredHeight: 56
             leftPadding: 54
             rightPadding: 20
-            placeholderText: library.settingsMode ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
+            placeholderText: library.settingsSearching ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
             maximumLength: 120
-            Accessible.name: library.settingsMode ? "설정 검색" : "앱 검색"
-            Accessible.description: (library.settingsMode ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
+            Accessible.name: library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
+            Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:을 입력하면 파일 위치를 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -889,6 +1061,7 @@ ColumnLayout {
                 library.settleAppearances();
                 if (typeof library.stateModel.cancelFilePlace === "function") library.stateModel.cancelFilePlace();
             }
+            onInputMethodComposingChanged: if (library.motionReady && library.recentSearching) library.resetRecentSearch()
             onAccepted: {
                 if (inputMethodComposing) return;
                 library.runEnterTarget();
@@ -899,7 +1072,10 @@ ColumnLayout {
                 if (inputMethodComposing) { event.accepted = true; return; }
                 if (text.length === 0 && !library.settingsMode) { event.accepted = false; return; }
                 if (text.length === 0) library.settingsMode = false;
-                else clear();
+                else {
+                    if (library.settingsSearching) library.settingsMode = true;
+                    clear();
+                }
                 forceActiveFocus(Qt.OtherFocusReason);
                 event.accepted = true;
             }
@@ -909,7 +1085,7 @@ ColumnLayout {
             visible: search.text.length > 0
             text: "지우기"
             label: "검색어 지우기"
-            onClicked: { search.clear(); search.forceActiveFocus(Qt.OtherFocusReason); }
+            onClicked: library.clearSearch()
         }
         TouchButton {
             theme: library.theme
@@ -927,8 +1103,10 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: 20
         Layout.topMargin: -8
-        text: typeof library.stateModel.openFilePlace === "function"
-            ? "파일: · 타이머 10분 · 계산식 · 설정 이름 · 휴지통"
+        text: library.stateModel.standaloneMode === true
+            ? "최근 파일: · 파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
+            : typeof library.stateModel.openFilePlace === "function"
+            ? "파일: · 폴더: ~/경로 · 타이머 · 계산식 · 설정 · 휴지통"
             : "타이머 10분, 계산식, 설정 이름, 휴지통도 입력할 수 있어요."
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -950,7 +1128,7 @@ ColumnLayout {
     }
     RowLayout {
         objectName: "settingsModeHeader"
-        visible: library.settingsMode
+        visible: library.settingsSearching
         Layout.fillWidth: true
         spacing: 8
         TouchButton {
@@ -960,11 +1138,13 @@ ColumnLayout {
             curve: height / 2
             text: "설정 ×"
             label: "설정 검색 끝내기"
-            onClicked: { library.settingsMode = false; search.forceActiveFocus(Qt.OtherFocusReason); }
+            onClicked: library.leaveSettings()
         }
         Text {
             Layout.fillWidth: true
-            text: "설정에서 찾는 중"
+            objectName: "settingsResultCount"
+            text: qsTr("설정 %1개").arg(library.actions.length)
+            Accessible.role: Accessible.StaticText
             elide: Text.ElideRight
             color: library.theme.secondary
             font.family: library.theme.fontFamily
@@ -975,7 +1155,7 @@ ColumnLayout {
     Flickable {
         id: filterStrip
         objectName: "categoryStrip"
-        visible: !library.fileSearching
+        visible: !library.navigationSearching
         Layout.fillWidth: true
         Layout.preferredHeight: 58
         contentWidth: filters.implicitWidth
@@ -991,6 +1171,17 @@ ColumnLayout {
             id: filters
             y: 2
             spacing: 4
+            TouchButton {
+                objectName: "settingsSearchEntry"
+                theme: library.theme
+                text: qsTr("설정 검색")
+                label: qsTr("시스템 설정에서 찾기")
+                symbol: "search"
+                plain: true
+                curve: height / 2
+                onActiveFocusChanged: if (activeFocus) filterStrip.contentX = 0
+                onClicked: library.findInSettings()
+            }
             Repeater {
                 id: categoryButtons
                 model: library.categories
@@ -1089,7 +1280,27 @@ ColumnLayout {
         font.pixelSize: library.theme.typeScale.caption
         Accessible.role: Accessible.StaticText
     }
-    // Browsing settings or file places can list more rows than fit.
+    Text {
+        objectName: "launcherRecentStatus"
+        visible: library.recentSearching && library.recentMessage !== ""
+        Layout.fillWidth: true
+        text: library.recentMessage
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.caption
+        Accessible.role: Accessible.StaticText
+    }
+    TouchButton {
+        objectName: "launcherRecentRetry"
+        theme: library.theme
+        Layout.fillWidth: true
+        visible: library.recentSearching && library.recentFailed && !library.recentSearchBusy
+        text: "다시 검색"
+        onClicked: library.resetRecentSearch()
+    }
+    // Browsing settings, file places or recent files can list more rows than fit.
     Flickable {
         id: actionScroll
         objectName: "actionScroll"
@@ -1121,7 +1332,8 @@ ColumnLayout {
                 ResultRow {
                     id: actionRow
                     objectName: "quickAction-" + index
-                    enabled: !library.fileSearching || library.stateModel.filePlaceBusy !== true
+                    enabled: (!library.fileSearching || library.stateModel.filePlaceBusy !== true)
+                        && (!library.recentSearching || !library.recentSearchBusy)
                     enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
                     Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                     Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
@@ -1561,8 +1773,12 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.fileSearching ? "맞는 파일 위치가 없습니다."
-                    : library.settingsMode ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
+                text: library.recentSearching ? "일치하는 최근 파일이 없습니다."
+                    : library.folderQuery !== null ? (search.length >= search.maximumLength
+                    ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
+                    : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")
+                    : library.fileSearching ? "맞는 파일 위치가 없습니다."
+                    : library.settingsSearching ? "맞는 설정이 없습니다." : "검색 결과가 없습니다."
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 color: library.theme.secondary
@@ -1589,7 +1805,7 @@ ColumnLayout {
                 objectName: "noResultsClear"
                 theme: library.theme
                 text: "검색어 지우기"
-                onClicked: library.replaceSearch(library.fileSearching ? "파일:" : "")
+                onClicked: library.clearSearch()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onRightPressed: if (findSettingButton.visible) findSettingButton.forceActiveFocus(Qt.TabFocusReason)
             }
@@ -1598,7 +1814,7 @@ ColumnLayout {
                 objectName: "noResultsSettings"
                 theme: library.theme
                 text: "설정에서 찾기"
-                visible: !library.settingsMode && !library.fileSearching
+                visible: !library.navigationSearching
                 onClicked: library.findInSettings()
                 Keys.onUpPressed: library.focusResult(-1)
                 Keys.onLeftPressed: clearSearchButton.forceActiveFocus(Qt.TabFocusReason)

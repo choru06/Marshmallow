@@ -3,8 +3,8 @@
 // Consecutive writes to the same setting can share a slot. Relative changes
 // and toggles keep their order, including when the queue is full.
 function append(queue, verb, argument, limit) {
-    // Session commands require an immediate, explicit request, never replay.
-    if (verb === "session") return null;
+    // Session and power-mode choices require an immediate, explicit request.
+    if (verb === "session" || verb === "power-profile") return null;
     const result = queue.slice();
     const latest = result.length ? result[result.length - 1] : null;
     const absolute = (action, value) => action === "volume" || action === "mic-volume" || action === "brightness" || action === "set-sink"
@@ -46,6 +46,9 @@ function capabilities(previous, answer, standalone) {
         // Standalone permissions are revocable. A failed or malformed
         // probe must not leave a stale logout/suspend capability advertised.
         session: standalone ? Array.from(new Set(names(value.session).filter(name=>["lock","logout","suspend"].includes(name)))) : union("session"),
+        // Standalone only, revocable like session: the managed-session suspend
+        // permission that the Marshmallow lock uses without swaylock.
+        nativeSuspend: standalone === true && value.nativeSuspend === true,
         capture: known.capture === true || value.capture === true,
         pairing: known.pairing === true || value.pairing === true,
         windowState: known.windowState === true || value.windowState === true,

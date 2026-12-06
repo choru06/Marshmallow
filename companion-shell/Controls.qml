@@ -7,6 +7,7 @@ import Quickshell.Io
 import "icons/Fluent.js" as Fluent
 import "SettingsSchema.js" as SettingsSchema
 import "Format.js" as Format
+import "BatteryLogic.js" as BatteryLogic
 import "standalone/StandaloneLogic.js" as Standalone
 
 // The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
@@ -18,6 +19,29 @@ Item {
     readonly property var theme: stateModel.theme
     MotionStyle { id: motion; theme: controls.theme; channel: "controls" }
     readonly property var device: stateModel.device
+    // Read the shared, validated source rather than caching a device snapshot.
+    readonly property var batteryReading: stateModel.batteryState?.reading || null
+    function batteryStateLabel(reading) {
+        if (!reading) return "";
+        switch (reading.state) {
+        case "charging": return qsTr("충전 중");
+        case "discharging": return qsTr("배터리 사용");
+        case "full": return qsTr("충전 완료");
+        case "empty": return qsTr("배터리 방전");
+        case "pending-charge": return qsTr("충전 대기");
+        case "pending-discharge": return qsTr("방전 대기");
+        default: return reading.plugged ? qsTr("전원 연결") : qsTr("배터리 사용");
+        }
+    }
+    function batteryEstimateLabel(reading) {
+        if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
+        const minutes = BatteryLogic.estimateMinutes(reading.remainingSeconds);
+        if (!minutes) return "";
+        const hours = Math.floor(minutes / 60), rest = minutes % 60;
+        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
+            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
+        return reading.state === "charging" ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
+    }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
     readonly property var liveVolume: stateModel.liveVolume || null
@@ -29,11 +53,37 @@ Item {
     readonly property var privacyState: stateModel.privacyState || null
     readonly property bool audioInputActive: !!privacyState && privacyState.active === true
     readonly property bool liveMic: !!microphoneState && microphoneState.sourceReady === true
+    // Object identity matters: PipeWire can reuse a node's numeric id.
+    readonly property var microphoneTarget: liveMic && !sourceSelectionBusy ? microphoneState.source ?? null : null
     readonly property bool micAvailable: liveMic || (!!mic && mic.available === true)
     readonly property bool micMuted: liveMic ? microphoneState.micMuted === true : !!mic && mic.muted === true
     readonly property real micLevel: {
         const level = liveMic ? microphoneState.micPercent : micAvailable && mic ? mic.value : -1;
         return Number.isFinite(level) && level >= 0 ? Math.min(100, level) : -1;
+    }
+    // The independent session shares VolumeState across all outputs.
+    readonly property var sourceChoices: stateModel.standaloneMode === true && microphoneState
+        && Array.isArray(microphoneState.sourceNodes) ? microphoneState.sourceNodes : []
+    // Repeater's modelData may be converted through a QVariant map. Carry a
+    // snapshot index and revision, then resolve the original live object
+    // rather than comparing a copied delegate value with the provider.
+    property int sourceChoiceRevision: 0
+    onSourceChoicesChanged: sourceChoiceRevision++
+    readonly property var sourceChoiceRows: sourceChoices.map((node, index) => ({
+        id: node.id, index: index, revision: sourceChoiceRevision
+    }))
+    function sourceChoiceNode(row) {
+        if (!row || row.revision !== sourceChoiceRevision || !Number.isInteger(row.index)
+                || row.index < 0 || row.index >= sourceChoices.length) return null;
+        const node = sourceChoices[row.index];
+        return node && node.id === row.id ? node : null;
+    }
+    readonly property var activeSource: microphoneState
+        ? sourceChoices.find(node => node === microphoneState.source) || null : null
+    readonly property bool sourceSelectionBusy: stateModel.standaloneMode === true && !!microphoneState
+        && microphoneState.sourceSelectionBusy === true
+    function sourceName(node) {
+        return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
     }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
     readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
@@ -81,12 +131,108 @@ Item {
         }
         // A failure can still be a joined network whose autoconnect could not
         // be switched off; the helper's own message says which.
+        function onBtPairingReplied(verb, ok, message) {
+            if (!ok) controls.btPairingNotice = message;
+            else if (verb === "remove") controls.btPairingNotice = "기기를 지웠습니다. 다시 쓰려면 새 기기 찾기로 페어링하세요.";
+        }
         function onWifiOpenJoinFinished(ok, message) {
             controls.nearbyJoining = "";
             if (!radioDrawer.nearbyOpen) return;
             radioDrawer.nearbyRows = [];
             radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
         }
+        // Wrong passwords and timeouts keep the form open for another try by
+        // hand; anything else closes it and says why. Nothing retries itself.
+        function onWifiSecureJoinFinished(ok, error, message) {
+            controls.nearbyJoining = "";
+            if (!radioDrawer.nearbyOpen || controls.secureJoinTarget === null) return;
+            if (!ok && ["wrong-password", "auth-timeout", "timeout", "join-failed"].includes(error)) {
+                controls.secureJoinError = message || "연결하지 못했습니다. 암호를 확인하세요.";
+                Qt.callLater(controls.focusSecurePassword, true);
+                return;
+            }
+            controls.closeSecureJoin(false);
+            radioDrawer.nearbyRows = [];
+            radioDrawer.nearbyMessage = ok ? "연결했습니다. 다시 검색하세요." : message || "연결하지 못했습니다. 다시 검색하세요.";
+        }
+    }
+    // Password entry for a scanned secured network without a saved profile,
+    // only where the standalone daemon can join it. The password lives in the
+    // field until the form closes; it is handed to the daemon once per tap.
+    readonly property bool secureJoinReady: stateModel.standaloneMode === true && stateModel.wifiSecureJoinReady === true
+        && typeof stateModel.joinSecureWifi === "function"
+    property var secureJoinTarget: null
+    property var secureJoinOpener: null
+    property string secureJoinError: ""
+    property bool securePasswordVisible: false
+    function nearbySecurity(row) {
+        return row.open ? "open" : ["personal", "enterprise", "other"].includes(row.security) ? row.security : "unknown";
+    }
+    function savedWifi(name) {
+        const list = device && Array.isArray(device.wifiList) ? device.wifiList : [];
+        return list.some(row => row && row.name === name);
+    }
+    // Saved profiles are addressed by name, not by the scanned BSSID or
+    // security kind. A same-name security collision cannot safely identify
+    // which saved profile the user intended from a nearby row.
+    function ambiguousSavedWifi(row) {
+        return savedWifi(row.name) && radioDrawer.nearbyRows.some(item =>
+            item.name === row.name && nearbySecurity(item) !== nearbySecurity(row));
+    }
+    function openSecureJoin(row, opener) {
+        const kind = nearbySecurity(row);
+        if (kind === "enterprise" || kind === "other") {
+            closeSecureJoin(false);
+            radioDrawer.nearbyMessage = kind === "enterprise"
+                ? "‘" + row.name + "’은(는) 회사·학교용(802.1X) 보안을 씁니다. 이 보안 방식은 아직 지원하지 않습니다."
+                : "‘" + row.name + "’의 보안 방식은 아직 지원하지 않습니다.";
+            return;
+        }
+        const target = Standalone.wifiJoinSetting(row);
+        if (!target) return;
+        radioDrawer.nearbyMessage = "";
+        secureJoinTarget = target;
+        secureJoinOpener = opener || null;
+        secureJoinError = "";
+        securePasswordVisible = false;
+        securePassword.text = "";
+        Qt.callLater(focusSecurePassword, false);
+    }
+    function focusSecurePassword(select) {
+        if (secureJoinTarget === null || !securePassword.visible) return;
+        securePassword.forceActiveFocus(Qt.TabFocusReason);
+        if (select) securePassword.selectAll();
+    }
+    function closeSecureJoin(restoreFocus) {
+        const opener = secureJoinOpener;
+        securePassword.text = "";
+        secureJoinTarget = null;
+        secureJoinOpener = null;
+        secureJoinError = "";
+        securePasswordVisible = false;
+        if (restoreFocus && opener && opener.visible) opener.forceActiveFocus(Qt.TabFocusReason);
+    }
+    function cancelSecureJoin() {
+        if (nearbyJoining !== "") return;
+        closeSecureJoin(true);
+    }
+    function submitSecureJoin() {
+        if (secureJoinTarget === null || nearbyJoining !== "" || wifiConnecting !== "" || nearbyScan.running) return;
+        const problem = Standalone.wifiPasswordProblem(securePassword.text);
+        if (problem !== "") {
+            secureJoinError = problem === "short" ? "암호는 8자 이상이어야 합니다."
+                : problem === "long" ? "암호가 너무 깁니다. 63자까지 입력할 수 있습니다."
+                : problem === "invalid" ? "암호에 쓸 수 없는 문자가 있습니다."
+                : "암호를 입력하세요.";
+            focusSecurePassword(false);
+            return;
+        }
+        if (!stateModel.joinSecureWifi(secureJoinTarget, securePassword.text)) {
+            secureJoinError = "지금은 연결을 시작할 수 없습니다. 잠시 뒤 다시 시도하세요.";
+            return;
+        }
+        secureJoinError = "";
+        nearbyJoining = secureJoinTarget.bssid;
     }
     // Nearby networks are transient and read only on a deliberate gesture.
     // A late response after closing the drawer or switching radios is ignored.
@@ -118,24 +264,86 @@ Item {
     }
     function scanNearbyWifi() {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn || nearbyScan.running || nearbyJoining !== "") return;
+        controls.closeSecureJoin(false);
         radioDrawer.nearbyOpen = true;
         radioDrawer.nearbyRows = [];
         radioDrawer.nearbyMessage = "";
         nearbyScan.generation = ++radioDrawer.nearbyGeneration;
         nearbyScan.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "wifi-nearby"]);
     }
-    function joinNearbyWifi(row) {
+    function joinNearbyWifi(row, opener) {
         if (!radioDrawer.expanded || !radioDrawer.isWifi || !radioDrawer.radioOn
                 || !radioDrawer.nearbyOpen || nearbyScan.running || nearbyJoining !== "" || wifiConnecting !== ""
                 || !radioDrawer.nearbyRows.some(item => item.bssid === row.bssid && item.name === row.name
-                    && item.open === row.open && !item.active)) return;
+                    && item.open === row.open && nearbySecurity(item) === nearbySecurity(row) && !item.active)) return;
         if (!row.open) {
-            if (radioDrawer.moduleReady) openModule(radioDrawer.module);
+            if (secureJoinReady) {
+                // A saved profile is joined by name, never added a second time.
+                if (ambiguousSavedWifi(row)) {
+                    closeSecureJoin(false);
+                    radioDrawer.nearbyMessage = "같은 이름에 다른 보안 방식이 있습니다. 저장된 네트워크 목록에서 직접 선택하세요.";
+                } else if (savedWifi(row.name)) connectWifi(row.name);
+                else openSecureJoin(row, opener);
+            } else if (radioDrawer.moduleReady) openModule(radioDrawer.module);
             return;
         }
+        closeSecureJoin(false);
         nearbyJoining = row.bssid;
         stateModel.runAction("wifi-join-open", JSON.stringify({bssid: row.bssid, name: row.name}));
     }
+    // New Bluetooth devices, standalone daemon only (pairingControl). The
+    // daemon bounds discovery, runs one pairing and owns the passkey prompt;
+    // this sheet starts and answers each step on an explicit tap.
+    readonly property bool btPairingAvailable: stateModel.btPairingAvailable === true
+        && typeof stateModel.btPairingAction === "function"
+    readonly property var btPairing: btPairingAvailable ? stateModel.btPairing || null : null
+    readonly property var btSession: btPairing && btPairing.pairing ? btPairing.pairing : null
+    readonly property bool btPairingShown: radioDrawer.expanded && !radioDrawer.isWifi && radioDrawer.radioOn && btPairingAvailable
+    property string btPairingNotice: ""
+    property string btForgetAddress: ""
+    property string btForgetName: ""
+    function btAction(verb, arg) {
+        if (!btPairingAvailable) return false;
+        btPairingNotice = "";
+        const sent = stateModel.btPairingAction(verb, arg);
+        if (!sent) btPairingNotice = "블루투스 요청을 시작할 수 없습니다.";
+        return sent;
+    }
+    function toggleBtDiscovery() {
+        if (!btPairingShown || btSession) return;
+        btForgetAddress = "";
+        radioDrawer.btNearbyOpen = true;
+        btAction(btPairing && btPairing.discovering ? "discover-stop" : "discover-start");
+    }
+    function pairBtDevice(row) {
+        if (!btPairingShown || btSession || !btPairing
+                || !btPairing.nearby.some(item => item.address === row.address)) return;
+        btForgetAddress = "";
+        btAction("pair", row.address);
+    }
+    function askForgetBtDevice(row) {
+        if (!btPairingShown || btSession) return;
+        btForgetAddress = row.address;
+        btForgetName = row.name || row.address;
+        Qt.callLater(() => { if (btForgetCancel.visible) btForgetCancel.forceActiveFocus(Qt.TabFocusReason); });
+    }
+    function forgetBtDevice() {
+        const address = btForgetAddress;
+        btForgetAddress = "";
+        if (address !== "" && btPairingShown && !btSession) btAction("remove", address);
+    }
+    // Closing the list ends what this screen started: discovery stops, and a
+    // pairing still waiting on a person is cancelled rather than left open.
+    function endBtSession() {
+        radioDrawer.btNearbyOpen = false;
+        btForgetAddress = "";
+        btPairingNotice = "";
+        if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
+        if (btSession && btSession.phase !== "connecting") btAction("cancel");
+        else if (btPairing.discovering) btAction("discover-stop");
+    }
+    onBtSessionChanged: if (btSession && btSession.phase === "confirm" && btPairingShown)
+        Qt.callLater(() => { if (btPairingReject.visible) btPairingReject.forceActiveFocus(Qt.TabFocusReason); })
     onDeviceChanged: {
         if (wifiConnecting === "" || !device) return;
         const list = Array.isArray(device.wifiList) ? device.wifiList : [];
@@ -164,7 +372,10 @@ Item {
     }
     function runSession(kind) {
         if (!sessionActions.includes(kind) || sessionRequest.running) return;
-        if (!standaloneVisible || kind === "logout") {
+        // The Marshmallow lock (standalone/LockRouter.qml) when it is the
+        // provider; swaylock keeps the direct bridge request below.
+        const router = standaloneVisible ? stateModel.lockRouter : null;
+        if (!standaloneVisible || kind === "logout" || (!!router && router.handles(kind))) {
             stateModel.runAction("session", kind);
             return;
         }
@@ -178,19 +389,54 @@ Item {
 
     readonly property bool displayOpen: standaloneVisible && infoExpanded
     readonly property string displayNames: JSON.stringify(displayLayout.map(row => row.name))
-    onDisplayNamesChanged: if (displayOpen) refreshDisplay()
+    onDisplayNamesChanged: {
+        displayPreviewEpoch++;
+        if (displayRequest !== null && displayApply.running) answerDisplay(false);
+        if (displayOpen) refreshDisplay();
+    }
     property var editableOutput: null
+    property var draftDisplayScale: null
+    property string draftDisplayRotation: ""
+    onEditableOutputChanged: resetDisplayDraft()
+    readonly property var displayDraftChange: Standalone.displayChange(editableOutput,draftDisplayScale,draftDisplayRotation)
+    readonly property bool displayDraftEditable: displayOpen && !!editableOutput && !!displayExpectedState
+        && !displayPreview.running && !displayApply.running && displayRequest === null
+    function resetDisplayDraft() {
+        draftDisplayScale = editableOutput ? editableOutput.scale : null;
+        draftDisplayRotation = editableOutput ? editableOutput.rotation : "";
+    }
+    function stageDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            draftDisplayScale = value;
+        else if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            draftDisplayRotation = value;
+        else return false;
+        return true;
+    }
+    function applyDisplayDraft() {
+        if (!displayDraftEditable || !displayDraftChange) return false;
+        return startDisplayChange(draftDisplayScale,draftDisplayRotation);
+    }
+    property string displayExpectedState: ""
+    property int displayPreviewEpoch: 0
+    property var displayRequest: null
+    property bool displayDecisionSent: false
+    property bool displayStale: false
     property string displayMessage: ""
     property int remainingSeconds: 0
     property double confirmationEnd: 0
     readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
     function refreshDisplay() {
         editableOutput = null;
-        if (!displayOpen || displayApply.running || displayPreview.running) return;
-        displayPreview.names = displayNames;
-        displayPreview.start(outputCommand.concat(["--preview"]));
+        displayExpectedState = "";
+        if (!displayOpen || displayRequest !== null || displayApply.running || displayPreview.running) return;
+        displayPreview.epoch = displayPreviewEpoch;
+        if (!displayPreview.start(outputCommand.concat(["--preview"])))
+            displayMessage = qsTr("화면 설정을 확인하지 못했습니다. 다시 열어 주세요.");
     }
     onDisplayOpenChanged: {
+        displayPreviewEpoch++;
         displayMessage = "";
         if (!displayOpen && displayApply.running) answerDisplay(false);
         refreshDisplay();
@@ -198,28 +444,73 @@ Item {
     BridgeProcess {
         id: displayPreview
         objectName: "displayPreview"
-        property string names: ""
+        property int epoch: -1
         onFinished: result => {
             if (!controls.displayOpen) return;
-            if (names !== controls.displayNames) {
+            if (epoch !== controls.displayPreviewEpoch) {
                 Qt.callLater(controls.refreshDisplay);
                 return;
             }
             const value = result.ok && result.value;
-            controls.editableOutput = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
-            if (!controls.editableOutput) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
+            const row = value && value.canApply === true && Array.isArray(value.outputs) && value.outputs.length === 1 ? value.outputs[0] : null;
+            const valid = row && typeof row.name === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(row.name)
+                && typeof row.scale === "number" && Number.isFinite(row.scale) && row.scale >= 0.5 && row.scale <= 4
+                && ["normal", "90", "180", "270"].includes(row.rotation)
+                && typeof value.expectedState === "string" && /^[a-f0-9]{64}$/.test(value.expectedState);
+            controls.editableOutput = valid ? row : null;
+            controls.displayExpectedState = valid ? value.expectedState : "";
+            if (!valid) controls.displayMessage = (value && value.reason) || qsTr("화면 변경 기능을 확인할 수 없습니다.");
         }
     }
-    function changeDisplay(option, value) {
-        if (!displayOpen || !editableOutput || displayApply.running) return;
+    // Keep the single-attribute entry point for existing callers/tests.
+    function changeDisplay(option,value) {
+        if (!displayDraftEditable) return false;
+        if (option === "--rotation" && ["normal","90","180","270"].includes(value))
+            return startDisplayChange(editableOutput.scale,value);
+        if (option === "--scale" && [1,1.25,1.5,1.75,2,2.5,3].includes(value))
+            return startDisplayChange(value,editableOutput.rotation);
+        return false;
+    }
+    function startDisplayChange(scale,rotation) {
+        if (!displayDraftEditable) return false;
+        const change=Standalone.displayChange(editableOutput,scale,rotation);
+        if (!change) return false;
         displayMessage = "";
-        displayApply.command = outputCommand.concat(["--apply","--gui-confirm","--output",editableOutput.name,option,String(value)]);
+        displayStale = false;
+        displayDecisionSent = false;
+        confirmationEnd = 0;
+        remainingSeconds = 0;
+        displayRequest = {output: editableOutput.name, scale: change.scale, rotation: change.rotation};
+        displayApply.command = outputCommand.concat(["--expected-state",displayExpectedState,
+            "--apply","--gui-confirm","--output",editableOutput.name],change.args);
         displayApply.running = true;
+        displayLaunchCheck.restart();
+        return true;
     }
     function answerDisplay(keep) {
-        if (!displayApply.running || (keep && (!remainingSeconds || Date.now() >= confirmationEnd))) return;
-        displayApply.write(keep ? "KEEP\n" : "REVERT\n");
+        if (!displayApply.running || !displayRequest || displayDecisionSent
+                || (keep && (!displayOpen || !remainingSeconds || Date.now() >= confirmationEnd))) return false;
+        // Latch before writing: a late pending event cannot reopen confirmation
+        // after the sheet closed or after the first decision was sent.
+        displayDecisionSent = true;
         remainingSeconds = 0;
+        try { displayApply.write(keep ? "KEEP\n" : "REVERT\n"); }
+        catch (_) { displayMessage = qsTr("확인 요청을 전달하지 못했습니다. 자동 복구를 기다려 주세요."); }
+        return true;
+    }
+    function finishDisplay(code, status) {
+        displayLaunchCheck.stop();
+        remainingSeconds = 0;
+        displayRequest = null;
+        displayDecisionSent = true;
+        if (!displayStale && (code !== 0 || status !== 0))
+            displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
+        Qt.callLater(refreshDisplay);
+    }
+    Timer {
+        id: displayLaunchCheck
+        interval: 1000
+        onTriggered: if (controls.displayRequest !== null && !displayApply.running) controls.finishDisplay(-1, 0)
     }
     Process {
         id: displayApply
@@ -229,22 +520,34 @@ Item {
             onRead: line => {
                 let event;
                 try { event = JSON.parse(line); } catch (_) { return; }
-                if (event.event === "pending" && event.seconds === 15) {
-                    if (!controls.displayOpen) { controls.answerDisplay(false); return; }
+                if (!event || !controls.displayRequest) return;
+                if (event.event === "pending") {
+                    if (controls.displayDecisionSent || controls.confirmationEnd !== 0) return;
+                    const request = controls.displayRequest;
+                    if (!controls.displayOpen || event.seconds !== 15 || event.output !== request.output
+                            || event.transform !== request.rotation || event.scale !== request.scale) {
+                        controls.answerDisplay(false);
+                        return;
+                    }
                     controls.confirmationEnd = Date.now() + event.seconds * 1000;
                     controls.remainingSeconds = event.seconds;
-                    Qt.callLater(() => controls.revealItem(displayDecision));
+                    Qt.callLater(() => {
+                        if (controls.displayOpen && controls.remainingSeconds > 0 && !controls.displayDecisionSent)
+                            controls.revealItem(displayDecision);
+                    });
+                } else if (event.event === "stale") {
+                    controls.displayStale = true;
+                    controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
+                    controls.displayMessage = qsTr("화면 설정이 바뀌었습니다. 갱신된 값에서 다시 선택하세요.");
                 } else if (event.event === "kept" || event.event === "reverted") {
                     controls.remainingSeconds = 0;
+                    controls.displayDecisionSent = true;
                     controls.displayMessage = event.event === "kept" ? qsTr("변경을 유지했습니다.") : qsTr("이전 설정으로 되돌렸습니다.");
                 }
             }
         }
-        onExited: (code, status) => {
-            controls.remainingSeconds = 0;
-            if (code !== 0 || status !== 0) controls.displayMessage = qsTr("화면 변경에 실패했습니다. 현재 설정을 확인하세요.");
-            Qt.callLater(controls.refreshDisplay);
-        }
+        onExited: (code, status) => controls.finishDisplay(code, status)
     }
     Timer {
         interval: 200
@@ -253,6 +556,13 @@ Item {
         onTriggered: controls.remainingSeconds = Math.max(0, Math.ceil((controls.confirmationEnd - Date.now()) / 1000))
     }
     readonly property var idleInhibit: stateModel.standaloneMode === true ? (stateModel.idleInhibit || null) : null
+    // Standalone night light; hidden under Plasma and KWin, which have their own.
+    readonly property var nightLight: stateModel.standaloneMode === true && stateModel.nightLight
+        && stateModel.nightLight.hidden !== true ? stateModel.nightLight : null
+    function toggleNightLight() {
+        if (!nightLight) return;
+        if (nightLight.toggle() === "settings") stateModel.openPage("nightlight");
+    }
     readonly property var extras: stateModel.sessionExtras || null
 
     // ONE power mode control. The bridge's status is preferred; the session
@@ -264,11 +574,15 @@ Item {
     readonly property var powerOptions: powerState
         ? [["power-saver", "절전"], ["balanced", "균형"], ["performance", "성능"]].filter(option => powerState.profiles.includes(option[0]))
         : []
-    readonly property bool powerBusy: !devicePower && !!extras && extras.powerBusy === true
+    readonly property bool powerBusy: stateModel.powerProfileBusy === true || (!!extras && extras.powerBusy === true)
+    readonly property string powerMessage: devicePower
+        ? String(stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
+        : String(extras && extras.powerMessage || stateModel.deviceState && stateModel.deviceState.powerProfileMessage || "")
     function choosePower(name) {
-        if (!powerState || !powerState.profiles.includes(name) || powerState.active === name) return;
-        if (devicePower) stateModel.runAction("power-profile", name);
-        else if (extras) extras.choosePower(name);
+        if (powerBusy || !powerState || !powerState.profiles.includes(name) || powerState.active === name) return false;
+        if (devicePower) return stateModel.runAction("power-profile", name);
+        if (extras) return extras.choosePower(name);
+        return false;
     }
     // The helper reads profiles only while someone is looking at them.
     property var watchedExtras: null
@@ -296,7 +610,13 @@ Item {
         if (idleInhibit) {
             if (idleInhibit.phase === "starting") return "준비 중…";
             if (idleInhibit.phase === "stopping") return "끄는 중…";
-            if (idleInhibit.phase === "active") return idleInhibit.minutes + "분 동안 화면을 켜 둡니다";
+            if (idleInhibit.phase === "active") {
+                const remaining = idleInhibit.remainingMinutes;
+                if (idleInhibit.mode === "screen")
+                    return "화면 유휴 억제 · 약 " + remaining + "분 남음";
+                return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
+                    : "시스템 유휴 억제 · 해제 확인 중";
+            }
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -328,12 +648,45 @@ Item {
     // information always opens closed.
     property bool moreExpanded: false
     property bool infoExpanded: false
+    property bool startupAppsExpanded: false
     property bool recentFilesExpanded: false
+    property bool favoriteFoldersExpanded: false
+    property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
+    property var storageBreakdown: null
+    property bool breakdownAccept: false
+    property string breakdownMessage: ""
+    function refreshStorageBreakdown() {
+        if (!infoExpanded || !visible || breakdownRequest.running) return false;
+        storageBreakdown = null;
+        breakdownMessage = qsTr("폴더별 용량을 확인하는 중입니다.");
+        breakdownAccept = true;
+        if (breakdownRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),"storage-breakdown"])) return true;
+        breakdownAccept = false;
+        breakdownMessage = qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.");
+        return false;
+    }
+    BridgeProcess {
+        id: breakdownRequest
+        objectName: "storageBreakdownRequest"
+        timeoutMs: 8000
+        onFinished: result => {
+            if (!controls.visible || !controls.infoExpanded || !controls.breakdownAccept) return;
+            controls.breakdownAccept = false;
+            controls.storageBreakdown = result.ok ? Format.storageBreakdown(result.value) : null;
+            const data = controls.storageBreakdown;
+            controls.breakdownMessage = !data ? qsTr("폴더별 용량을 확인하지 못했습니다. 다시 시도하세요.")
+                : data.partial ? qsTr("일부 항목만 확인했습니다. 아래 순서는 확인된 용량 기준입니다.")
+                : data.rows.length === 0 ? qsTr("표시할 할당 용량이 없습니다.") : "";
+        }
+    }
     onInfoExpandedChanged: if (!infoExpanded) {
+        breakdownAccept = false;
+        storageBreakdown = null;
+        breakdownMessage = "";
         storageAccept = false;
         storageSpace = null;
         storageMessage = "";
@@ -375,13 +728,18 @@ Item {
     property var externalStorage: null
     property string externalStorageMessage: ""
     property bool externalStorageAccept: false
-    // "list", "open" or "manager": what the running bridge request was asked to do.
+    // The confirmation is a panel-local selection, never a queued command.
+    property string externalUnmountToken: ""
+    property string externalUnmountDevice: ""
+    // "list", "open", "unmount" or "manager".
     property string externalStorageMode: "list"
     Connections {
         target: controls
         function onInfoExpandedChanged() {
             if (controls.infoExpanded) return;
             controls.externalStorageAccept = false;
+            controls.externalUnmountToken = "";
+            controls.externalUnmountDevice = "";
             controls.externalStorage = null;
             controls.externalStorageMessage = "";
         }
@@ -389,12 +747,14 @@ Item {
     function startExternalStorage(mode, args, pending) {
         if (!infoExpanded || externalStorageRequest.running) return;
         externalStorageMode = mode;
+        externalUnmountToken = "";
         externalStorageAccept = true;
         externalStorageMessage = pending;
         if (!externalStorageRequest.start(["python3","-B",Quickshell.shellPath("bridge.py")].concat(args))) {
             externalStorageAccept = false;
-            if (mode === "list") externalStorage = null;
+            if (mode === "list" || mode === "unmount") externalStorage = null;
             externalStorageMessage = mode === "list" ? qsTr("외부 저장 장치를 확인하지 못했습니다. 다시 확인하세요.")
+                : mode === "unmount" ? qsTr("마운트 해제를 시작하지 못했습니다. 다시 확인하세요.")
                 : qsTr("파일 관리자를 열지 못했습니다. 기본 파일 관리자를 확인하세요.");
         }
     }
@@ -406,16 +766,42 @@ Item {
     function openExternalStorage(row) {
         if (row && row.url) startExternalStorage("open", ["open-external-storage", row.device], qsTr("폴더를 여는 중입니다."));
     }
+    function chooseExternalUnmount(row) {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+                || !row || !row.unmountToken) return;
+        externalUnmountToken = row.unmountToken;
+    }
+    function confirmExternalUnmount() {
+        if (!infoExpanded || stateModel.standaloneMode !== true || externalStorageRequest.running
+                || !externalStorage || !externalUnmountToken) return;
+        const row = externalStorage.rows.find(item => item.unmountToken === externalUnmountToken);
+        if (!row) { externalUnmountToken = ""; return; }
+        externalUnmountDevice = row.device;
+        startExternalStorage("unmount", ["unmount-external-storage", row.device, row.unmountToken], qsTr("마운트를 해제하는 중입니다."));
+        Qt.callLater(() => { if (infoExpanded) externalStorageRefresh.forceActiveFocus(Qt.OtherFocusReason); });
+    }
     function openStorageManager() {
         startExternalStorage("manager", ["open-file-manager"], qsTr("파일 관리자를 여는 중입니다."));
     }
     BridgeProcess {
         id: externalStorageRequest
         objectName: "externalStorageRequest"
-        timeoutMs: 8000
+        timeoutMs: controls.externalStorageMode === "unmount" ? 32000 : 8000
         onFinished: result => {
             if (!controls.infoExpanded || !controls.externalStorageAccept) return;
             controls.externalStorageAccept = false;
+            if (controls.externalStorageMode === "unmount") {
+                const checked = result.ok ? Standalone.externalStorageRows(result.value) : null;
+                const confirmed = checked && checked.rows.some(row => row.device === controls.externalUnmountDevice && !row.mounted);
+                controls.externalUnmountDevice = "";
+                controls.externalStorage = confirmed ? checked : null;
+                controls.externalStorageMessage = confirmed
+                    ? qsTr("마운트 해제를 확인했습니다. 장치를 빼려면 파일 관리자에서 안전하게 제거하세요.")
+                    : result.error === "storage-changed" ? qsTr("장치 상태가 바뀌었습니다. 다시 확인하세요.")
+                    : result.error === "storage-unmount-failed" ? qsTr("마운트를 해제하지 못했습니다. 사용 중인 파일을 닫고 다시 확인하세요.")
+                    : qsTr("마운트 해제 상태를 확인하지 못했습니다. 장치를 빼지 말고 다시 확인하세요.");
+                return;
+            }
             if (controls.externalStorageMode !== "list") {
                 if (result.ok) {
                     controls.externalStorageMessage = "";
@@ -486,7 +872,9 @@ Item {
         diagnosticRows = [];
         diagnosticMessage = "";
         infoExpanded = false;
+        startupAppsExpanded = false;
         recentFilesExpanded = false;
+        favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
@@ -808,6 +1196,7 @@ Item {
 
     component DrawerRow: ActionButton {
         id: row
+        property string detail: ""
         property string status: ""
         property bool current: false
         property bool navigation: false
@@ -816,19 +1205,46 @@ Item {
         leftPadding: 12
         rightPadding: 12
         curve: Math.min(controls.cardRadius, 12)
-        Accessible.description: status
+        baseHeight: detail ? Math.max(48, rowContent.implicitHeight + 12) : 48
+        Accessible.description: [status, detail].filter(value => value !== "").join(", ")
         contentItem: RowLayout {
+            id: rowContent
             spacing: 8
             transform: Translate { x: row.background.contentOffsetX; y: row.background.contentOffset }
-            Text {
+            ShellGlyph {
+                visible: row.symbol !== ""
+                theme: controls.theme
+                source: row.symbol !== "" ? Fluent.urlFor(row.symbol) : ""
+                tone: row.background.foreground
+                Layout.preferredWidth: 18
+                Layout.preferredHeight: 18
+                Accessible.ignored: true
+            }
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: row.text
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.family: controls.theme.fontFamily
-                font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                font.pixelSize: controls.theme.typeScale.control
-                color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    text: row.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.control
+                    color: row.navigation && !row.visualFocus && !row.down ? controls.theme.berry : row.background.foreground
+                }
+                Text {
+                    visible: row.detail !== ""
+                    Layout.fillWidth: true
+                    text: row.detail
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    Accessible.ignored: true
+                }
             }
             Rectangle {
                 visible: row.current
@@ -983,7 +1399,7 @@ Item {
             return count ? count + "개 남음" : "";
         case "capture": return captureAvailable ? "" : "설치 필요";
         case "appearance": return theme.palette.name;
-        case "remote": return stateModel.remoteTool && stateModel.remoteTool.connected ? "연결됨"
+        case "remote": return stateModel.remoteTool && stateModel.remoteTool.clientRunning === true ? "클라이언트 실행 중"
             : stateModel.remoteTool && stateModel.remoteTool.active ? "연결 중…" : "Windows RDP";
         case "weather": return theme.weatherLocationName || "";
         default: return "";
@@ -1305,6 +1721,7 @@ Item {
                 id: toggles
                 Layout.fillWidth: true
                 visible: controls.wifi !== null || controls.bluetooth !== null || controls.dnd !== null || controls.sound !== null || !!controls.stateModel.notify
+                         || controls.nightLight !== null
                 readonly property bool wideRadios: width >= 360
                 columns: width >= 240 ? 2 : 1
                 // Radios sharing a row get equal columns. Otherwise, with Do not
@@ -1355,6 +1772,33 @@ Item {
                     status: on ? "소리 꺼짐" : "꺼짐"
                     onClicked: controls.stateModel.runAction("sound", "mute")
                 }
+                RowLayout {
+                    objectName: "nightLightRow"
+                    visible: controls.nightLight !== null
+                    Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    spacing: 4
+                    ToggleTile {
+                        id: nightLightTile
+                        objectName: "nightLightToggle"
+                        text: "야간 모드"
+                        symbol: "night-light"
+                        on: !!controls.nightLight && controls.nightLight.on === true
+                        status: controls.nightLight ? controls.nightLight.statusText : ""
+                        Accessible.description: controls.nightLight && controls.nightLight.supported !== true
+                            ? status + ". 누르면 야간 모드 설정을 엽니다" : status
+                        onClicked: controls.toggleNightLight()
+                    }
+                    ActionButton {
+                        objectName: "nightLightSettings"
+                        Layout.preferredWidth: 48
+                        Layout.fillHeight: true
+                        symbol: "settings"
+                        label: "야간 모드 설정"
+                        onClicked: controls.stateModel.openPage("nightlight")
+                    }
+                }
             }
 
             Reveal {
@@ -1374,14 +1818,16 @@ Item {
                 property var nearbyRows: []
                 property string nearbyMessage: ""
                 function clearNearby() {
+                    controls.closeSecureJoin(false);
                     nearbyGeneration++;
                     nearbyOpen = false;
                     nearbyRows = [];
                     nearbyMessage = "";
                 }
-                onExpandedChanged: if (!expanded) clearNearby()
-                onIsWifiChanged: if (!isWifi) clearNearby()
-                onRadioOnChanged: if (!radioOn) clearNearby()
+                property bool btNearbyOpen: false
+                onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
+                onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
+                onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
 
                 Group {
                     theme: controls.theme
@@ -1411,6 +1857,17 @@ Item {
                         enabled: !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
                         text: nearbyScan.running && radioDrawer.nearbyOpen ? "찾는 중…" : "주변 Wi-Fi 찾기"
                         onClicked: controls.scanNearbyWifi()
+                    }
+                    DrawerRow {
+                        objectName: "btDiscover"
+                        visible: controls.btPairingShown
+                        enabled: !controls.btSession
+                        symbol: "search"
+                        readonly property bool discovering: !!controls.btPairing && controls.btPairing.discovering
+                        text: discovering ? "찾기 멈추기" : "새 기기 찾기"
+                        status: discovering ? "찾는 중…" : ""
+                        label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
+                        onClicked: controls.toggleBtDiscovery()
                     }
                     Flickable {
                         id: radioList
@@ -1471,19 +1928,39 @@ Item {
                             spacing: 0
                             Repeater {
                                 model: radioDrawer.radioOn ? radioDrawer.entries || [] : []
-                                DrawerRow {
+                                RowLayout {
+                                    id: entryRow
                                     required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 0
+                                DrawerRow {
+                                    readonly property var modelData: entryRow.modelData
                                     objectName: radioDrawer.isWifi ? "wifiProfile_" + modelData.name : "btDevice_" + modelData.address
                                     text: modelData.name || modelData.address
                                     readonly property bool connecting: radioDrawer.isWifi && !current
                                         && controls.wifiConnecting !== "" && controls.wifiConnecting === modelData.name
                                     current: radioDrawer.isWifi ? modelData.active === true : modelData.connected === true
                                     status: current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
+                                    readonly property var batteryPercent: radioDrawer.isWifi ? null : Standalone.bluetoothBatteryPercent(modelData)
+                                    detail: batteryPercent === null ? "" : qsTr("배터리 %1%").arg(batteryPercent)
                                     onClicked: {
                                         if (radioDrawer.isWifi) {
                                             if (!current) controls.connectWifi(modelData.name);
                                         } else controls.stateModel.runAction(current ? "bt-disconnect" : "bt-connect", modelData.address);
                                     }
+                                }
+                                ActionButton {
+                                    objectName: "btForget_" + entryRow.modelData.address
+                                    visible: controls.btPairingShown
+                                    enabled: !controls.btSession
+                                    plain: true
+                                    symbol: "dismiss"
+                                    text: ""
+                                    label: (entryRow.modelData.name || entryRow.modelData.address) + " 기기 지우기"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.preferredWidth: 48
+                                    onClicked: controls.askForgetBtDevice(entryRow.modelData)
+                                }
                                 }
                             }
                             DrawerMessage {
@@ -1494,18 +1971,157 @@ Item {
                             Repeater {
                                 model: radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.nearbyOpen ? radioDrawer.nearbyRows : []
                                 DrawerRow {
+                                    id: nearbyRow
                                     required property var modelData
+                                    // Standalone: personal networks ask for a password here;
+                                    // other security is named, not offered.
+                                    readonly property string security: controls.nearbySecurity(modelData)
+                                    readonly property bool inlineJoin: !modelData.open && controls.secureJoinReady
+                                    readonly property bool unsupported: inlineJoin && (security === "enterprise" || security === "other")
+                                    readonly property bool ambiguousSaved: inlineJoin && controls.ambiguousSavedWifi(modelData)
+                                    readonly property string kindText: modelData.open ? "암호 없음"
+                                        : !inlineJoin ? "보안 설정"
+                                        : ambiguousSaved ? "보안 방식 확인 필요"
+                                        : unsupported ? "지원하지 않는 보안"
+                                        : controls.savedWifi(modelData.name) ? "저장됨" : "암호 필요"
                                     objectName: "wifiNearby_" + modelData.bssid
                                     text: modelData.name
-                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결" : " 보안 설정 열기")
+                                    label: modelData.name + (modelData.active ? " 연결됨" : modelData.open ? " 암호 없는 Wi-Fi 연결"
+                                        : !inlineJoin ? " 보안 설정 열기" : ambiguousSaved ? " 저장된 네트워크 목록에서 선택 필요"
+                                        : unsupported ? " 지원하지 않는 보안 방식"
+                                        : controls.savedWifi(modelData.name) ? " 저장된 Wi-Fi 연결" : " 암호 입력")
                                     current: modelData.active
                                     enabled: !current && !nearbyScan.running && controls.nearbyJoining === "" && controls.wifiConnecting === ""
-                                        && (modelData.open || radioDrawer.moduleReady)
-                                    navigation: !modelData.open && radioDrawer.moduleReady && !current
+                                        && (modelData.open || radioDrawer.moduleReady || inlineJoin)
+                                    navigation: !modelData.open && radioDrawer.moduleReady && !current && !inlineJoin
                                     status: current ? "연결됨" : controls.nearbyJoining === modelData.bssid ? "연결 중…"
-                                        : (modelData.open ? "암호 없음" : "보안 설정") + " · " + modelData.signal + "%"
-                                    onClicked: controls.joinNearbyWifi(modelData)
+                                        : kindText + " · " + modelData.signal + "%"
+                                    onClicked: controls.joinNearbyWifi(modelData, nearbyRow)
                                 }
+                            }
+                            DrawerMessage {
+                                objectName: "btNearbyHeading"
+                                visible: controls.btPairingShown && radioDrawer.btNearbyOpen
+                                text: controls.btPairing && controls.btPairing.nearby.length > 0 ? "주변 기기"
+                                    : controls.btPairing && controls.btPairing.discovering ? "주변 기기를 찾는 중…"
+                                    : controls.btPairing ? "새 기기를 찾지 못했습니다. 기기를 페어링 모드로 두고 다시 찾아 보세요." : ""
+                                wrapMode: Text.Wrap
+                                elide: Text.ElideNone
+                                Layout.preferredHeight: Math.max(48, implicitHeight)
+                                Accessible.role: Accessible.Heading
+                            }
+                            Repeater {
+                                model: controls.btPairingShown && radioDrawer.btNearbyOpen && controls.btPairing ? controls.btPairing.nearby : []
+                                DrawerRow {
+                                    required property var modelData
+                                    objectName: "btNearby_" + modelData.address
+                                    symbol: Standalone.btKindSymbol(modelData.kind)
+                                    text: modelData.name
+                                    readonly property bool pairing: !!controls.btSession && controls.btSession.address === modelData.address
+                                    enabled: !controls.btSession
+                                    status: pairing ? "페어링 중…" : Standalone.btNearbyStatus(modelData)
+                                    label: modelData.name + " 페어링"
+                                    onClicked: controls.pairBtDevice(modelData)
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        id: secureJoinForm
+                        objectName: "wifiSecureJoinForm"
+                        visible: radioDrawer.isWifi && radioDrawer.nearbyOpen && controls.secureJoinTarget !== null
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: 6
+                        spacing: 6
+                        // Escape from the field or a button closes the form, never the sheet.
+                        Keys.onEscapePressed: event => { event.accepted = true; controls.cancelSecureJoin(); }
+                        Text {
+                            objectName: "wifiSecureJoinTitle"
+                            Layout.fillWidth: true
+                            text: controls.secureJoinTarget ? "‘" + controls.secureJoinTarget.name + "’ 암호" : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                            font.pixelSize: controls.theme.typeScale.control
+                            color: controls.theme.ink
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ToolField {
+                                id: securePassword
+                                objectName: "wifiSecurePassword"
+                                theme: controls.theme
+                                label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi 암호"
+                                placeholderText: "Wi-Fi 암호"
+                                echoMode: controls.securePasswordVisible ? TextInput.Normal : TextInput.Password
+                                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                                    | (controls.securePasswordVisible ? 0 : Qt.ImhHiddenText)
+                                enabled: controls.nearbyJoining === ""
+                                Accessible.description: controls.secureJoinError || "8자 이상"
+                                onTextEdited: controls.secureJoinError = ""
+                                Keys.onReturnPressed: event => { event.accepted = true; controls.submitSecureJoin(); }
+                                Keys.onEnterPressed: event => { event.accepted = true; controls.submitSecureJoin(); }
+                            }
+                            TouchButton {
+                                objectName: "wifiSecurePasswordToggle"
+                                theme: controls.theme
+                                plain: true
+                                baseHeight: 52
+                                curve: 14
+                                text: controls.securePasswordVisible ? "숨김" : "보기"
+                                label: controls.securePasswordVisible ? "암호 숨기기" : "암호 보기"
+                                onClicked: controls.securePasswordVisible = !controls.securePasswordVisible
+                            }
+                        }
+                        Text {
+                            objectName: "wifiSecureJoinError"
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                            text: controls.secureJoinError
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.family: controls.theme.fontFamily
+                            font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.berry
+                            Accessible.role: Accessible.AlertMessage
+                            Accessible.name: text
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TouchButton {
+                                objectName: "wifiSecureJoinCancel"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                curve: 24
+                                plain: true
+                                text: "취소"
+                                label: "Wi-Fi 암호 입력 취소"
+                                enabled: controls.nearbyJoining === ""
+                                onClicked: controls.cancelSecureJoin()
+                            }
+                            TouchButton {
+                                objectName: "wifiSecureJoinSubmit"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                baseHeight: 48
+                                curve: 24
+                                accent: true
+                                text: controls.nearbyJoining !== "" ? "연결 중…" : "연결"
+                                label: (controls.secureJoinTarget ? controls.secureJoinTarget.name + " " : "") + "Wi-Fi에 연결"
+                                enabled: controls.nearbyJoining === "" && securePassword.text !== ""
+                                onClicked: controls.submitSecureJoin()
                             }
                         }
                     }
@@ -1525,6 +2141,163 @@ Item {
                         font.pixelSize: controls.theme.typeScale.caption
                         color: controls.theme.secondary
                         Accessible.role: Accessible.StaticText
+                    }
+                    // One pairing step at a time; the number is never typed here.
+                    Rectangle {
+                        objectName: "btPairingPrompt"
+                        visible: controls.btPairingShown && !!controls.btSession
+                        Layout.fillWidth: true
+                        implicitHeight: promptColumn.implicitHeight + 24
+                        radius: Math.min(controls.cardRadius, 16)
+                        color: controls.theme.card
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: promptText.text + (passkeyText.visible ? " " + passkeyText.text.split("").join(" ") : "")
+                        ColumnLayout {
+                            id: promptColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+                            Text {
+                                id: promptText
+                                objectName: "btPairingStep"
+                                Layout.fillWidth: true
+                                text: Standalone.btPairingMessage(controls.btPairing)
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                                font.pixelSize: controls.theme.typeScale.control
+                            }
+                            Text {
+                                id: passkeyText
+                                objectName: "btPairingPasskey"
+                                visible: !!controls.btSession && controls.btSession.passkey !== ""
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: controls.btSession ? controls.btSession.passkey : ""
+                                textFormat: Text.PlainText
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                                font.weight: Font.Bold
+                                font.pixelSize: controls.theme.typeScale.section || Math.round(controls.theme.typeScale.control * 1.6)
+                                font.letterSpacing: 4
+                                Accessible.ignored: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                visible: !!controls.btSession && controls.btSession.phase !== "connecting"
+                                TouchButton {
+                                    id: btPairingReject
+                                    objectName: "btPairingReject"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    plain: true
+                                    text: "취소"
+                                    label: "블루투스 페어링 취소"
+                                    onClicked: controls.btSession && controls.btSession.phase === "confirm"
+                                        ? controls.btAction("confirm", false) : controls.btAction("cancel")
+                                }
+                                TouchButton {
+                                    objectName: "btPairingAccept"
+                                    visible: !!controls.btSession && controls.btSession.phase === "confirm"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    strong: true
+                                    text: "같은 숫자예요"
+                                    label: "두 기기의 숫자가 같음, 페어링 확인"
+                                    onClicked: controls.btAction("confirm", true)
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        objectName: "btForgetConfirm"
+                        visible: controls.btPairingShown && controls.btForgetAddress !== "" && !controls.btSession
+                        Layout.fillWidth: true
+                        implicitHeight: forgetColumn.implicitHeight + 24
+                        radius: Math.min(controls.cardRadius, 16)
+                        color: controls.theme.card
+                        Accessible.role: Accessible.AlertMessage
+                        Accessible.name: forgetText.text
+                        ColumnLayout {
+                            id: forgetColumn
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+                            Text {
+                                id: forgetText
+                                Layout.fillWidth: true
+                                text: "‘" + controls.btForgetName + "’ 기기를 지울까요? 다시 쓰려면 새로 페어링해야 합니다."
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: controls.theme.ink
+                                font.family: controls.theme.fontFamily
+                                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                                font.pixelSize: controls.theme.typeScale.control
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                TouchButton {
+                                    id: btForgetCancel
+                                    objectName: "btForgetCancel"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    plain: true
+                                    text: "취소"
+                                    label: "기기 지우기 취소"
+                                    onClicked: controls.btForgetAddress = ""
+                                }
+                                TouchButton {
+                                    objectName: "btForgetAccept"
+                                    theme: controls.theme
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    baseHeight: 48
+                                    curve: 24
+                                    strong: true
+                                    text: "기기 지우기"
+                                    label: controls.btForgetName + " 기기 지우기 확인"
+                                    onClicked: controls.forgetBtDevice()
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        objectName: "btPairingMessage"
+                        readonly property string resultText: radioDrawer.btNearbyOpen && controls.btPairing && !controls.btSession
+                            ? Standalone.btPairingMessage(controls.btPairing) : ""
+                        visible: controls.btPairingShown && text !== ""
+                        Layout.fillWidth: true
+                        leftPadding: 12
+                        rightPadding: 12
+                        topPadding: 6
+                        bottomPadding: 6
+                        text: controls.btPairingNotice || resultText
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: controls.theme.fontFamily
+                        font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                        font.pixelSize: controls.theme.typeScale.caption
+                        color: controls.theme.secondary
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                     }
                     DrawerRow {
                         objectName: "radioDrawerSettings"
@@ -1565,7 +2338,7 @@ Item {
             ColumnLayout {
                 id: levels
                 Layout.fillWidth: true
-                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive
+                visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive || controls.sourceChoices.length > 0
                 spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
@@ -1580,6 +2353,7 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
+                    targetKey: controls.activeSinkId ?? null
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
@@ -1610,14 +2384,17 @@ Item {
                 LevelBar {
                     objectName: "micVolumeSlider"
                     theme: controls.theme
+                    targetKey: controls.microphoneTarget
                     Layout.fillWidth: true
                     visible: controls.micAvailable && controls.micLevel >= 0
+                    enabled: !controls.sourceSelectionBusy
                     adaptiveLabel: true
                     label: "마이크 음량"
                     symbol: "audio-input-microphone"
                     level: Math.max(0, controls.micLevel)
                     onSettled: level => {
-                        if (visible) controls.stateModel.runAction("mic-volume", String(level));
+                        if (visible && enabled && !controls.sourceSelectionBusy)
+                            controls.stateModel.runAction("mic-volume", String(level));
                     }
                 }
                 GridLayout {
@@ -1638,6 +2415,7 @@ Item {
                         Accessible.expanded: expanded
                         onClicked: {
                             expanded = !expanded;
+                            if (expanded) sourcePicker.expanded = false;
                             if (expanded && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
                                 controls.stateModel.runAction("sinks", "");
                         }
@@ -1646,6 +2424,7 @@ Item {
                     ShortcutTile {
                         objectName: "micToggle"
                         visible: controls.micAvailable
+                        enabled: !controls.sourceSelectionBusy
                         text: controls.micMuted ? "마이크 음소거" : "마이크 켜짐"
                         Accessible.description: controls.micMuted ? "누르면 마이크를 켭니다." : "누르면 마이크를 음소거합니다."
                         Accessible.role: Accessible.CheckBox
@@ -1688,6 +2467,85 @@ Item {
                                     if (id === controls.activeSinkId) return;
                                     if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
                                     else controls.stateModel.runAction("set-sink", String(id));
+                                }
+                            }
+                        }
+                    }
+                }
+                // Output and input devices and per-app volume, read straight from
+                // PipeWire. The panel and its node bindings exist only while open.
+                DisclosureRow {
+                    id: audioDevicesToggle
+                    objectName: "audioDevicesToggle"
+                    visible: controls.micAvailable || controls.hasOutputs
+                    plain: true
+                    symbol: "speaker"
+                    text: "소리 장치와 앱 음량"
+                    label: controls.audioDevicesExpanded ? "소리 장치와 앱 음량 접기" : "소리 장치와 앱 음량 열기"
+                    expanded: controls.audioDevicesExpanded
+                    onClicked: controls.audioDevicesExpanded = !controls.audioDevicesExpanded
+                }
+                Reveal {
+                    id: audioDevicesSection
+                    objectName: "audioDevicesSection"
+                    expanded: controls.audioDevicesExpanded && audioDevicesToggle.visible
+                    opener: () => { controls.audioDevicesExpanded = true; }
+                    Loader {
+                        objectName: "audioDevicesLoader"
+                        Layout.fillWidth: true
+                        active: audioDevicesSection.visible && controls.visible
+                        sourceComponent: AudioDevicePanel { theme: controls.theme; fallbackFocus: audioDevicesToggle }
+                    }
+                }
+                DisclosureRow {
+                    id: sourcePicker
+                    objectName: "audioInputPicker"
+                    visible: controls.sourceChoices.length > 0
+                    text: "소리 입력"
+                    symbol: "audio-input-microphone"
+                    note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
+                    Accessible.name: "소리 입력 선택"
+                    Accessible.description: note + (controls.sourceSelectionBusy ? " · 입력 전환 중" : "")
+                    onClicked: {
+                        expanded = !expanded;
+                        if (expanded) outputPicker.expanded = false;
+                    }
+                    onVisibleChanged: if (!visible) expanded = false
+                }
+                Reveal {
+                    objectName: "audioInputDrawer"
+                    expanded: sourcePicker.expanded
+                    Group {
+                        theme: controls.theme
+                        DrawerMessage {
+                            visible: !!controls.microphoneState && !!controls.microphoneState.sourceSelectionMessage
+                            text: controls.microphoneState ? controls.microphoneState.sourceSelectionMessage || "" : ""
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: sourcePicker.expanded ? controls.sourceChoiceRows : []
+                            DrawerRow {
+                                id: input
+                                required property var modelData
+                                objectName: "audioInput_" + (modelData ? modelData.id : "")
+                                readonly property var sourceNode: controls.sourceChoiceNode(modelData)
+                                text: controls.sourceName(sourceNode)
+                                current: !!sourceNode && sourceNode === controls.activeSource
+                                status: current ? "사용 중" : ""
+                                enabled: !!sourceNode && !controls.sourceSelectionBusy
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: current
+                                onClicked: {
+                                    const node = controls.sourceChoiceNode(modelData);
+                                    if (!sourcePicker.expanded || !node || !controls.microphoneState) return;
+                                    if (activeFocus) sourcePicker.forceActiveFocus(focusReason);
+                                    controls.microphoneState.selectSource(node);
+                                }
+                                Keys.onEscapePressed: event => {
+                                    event.accepted = true;
+                                    sourcePicker.forceActiveFocus(Qt.TabFocusReason);
+                                    sourcePicker.expanded = false;
                                 }
                             }
                         }
@@ -1957,6 +2815,22 @@ Item {
                             onClicked: timerCard.timer.cancel()
                         }
                         TimerChip {
+                            id: repeatTimer
+                            objectName: "timerRepeat"
+                            visible: timerCard.finished && timerCard.timer.canRepeat === true
+                            strong: true
+                            text: visible ? controls.clock(timerCard.timer.total) + " 다시" : "다시"
+                            label: visible ? controls.clock(timerCard.timer.total) + " 타이머 다시 시작" : "타이머 다시 시작"
+                            onClicked: {
+                                const restoreFocus = activeFocus;
+                                if (timerCard.timer.repeatCompleted() && restoreFocus)
+                                    Qt.callLater(() => {
+                                        if (timerCard.counting && timerPause.visible && timerPause.enabled)
+                                            timerPause.forceActiveFocus(Qt.TabFocusReason);
+                                    });
+                            }
+                        }
+                        TimerChip {
                             objectName: "breakNext"
                             visible: timerCard.finished
                             plain: true
@@ -1972,7 +2846,7 @@ Item {
             Group {
                 objectName: "powerAndAwake"
                 theme: controls.theme
-                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable
+                visible: controls.powerOptions.length > 0 || controls.keepAwakeAvailable || controls.powerMessage !== ""
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.margins: 12
@@ -2002,15 +2876,23 @@ Item {
                             onChosen: value => controls.choosePower(value)
                         }
                     }
+                    ToolLabel {
+                        objectName: "powerModeStatus"
+                        theme: controls.theme
+                        visible: (controls.powerOptions.length > 0 && controls.powerBusy) || controls.powerMessage !== ""
+                        text: controls.powerBusy ? qsTr("앞선 작업을 마치는 중…") : controls.powerMessage
+                        Accessible.role: Accessible.AlertMessage
+                    }
                     ColumnLayout {
                         objectName: "keepAwakeRow"
                         visible: controls.keepAwakeAvailable
                         Layout.fillWidth: true
                         spacing: 6
-                        RowLayout {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            spacing: 8
+                            spacing: 3
                             Text {
+                                Layout.fillWidth: true
                                 text: "화면 켜 두기"
                                 textFormat: Text.PlainText
                                 font.family: controls.theme.fontFamily
@@ -2025,8 +2907,8 @@ Item {
                                 Layout.fillWidth: true
                                 text: controls.keepAwakeStatus
                                 textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.Wrap
+                                Accessible.name: text
                                 font.family: controls.theme.fontFamily
                                 font.variableAxes: controls.theme.fontAxes(Font.Normal)
                                 font.pixelSize: controls.theme.typeScale.caption
@@ -2229,6 +3111,24 @@ Item {
                         stateModel: controls.stateModel
                         artwork: controls.stateModel.shellMedia ? controls.stateModel.shellMedia.artworkUrl || "" : ""
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: favoriteFoldersToggle
+                objectName: "favoriteFoldersToggle"
+                text: qsTr("즐겨찾는 폴더")
+                label: controls.favoriteFoldersExpanded ? qsTr("즐겨찾는 폴더 접기") : qsTr("즐겨찾는 폴더 보기")
+                symbol: "home"
+                expanded: controls.favoriteFoldersExpanded
+                onClicked: controls.favoriteFoldersExpanded = !controls.favoriteFoldersExpanded
+            }
+            Reveal {
+                expanded: controls.favoriteFoldersExpanded
+                opener: () => { controls.favoriteFoldersExpanded = true; }
+                FavoriteFoldersCard {
+                    theme: controls.theme
+                    requested: controls.visible && controls.favoriteFoldersExpanded
                 }
             }
 
@@ -2438,6 +3338,20 @@ Item {
                 opener: () => { controls.infoExpanded = true; }
 
                 Group {
+                    objectName: "keyboardShortcutsGroup"
+                    theme: controls.theme
+                    ListRow {
+                        objectName: "openShortcutGuide"
+                        theme: controls.theme
+                        text: "키보드 단축키"
+                        symbol: "input-keyboard"
+                        divider: false
+                        Accessible.description: "기본으로 쓸 수 있는 단축키를 봅니다."
+                        onClicked: controls.stateModel.openPage("shortcuts")
+                    }
+                }
+
+                Group {
                     theme: controls.theme
                     visible: controls.hasSystemPages
                     // Keep the actual system settings route, with names people can read.
@@ -2485,6 +3399,212 @@ Item {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                DisclosureRow {
+                    id: startupToggle
+                    objectName: "startupAppsToggle"
+                    visible: controls.stateModel.startupAppsAvailable === true
+                    text: qsTr("자동 시작 앱")
+                    label: text
+                    symbol: "apps"
+                    expanded: controls.startupAppsExpanded
+                    onClicked: controls.startupAppsExpanded = !controls.startupAppsExpanded
+                }
+                Reveal {
+                    expanded: controls.startupAppsExpanded && startupToggle.visible && controls.infoExpanded
+                    opener: () => { controls.startupAppsExpanded = true; }
+                    Group {
+                        id: startupCard
+                        objectName: "startupAppsCard"
+                        theme: controls.theme
+                        readonly property bool requested: controls.visible && controls.infoExpanded && controls.startupAppsExpanded && startupToggle.visible
+                        property int generation: 0
+                        property var snapshot: null
+                        property string choice: ""
+                        property string message: ""
+                        function validRow(row) {
+                            return row && typeof row.id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,247}\.desktop$/.test(row.id)
+                                && typeof row.label === "string" && row.label.length > 0 && row.label.length <= 320
+                                && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.label);
+                        }
+                        function valid(value) {
+                            if (!value || !Array.isArray(value.selected) || value.selected.length > 20
+                                    || !Array.isArray(value.apps) || value.apps.length > 300 || typeof value.truncated !== "boolean"
+                                    || !value.selected.every(row => validRow(row) && typeof row.available === "boolean")
+                                    || !value.apps.every(validRow)) return false;
+                            const ids = value.selected.concat(value.apps).map(row => row.id);
+                            return new Set(ids).size === ids.length;
+                        }
+                        function start(kind, key) {
+                            if (!requested || startupRequest.running) return false;
+                            const args = ["python3", "-B", Quickshell.shellPath("bridge.py"), "startup-apps"];
+                            let expected = [];
+                            if (kind !== "list") {
+                                if (!snapshot || !["add", "remove"].includes(kind)) return false;
+                                expected = snapshot.selected.map(row => row.id);
+                                if (kind === "add" && (expected.length >= 20 || !snapshot.apps.some(row => row.id === key))) return false;
+                                if (kind === "remove" && !expected.includes(key)) return false;
+                                args.push(kind, key, JSON.stringify(expected));
+                            }
+                            startupRequest.generation = generation;
+                            startupRequest.kind = kind;
+                            startupRequest.expected = kind === "add" ? expected.concat([key])
+                                : kind === "remove" ? expected.filter(id => id !== key) : [];
+                            choice = "";
+                            message = qsTr("확인하는 중입니다.");
+                            if (startupRequest.start(args)) return true;
+                            snapshot = null;
+                            message = qsTr("요청을 시작하지 못했습니다. 다시 시도하세요.");
+                            return false;
+                        }
+                        onRequestedChanged: {
+                            generation++;
+                            snapshot = null;
+                            choice = "";
+                            message = "";
+                            if (requested && !startupRequest.running) start("list", "");
+                        }
+                        BridgeProcess {
+                            id: startupRequest
+                            objectName: "startupAppsRequest"
+                            timeoutMs: 10000
+                            property int generation: -1
+                            property string kind: ""
+                            property var expected: []
+                            onFinished: result => {
+                                if (!startupCard.requested) return;
+                                if (generation !== startupCard.generation) {
+                                    Qt.callLater(() => startupCard.start("list", ""));
+                                    return;
+                                }
+                                if (!result.ok || !startupCard.valid(result.value)
+                                        || (kind !== "list" && JSON.stringify(result.value.selected.map(row => row.id)) !== JSON.stringify(expected))) {
+                                    startupCard.snapshot = null;
+                                    startupCard.message = result.message || qsTr("자동 시작 목록을 확인하지 못했습니다. 새로 고침하세요.");
+                                    return;
+                                }
+                                startupCard.snapshot = result.value;
+                                startupCard.message = kind !== "list" ? qsTr("저장했습니다. 다음 로그인부터 적용됩니다.") : "";
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.margins: 12
+                            spacing: 8
+                            ToolLabel {
+                                theme: controls.theme
+                                text: qsTr("이 프로필로 다음 로그인할 때 선택한 앱을 한 번 실행합니다. 지금 실행 중인 앱은 닫지 않습니다.")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                heading: true
+                                text: startupCard.snapshot ? qsTr("자동 시작 앱 %1/20").arg(startupCard.snapshot.selected.length) : qsTr("자동 시작 앱")
+                            }
+                            Repeater {
+                                model: startupCard.snapshot ? startupCard.snapshot.selected : []
+                                ColumnLayout {
+                                    id: startupRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        text: startupRow.modelData.label + " (" + startupRow.modelData.id + ")"
+                                    }
+                                    ToolLabel {
+                                        theme: controls.theme
+                                        visible: !startupRow.modelData.available
+                                        text: qsTr("설치된 앱을 찾을 수 없습니다.")
+                                    }
+                                    TouchButton {
+                                        objectName: "startupRemove_" + startupRow.modelData.id
+                                        theme: controls.theme
+                                        Layout.fillWidth: true
+                                        text: qsTr("자동 시작에서 제외")
+                                        label: startupRow.modelData.label + " · " + text
+                                        enabled: startupCard.requested && !startupRequest.running
+                                        onClicked: startupCard.start("remove", startupRow.modelData.id)
+                                    }
+                                }
+                            }
+                            ToolChoice {
+                                objectName: "startupAppChoice"
+                                theme: controls.theme
+                                label: qsTr("자동 시작에 추가할 앱")
+                                model: [{id:"", label:qsTr("앱 선택")}].concat(startupCard.snapshot
+                                    ? startupCard.snapshot.apps.map(row => ({id:row.id, label:row.label + " (" + row.id + ")"})) : [])
+                                currentIndex: Math.max(0, model.findIndex(row => row.id === startupCard.choice))
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && !startupRequest.running
+                                onActivated: startupCard.choice = currentValue
+                            }
+                            TouchButton {
+                                objectName: "startupAppAdd"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("자동 시작에 추가")
+                                enabled: startupCard.requested && !!startupCard.snapshot && startupCard.snapshot.selected.length < 20 && startupCard.choice !== "" && !startupRequest.running
+                                onClicked: startupCard.start("add", startupCard.choice)
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: !!startupCard.snapshot && startupCard.snapshot.truncated
+                                text: qsTr("설치된 앱 중 처음 300개를 표시합니다.")
+                            }
+                            TouchButton {
+                                objectName: "startupAppsRefresh"
+                                theme: controls.theme
+                                Layout.fillWidth: true
+                                text: qsTr("새로 고침")
+                                enabled: startupCard.requested && !startupRequest.running
+                                onClicked: startupCard.start("list", "")
+                            }
+                            ToolLabel {
+                                theme: controls.theme
+                                visible: startupCard.message !== ""
+                                text: startupCard.message
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                        }
+                    }
+                }
+
+                Group {
+                    objectName: "batteryInfoGroup"
+                    theme: controls.theme
+                    visible: controls.batteryReading !== null
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.margins: 12
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("배터리")
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            Accessible.role: Accessible.Heading
+                        }
+                        Text {
+                            objectName: "batteryInfoStatus"
+                            Layout.fillWidth: true
+                            text: controls.batteryReading
+                                ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
+                            color: controls.theme.ink
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.control
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            objectName: "batteryInfoEstimate"
+                            Layout.fillWidth: true
+                            text: controls.batteryEstimateLabel(controls.batteryReading)
+                            visible: text !== ""
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -2537,6 +3657,60 @@ Item {
                             label: qsTr("내 파일 저장 공간 확인")
                             plain: true
                             onClicked: controls.refreshStorage()
+                        }
+                        ActionButton {
+                            objectName: "homeStorageBreakdownRefresh"
+                            Layout.fillWidth: true
+                            enabled: !breakdownRequest.running
+                            text: breakdownRequest.running ? qsTr("폴더별 용량 확인 중…")
+                                : controls.storageBreakdown ? qsTr("폴더별 용량 다시 확인") : qsTr("폴더별 용량 확인")
+                            plain: true
+                            onClicked: controls.refreshStorageBreakdown()
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("홈의 같은 파일시스템에서 확인한 일반 파일의 할당 용량 상위 8곳입니다. 삭제 가능한 용량이나 전체 디스크 사용량은 아닙니다.")
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                        }
+                        Text {
+                            objectName: "homeStorageBreakdownMessage"
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            text: controls.breakdownMessage
+                            wrapMode: Text.Wrap
+                            color: controls.theme.secondary
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            Accessible.role: Accessible.StaticText
+                        }
+                        Repeater {
+                            model: controls.storageBreakdown ? controls.storageBreakdown.rows : []
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                objectName: "homeStorageBreakdownRow-" + index
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.kind === "files" ? qsTr("홈에 직접 있는 파일") : modelData.name
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.WrapAnywhere
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.control
+                                    color: controls.theme.ink
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: Format.storageBytes(modelData.bytes)
+                                    font.family: controls.theme.fontFamily
+                                    font.pixelSize: controls.theme.typeScale.caption
+                                    color: controls.theme.secondary
+                                }
+                            }
                         }
                     }
                 }
@@ -2673,12 +3847,30 @@ Item {
                             }
                         }
                     }
+                    ActionButton {
+                        objectName: "displayRefresh"
+                        Layout.fillWidth: true
+                        text: displayPreview.running ? qsTr("화면 설정 확인 중…") : qsTr("화면 설정 다시 확인")
+                        plain: true
+                        enabled: !displayPreview.running && !displayApply.running && controls.displayRequest === null
+                        onClicked: { controls.displayMessage = ""; controls.refreshDisplay(); }
+                    }
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: !!controls.editableOutput
-                        enabled: !displayApply.running
-                        RowLayout {
+                        enabled: controls.displayDraftEditable
+                        Text {
                             Layout.fillWidth: true
+                            text: qsTr("배율과 회전을 선택한 뒤 변경 미리보기를 누르세요.")
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 440 ? 4 : 2
+                            uniformCellWidths: true
                             Repeater {
                                 model: ["normal","90","180","270"]
                                 ActionButton {
@@ -2686,8 +3878,11 @@ Item {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     text: modelData === "normal" ? "기본 0°" : modelData + "°"
-                                    accent: !!controls.editableOutput && controls.editableOutput.rotation === modelData
-                                    onClicked: if (!accent) controls.changeDisplay("--rotation", modelData)
+                                    objectName: "displayDraftRotation-" + modelData
+                                    accent: controls.draftDisplayRotation === modelData
+                                    Accessible.checkable: true
+                                    Accessible.checked: accent
+                                    onClicked: controls.stageDisplay("--rotation", modelData)
                                 }
                             }
                         }
@@ -2708,11 +3903,12 @@ Item {
                                     if (background) background.transform = [scaleShift];
                                     if (contentItem) contentItem.transform = [scaleShift];
                                 }
-                                Accessible.name: qsTr("화면 배율")
+                                objectName: "displayDraftScale"
+                                Accessible.name: qsTr("변경할 화면 배율")
                                 implicitHeight: 48
                                 model: [1,1.25,1.5,1.75,2,2.5,3]
-                                currentIndex: controls.editableOutput ? model.indexOf(controls.editableOutput.scale) : -1
-                                displayText: controls.editableOutput ? Math.round(controls.editableOutput.scale * 100) + "%" : ""
+                                currentIndex: model.indexOf(controls.draftDisplayScale)
+                                displayText: controls.draftDisplayScale !== null ? Math.round(controls.draftDisplayScale * 100) + "%" : ""
                                 delegate: ItemDelegate {
                                     id: scaleChoice
                                     readonly property bool visualPressed: pressed || down || choicePull.tracking
@@ -2731,7 +3927,43 @@ Item {
                                     height: 48
                                     text: Math.round(modelData * 100) + "%"
                                 }
-                                onActivated: index => controls.changeDisplay("--scale", model[index])
+                                onActivated: index => controls.stageDisplay("--scale", model[index])
+                            }
+                        }
+                        Text {
+                            objectName: "displayDraftSummary"
+                            Layout.fillWidth: true
+                            visible: !!controls.displayDraftChange && !!controls.editableOutput
+                            text: controls.displayDraftChange && controls.editableOutput ? qsTr("현재 %1% · %2 → 변경 %3% · %4")
+                                .arg(Math.round(controls.editableOutput.scale * 100))
+                                .arg(controls.editableOutput.rotation === "normal" ? "0°" : controls.editableOutput.rotation + "°")
+                                .arg(Math.round(controls.draftDisplayScale * 100))
+                                .arg(controls.draftDisplayRotation === "normal" ? "0°" : controls.draftDisplayRotation + "°") : ""
+                            font.family: controls.theme.fontFamily
+                            font.pixelSize: controls.theme.typeScale.caption
+                            color: controls.theme.secondary
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: width >= 300 ? 2 : 1
+                            uniformCellWidths: true
+                            ActionButton {
+                                objectName: "displayDraftReset"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 취소")
+                                plain: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.resetDisplayDraft()
+                            }
+                            ActionButton {
+                                objectName: "displayDraftApply"
+                                Layout.fillWidth: true
+                                text: qsTr("변경 미리보기")
+                                accent: true
+                                enabled: !!controls.displayDraftChange
+                                onClicked: controls.applyDisplayDraft()
                             }
                         }
                     }
@@ -2823,9 +4055,59 @@ Item {
                                     label: qsTr("%1 폴더 열기").arg(storageRow.modelData.label)
                                     onClicked: controls.openExternalStorage(storageRow.modelData)
                                 }
+                                ActionButton {
+                                    id: unmountOpener
+                                    objectName: "externalStorageUnmount-" + storageRow.index
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken && controls.stateModel.standaloneMode === true
+                                    enabled: !externalStorageRequest.running && controls.externalUnmountToken === ""
+                                    plain: true
+                                    text: qsTr("마운트 해제")
+                                    label: qsTr("%1 마운트 해제").arg(storageRow.modelData.label)
+                                    onClicked: {
+                                        controls.chooseExternalUnmount(storageRow.modelData);
+                                        Qt.callLater(() => { if (unmountCancel.visible) unmountCancel.forceActiveFocus(Qt.OtherFocusReason); });
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    visible: !!storageRow.modelData.unmountToken
+                                        && controls.externalUnmountToken === storageRow.modelData.unmountToken
+                                    spacing: 4
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qsTr("%1의 열린 파일을 닫고 마운트를 해제할까요?").arg(storageRow.modelData.label)
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.WrapAnywhere
+                                        color: controls.theme.ink
+                                        font.family: controls.theme.fontFamily
+                                        font.pixelSize: controls.theme.typeScale.caption
+                                    }
+                                    ActionButton {
+                                        id: unmountCancel
+                                        objectName: "externalStorageCancel-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("취소")
+                                        onClicked: {
+                                            controls.externalUnmountToken = "";
+                                            unmountOpener.forceActiveFocus(Qt.OtherFocusReason);
+                                        }
+                                        Keys.onEscapePressed: click()
+                                    }
+                                    ActionButton {
+                                        objectName: "externalStorageConfirm-" + storageRow.index
+                                        Layout.fillWidth: true
+                                        text: qsTr("해제 확인")
+                                        label: qsTr("%1 마운트 해제 확인").arg(storageRow.modelData.label)
+                                        enabled: !externalStorageRequest.running
+                                        onClicked: controls.confirmExternalUnmount()
+                                        Keys.onEscapePressed: unmountCancel.click()
+                                    }
+                                }
                             }
                         }
                         ActionButton {
+                            id: externalStorageRefresh
                             objectName: "externalStorageRefresh"
                             Layout.fillWidth: true
                             enabled: !externalStorageRequest.running

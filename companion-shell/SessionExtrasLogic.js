@@ -7,7 +7,9 @@ var pinLimit = 10;
 function addText(history, value, pinned = []) {
     if (typeof value !== "string" || !value.trim() || value.length > 32768 || value.includes("\u0000"))
         return history;
-    if (pinned.includes(value)) return history;
+    // The watcher can report the same current selection again. If it is
+    // already first, the recorded history and its confirmation are unchanged.
+    if (pinned.includes(value) || history[0] === value) return history;
     return [value].concat(history.filter(item => item !== value)).slice(0, historyLimit - pinned.length);
 }
 
@@ -21,6 +23,14 @@ function togglePin(history, value) {
         pinned: history.pinned.concat([value]),
         recent: history.recent.filter(item => item !== value)
     };
+}
+
+// Every mutation replaces the history object. Confirm only the exact snapshot.
+function clearRecorded(history, expected, keepPinned) {
+    if (!history || history !== expected || typeof keepPinned !== "boolean") return history;
+    if (keepPinned)
+        return history.recent.length ? {pinned: history.pinned, recent: []} : history;
+    return history.pinned.length || history.recent.length ? {pinned: [], recent: []} : history;
 }
 
 // Search is a projection only: preserve original clipboard text and pin order.

@@ -160,6 +160,20 @@ QtObject {
         self.worker.setProperty("running",False)
         self.assertFalse(prop(self.monitor,"idleInhibitAvailable"))
 
+    def test_logind_lock_requests_are_forwarded_only_when_well_formed(self):
+        requests = []
+        self.monitor.sessionRequested.connect(lambda request: requests.append(request))
+        self.accept({"version":1,"kind":"session-request","request":"unlock"})
+        self.accept({"version":1,"kind":"session-request","request":"lock"})
+        for bad in ({"version":2,"kind":"session-request","request":"unlock"},
+                    {"version":1,"kind":"session-request","request":"suspend"},
+                    {"version":1,"kind":"session-request","request":["unlock"]},
+                    {"version":1,"kind":"session-request"}):
+            self.accept(bad)
+        self.assertEqual(requests, ["unlock", "lock"])
+        # A request is not a state: nothing about the snapshot or lifecycle changes.
+        self.assertIsNone(prop(self.monitor,"sessionLifecycle"))
+
     def test_native_session_lifecycle_is_independent_and_cleared_on_bad_record_or_exit(self):
         lifecycle = {"version":1,"kind":"session-lifecycle","available":True,
                      "active":True,"preparingForSleep":False,"lockedHint":False}
@@ -255,6 +269,100 @@ QtObject {
         self.assertFalse(replies[1][1]["ok"])
         QTest.qWait(40)
         self.assertEqual(len(prop(self.worker,"writes")),2)
+
+    def test_secured_wifi_join_sends_the_password_once_and_never_keeps_it(self):
+        secret = "correct horse 7"
+        network = {"name": "Home", "bssid": "aa:bb:cc:dd:ee:0f", "signal": 80}
+        replies = []
+        self.monitor.deviceActionFinished.connect(lambda owner, verb, result: replies.append((verb, result.toVariant() if hasattr(result, "toVariant") else result)))
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"connectionControl":True}})
+        self.assertFalse(call(self.monitor, "canRadio", "wifi-join-secure"), "an older daemon cannot join")
+        self.assertFalse(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.accept({"version":1,"kind":"device","service":"network","ok":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"connectionControl":True,"joinControl":True}})
+        self.assertTrue(call(self.monitor, "canRadio", "wifi-join-secure"))
+        for password in ("short", "x" * 65, "tab\there!"):
+            self.assertFalse(call(self.monitor, "sendWifiJoin", network, password, None))
+        self.assertFalse(call(self.monitor, "sendWifiJoin", {**network, "bssid": "--help"}, secret, None))
+        self.assertEqual(prop(self.worker, "writes"), [])
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.assertFalse(call(self.monitor, "sendWifiJoin", network, secret, None), "one request at a time")
+        writes = prop(self.worker, "writes")
+        self.assertEqual(len(writes), 1)
+        req = json.loads(writes[0])
+        self.assertEqual((req["verb"], req["setting"]), ("wifi-join-secure", {"name": "Home", "bssid": "AA:BB:CC:DD:EE:0F", "password": secret}))
+        self.assertNotIn(secret, json.dumps(prop(self.monitor, "pendingSetting")))
+        failed = {"version":1,"kind":"device-action","service":"network","requestId":req["requestId"],"ok":False,
+                  "error":"wrong-password","value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"joinControl":True}}
+        self.accept(failed)
+        self.assertFalse(prop(self.monitor, "radioBusy"))
+        self.assertEqual(replies[-1][0], "wifi-join-secure")
+        self.assertEqual(replies[-1][1]["error"], "wrong-password")
+        self.assertIn("암호가 맞지 않습니다", replies[-1][1]["message"])
+        self.assertNotIn(secret, json.dumps(replies))
+        self.assertEqual(prop(self.monitor, "pendingSetting"), "")
+        # Success is only what the daemon observed for this very name.
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        req = json.loads(prop(self.worker, "writes")[-1])
+        self.accept({**failed, "requestId": req["requestId"], "ok": True, "error": "", "value": {"wifi": {"enabled": True, "name": "Home"}, "joinControl": True}})
+        self.assertTrue(replies[-1][1]["ok"])
+        self.assertEqual(prop(self.monitor, "deviceFields")["wifi"]["name"], "Home")
+        # A daemon crash fails the join and nothing is written again.
+        self.assertTrue(call(self.monitor, "sendWifiJoin", network, secret, None))
+        self.worker.setProperty("running", False)
+        self.assertFalse(replies[-1][1]["ok"])
+        QTest.qWait(40)
+        self.assertEqual(len(prop(self.worker, "writes")), 3)
+
+    def test_bluetooth_pairing_is_capability_gated_and_independent_of_radio_actions(self):
+        bt={"version":1,"kind":"device","service":"bluetooth","ok":True,
+            "value":{"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True,"connectionControl":True,"pairingControl":False}}
+        self.accept(SNAPSHOT)
+        self.accept(bt)
+        self.assertFalse(prop(self.monitor,"canBtPairing"))
+        self.assertFalse(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.assertEqual(prop(self.worker,"writes"),[])
+        self.accept({**bt,"value":{**bt["value"],"pairingControl":True}})
+        self.assertTrue(prop(self.monitor,"canBtPairing"))
+        replies=[]
+        self.monitor.btPairingReplied.connect(lambda owner, verb, ok, message: replies.append((verb,ok,message)))
+        # A pending window action does not block pairing, and the reverse.
+        self.assertTrue(self.action())
+        self.assertTrue(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.assertFalse(call(self.monitor,"sendBtPairing","pair","not-an-address",None))
+        self.assertFalse(call(self.monitor,"sendBtPairing","confirm","yes",None))
+        request=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(request,{"version":1,"kind":"bt-pairing-action","requestId":request["requestId"],"verb":"discover-start"})
+        self.accept({"version":1,"kind":"bt-pairing","discovering":True,"pairing":None,"result":None,
+                     "nearby":[{"address":"AA:BB:CC:00:00:01","name":"키보드","kind":"keyboard","signal":3}]})
+        self.assertEqual(prop(self.monitor,"btPairing")["nearby"][0]["name"],"키보드")
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":request["requestId"],"verb":"discover-start","ok":True,"error":""})
+        self.assertEqual(replies,[("discover-start",True,"")])
+        self.assertTrue(call(self.monitor,"sendBtPairing","pair","aa:bb:cc:00:00:01",None))
+        pair=json.loads(prop(self.worker,"writes")[-1])
+        self.assertEqual(pair["address"],"AA:BB:CC:00:00:01")
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":pair["requestId"],"verb":"pair","ok":False,"error":"powered-off"})
+        self.assertEqual(replies[-1],("pair",False,"블루투스가 꺼져 있습니다."))
+        # Unknown or repeated replies are ignored; nothing is replayed.
+        self.accept({"version":1,"kind":"bt-pairing-action","requestId":pair["requestId"],"verb":"pair","ok":True,"error":""})
+        self.assertEqual(len(replies),2)
+        self.assertEqual(prop(self.worker,"kills"),0)
+        self.assertTrue(call(self.monitor,"sendBtPairing","cancel",None,None))
+        self.worker.setProperty("running",False)
+        self.assertEqual(replies[-1][0:2],("cancel",False),"a lost daemon fails pending pairing requests")
+        self.assertIsNone(prop(self.monitor,"btPairing"))
+        self.assertFalse(prop(self.monitor,"canBtPairing"))
+
+    def test_malformed_bluetooth_pairing_state_restarts_without_replay(self):
+        self.accept(SNAPSHOT)
+        self.accept({"version":1,"kind":"device","service":"bluetooth","ok":True,
+                     "value":{"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True,"connectionControl":True,"pairingControl":True}})
+        self.assertTrue(call(self.monitor,"sendBtPairing","discover-start",None,None))
+        self.accept({"version":1,"kind":"bt-pairing","discovering":True,"nearby":[{"address":"AA:BB:CC:00:00:01","name":"","kind":"keyboard","signal":3}],"pairing":None,"result":None})
+        self.assertEqual(prop(self.worker,"kills"),1)
+        self.assertIsNone(prop(self.monitor,"btPairing"))
+        QTest.qWait(60)
+        self.assertEqual(len(prop(self.worker,"writes")),1)
 
     def test_backend_mismatch_invalidates_pending_window_action(self):
         self.accept(SNAPSHOT)

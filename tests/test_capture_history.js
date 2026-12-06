@@ -34,3 +34,38 @@ test("unknown, expired or empty selection never becomes the latest capture", () 
     for (const key of ["", null, undefined, shot(0).path, {}, 1]) assert.equal(logic.find(history, key), null);
     assert.equal(logic.find([], shot(1).path), null);
 });
+const timed = vm.runInNewContext(source + "\n({capturedAt, relativeTime, countdownNotice})");
+const at = (y, mo, d, h, mi, s = 0) => new Date(y, mo - 1, d, h, mi, s);
+const FILE = "marshmallow-20261205-123456-a.png";
+test("capture time comes from the helper's local file name", () => {
+    assert.equal(timed.capturedAt(FILE).getTime(), at(2026, 12, 5, 12, 34, 56).getTime());
+    for (const bad of ["", null, 3, "shot.png", "marshmallow-20261305-123456-a.png",
+                       "marshmallow-20260230-123456-a.png", "marshmallow-20261205-246000-a.png"])
+        assert.equal(timed.capturedAt(bad), null, String(bad));
+});
+test("relative capture time follows the shared clock", () => {
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 12, 34, 56)), "방금");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 12, 35, 40)), "방금");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 12, 35, 56)), "1분 전");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 12, 40, 0)), "5분 전");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 13, 34, 0)), "59분 전");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 14, 40, 0)), "2시간 전");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 6, 12, 34, 0)), "23시간 전");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 6, 12, 35, 0)), "12월 5일 12:34");
+});
+test("relative capture time never claims a future or unknown age", () => {
+    // A minute clock that has not ticked yet, or a clock moved back.
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 12, 34, 0)), "방금");
+    assert.equal(timed.relativeTime(FILE, at(2026, 12, 5, 11, 0, 0)), "12월 5일 12:34");
+    assert.equal(timed.relativeTime(FILE, null), "12월 5일 12:34");
+    assert.equal(timed.relativeTime(FILE, new Date(NaN)), "12월 5일 12:34");
+    assert.equal(timed.relativeTime("other.png", at(2026, 12, 5, 12, 40, 0)), "");
+    assert.equal(timed.relativeTime("marshmallow-20260105-090502-a.png", at(2026, 12, 5, 12, 40, 0)), "1월 5일 09:05");
+});
+test("countdown is announced at the start, every ten seconds and the last five", () => {
+    assert.equal(timed.countdownNotice(17, 17), "17초 뒤 캡처합니다.");
+    for (const s of [16, 15, 11, 9, 6]) assert.equal(timed.countdownNotice(s, 17), "", String(s));
+    for (const s of [10, 5, 4, 3, 2, 1]) assert.equal(timed.countdownNotice(s, 17), s + "초 뒤 캡처합니다.");
+    assert.equal(timed.countdownNotice(60, 60), "60초 뒤 캡처합니다.");
+    for (const s of [0, -1, 2.5, NaN]) assert.equal(timed.countdownNotice(s, 5), "", String(s));
+});

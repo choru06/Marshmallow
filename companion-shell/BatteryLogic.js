@@ -7,13 +7,37 @@ function valid(value) {
     return !!value && value.present === true && typeof value.plugged === "boolean"
         && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100;
 }
+function estimateMinutes(seconds) {
+    return Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 604800 ? Math.ceil(seconds / 60) : 0;
+}
 function copy(value) {
-    return {present: true, plugged: value.plugged, percent: value.percent};
+    const result = {present: true, plugged: value.plugged, percent: value.percent};
+    const states = value.plugged ? ["charging", "full", "pending-charge"] : ["discharging", "empty", "pending-discharge"];
+    if (states.includes(value.state)) {
+        result.state = value.state;
+        if ((value.state === "charging" || value.state === "discharging") && estimateMinutes(value.remainingSeconds))
+            result.remainingSeconds = value.remainingSeconds;
+    }
+    return result;
 }
 function reading(native, daemon) {
     if (daemon === null) return null;
     if (valid(daemon)) return copy(daemon);
     return valid(native) ? copy(native) : null;
+}
+
+// One full sentence for screen readers ("배터리 42%, 충전 중"); the chip itself
+// shows only the number. Warning wording follows the same 20%/5% thresholds.
+function spokenSummary(value) {
+    if (!valid(value)) return "";
+    let state;
+    if (value.plugged) {
+        state = value.state === "charging" ? "충전 중" : value.state === "full" ? "충전 완료"
+            : value.state === "pending-charge" ? "충전 대기" : "전원 연결됨";
+    } else {
+        state = value.percent <= 5 ? "배터리 매우 부족" : value.percent <= 20 ? "배터리 부족" : "배터리 사용 중";
+    }
+    return "배터리 " + value.percent + "%, " + state;
 }
 
 function initial() { return {stage: 0, plugged: null}; }

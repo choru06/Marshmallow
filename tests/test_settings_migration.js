@@ -109,6 +109,9 @@ equal(personal.widgetOrder, [...personalV3.widgetOrder, "weather"]);
 equal(personal.widgetEnabled, ["tasks", "calendar"]);
 equal(personal.mediaSeekStep, 30);
 equal(personal.mediaArtworkMode, "all");
+// Files written before night light existed keep the display untouched.
+for (const migrated of [personal, material])
+    equal([migrated.nightLightEnabled, migrated.nightLightSchedule, migrated.nightLightTemperature], [false, "off", 4000]);
 equal(material.colorMode, "custom");
 equal(material.accentMode, "custom");
 equal(material.surfaceRadius, 36);

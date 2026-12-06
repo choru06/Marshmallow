@@ -19,7 +19,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import (QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl,
+from PySide6.QtCore import (QObject, SIGNAL, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl,
                            QEvent, QCoreApplication, qInstallMessageHandler)
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -90,7 +90,7 @@ def screen_fixture(source):
     if len(queue_import) != 1:
         raise AssertionError("Expected the production ActionQueue import")
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "runAction", "startAction", "nextAction", "cancelFilePlace", "openFilePlace")]
+             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "openFilePlace")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -98,16 +98,21 @@ def screen_fixture(source):
         block(source, r"^    Connections \{\n        target: scene\.deviceState\b"),
         block(source, r"^    Connections \{\n        target: scene\.standaloneMonitor \? scene\.taskMonitor : null"),
         block(source, r"^    onPageChanged: \{"),
+        block(source, r"^    onVolumeTargetChanged: \{"),
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
-                 "filePlaceMessage", "filePlaceBusy"):
+                 "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady"):
         matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected one production property: {name}")
         declarations.extend(matches)
+    signals = re.findall(r"^    signal wifiSecureJoinFinished\([^\n]+", source, re.MULTILINE)
+    if len(signals) != 1:
+        raise AssertionError("Expected the production secured Wi-Fi join signal")
+    declarations.extend(signals)
     return "\n".join(queue_import) + "\n" + """import QtQuick
 import Quickshell
 Scope {
@@ -125,6 +130,8 @@ Scope {
     property bool standaloneMonitor: false
     property var taskMonitor: null
     property var sessionActions: []
+    property var sessionExtras: null
+    property var lockRouter: null
     property var audioState: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
@@ -184,7 +191,8 @@ QtObject {
 """)
         for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
-        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js"):
+        for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
+                     "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
         for folder in (work, work.parent):
             shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
@@ -200,6 +208,7 @@ QtObject {
         property bool sourceReady: true
         property int micPercent: 45
         property int percent: 30
+        property int defaultSink: 1
         property bool muted: false
         property int writes: 0
         property bool acceptWrite: true
@@ -277,6 +286,28 @@ QtObject {
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
 
+    def test_power_profile_refuses_busy_output_and_revoked_capability(self):
+        self.enable_native_radios()
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device","service":"power-profiles","ok":True,
+            "value":{"powerProfile":"balanced","powerProfiles":["power-saver","balanced"],"profileControl":True}}))
+        QTest.qWait(10)
+        self.assertTrue(call(self.a, "runAction", "power-profile", "power-saver"))
+        self.assertFalse(call(self.b, "runAction", "power-profile", "power-saver"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        req = json.loads(value(self.daemon, "writes")[-1])
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device-action","service":"power-profiles",
+            "requestId":req["requestId"],"ok":True,"error":"",
+            "value":{"powerProfile":"power-saver","powerProfiles":["power-saver","balanced"],"profileControl":True}}))
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.state.property("powerProfileMessage"), "전원 모드를 변경했습니다.")
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        call(self.monitor, "accept", json.dumps({"version":1,"kind":"device","service":"power-profiles","ok":False,"value":None}))
+        QTest.qWait(10)
+        self.assertFalse(call(self.b, "runAction", "power-profile", "balanced"))
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertIn("사용할 수 없습니다", self.state.property("powerProfileMessage"))
+
     def test_plasma_session_actions_are_never_queued_behind_device_work(self):
         call(self.a, "runAction", "brightness", "80")
         call(self.b, "runAction", "volume", "65")
@@ -326,6 +357,29 @@ QtObject {
         self.complete(self.worker_a,{"ok":True,"value":{**FULL,"brightness":80}})
         self.assertTrue(call(self.a,"runAction","session","suspend"))
         self.assertEqual(self.command(self.worker_a),["session","suspend"])
+
+    def test_native_lock_router_takes_lock_and_suspend_without_bridge(self):
+        router = QQmlComponent(self.engine)
+        router.setData(b"""import QtQml
+QtObject {
+    property bool nativeOn: true
+    property var requests: []
+    function handles(kind) { return nativeOn && (kind === "lock" || kind === "suspend"); }
+    function request(kind) { requests = requests.concat([kind]); return true; }
+}""", self.component.url().resolved(QUrl("RouterDouble.qml")))
+        double = router.create()
+        self.router_double = double
+        self.a.setProperty("standaloneMode", True)
+        self.a.setProperty("sessionActions", ["lock", "suspend", "logout"])
+        self.a.setProperty("lockRouter", double)
+        self.assertTrue(call(self.a, "runAction", "session", "lock"))
+        self.assertTrue(call(self.a, "runAction", "session", "suspend"))
+        self.assertEqual(value(double, "requests"), ["lock", "suspend"])
+        self.assertEqual(self.worker_a.property("starts"), 0)
+        # Logout and a swaylock provider keep the unchanged bridge path.
+        double.setProperty("nativeOn", False)
+        self.assertTrue(call(self.a, "runAction", "session", "lock"))
+        self.assertEqual(self.command(self.worker_a), ["session", "lock"])
 
     def test_workspace_focus_routes_to_native_monitor_only(self):
         self.enable_native_radios()
@@ -387,6 +441,24 @@ QtObject {
         self.assertEqual(value(self.state,"value")["sound"]["value"],70)
         self.assertEqual(self.worker_a.property("starts"),0)
 
+    def test_output_change_discards_only_queued_absolute_volume(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.b, "runAction", "volume", "65")
+        call(self.b, "runAction", "brightness", "50")
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.audio.setProperty("defaultSink", 2)
+        self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertEqual(self.audio.property("writes"), 0)
+        self.complete(self.worker_b, {"ok": True, "value": {**FULL, "brightness": 50}})
+        call(self.b, "runAction", "volume", "25")
+        self.assertEqual(self.audio.property("writes"), 1)
+
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()
         call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"bluetooth","ok":True,
@@ -422,6 +494,42 @@ QtObject {
         self.assertEqual(len(value(self.daemon,"writes")),1)
         self.assertIn("권한",self.a.property("actionMessage"))
         self.assertTrue(value(self.state,"displayValue")["wifi"]["enabled"])
+
+    def test_secured_wifi_join_is_never_queued_and_reports_to_its_screen(self):
+        secret = "correct horse 7"
+        network = {"name": "Home", "bssid": "AA:BB:CC:DD:EE:0F"}
+        finished = []
+        QObject.connect(self.a, SIGNAL("wifiSecureJoinFinished(bool,QString,QString)"),
+                        lambda ok, error, message: finished.append((ok, error, message)))
+        self.enable_native_radios()
+        self.assertFalse(self.a.property("wifiSecureJoinReady"), "the daemon has not offered joins")
+        self.assertFalse(call(self.a, "joinSecureWifi", network, secret))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        QTest.qWait(10)
+        self.assertTrue(self.a.property("wifiSecureJoinReady"))
+        call(self.b,"runAction","volume","65")
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertFalse(call(self.a, "joinSecureWifi", network, secret), "a busy shell refuses instead of queueing")
+        self.assertEqual(value(self.a, "actionQueue"), [])
+        self.complete(self.worker_b, {"ok": True, "value": {"sound": {"value": 65, "muted": False}}})
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(call(self.a, "joinSecureWifi", network, secret))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"), 0, "no helper process sees the password")
+        call(self.b,"runAction","wifi","off")
+        self.assertNotIn(secret, json.dumps(value(self.b, "actionQueue")))
+        request = json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(request["setting"]["password"], secret)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+             "requestId":request["requestId"],"ok":False,"error":"wrong-password",
+             "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        QTest.qWait(10)
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0][:2], (False, "wrong-password"))
+        self.assertNotIn(secret, json.dumps(finished))
+        self.assertEqual(self.a.property("actionMessage"), "", "the form shows its own message")
+        self.assertEqual(len([w for w in value(self.daemon,"writes") if "wifi-join-secure" in w]), 1, "no automatic retry")
 
     def test_queued_volume_keeps_priority_over_later_close(self):
         call(self.a, "runAction", "brightness", "80")
@@ -561,6 +669,19 @@ QtObject {
         self.complete(worker, {"ok": False, "message": "missing"})
         self.assertTrue(self.a.property("filePlaceMessage"))
         self.assertEqual(self.a.property("page"), "apps")
+
+    def test_literal_folder_uses_existing_cancelable_navigation_request(self):
+        self.a.setProperty("page", "apps")
+        self.assertTrue(call(self.a, "openFilePlace", "folder:~/Work/Case #1"))
+        request = self.a.findChild(QObject, "filePlaceRequest")
+        worker = request.findChild(QObject, "bridgeWorker")
+        self.assertEqual(value(worker, "command")[-2:], ["file-folder", "~/Work/Case #1"])
+        self.assertFalse(call(self.a, "openFilePlace", "folder:~/Other"))
+        call(self.a, "cancelFilePlace")
+        self.complete(worker, {"ok": False, "message": "late"})
+        self.assertEqual(self.a.property("filePlaceMessage"), "")
+        self.assertFalse(self.a.property("filePlaceBusy"))
+        self.assertFalse(call(self.a, "openFilePlace", "folder:"))
 
     def test_destroyed_screen_releases_its_mutation_for_another_output(self):
         self.a.setProperty("page", "controls")

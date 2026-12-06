@@ -90,6 +90,85 @@ Item {
             compare(extras.history.length, 0);
             stop(watcher);
         }
+        function test_unavailable_clipboard_actions_say_why() {
+            card = cardComponent.createObject(root, {extras: extras});
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            const clearAll = findChild(card, "clipboardClearHistory");
+            verify(!clearAll.enabled);
+            compare(clearAll.Accessible.description, "지울 기록이 없습니다.");
+            for (let i = 0; i <= extras.pinLimit; ++i) send(watcher, {text: "기록 " + i});
+            for (let i = 0; i < extras.pinLimit; ++i) extras.togglePin("기록 " + i);
+            verify(clearAll.enabled);
+            compare(clearAll.Accessible.description, "");
+            const pins = [];
+            (function collect(item) {
+                if (item.objectName === "clipboardPinEntry") pins.push(item);
+                for (let i = 0; i < item.children.length; ++i) collect(item.children[i]);
+            })(card);
+            const blocked = pins.filter(pin => !pin.enabled);
+            compare(blocked.length, 1, "only the unpinned record waits for a free pin");
+            compare(blocked[0].Accessible.description,
+                    "고정은 " + extras.pinLimit + "개까지 할 수 있습니다. 다른 기록의 고정을 먼저 해제하세요.");
+            verify(pins.filter(pin => pin.enabled).every(pin => pin.Accessible.description === ""));
+            extras.setRecording(false);
+            stop(watcher);
+        }
+        function test_clipboard_deadline_is_checked_before_copy_or_watcher_event() {
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "old selection"});
+            extras.togglePin("old selection");
+            Quickshell.clipboardText = "new selection";
+            extras.automaticPaste = true;
+            // Do not process a timer tick or the helper expiry event first.
+            extras.recordingDeadline = Date.now() - 1;
+            verify(!extras.copy("old selection"));
+            compare(Quickshell.clipboardText, "new selection");
+            verify(!extras.recording);
+            verify(!extras.recordingReady);
+            verify(!extras.automaticPaste);
+            compare(extras.history.length, 0);
+            verify(extras.clipboardMessage.includes("시간이 지나"));
+            compare(watcher.sentSignals[0], 15);
+            stop(watcher);
+
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "before expiry"});
+            extras.recordingDeadline = Date.now() - 1;
+            send(watcher, {text: "late watcher text"});
+            verify(!extras.recording);
+            compare(extras.history.length, 0);
+            compare(Quickshell.clipboardText, "new selection");
+            stop(watcher);
+        }
+        function test_clipboard_deadline_is_checked_before_other_history_actions() {
+            const watcher = process("clipboardWatcher");
+            for (const operation of ["pin", "clear", "forget"]) {
+                extras.setRecording(true);
+                send(watcher, {ready: true});
+                send(watcher, {text: "old selection"});
+                extras.recordingDeadline = Date.now() - 1;
+                if (operation === "pin") extras.togglePin("old selection");
+                else if (operation === "clear") verify(!extras.clearConfirmedHistory(extras.clipboardHistory, false));
+                else extras.forgetText("old selection");
+                verify(!extras.recording, operation);
+                compare(extras.history.length, 0);
+                stop(watcher);
+            }
+            extras.recordingMinutes = 0;
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "manual duration"});
+            verify(extras.copy("manual duration"));
+            compare(Quickshell.clipboardText, "manual duration");
+            verify(extras.recording);
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_clipboard_pin_keyboard_clear_and_watcher_exit() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);
@@ -119,6 +198,9 @@ Item {
             const clear = findChild(card, "clipboardClearHistory");
             verify(clear !== null && clear.enabled);
             clear.clicked();
+            const confirmation = findChild(card, "clipboardClearConfirmation");
+            verify(confirmation.confirming);
+            confirmation.accept();
             compare(extras.history.length, 0);
             compare(extras.pinnedHistory.length, 0);
             verify(extras.recordingReady);
@@ -130,6 +212,118 @@ Item {
             verify(!extras.recording);
             compare(extras.history.length, 0);
             compare(extras.pinnedHistory.length, 0);
+        }
+        function test_bulk_clear_keeps_pins_and_never_clears_live_clipboard() {
+            card = cardComponent.createObject(root, {extras: extras, width: 300});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "saved"});
+            extras.togglePin("saved");
+            send(watcher, {text: "recent"});
+            Quickshell.clipboardText = "current";
+            const action = findChild(card, "clipboardClearUnpinned");
+            const bar = findChild(card, "clipboardClearConfirmation");
+            tryVerify(() => action.width >= 48 && action.height >= 48);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(extras.history.length, 2);
+            verify(action.activeFocus);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(extras.history.join(","), "saved");
+            compare(extras.pinnedHistory.join(","), "saved");
+            compare(Quickshell.clipboardText, "current");
+            verify(extras.recordingReady);
+            verify(!action.enabled);
+            verify(findChild(card, "clipboardHistorySearch").activeFocus);
+            send(watcher, {text: "new"});
+            compare(extras.history.join(","), "saved,new");
+            extras.setRecording(false);
+            compare(extras.history.length, 0);
+            stop(watcher);
+        }
+        function test_bulk_clear_invalidates_changed_snapshot_and_stop() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "one"});
+            send(watcher, {text: "two"});
+            const action = findChild(card, "clipboardClearHistory");
+            const bar = findChild(card, "clipboardClearConfirmation");
+            action.clicked();
+            const snapshot = card.clearSnapshot;
+            send(watcher, {text: "new"});
+            verify(!bar.confirming);
+            compare(card.clearSnapshot, null);
+            verify(!extras.clearConfirmedHistory(snapshot, false));
+            compare(extras.history.length, 3);
+            action.clicked();
+            extras.togglePin("one");
+            verify(!bar.confirming);
+            compare(extras.pinnedHistory[0], "one");
+            action.clicked();
+            extras.setRecording(false);
+            verify(!bar.confirming);
+            compare(extras.history.length, 0);
+            compare(card.clearSnapshot, null);
+            stop(watcher);
+        }
+        function test_clipboard_live_updates_keep_surviving_buttons_and_focus() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "one"});
+            const button = findChild(card, "clipboardCopyEntry");
+            verify(button !== null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            send(watcher, {text: "two"});
+            verify(button.activeFocus);
+            compare(button.text, "one");
+            send(watcher, {text: "one"});
+            verify(button.activeFocus);
+            compare(findChild(card, "clipboardCopyEntry"), button);
+            const search = findChild(card, "clipboardHistorySearch");
+            search.text = "one";
+            compare(findChild(card, "clipboardCopyEntry"), button);
+            verify(button.activeFocus);
+            search.text = "";
+            verify(button.activeFocus);
+            extras.setRecording(false);
+            compare(card.visibleHistory.length, 0);
+            compare(findChild(card, "clipboardCopyEntry"), null);
+            stop(watcher);
+        }
+        function test_duplicate_current_copy_keeps_clear_confirmation() {
+            card = cardComponent.createObject(root, {extras: extras});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "older"});
+            send(watcher, {text: "current"});
+            findChild(card, "clipboardClearHistory").clicked();
+            const bar = findChild(card, "clipboardClearConfirmation");
+            const snapshot = card.clearSnapshot;
+            verify(bar.confirming);
+            send(watcher, {text: "current"});
+            verify(bar.confirming);
+            verify(card.clearSnapshot === snapshot);
+            send(watcher, {text: "older"});
+            verify(!bar.confirming);
+            compare(extras.history[0], "older");
+            extras.setRecording(false);
+            stop(watcher);
         }
         function test_clipboard_filter_empty_recovery_and_compact_buttons() {
             card = cardComponent.createObject(root, {extras: extras, width: 300,
@@ -275,6 +469,46 @@ Item {
             verify(!ime.ready);
             compare(worker.sentSignals[0], 15);
             stop(worker);
+        }
+        function test_power_provider_reopening_drops_old_reply_and_checks_requested_value() {
+            const request = process("powerRequest");
+            const worker = findChild(request,"bridgeWorker");
+            function finish(value) {
+                verify(worker.running);
+                worker.stdout.text = JSON.stringify({ok:true,value:value});
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(0,0);
+                tryVerify(() => !request.running || request.epoch === extras.powerEpoch);
+            }
+            extras.watchPower(first,true);
+            verify(request.running);
+            const previous = request.epoch;
+            extras.watchPower(first,false);
+            compare(extras.power,null);
+            extras.watchPower(second,true);
+            verify(extras.powerEpoch !== previous);
+            verify(!extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => request.running && request.epoch === extras.powerEpoch);
+            compare(extras.power,null);
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"balanced");
+            verify(extras.choosePower("power-saver"));
+            verify(!extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"balanced"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"balanced");
+            verify(extras.powerMessage.includes("확인하지 못했습니다"));
+            verify(extras.choosePower("power-saver"));
+            finish({profiles:["balanced","power-saver"],active:"power-saver"});
+            tryVerify(() => !request.running);
+            compare(extras.power.active,"power-saver");
+            verify(extras.powerMessage.includes("변경했습니다"));
+            extras.watchPower(second,false);
+            compare(extras.power,null);
+            verify(!extras.choosePower("balanced"));
         }
         function test_shared_power_watch_and_reopen_during_stop() {
             const watcher = process("powerWatcher");

@@ -22,16 +22,39 @@ Item {
         onSignatureChanged: if (page.motionReady) page.finishMotion()
     }
     readonly property var layoutCapabilities: stateModel.standaloneWindowCapabilities || []
-    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
+    readonly property bool canArrange: layoutCapabilities.some(cap => ["window-minimize","window-maximize","window-fullscreen","window-snap-left","window-snap-right","window-move-workspace","window-move-workspace-ref"].includes(cap))
     readonly property bool canActivateWindows: stateModel.standaloneMode !== true || layoutCapabilities.includes("window-focus")
     readonly property bool readOnlyList: stateModel.standaloneMode === true && layoutCapabilities.includes("window-list")
         && !canActivateWindows && !layoutCapabilities.includes("window-close") && !canArrange
     readonly property var selectedWindow: {
-        if (list.currentIndex < 0 || list.currentIndex >= windowModel.count) return null;
-        const id = windowModel.get(list.currentIndex).windowId;
+        const card = list.currentItem;
+        if (!card) return null;
+        const id = card.windowId;
         return (stateModel.windows || []).find(row => String(row.id) === id) || null;
     }
     readonly property var availableLayouts: Standalone.layoutActions(selectedWindow, layoutCapabilities)
+    readonly property var workspacePreset: stateModel.standaloneMode === true
+        && typeof stateModel.standaloneWorkspacePreset !== "undefined" ? stateModel.standaloneWorkspacePreset : null
+    function captureLayoutTarget(verb) {
+        if (stateModel.standaloneWindowBusy === true) return null;
+        const target = Standalone.layoutTarget(selectedWindow, verb, layoutCapabilities);
+        if (!target) return null;
+        const monitor = stateModel.taskMonitor || null;
+        return {target:target, monitor:monitor, epoch:monitor ? monitor.observedEpoch : 0};
+    }
+    function dispatchLayoutTarget(captured) {
+        if (!captured || stateModel.standaloneWindowBusy === true) return false;
+        const monitor = stateModel.taskMonitor || null;
+        if (monitor !== captured.monitor || (monitor && monitor.observedEpoch !== captured.epoch)
+                || !Standalone.layoutTargetMatches(captured.target, selectedWindow, layoutCapabilities)) {
+            stateModel.actionMessage = qsTr("선택한 창이나 상태가 바뀌었습니다. 다시 선택하세요.");
+            if (typeof stateModel.showNotice === "function") stateModel.showNotice(stateModel.actionMessage);
+            return false;
+        }
+        stateModel.actionMessage = "";
+        stateModel.runAction(captured.target.verb, captured.target.id);
+        return true;
+    }
     readonly property var workspaceRows: Standalone.orderedWorkspaces(stateModel.standaloneWorkspaces || [],
         stateModel.targetScreen ? String(stateModel.targetScreen.name) : "")
     readonly property bool hasWorkspaces: stateModel.standaloneMode === true
@@ -133,6 +156,7 @@ Item {
                     + (actions.visible ? actions.implicitHeight : 0) + (layoutBar.visible ? layoutBar.implicitHeight + 10 : 0)
                     + (readOnlyHint.visible ? readOnlyHint.implicitHeight + 10 : 0) + filterHeader.implicitHeight + 10
                     + (workspaceStrip.visible ? workspaceStrip.implicitHeight + 10 : 0)
+                    + (presetBar.visible ? presetBar.implicitHeight + 10 : 0)
                     + (outputStrip.visible ? outputStrip.implicitHeight + 10 : 0)
     Behavior on slide {
         id: pairSlideBehavior
@@ -203,25 +227,35 @@ Item {
     property bool filterOpen: false
     readonly property bool filterShown: filtering || filterOpen
     property real heldListHeight: 0
-    // A caption or app name matches as typed, by its 초성 ("ㅋㅋㅇ"), or as the
-    // keys typed with the Korean input method left on (or off: "zkzk" → 카카).
+    // Preserve whole-phrase, 초성 and wrong-keyboard matches. If the phrase
+    // does not match, every whitespace-separated term must match the same
+    // window (title, app ID or icon), regardless of the order of the terms.
     function matchesFilter(row) {
         const query = Logic.normalized(filterText);
         if (query === "") return true;
-        const caption = String(row.title || "");
+        const caption = Logic.normalized(row.title);
         const name = Logic.normalized(caption + " " + (row.appId || "") + " " + (row.icon || ""));
-        const compact = query.replace(/\s+/g, "");
-        if (name.includes(query)) return true;
-        if (Logic.isInitialsQuery(query) && Logic.initials(Logic.normalized(caption)).includes(compact)) return true;
-        const keys = Logic.keyboardText(query);
-        if (keys.length >= 2 && name.includes(keys)) return true;
-        // Latin keys for a Hangul caption: two keys must start a word, so "zk"
-        // finds 카카오톡 while "ka" does not match the end of 편지함.
-        if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
-        return caption.split(/\s+/).some(word => {
-            const wordKeys = Logic.keyboardText(word);
-            return wordKeys !== "" && (wordKeys.startsWith(compact) || (compact.length >= 3 && wordKeys.includes(compact)));
-        });
+        const compactCaption = caption.replace(/\s+/g, "");
+        const captionInitials = Logic.initials(caption);
+        // Do not redo the title's keyboard conversion for each search word.
+        const captionKeys = caption.split(/\s+/).map(word => Logic.keyboardText(word)).filter(Boolean);
+        function matchesTerm(term) {
+            if (name.includes(term)) return true;
+            const compact = term.replace(/\s+/g, "");
+            if (Logic.isInitialsQuery(term) && captionInitials.includes(compact)) return true;
+            // Allow omitted Hangul spacing without broadening one- or
+            // two-character guesses or joining words across punctuation.
+            if (term.length >= 3 && /^[가-힣]+$/.test(term) && compactCaption.includes(term)) return true;
+            const keys = Logic.keyboardText(term);
+            if (keys.length >= 2 && name.includes(keys)) return true;
+            // Preserve the short-query guard for Latin keys typed for Hangul.
+            if (compact.length < 2 || !/^[a-z]+$/.test(compact)) return false;
+            return captionKeys.some(wordKeys => wordKeys.startsWith(compact)
+                || (compact.length >= 3 && wordKeys.includes(compact)));
+        }
+        if (matchesTerm(query)) return true;
+        const terms = query.split(/\s+/);
+        return terms.length > 1 && terms.every(matchesTerm);
     }
     onFilteringChanged: if (filtering) heldListHeight = list.contentHeight
     onFilterTextChanged: {
@@ -970,6 +1004,45 @@ Item {
         }
 
         ColumnLayout {
+            id: presetBar
+            objectName: "windowWorkspacePreset"
+            Layout.fillWidth: true
+            visible: !!page.workspacePreset && page.workspacePreset.supported
+            spacing: 4
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 240 ? 2 : 1
+                uniformCellWidths: true
+                TouchButton {
+                    objectName: "workspacePresetSave"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: qsTr("배치 기억")
+                    label: qsTr("현재 창의 작업 공간 배치 기억")
+                    enabled: !!page.workspacePreset && page.workspacePreset.canSave
+                    onClicked: page.workspacePreset.save()
+                }
+                TouchButton {
+                    objectName: "workspacePresetRestore"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    text: page.workspacePreset && page.workspacePreset.busy ? qsTr("복원 중단") : qsTr("배치 복원")
+                    label: page.workspacePreset && page.workspacePreset.busy ? text : qsTr("기억한 작업 공간 배치 복원")
+                    enabled: !!page.workspacePreset && (page.workspacePreset.busy || page.workspacePreset.canRestore)
+                    onClicked: {
+                        if (page.workspacePreset.busy) page.workspacePreset.stop();
+                        else page.workspacePreset.restore();
+                    }
+                }
+            }
+            ToolLabel {
+                theme: page.theme
+                text: page.workspacePreset ? page.workspacePreset.message : ""
+                visible: text !== ""
+                Accessible.role: Accessible.StaticText
+            }
+        }
+        ColumnLayout {
             id: layoutBar
             Layout.fillWidth: true
             objectName: "windowLayoutBar"
@@ -1019,7 +1092,17 @@ Item {
                         objectName: "windowLayout-" + modelData[0]
                         text: modelData[1]
                         plain: true
-                        onClicked: if (page.selectedWindow) page.stateModel.runAction(modelData[0], page.selectedWindow.id)
+                        enabled: page.stateModel.standaloneWindowBusy !== true && page.selectedWindow !== null
+                        label: text + (page.selectedWindow ? " · " + (page.selectedWindow.title || page.selectedWindow.appId) : "")
+                        property var pressedTarget: null
+                        onPressed: pressedTarget = page.captureLayoutTarget(modelData[0])
+                        onCanceled: pressedTarget = null
+                        onClicked: {
+                            const captured = pressedTarget;
+                            pressedTarget = null;
+                            if (activeFocus && captured) page.focusCard(list.currentIndex, Qt.TabFocusReason);
+                            page.dispatchLayoutTarget(captured);
+                        }
                     }
                 }
             }

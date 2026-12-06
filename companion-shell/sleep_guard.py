@@ -27,6 +27,7 @@ SESSION = LOGIN1 + '.Session'
 LOGIN_PATH = '/org/freedesktop/login1'
 BUDGET = 3.0
 BACKENDS = ('wayfire', 'labwc', 'hyprland', 'niri')
+SHELL = Path(__file__).resolve().parent / 'shell.qml'
 
 
 def enabled(env):
@@ -116,12 +117,53 @@ def lock_before_deadline(executable, deadline):
     return False
 
 
+def shell_ipc(method, deadline):
+    """One read of the shell's lock IPC (shell.qml lockForSleep/lockState)."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return ''
+    result = subprocess.run(['qs', 'ipc', '--path', str(SHELL), 'call', 'marshmallow', method],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            timeout=min(1.0, remaining))
+    return result.stdout.strip() if result.returncode == 0 else ''
+
+
+def native_lock_before_deadline(deadline):
+    """Lock with the shell's Marshmallow lock when it is the chosen provider.
+
+    Returns None when it is not (swaylock keeps the request), otherwise
+    whether the compositor confirmed the lock (WlSessionLock.secure) in time.
+    A pending native lock is never raced with a second locker.
+    """
+    try:
+        state = shell_ipc('lockForSleep', deadline)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if state not in ('secure', 'pending'):
+        return None
+    # Once the native locker accepted the request, a failed observation is
+    # not evidence that it stopped. Retry only the read, never another locker.
+    while state == 'pending' and time.monotonic() < deadline:
+        time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            break
+        try:
+            # An empty reply also means the observation was unavailable.
+            state = shell_ipc('lockState', deadline) or 'pending'
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return state == 'secure' and time.monotonic() < deadline
+
+
 def before_sleep(expected):
     deadline = time.monotonic() + BUDGET
     if not enabled(os.environ) or not bridge.managed_session_request('probe'):
         return False
     if not expected or active_session(deadline) != expected:
         return False
+    native = native_lock_before_deadline(deadline)
+    if native is not None:
+        return native
     executable = shutil.which('swaylock')
     return bool(executable and lock_before_deadline(executable, deadline))
 
@@ -142,7 +184,8 @@ def watch():
         return 1
     context = active_session(time.monotonic() + BUDGET)
     idle = shutil.which('swayidle')
-    if not context or not idle or not shutil.which('swaylock'):
+    # swaylock, or the shell's own lock reached over `qs ipc`.
+    if not context or not idle or not (shutil.which('swaylock') or shutil.which('qs')):
         return 1
     parent = os.getppid()
     if parent <= 1:
