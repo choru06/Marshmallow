@@ -364,6 +364,14 @@ mod tests {
     }
 
     #[test]
+    fn native_screenshot_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Print"), Some(Action::Screenshot));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+S\"\naction = \"screenshot\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+S"), Some(Action::Screenshot));
+        assert_eq!(action_for(&custom, "Print"), None);
+    }
+
+    #[test]
     fn window_cycle_bindings_are_directional_and_configurable() {
         let config = Config::default();
         assert_eq!(

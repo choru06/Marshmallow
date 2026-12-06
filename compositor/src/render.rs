@@ -427,6 +427,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_readback_size_is_bounded() {
+        assert_eq!(rgba_byte_len(3840, 2160).unwrap(), 3840 * 2160 * 4);
+        assert!(rgba_byte_len(0, 100).is_err());
+        assert!(rgba_byte_len(-1, 100).is_err());
+        assert!(rgba_byte_len(16384, 16384).is_err());
+        assert!(rgba_byte_len(i32::MAX, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn capture_save_is_private_and_never_replaces_existing_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("mm-capture-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("shot.png");
+        let frame = CapturedFrame { size: (2, 1).into(), rgba: vec![255, 0, 0, 255, 0, 255, 0, 255] };
+        frame.save_png(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(&original[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(frame.save_png(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(frame.save_png(&link).is_err());
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn preview_pieces_partition_target_without_overlap() {
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let pieces = preview_pieces(rect);
