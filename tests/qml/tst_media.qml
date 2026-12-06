@@ -594,6 +594,42 @@ Item {
             compare(media.player, first);
             compare(media.preferredPlayer, first.dbusName, "the swap button is an explicit choice");
         }
+        function test_restarted_pinned_player_returns_to_automatic_mode() {
+            second.playbackState = MprisPlaybackState.Paused;
+            replacement.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [first, second];
+            verify(media.selectPlayerInstance(second));
+            verify(media.pinned);
+            compare(media.player,second);
+            Mpris.players.values = [first,replacement];
+            compare(media.preferredPlayer,"");
+            verify(!media.pinned);
+            compare(media.player,first);
+            verify(media.selectPlayerInstance(replacement));
+            compare(media.player,replacement);
+            verify(media.pinned);
+        }
+        function test_recent_choice_does_not_transfer_to_restarted_player() {
+            Mpris.players.values = [second,first];
+            media.toggle();
+            compare(media.player,second);
+            verify(!second.isPlaying);
+            replacement.playbackState = MprisPlaybackState.Paused;
+            Mpris.players.values = [replacement,first];
+            compare(media.recentPlayer,"");
+            compare(media.player,first);
+            verify(!media.pinned);
+        }
+        function test_restarted_playing_peer_takes_over_recent_paused_player() {
+            Mpris.players.values = [first,second];
+            media.toggle();
+            compare(media.player,first);
+            verify(!first.isPlaying);
+            Mpris.players.values = [first,replacement];
+            compare(media.player,replacement);
+            compare(media.recentPlayer,"");
+            verify(!media.pinned);
+        }
         function test_explicit_pin_can_return_to_automatic_selection() {
             first.playbackState = MprisPlaybackState.Paused;
             Mpris.players.values = [first, second];
