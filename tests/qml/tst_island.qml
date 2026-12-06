@@ -607,7 +607,7 @@ Item {
                 island.sharedSpectrum = shared;
                 tryCompare(shared, "wanted", true);
                 compare(shared.viewers.length, 1);
-                verify(findChild(island, "islandSpectrum") === null);
+                tryVerify(() => findChild(island, "islandSpectrum") === null);
                 const process = findChild(shared, "islandSpectrum");
                 process.stdout.read('{"bars":[1,0.8,0.6,0.4,0.2,0]}');
                 tryCompare(findChild(island, "islandMediaBar-0"), "height", 16);
