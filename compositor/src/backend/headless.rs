@@ -245,7 +245,7 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
         RenderTarget::Gles { renderer, .. } => {
             state.shm_state.update_formats(renderer.shm_formats());
             let formats = renderer.dmabuf_formats();
-            if !formats.is_empty() {
+            if !formats.indexset().is_empty() {
                 let node = EGLDevice::device_for_display(renderer.egl_context().display())
                     .and_then(|device| device.try_get_render_node()).ok().flatten();
                 let global = match node.and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
