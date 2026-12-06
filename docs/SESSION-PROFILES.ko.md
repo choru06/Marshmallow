@@ -196,6 +196,9 @@ https://www.freedesktop.org/software/systemd/man/latest/logind.conf.html
 Rust 네이티브 실험 모드(`--native-sleep-guard`, [NATIVE-SLEEP-GUARD.ko.md](NATIVE-SLEEP-GUARD.ko.md))와는
 같은 단일 실행 잠금을 공유하므로 한 세션에서 둘 중 하나만 동작한다.
 
+### 작업 관리자 단축키 (실험, opt-in)
+
+소스 체크아웃의 네이티브 앱과 PySide6-Essentials가 준비된 절대 Python 실행 경로를 사용합니다. 예: `python3 companion-shell/standalone/session_profile.py niri --output /tmp/mm-task-profile --task-manager-python /home/user/venv/bin/python`. Wayfire, Labwc, Hyprland Lua/conf 및 Niri의 신규 프로필에서 Ctrl+Shift+Esc로 작업 관리자를 엽니다. 생성한 task-manager.sh는 해당 소스 디렉터리에서 고정 Python 모듈을 실행하며 로그인 시 자동으로 앱을 열지 않습니다. KWin 요청은 사전 거절합니다. 기존 프로필과 단축키는 변경하지 않으며 실제 세션의 외부 단축키 충돌 여부는 별도 검증이 필요합니다. 설치된 셸 번들에는 네이티브 앱이 없을 수 있어 소스 체크아웃이 필요합니다.
 
 ## 선택형 자동 시작 앱
 

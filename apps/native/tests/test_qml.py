@@ -72,6 +72,263 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_process_manager(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [{"pid": 42, "name": "Blender", "state": "S", "rssBytes": 1048576, "cpuPercent": 0.0},
+                             {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096, "cpuPercent": 150.0}],
+                    "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        self.assertEqual(self.host.order, "cpu")
+        self.click("sortMemory")
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.item("processSearch").forceActiveFocus()
+        for key in (Qt.Key.Key_B, Qt.Key.Key_L, Qt.Key.Key_E, Qt.Key.Key_N,
+                    Qt.Key.Key_D, Qt.Key.Key_E, Qt.Key.Key_R):
+            QTest.keyClick(self.window, key)
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 1)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(30)
+        self.assertEqual(self.item("processList").property("count"), 2)
+        self.click("refreshProcesses")
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_live_refresh_and_failure(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            if len(calls) >= 2:
+                raise OSError("fixture failure")
+            return {"rows": [], "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.click("liveRefresh")
+        self.assertTrue(self.window.property("liveRefresh"))
+        self.window.hide()
+        QTest.qWait(2200)
+        self.assertFalse(self.window.property("liveRunning"))
+        self.assertEqual(len(calls), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertTrue(self.host.failed)
+        self.assertFalse(self.window.property("liveRefresh"))
+        self.assertFalse(self.window.property("liveRunning"))
+        self.assertEqual(self.warnings, [])
+
+    def test_process_resource_view(self):
+        def reader():
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"totalBytes": 2**30, "usedBytes": 2**29, "percent": 50.0},
+                                  "gpu": {"status": "ok", "devices": [
+                                      {"card": "card0", "vendor": "0x1002", "device": "0x1234",
+                                       "busyPercent": 0, "vramUsedBytes": 0, "vramTotalBytes": 2**30}]} }}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.resources["cpuPercent"], 20.0)
+        self.assertEqual(self.host.resourceHistory[-1]["memory"], 50.0)
+        self.click("openResources")
+        QTest.qWait(50)
+        # Popup is a QObject rather than a QQuickWindow; find by QObject.
+        from PySide6.QtCore import QObject
+        dialog = self.window.findChild(QObject, "resourceDialog")
+        self.assertIsNotNone(dialog)
+        self.assertTrue(dialog.property("visible"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertFalse(dialog.property("visible"))
+        self.assertEqual(self.warnings, [])
+
+    def test_process_tree_view_and_context_stop_guard(self):
+        from unittest.mock import patch
+        rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
+                 "cpuPercent": 1.0, "state": "S", "threads": 1},
+                {"pid": 43, "parentPid": 42, "name": "Blender", "rssBytes": 8192,
+                 "cpuPercent": 10.0, "state": "S", "threads": 4}]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"], device=1, inode=row["pid"])
+                      for row in rows}
+        def reader():
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(self.host.rows[0]["pid"], 43)
+        token = self.host.rows[0]["selectionToken"]
+        self.click("toggleProcessTree")
+        self.assertTrue(self.host.treeMode)
+        self.assertEqual([(r["pid"], r["treeDepth"]) for r in self.host.rows], [(42, 0), (43, 1)])
+        self.click("branchToggle42")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42])
+        self.assertTrue(self.host.rows[0]["treeCollapsed"])
+        self.click("expandAllBranches")
+        self.assertEqual([r["pid"] for r in self.host.rows], [42, 43])
+        with patch("apps.native.process_host.StopRequest.prepare") as prepare:
+            self.assertFalse(self.host.prepareStop(43, token))
+            self.host.searchProcesses("Blender")
+            QTest.qWait(50)
+            self.assertEqual(self.item("processList").property("count"), 2)
+            parent = self.host.rows[0]
+            self.assertTrue(parent["contextOnly"])
+            self.assertFalse(parent["stopAllowed"])
+            self.assertFalse(self.host.prepareStop(42, parent["selectionToken"]))
+            prepare.assert_not_called()
+        self.click("toggleProcessTree")
+        self.assertFalse(self.host.treeMode)
+        self.assertEqual([r["pid"] for r in self.host.rows], [43])
+        self.assertEqual(self.warnings, [])
+
+    def test_process_gpu_detail_selection_guard(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        token = self.host.rows[0]["selectionToken"]
+        detail = {"pid": 42, "name": "worker", "status": "ok", "clients": [
+            {"driver": "xe", "pci": "0000:01:00.0", "engines": [{"name": "rcs", "percent": 25.0}],
+             "memory": [{"region": "vram0", "bytes": 1048576}]}]}
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", return_value=detail) as read_gpu:
+            self.assertFalse(self.host.refreshProcessGpu(42, "stale"))
+            self.assertFalse(self.host.refreshProcessGpu(43, token))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertEqual(self.host.resources["processGpu"], detail)
+            read_gpu.assert_called_once_with(identity)
+            self.assertFalse(self.host.refreshProcessGpu(42, token))
+        self.click("openResources")
+        QTest.qWait(50)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.host.refreshProcesses()
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertNotIn("processGpu", self.host.resources)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_nvidia_explicit_only(self):
+        from unittest.mock import patch
+        row = {"pid": 42, "name": "worker", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 1}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+                    "resources": {"gpu": {"status": "ok", "devices": [{"vendor": "0x10de", "card": "card0"}]}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        with patch("apps.native.process_host.os.getuid", return_value=1000), \
+                patch("apps.native.process_host.os.geteuid", return_value=1000), \
+                patch("apps.native.process_host.sample_client_gpu", side_effect=lambda _: {"pid": 42, "name": "worker", "status": "empty", "clients": []}), \
+                patch("apps.native.process_host.sample_nvidia_process", return_value={"status": "ok", "devices": []}) as read_gpu:
+            token = self.host.rows[0]["selectionToken"]
+            self.assertFalse(self.host.refreshProcessNvidia(42, "stale"))
+            self.assertTrue(self.host.refreshProcessGpu(42, token))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_not_called()
+            self.assertTrue(self.host.refreshProcessNvidia(42, self.host.rows[0]["selectionToken"]))
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            read_gpu.assert_called_once_with(identity)
+            self.assertEqual(self.host.resources["processGpu"]["nvidia"]["status"], "ok")
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertNotIn("processGpu", self.host.resources)
+            self.assertEqual(read_gpu.call_count, 1)
+        self.assertEqual(self.warnings, [])
+
+    def test_process_stop_requires_fresh_selection(self):
+        from unittest.mock import Mock, patch
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 4096,
+               "cpuPercent": 0.0, "parentPid": 5, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=1)
+        def reader():
+            return {"rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        for _ in range(50):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        token = self.host.rows[0]["selectionToken"]
+        request = Mock()
+        request.confirm.return_value = "sent"
+        with patch("apps.native.process_host.StopRequest.prepare", return_value=request) as prepare:
+            self.assertFalse(self.host.prepareStop(42, "stale"))
+            prepare.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.assertTrue(self.host.stopPending)
+            self.host.refreshProcesses()
+            self.assertFalse(self.host.busy)
+            self.host.cancelStop()
+            request.cancel.assert_called_once()
+            request.confirm.assert_not_called()
+            self.assertTrue(self.host.prepareStop(42, token))
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.host.confirmStop()
+            request.confirm.assert_called_once()
+            self.assertIn("신호를 전달", self.host.stopMessage)
+            self.assertFalse(self.host.prepareStop(42, token))
+            self.assertFalse(self.host.prepareStop(42, self.host.rows[0]["selectionToken"]))
+            self.assertEqual(prepare.call_count, 2)
+        self.assertEqual(self.warnings, [])
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")

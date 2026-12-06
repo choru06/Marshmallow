@@ -472,7 +472,7 @@ Scope {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-disconnect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
@@ -553,6 +553,7 @@ Scope {
     readonly property bool charging: scene.batteryState !== null && scene.batteryState.present === true && scene.batteryState.plugged === true
     property string windowMessage: ""
     property string actionMessage: ""
+    property string wifiDisconnecting: ""
     readonly property bool powerProfileBusy: action.running || action.mutationToken !== 0 || actionQueue.length > 0
         || deviceActionBlocked("power-profile") || (!!sessionExtras && sessionExtras.powerBusy === true)
     signal wifiOpenJoinFinished(bool ok, string message)
@@ -802,6 +803,10 @@ Scope {
     readonly property var standaloneWindowCapabilities: standaloneMonitor ? taskMonitor.capabilities : []
     readonly property bool standaloneWindowBusy: standaloneMonitor && taskMonitor.actionBusy
     readonly property var standaloneWorkspaces: standaloneMonitor ? taskMonitor.workspaces : []
+    readonly property bool workspaceUndoAvailable: standaloneMonitor && taskMonitor.workspaceUndoAvailable === true
+    readonly property string workspaceUndoLabel: workspaceUndoAvailable ? taskMonitor.workspaceUndoLabel : ""
+    readonly property string workspaceUndoWindow: workspaceUndoAvailable ? taskMonitor.workspaceUndoWindow : ""
+    readonly property int standaloneWindowSessionEpoch: standaloneMonitor && taskMonitor.snapshot ? taskMonitor.snapshot.sessionEpoch : 0
     readonly property var standaloneWorkspacePreset: standaloneMonitor && typeof taskMonitor.workspacePreset !== "undefined" ? taskMonitor.workspacePreset : null
     readonly property var standaloneDisplays: standaloneMonitor ? taskMonitor.displays : []
     readonly property var standaloneScreens: standaloneMode ? Quickshell.screens.map(screen=>({
@@ -1340,6 +1345,23 @@ Scope {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;
         }
+        if (verb === "undo-workspace-move") {
+            if (!standaloneMode || !standaloneMonitor || !taskMonitor.undoWorkspaceMove(scene)) {
+                actionMessage = "작업 공간 이동을 되돌릴 수 없습니다.";
+                showNotice(actionMessage);
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
+        if (verb === "move-output") {
+            if (!standaloneMode || !standaloneMonitor || !taskMonitor.moveToOutput(arg,scene)) {
+                actionMessage = "화면 이동을 시작할 수 없습니다. 다시 선택하세요.";
+                return false;
+            }
+            actionMessage = "";
+            return true;
+        }
         if (verb === "move-workspace-ref") {
             if (!standaloneMode || !standaloneMonitor || !arg || typeof arg.id !== "string"
                     || typeof arg.workspaceRef !== "string" || !taskMonitor.moveToWorkspace(arg.id,arg.workspaceRef,scene)) {
@@ -1371,6 +1393,24 @@ Scope {
             if (!standaloneMonitor || !taskMonitor.windowAction(verb, arg, scene))
                 actionMessage = "창 작업을 시작할 수 없습니다.";
             return;
+        }
+        // A disconnect refers to a currently observed active connection. Do
+        // not replay it after a different device operation or a reconnect.
+        if (verb === "wifi-disconnect") {
+            if (!standaloneMode || deviceState.stale || !device?.wifiList?.some(row => row.active === true && row.disconnectId === arg)) {
+                actionMessage = "선택한 Wi-Fi 연결을 다시 확인하세요.";
+                showNotice(actionMessage);
+                return false;
+            }
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                showNotice(actionMessage);
+                return false;
+            }
+            wifiDisconnecting = arg;
+            showNotice("Wi-Fi 연결을 해제하고 있습니다.");
+            startAction(verb, arg);
+            return true;
         }
         // A power mode choice belongs to the displayed capability and current
         // gesture, not a delayed queue that could outlive a provider switch.
@@ -1643,10 +1683,11 @@ Scope {
                 // a queued capture or window action is dropped with it.
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.actionMessage = result.message || "실행하지 못했습니다. 다시 시도하세요.";
-                if (verb === "desktop-shortcut") scene.showNotice(scene.actionMessage);
+                if (verb === "desktop-shortcut" || verb === "wifi-disconnect") scene.showNotice(scene.actionMessage);
                 if (verb === "activate" || verb === "close") scene.refreshWindows();
             } else if (scene.deviceVerbs.includes(verb)) {
                 // DeviceState publishes this result on every output.
+                if (verb === "wifi-disconnect") scene.showNotice("선택한 Wi-Fi 연결을 해제했습니다.");
             } else if (verb === "desktop-shortcut") {
                 scene.showNotice("바탕 화면에 앱 바로가기를 만들었습니다.");
             } else if (verb === "close") {
@@ -1658,6 +1699,7 @@ Scope {
                 scene.actionQueue = scene.actionQueue.filter(keep);
                 scene.page = "";
             }
+            if (verb === "wifi-disconnect") scene.wifiDisconnecting = "";
             if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
         }
@@ -1715,6 +1757,7 @@ Scope {
     property bool cheering: false
     property int knownNotes: 0
     readonly property int noteCount: notify ? notify.count : 0
+    readonly property int unreadNoteCount: notify && typeof notify.unreadCount === "number" ? notify.unreadCount : noteCount
     onNoteCountChanged: {
         if (noteCount > knownNotes) { cheering = true; calmDown.restart(); }
         knownNotes = noteCount;
@@ -2224,13 +2267,14 @@ Scope {
                     spacing: 3
                     ShellGlyph {
                         theme: scene.theme
-                        tone: scene.theme.berry
+                        tone: scene.unreadNoteCount > 0 ? scene.theme.berry : scene.theme.secondary
                         source: Fluent.urlFor("notifications")
                         Layout.preferredWidth: 16
                         Layout.preferredHeight: 16
                     }
                     Text {
-                        text: scene.notify ? scene.notify.count : ""
+                        visible: scene.unreadNoteCount > 0
+                        text: scene.unreadNoteCount
                         // Digits keep one width each, so a changing number never shifts the chip.
                         font.features: ({"tnum": 1})
                         font.family: scene.theme.fontFamily
@@ -2267,11 +2311,12 @@ Scope {
                     Layout.preferredHeight: 16
                 }
                 RowLayout {
+                    id: batterySegment
                     visible: scene.batteryState !== null && scene.batteryState.present === true
                     spacing: 4
-                    Accessible.role: Accessible.StaticText
-                    // One sentence with the charging state ("배터리 42%, 충전 중").
-                    Accessible.name: !visible ? "" : scene.batteryState.spokenSummary
+                    Accessible.ignored: true
+                    // Reuse the shared summary in the parent button's accessible name.
+                    readonly property string statusName: !visible ? "" : scene.batteryState.spokenSummary
                         || "배터리 " + scene.batteryState.percent + "%, "
                             + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
                                 : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
@@ -2314,10 +2359,10 @@ Scope {
             height: Design.touchTarget
             text: Qt.formatTime(scene.clock.date, "HH:mm")
             Accessible.name: "제어 센터 열기, " + text
-                + (bellSegment.visible ? ", 알림 " + scene.notify.count + "개" : "")
+                + (bellSegment.visible ? (scene.unreadNoteCount > 0 ? ", 새 알림 " + scene.unreadNoteCount + "개" : ", 새 알림 없음") : "")
                 + (scene.audioInputActive ? ", 오디오 입력 연결 중" : "")
                 + (scene.soundMuted ? ", 음소거" : "")
-                + (scene.charging ? ", 충전 중" : "")
+                + (batterySegment.visible ? ", " + batterySegment.statusName : "")
             focusPolicy: Qt.StrongFocus
             hoverEnabled: true
             contentItem: null

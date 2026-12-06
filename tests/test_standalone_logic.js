@@ -455,6 +455,75 @@ test("window output filtering uses connected screens and never guesses unknown l
     assert.equal(context.windowOutputFilterRows(rows,"gone",["DP-1","HDMI-A-1"]).length,4);
 });
 
+test("workspace undo requires both acknowledgement and observed movement", () => {
+    const a = {id:"niri:12",appId:"editor",workspaceRef:"niri:1"};
+    const workspaces = ["niri:1","niri:18446744073709551615"].map(id=>({id}));
+    const caps = ["window-move-workspace-ref"];
+    const snap = {backend:"niri",sessionEpoch:7,windows:[a],workspaces,capabilities:caps};
+    const target = workspaces[1].id;
+    const moved = {...snap,windows:[{...a,workspaceRef:target}]};
+    const start = context.workspaceUndoStart(snap,a,target);
+    assert.ok(start);
+    assert.equal(start.from,"niri:1");
+    assert.equal(start.to,target);
+    assert.equal(context.workspaceUndoReady(start,snap),false);
+    const observed = context.workspaceUndoObserve(start,moved);
+    assert.equal(observed.observed,true);
+    assert.equal(context.workspaceUndoReady(observed,moved),false);
+    const ack = context.workspaceUndoAck(observed,true);
+    assert.equal(context.workspaceUndoReady(ack,moved),true);
+    assert.equal(context.workspaceUndoReady(ack,snap),false);
+    const ackFirst = context.workspaceUndoAck(start,true);
+    assert.equal(context.workspaceUndoReady(ackFirst,snap),false);
+    assert.equal(context.workspaceUndoReady(context.workspaceUndoObserve(ackFirst,moved),moved),true);
+    assert.equal(context.workspaceUndoAck(start,false),null);
+});
+
+test("workspace undo retires stale sessions, absent workspaces and changed windows", () => {
+    const a = {id:"0xabc",appId:"editor",workspaceRef:"hyprland:1"};
+    const workspaces = ["hyprland:1","hyprland:2","hyprland:3"].map(id=>({id}));
+    const caps = ["window-move-workspace-ref"];
+    const snap = {backend:"hyprland",sessionEpoch:9,windows:[a],workspaces,capabilities:caps};
+    const start = context.workspaceUndoStart(snap,a,"hyprland:2");
+    const moved = {...snap,windows:[{...a,workspaceRef:"hyprland:2"}]};
+    const ready = context.workspaceUndoAck(context.workspaceUndoObserve(start,moved),true);
+    for (const next of [null,{...moved,sessionEpoch:10},{...moved,backend:"niri"},
+        {...moved,windows:[]},{...moved,windows:[{...a,appId:"other",workspaceRef:"hyprland:2"}]},
+        {...moved,workspaces:workspaces.slice(1)},{...moved,capabilities:[]},
+        {...moved,windows:[{...a,workspaceRef:"hyprland:3"}]},snap])
+        assert.equal(context.workspaceUndoObserve(ready,next),null);
+    assert.equal(context.workspaceUndoStart({...snap,sessionEpoch:0},a,"hyprland:2"),null);
+    assert.equal(context.workspaceUndoStart(snap,a,"hyprland:1"),null);
+    assert.equal(context.workspaceUndoStart(snap,a,"hyprland:99"),null);
+    assert.equal(context.workspaceUndoStart(snap,{...a,workspaceRef:"hyprland:99"},"hyprland:2"),null);
+    assert.equal(context.workspaceUndoStart(snap,{...a,appId:"other"},"hyprland:2"),null);
+    assert.equal(context.workspaceUndoObserve(start,{...snap,windows:[{...a,workspaceRef:"hyprland:3"}]}),null);
+});
+
+const moveCaps=["workspace-list","window-move-workspace-ref"];
+const moveScreens=[{name:"DP-1"},{name:"HDMI-A-1"},{name:"DP-3"}];
+const moveSpaces=[{id:"niri:1",output:"DP-1",active:true,name:"Work",index:1},{id:"niri:18446744073709551615",output:"HDMI-A-1",active:true,name:"Reference",index:2},{id:"niri:3",output:"HDMI-A-1",active:false,name:"Other",index:3},{id:"niri:4",output:"DP-3",active:false,name:"Inactive",index:4}];
+const moveRow={id:"niri:50",appId:"blender",output:"DP-1",workspaceRef:"niri:1"};
+const movePlain=x=>JSON.parse(JSON.stringify(x));
+test("display move targets only the active workspace of a different connected output",()=>{
+    const choices=context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7);
+    assert.deepEqual(movePlain(choices),[{id:"niri:50",appId:"blender",from:"niri:1",fromOutput:"DP-1",output:"HDMI-A-1",workspaceRef:"niri:18446744073709551615",sessionEpoch:7,label:"HDMI-A-1 · Reference"}]);
+    assert.equal(context.validOutputMove(moveRow,choices[0],moveSpaces,moveScreens,moveCaps,7),true);
+});
+test("display move fails closed on missing capability, unknown source or ambiguous topology",()=>{
+    for(const args of [[moveRow,moveSpaces,moveScreens,[],7],[moveRow,moveSpaces,moveScreens,moveCaps,0],[{...moveRow,output:"DP-3"},moveSpaces,moveScreens,moveCaps,7],[{...moveRow,workspaceRef:"unknown"},moveSpaces,moveScreens,moveCaps,7],[moveRow,moveSpaces,[{name:"HDMI-A-1"}],moveCaps,7],[moveRow,[...moveSpaces,{...moveSpaces[2],active:true}],moveScreens,moveCaps,7],[moveRow,moveSpaces,[...moveScreens,{name:"HDMI-A-1"}],moveCaps,7]]) assert.equal(context.outputMoveChoices(...args).length,0);
+});
+test("display move never silently retargets an unplugged output or changed active workspace",()=>{
+    const choice=context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7)[0];
+    const changed=moveSpaces.map(s=>s.output==="HDMI-A-1"?{...s,active:!s.active}:s);
+    assert.equal(context.validOutputMove(moveRow,choice,changed,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove(moveRow,choice,moveSpaces,[moveScreens[0]],moveCaps,7),false);
+    assert.equal(context.validOutputMove({...moveRow,appId:"other"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove({...moveRow,id:"niri:51"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+    assert.equal(context.validOutputMove(moveRow,choice,moveSpaces,moveScreens,moveCaps,8),false);
+    assert.equal(context.validOutputMove({...moveRow,workspaceRef:"niri:3",output:"HDMI-A-1"},choice,moveSpaces,moveScreens,moveCaps,7),false);
+});
+
 test("power profile failures describe power rather than radio connectivity", () => {
     const value={powerProfile:"balanced",powerProfiles:["balanced","power-saver"],profileControl:true};
     for (const error of ["target-unavailable","rejected","unavailable","expired","unconfirmed","other"]) {

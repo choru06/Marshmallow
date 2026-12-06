@@ -1,0 +1,147 @@
+"""Bounded, read-only Linux process snapshot; no command lines or signals."""
+import os
+import time
+import unicodedata
+from pathlib import Path
+
+MAX_STAT = 8192
+MAX_ROWS = 512
+MAX_SCAN = 4096
+
+
+def parse_stat(text, pid, page_size, *, include_cpu=False):
+    prefix = f"{pid} ("
+    end = text.rfind(") ")
+    if not text.startswith(prefix) or end < len(prefix):
+        raise ValueError("invalid process identity")
+    fields = text[end + 2:].split()
+    if len(fields) < 22 or fields[0] not in ("R", "S", "D", "Z", "T", "t", "X", "x", "K", "W", "P", "I"):
+        raise ValueError("invalid process stat")
+    rss = int(fields[21])
+    if rss < 0 or rss > (2**53 - 1) // page_size or int(fields[19]) < 0:
+        raise ValueError("invalid process counters")
+    name = "".join(" " if unicodedata.category(c).startswith("C") else c
+                   for c in text[len(prefix):end])[:128]
+    row = {"pid": pid, "name": name, "state": fields[0], "rssBytes": rss * page_size}
+    if include_cpu:
+        user, system, start = (int(fields[i]) for i in (11, 12, 19))
+        if min(user, system, start) < 0 or max(user, system, start) > 2**64 - 1:
+            raise ValueError("invalid CPU counters")
+        parent, threads = int(fields[1]), int(fields[17])
+        if not 0 <= parent <= 2**31 - 1 or not 0 <= threads <= 2**31 - 1:
+            raise ValueError("invalid process details")
+        row.update(cpuTicks=user + system, startTicks=start, parentPid=parent, threads=threads)
+    return row
+
+
+def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
+                   scan_limit=MAX_SCAN, include_cpu=False):
+    uid = os.getuid() if uid is None else uid
+    page_size = os.sysconf("SC_PAGE_SIZE") if page_size is None else page_size
+    if page_size <= 0 or not 1 <= scan_limit <= MAX_SCAN:
+        raise ValueError("invalid snapshot limits")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    root_fd = os.open(root, flags)
+    rows, skipped, scanned, limited = [], 0, 0, False
+    try:
+        with os.scandir(root_fd) as entries:
+            for entry in entries:
+                name = entry.name
+                if not name.isascii() or not name.isdecimal() or len(name) > 10:
+                    continue
+                pid = int(name)
+                if not 0 < pid <= 2**31 - 1 or str(pid) != name:
+                    continue
+                if scanned >= scan_limit:
+                    limited = True
+                    break
+                scanned += 1
+                try:
+                    fd = os.open(name, flags, dir_fd=root_fd)
+                    try:
+                        owner = os.fstat(fd)
+                        if owner.st_uid != uid:
+                            continue
+                        stat_fd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                                          dir_fd=fd)
+                        try:
+                            with os.fdopen(stat_fd, "rb", closefd=False) as source:
+                                raw = source.read(MAX_STAT + 1)
+                            if len(raw) > MAX_STAT or os.fstat(fd).st_uid != uid:
+                                raise ValueError("invalid stat snapshot")
+                            row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
+                                             include_cpu=include_cpu)
+                            if include_cpu:
+                                row["sampledNs"] = time.monotonic_ns()
+                                row.update(uid=owner.st_uid, device=owner.st_dev, inode=owner.st_ino)
+                            rows.append(row)
+                        finally:
+                            os.close(stat_fd)
+                    finally:
+                        os.close(fd)
+                except (OSError, ValueError):
+                    skipped += 1
+    finally:
+        os.close(root_fd)
+    return {"rows": rows, "skipped": skipped, "limited": limited}
+
+
+def read_processes(root=Path("/proc"), *, uid=None, page_size=None,
+                   row_limit=MAX_ROWS, scan_limit=MAX_SCAN):
+    if not 1 <= row_limit <= MAX_ROWS:
+        raise ValueError("invalid row limit")
+    snapshot = _read_snapshot(root, uid=uid, page_size=page_size, scan_limit=scan_limit)
+    rows = snapshot["rows"]
+    snapshot["limited"] = snapshot["limited"] or len(rows) > row_limit
+    snapshot["rows"] = select_processes(rows, "", "memory", row_limit)
+    return snapshot
+
+
+def cpu_percent(before, after, clock_ticks):
+    """One logical CPU = 100%; unknown is None, never a fabricated zero."""
+    if before is None or clock_ticks <= 0 or before["pid"] != after["pid"] or before["startTicks"] != after["startTicks"]:
+        return None
+    elapsed = after["sampledNs"] - before["sampledNs"]
+    ticks = after["cpuTicks"] - before["cpuTicks"]
+    if not 100_000_000 <= elapsed <= 5_000_000_000 or ticks < 0:
+        return None
+    return round(ticks * 100_000_000_000 / (clock_ticks * elapsed), 1)
+
+
+def sample_processes(root=Path("/proc"), *, clock_ticks=None, include_details=False):
+    """Two bounded reads on a worker; retain all observed rows until UI selection."""
+    clock_ticks = os.sysconf("SC_CLK_TCK") if clock_ticks is None else clock_ticks
+    before = _read_snapshot(root, include_cpu=True)
+    time.sleep(0.35)
+    after = _read_snapshot(root, include_cpu=True)
+    previous = {row["pid"]: row for row in before["rows"]}
+    rows, identities = [], {}
+    for row in after["rows"]:
+        public = {key: row[key] for key in ("pid", "name", "state", "rssBytes")}
+        public["cpuPercent"] = cpu_percent(previous.get(row["pid"]), row, clock_ticks)
+        if include_details:
+            public.update(parentPid=row["parentPid"], threads=row["threads"])
+            identities[row["pid"]] = {key: row[key] for key in ("pid", "uid", "name", "state", "startTicks",
+                                                                "device", "inode", "parentPid", "threads")}
+        rows.append(public)
+    result = {"rows": rows, "skipped": after["skipped"],
+              "limited": before["limited"] or after["limited"]}
+    if include_details:
+        result["identities"] = identities
+    return result
+
+
+def filter_processes(rows, query):
+    query = unicodedata.normalize("NFC", query.strip()).casefold()
+    return [row for row in rows if not query or query in str(row["pid"])
+            or query in unicodedata.normalize("NFC", row["name"]).casefold()]
+
+
+def select_processes(rows, query, order, limit=MAX_ROWS):
+    matches = filter_processes(rows, query)
+    if order == "cpu":
+        matches.sort(key=lambda row: (row.get("cpuPercent") is None,
+                                     -(row.get("cpuPercent") or 0), row["pid"]))
+    else:
+        matches.sort(key=lambda row: (-row["rssBytes"], row["pid"]))
+    return matches[:limit]

@@ -92,3 +92,28 @@ test("toUtc converts a city's wall clock, including skipped and repeated hours",
     assert.equal(repeated.utcMs, Date.UTC(2026, 10, 1, 5, 30));
     assert.equal(clock.toUtc("nowhere", 2026, 1, 1, 0), null);
 });
+
+
+test("both repeated wall times can be chosen without changing other conversions", () => {
+    for (const [id, month, day, minutes] of [
+        ["london", 10, 25, 90], ["newyork", 11, 1, 90],
+        ["losangeles", 11, 1, 90], ["sydney", 4, 5, 150], ["auckland", 4, 5, 150]
+    ]) {
+        const earlier = clock.toUtc(id, 2026, month, day, minutes);
+        const later = clock.toUtc(id, 2026, month, day, minutes, true);
+        assert.equal(earlier.repeated, true, id);
+        assert.equal(later.repeated, true, id);
+        assert.equal(later.utcMs - earlier.utcMs, 3600000, id);
+        assert.equal(earlier.earlierUtcMs, earlier.utcMs);
+        assert.equal(earlier.laterUtcMs, later.utcMs);
+        for (const result of [earlier, later]) {
+            const local = clock.localParts(id, result.utcMs);
+            assert.deepEqual([local.year, local.month, local.day, local.hour * 60 + local.minute], [2026, month, day, minutes]);
+            assert.equal(local.offset, intlOffset(clock.city(id).zone, result.utcMs));
+        }
+    }
+    for (const args of [["seoul", 2026, 11, 1, 90], ["newyork", 2026, 3, 8, 150],
+                        ["newyork", 2026, 11, 1, 120]]) {
+        assert.deepEqual(clock.toUtc(...args, true), clock.toUtc(...args, false));
+    }
+});

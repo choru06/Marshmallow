@@ -156,7 +156,12 @@ ColumnLayout {
     readonly property var recentQuery: !settingsSearching && stateModel.standaloneMode === true
         ? Logic.recentFileQuery(search.text) : null
     readonly property bool recentSearching: recentQuery !== null
-    readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching
+    readonly property var windowQuery: !settingsSearching && !fileSearching && !recentSearching ? Logic.windowQuery(search.text) : null
+    readonly property bool windowSearching: windowQuery !== null
+    readonly property var windowMonitor: stateModel.standaloneMonitor === true ? stateModel.taskMonitor : null
+    readonly property bool windowSearchReady: !!windowMonitor && windowMonitor.ready === true && windowMonitor.canActivate === true
+    readonly property bool windowSearchBusy: windowSearching && windowSearchReady && windowMonitor.actionBusy === true
+    readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching
     onRecentQueryChanged: if (motionReady) resetRecentSearch()
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
@@ -297,7 +302,34 @@ ColumnLayout {
     //   words ("날씨 정보"), or a prefix of three characters or more ("cal").
     // A one-syllable keyword ("비", "눈", "창", "색") counts only as the whole word:
     // "비디오" or "창원" are not about the weather or windows.
+    function activateWindowResult(row, monitor, epoch, query) {
+        // Do not activate an old result after a query, session or title change.
+        if (!windowSearching || windowQuery !== query || stateModel.page !== "apps"
+                || !windowSearchReady || windowSearchBusy || windowMonitor !== monitor
+                || monitor.observedEpoch !== epoch) return false;
+        const current = Array.from(monitor.windows || []).find(candidate => candidate.id === row.id);
+        if (!Logic.sameWindowTarget(row, current)) return false;
+        if (!monitor.windowAction("activate", current.id, stateModel)) {
+            if (typeof stateModel.showNotice === "function")
+                stateModel.showNotice("창 전환을 시작할 수 없습니다. 다시 시도하세요.");
+            return false;
+        }
+        stateModel.page = "";
+        return true;
+    }
     readonly property var actions: {
+        if (windowSearching) {
+            if (!windowSearchReady) return [];
+            const monitor = windowMonitor;
+            const epoch = monitor.observedEpoch;
+            const query = windowQuery;
+            return Logic.windowMatches(monitor.windows, query).map(row => ({
+                label: row.title || row.appId || qsTr("제목 없는 창"),
+                hint: row.appId || "",
+                symbol: "preferences-system-windows", exact: true, windowResult: true,
+                run: () => library.activateWindowResult(row, monitor, epoch, query)
+            }));
+        }
         if (settingsSearching) return Logic.settingMatches(settingQuery, settingFeatures).map(settingAction);
         if (folderQuery !== null) {
             // A paste may have been truncated by TextField. Never open its prefix.
@@ -543,7 +575,7 @@ ColumnLayout {
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
         else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)
-                 && (!recentSearching || !recentSearchBusy)) actions[0].run();
+                 && (!recentSearching || !recentSearchBusy) && !windowSearchBusy) actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
         else if (enterTarget === "setting") settingRows[0].run();
     }
@@ -683,7 +715,7 @@ ColumnLayout {
     }
     function clearSearch() {
         if (settingsSearching) settingsMode = true;
-        replaceSearch(recentSearching ? "최근 파일: " : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
+        replaceSearch(windowSearching ? "창:" : recentSearching ? "최근 파일: " : folderQuery !== null ? "폴더:" : fileSearching ? "파일:" : "");
     }
     function focusEntry(index) {
         if (grid.count === 0) return;
@@ -856,7 +888,7 @@ ColumnLayout {
             }
             Text {
                 Layout.fillWidth: true
-                visible: act.modelData.recentFile !== true
+                visible: act.modelData.recentFile !== true && act.modelData.windowResult !== true
                 text: act.modelData.label
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
@@ -867,7 +899,7 @@ ColumnLayout {
                 font.pixelSize: library.theme.typeScale.body
             }
             ColumnLayout {
-                visible: act.modelData.recentFile === true
+                visible: act.modelData.recentFile === true || act.modelData.windowResult === true
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 2
@@ -895,7 +927,7 @@ ColumnLayout {
             }
             EnterGlyph { visible: act.enterTarget }
             Text {
-                visible: text !== "" && act.modelData.recentFile !== true
+                visible: text !== "" && act.modelData.recentFile !== true && act.modelData.windowResult !== true
                 text: act.modelData.hint
                 textFormat: Text.PlainText
                 color: library.theme.secondary
@@ -1017,10 +1049,10 @@ ColumnLayout {
             rightPadding: 20
             placeholderText: library.settingsSearching ? "설정 이름을 입력하세요" : "앱 이름을 입력하세요"
             maximumLength: 120
-            Accessible.name: library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
+            Accessible.name: library.windowSearching ? "열린 창 검색" : library.recentSearching ? "최근 파일 검색" : library.settingsSearching ? "설정 검색" : "앱 검색"
             Accessible.description: (library.settingsSearching ? "설정 이름을 입력하세요. Esc로 앱 검색으로 돌아갑니다. "
                 : "앱 이름이나 키워드를 입력하세요. " + (typeof library.stateModel.openFilePlace === "function"
-                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
+                    ? "파일:은 파일 위치, 폴더:는 홈 안의 경로를 엽니다. " : "") + (library.windowSearchReady ? "창:을 입력하면 열린 창을 찾습니다. " : "")) + "아래 방향키로 검색 결과에 이동합니다."
             font.family: library.theme.fontFamily
             font.variableAxes: library.theme.fontAxes(Font.Normal)
             font.pixelSize: library.theme.typeScale.body
@@ -1172,6 +1204,16 @@ ColumnLayout {
             y: 2
             spacing: 4
             TouchButton {
+                objectName: "findWindows"
+                theme: library.theme
+                visible: library.windowSearchReady && !library.settingsSearching
+                text: "창 찾기"
+                label: "열린 창 검색"
+                plain: true
+                curve: height / 2
+                onClicked: library.replaceSearch("창:")
+            }
+            TouchButton {
                 objectName: "settingsSearchEntry"
                 theme: library.theme
                 text: qsTr("설정 검색")
@@ -1281,6 +1323,20 @@ ColumnLayout {
         Accessible.role: Accessible.StaticText
     }
     Text {
+        objectName: "windowSearchStatus"
+        visible: library.windowSearching
+        Layout.fillWidth: true
+        text: !library.windowSearchReady ? qsTr("이 세션에서 창 전환을 사용할 수 없습니다.")
+            : library.windowSearchBusy ? qsTr("앞선 창 작업을 마친 뒤 다시 시도하세요.")
+            : qsTr("열린 창 %1개").arg(library.actions.length)
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        color: library.theme.secondary
+        font.family: library.theme.fontFamily
+        font.pixelSize: library.theme.typeScale.caption
+        Accessible.role: Accessible.StaticText
+    }
+    Text {
         objectName: "launcherRecentStatus"
         visible: library.recentSearching && library.recentMessage !== ""
         Layout.fillWidth: true
@@ -1333,7 +1389,7 @@ ColumnLayout {
                     id: actionRow
                     objectName: "quickAction-" + index
                     enabled: (!library.fileSearching || library.stateModel.filePlaceBusy !== true)
-                        && (!library.recentSearching || !library.recentSearchBusy)
+                        && (!library.recentSearching || !library.recentSearchBusy) && !library.windowSearchBusy
                     enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
                     Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                     Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
@@ -1773,7 +1829,8 @@ ColumnLayout {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: library.noResults
-                text: library.recentSearching ? "일치하는 최근 파일이 없습니다."
+                text: library.windowSearching ? (library.windowSearchReady ? "맞는 열린 창이 없습니다." : "창 전환을 사용할 수 없습니다.")
+                : library.recentSearching ? "일치하는 최근 파일이 없습니다."
                     : library.folderQuery !== null ? (search.length >= search.maximumLength
                     ? "경로가 너무 깁니다. 파일 관리자에서 직접 여세요."
                     : "폴더: ~/문서/프로젝트처럼 홈 안의 폴더 경로를 입력하세요.")
