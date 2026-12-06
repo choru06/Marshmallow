@@ -103,9 +103,21 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
     timer = None
     submitted = False
     cancel_timer = None
+    owner_subscription = None
+    owner_lost = False
+
+    def owner_changed(_connection, name, object_path, interface, member, parameters, _data):
+        nonlocal owner_lost
+        if (name, object_path, interface, member) != (BUS, BUS_PATH, BUS, 'NameOwnerChanged'):
+            return
+        service, old, new = parameters.unpack()
+        if service == PORTAL and old == owner and new != owner and not responses:
+            owner_lost = True
+            loop.quit()
 
     def received(_connection, name, object_path, interface, member, parameters, _data):
-        if name == owner and object_path == path and interface == REQUEST and member == 'Response' and not responses:
+        if (not owner_lost and name == owner and object_path == path and interface == REQUEST
+                and member == 'Response' and not responses):
             responses.append(parameters.unpack())
             loop.quit()
 
@@ -124,6 +136,16 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
     subscription = connection.signal_subscribe(owner, REQUEST, 'Response', path, None,
                                                Gio.DBusSignalFlags.NONE, received, None)
     try:
+        # Watch the well-known name before submitting. Recheck it after
+        # subscription so a replacement during discovery cannot go unnoticed.
+        owner_subscription = connection.signal_subscribe(
+            BUS, BUS, 'NameOwnerChanged', BUS_PATH, PORTAL,
+            Gio.DBusSignalFlags.NONE, owner_changed, None)
+        current, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
+        if current != owner or owner_lost:
+            raise ValueError('Portal service changed')
+        if cancelled is not None and cancelled():
+            raise PortalCancelled()
         options = {**options, 'handle_token': GLib.Variant('s', token)}
         submitted = True
         handle, = call(owner, DESKTOP, interface, method, signature,
@@ -132,15 +154,24 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             raise PortalCancelled()
         if handle != path:
             raise ValueError('Unexpected portal request handle')
-        if not responses:
+        if not responses and not owner_lost:
             timer = GLib.timeout_add(90000, timeout)
             if cancelled is not None:
                 cancel_timer = GLib.timeout_add(100, poll_cancel)
             loop.run()
         if cancelled is not None and cancelled():
             raise PortalCancelled()
+        if owner_lost:
+            raise ValueError('Portal service changed')
         if expired or not responses:
             raise ValueError('Portal selection timed out')
+        # A response and a name change can be queued together. Do not return
+        # a selection from an owner that has already been replaced.
+        current, = call(BUS, BUS_PATH, BUS, 'GetNameOwner', '(s)', (PORTAL,), '(s)')
+        if current != owner:
+            raise ValueError('Portal service changed')
+        if cancelled is not None and cancelled():
+            raise PortalCancelled()
         return parse(responses[0])
     except GLib.Error as error:
         # A request may already be displayed even if OpenFile raised.
@@ -150,6 +181,8 @@ def request_portal(connection, Gio, GLib, interface, minimum, method, signature,
             GLib.source_remove(cancel_timer)
         if timer is not None and not expired:
             GLib.source_remove(timer)
+        if owner_subscription is not None:
+            connection.signal_unsubscribe(owner_subscription)
         connection.signal_unsubscribe(subscription)
         if submitted and not responses:
             try:

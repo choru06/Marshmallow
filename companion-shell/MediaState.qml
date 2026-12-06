@@ -11,8 +11,12 @@ import "MediaQueueLogic.js" as Queue
 // 3. A playing player, then the one shown last, then any paused one.
 QtObject {
     id: media
-    property string preferredPlayer: ""
-    property string recentPlayer: ""
+    // D-Bus names can be reused by a restarted application. A choice belongs
+    // to the actual live player, never to the next owner of its name.
+    property var preferredInstance: null
+    property var recentInstance: null
+    readonly property string preferredPlayer: preferredInstance ? preferredInstance.dbusName : ""
+    readonly property string recentPlayer: recentInstance ? recentInstance.dbusName : ""
     // Players already playing when recentPlayer was chosen. Only a player that
     // starts playing after that takes over.
     property var playingAtChoice: []
@@ -27,28 +31,25 @@ QtObject {
     }
     readonly property var players: Mpris.players.values.filter(p => p &&
         (p.isPlaying || p.playbackState === MprisPlaybackState.Paused))
-    readonly property var playingNames: players.filter(p => p.isPlaying).map(p => p.dbusName)
-    onPlayingNamesChanged: {
-        const still = playingAtChoice.filter(name => playingNames.includes(name));
-        if (recentPlayer !== "" && playingNames.some(name => name !== recentPlayer && !still.includes(name)))
-            recentPlayer = "";
+    readonly property var playingPlayers: players.filter(p => p.isPlaying)
+    readonly property var playingNames: playingPlayers.map(p => p.dbusName)
+    onPlayingPlayersChanged: {
+        const still = playingAtChoice.filter(p => playingPlayers.includes(p));
+        if (Queue.hasNewPlayback(playingPlayers, recentInstance, still))
+            recentInstance = null;
         if (still.length !== playingAtChoice.length) playingAtChoice = still;
     }
     onPlayersChanged: {
-        const names = players.map(p => p.dbusName);
-        if (preferredPlayer !== "" && !names.includes(preferredPlayer)) preferredPlayer = "";
-        if (recentPlayer !== "" && !names.includes(recentPlayer)) recentPlayer = "";
+        if (preferredInstance && !players.includes(preferredInstance)) preferredInstance = null;
+        if (recentInstance && !players.includes(recentInstance)) recentInstance = null;
     }
-    readonly property bool pinned: preferredPlayer !== "" && players.some(p => p.dbusName === preferredPlayer)
+    readonly property bool pinned: !!preferredInstance && players.includes(preferredInstance)
     // Non-notifying holder so remembering the shown player inside onPlayerChanged
     // never creates a binding loop on `player`. Tests may still reset `lastShown`.
     readonly property var lastShownHolder: ({name: ""})
     property string lastShown: ""
     onLastShownChanged: lastShownHolder.name = lastShown
-    readonly property var player: players.find(p => p.dbusName === preferredPlayer)
-        || players.find(p => p.dbusName === recentPlayer)
-        || players.find(p => p.isPlaying)
-        || players.find(p => p.dbusName === lastShownHolder.name) || players[0] || null
+    readonly property var player: Queue.selectedPlayer(players, preferredInstance, recentInstance, lastShownHolder.name)
     // 1-based position of the shown player, for "1/2" beside its name.
     readonly property int playerIndex: player ? players.indexOf(player) + 1 : 0
     readonly property string nextPlayerIdentity: players.length > 1 && player
@@ -107,35 +108,35 @@ QtObject {
     }
     // Using a player's controls keeps it shown for now, without pinning it.
     function rememberPlayer() {
-        if (!player || preferredPlayer === player.dbusName) return;
-        recentPlayer = player.dbusName;
-        playingAtChoice = playingNames.filter(name => name !== recentPlayer);
+        const current = player;
+        if (!current || preferredInstance === current) return;
+        playingAtChoice = playingPlayers.filter(p => p !== current);
+        recentInstance = current;
     }
     // An explicit choice, kept until that player goes away or the user changes mode.
     function selectPlayer(dbusName) {
-        if (!players.some(p => p.dbusName === dbusName)) return false;
-        preferredPlayer = dbusName;
-        recentPlayer = "";
-        playingAtChoice = [];
-        return true;
+        return selectPlayerInstance(players.find(p => p.dbusName === dbusName));
     }
     // A picker row belongs to a player object, not just a reusable D-Bus name.
     function selectPlayerInstance(candidate) {
         if (!candidate || !players.includes(candidate)) return false;
-        return selectPlayer(candidate.dbusName);
+        preferredInstance = candidate;
+        recentInstance = null;
+        playingAtChoice = [];
+        return true;
     }
     function releasePlayer() {
         if (!pinned) return false;
         // Clear the temporary selection before releasing the explicit one.
         // This reuses the existing automatic playing/last-shown priority.
-        recentPlayer = "";
+        recentInstance = null;
         playingAtChoice = [];
-        preferredPlayer = "";
+        preferredInstance = null;
         return true;
     }
     function togglePlayerSelection() {
         if (pinned) return releasePlayer();
-        return player ? selectPlayer(player.dbusName) : false;
+        return selectPlayerInstance(player);
     }
     function toggle() {
         if (!canToggle) return;
@@ -185,6 +186,6 @@ QtObject {
     function cyclePlayer() {
         if (players.length < 2) return;
         const index = players.indexOf(player);
-        selectPlayer(players[(index + 1) % players.length].dbusName);
+        selectPlayerInstance(players[(index + 1) % players.length]);
     }
 }

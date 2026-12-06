@@ -352,8 +352,12 @@ def image_palette(path):
         with Image.open(stream, formats=["PNG", "JPEG", "WEBP", "BMP", "GIF"]) as source:
             if source.width * source.height > Image.MAX_IMAGE_PIXELS:
                 raise ValueError("Image too large")
+            # Palette extraction only needs a square-bounded color sample.
+            # Thumbnail before EXIF transpose: JPEG can use decoder-level
+            # downsampling and the orientation copy stays at most 64x64.
+            # The original dimensions were validated above, before resizing.
+            source.thumbnail((64, 64))
             image = ImageOps.exif_transpose(source)
-            image.thumbnail((64, 64))
             return palette_from_pixels(image.convert("RGBA").getdata())
 
 
