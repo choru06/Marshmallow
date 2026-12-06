@@ -107,6 +107,33 @@ class BridgeHelperTests(unittest.TestCase):
             with self.assertRaises(bridge.BridgeError):
                 bridge.home_storage_breakdown(root_alias)
 
+    def test_storage_breakdown_counts_direct_files_before_large_subtree(self):
+        from contextlib import contextmanager
+        spec = importlib.util.spec_from_file_location("bridge_breakdown_budget", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            cache = home / "00-cache"
+            cache.mkdir()
+            for index in range(8):
+                (cache / str(index)).write_bytes(b"x" * 4096)
+            direct = home / "zz-model.blend"
+            direct.write_bytes(b"x" * 8192)
+            scan = os.scandir
+
+            @contextmanager
+            def ordered(fd):
+                with scan(fd) as stream:
+                    yield iter(sorted(stream, key=lambda entry: entry.name))
+
+            with patch.object(bridge.os, "scandir", ordered):
+                result = bridge.home_storage_breakdown(home, max_entries=5)
+            self.assertTrue(result["partial"])
+            self.assertEqual(result["scanned"], 5)
+            self.assertEqual([row["bytes"] for row in result["rows"] if row["kind"] == "files"],
+                             [direct.stat().st_blocks * 512])
+
     def test_storage_breakdown_ranks_only_eight_groups_and_is_explicit(self):
         spec = importlib.util.spec_from_file_location("bridge_breakdown_rank", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
