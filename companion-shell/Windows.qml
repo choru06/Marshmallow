@@ -371,6 +371,8 @@ Item {
             .filter(row => matchesFilter(row));
         const selectedId = list.currentIndex >= 0 && list.currentIndex < windowModel.count
             ? windowModel.get(list.currentIndex).windowId : "";
+        const selectedCard = cardAt(list.currentIndex);
+        const keyboardControl = selectedCard ? selectedCard.keyboardControl : null;
         const keys = [];
         const values = Object.create(null);
         for (const item of rows) {
@@ -393,8 +395,16 @@ Item {
         // A surviving selection belongs to its window, not its old grid index.
         ListSync.syncKeyed(windowModel, "windowId", keys, values);
         const selectedIndex = selectedId ? keys.indexOf(selectedId) : -1;
-        if (selectedIndex >= 0 && list.currentIndex !== selectedIndex)
-            list.currentIndex = selectedIndex;
+        if (selectedIndex >= 0) {
+            if (list.currentIndex !== selectedIndex) list.currentIndex = selectedIndex;
+            // GridView can temporarily move focus to its own item during an
+            // index change. Restore the exact control from the surviving card.
+            if (keyboardControl) Qt.callLater(() => {
+                if (page.visible && !filterField.activeFocus && list.currentIndex >= 0
+                        && cardAt(list.currentIndex) === selectedCard && !keyboardControl.activeFocus)
+                    keyboardControl.forceActiveFocus(Qt.TabFocusReason);
+            });
+        }
         // The focused window closed: the keyboard moves to the one that took its place.
         if (lostFocusAt >= 0 && windowModel.count > 0) {
             const reason = focusShown ? Qt.TabFocusReason : Qt.OtherFocusReason;
@@ -764,6 +774,7 @@ Item {
                 // While the filter field has the keyboard, Enter opens this card.
                 readonly property bool enterTarget: filterField.activeFocus && list.currentIndex === index
                 readonly property bool hasKeyboard: row.activeFocus || closeButton.activeFocus
+                readonly property Item keyboardControl: row.activeFocus ? row : closeButton.activeFocus ? closeButton : null
                 function focusRow(reason) { row.forceActiveFocus(reason); }
                 width: list.cellWidth
                 height: list.cellHeight

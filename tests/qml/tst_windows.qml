@@ -636,7 +636,8 @@ Item {
             const grid=part("windowGrid");
             const row=part("windowActivate-b");
             const card=part("windowCard-b");
-            row.forceActiveFocus(Qt.TabFocusReason);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            verify(row.activeFocus);
             compare(page.selectedWindow.id,"b");
             const moves=createTemporaryObject(spyFactory,root,{target:grid.model,signalName:"rowsMoved"});
             verify(moves !== null && moves.valid);
@@ -648,7 +649,7 @@ Item {
             compare(part("windowCard-b"),card);
             compare(part("windowActivate-b"),row);
             compare(page.selectedWindow.id,"b");
-            verify(row.activeFocus);
+            tryVerify(() => row.activeFocus);
             windowState.windows=[Object.assign({},b,{title:"새 제목"}),c,d,a];
             compare(moves.count,1,"caption-only change never moves rows");
             compare(card.caption,"새 제목");
