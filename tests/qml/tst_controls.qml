@@ -1510,6 +1510,51 @@ Item {
                 finishRequest(request, null);
             }
         }
+        function test_display_draft_is_explicit_and_combined() {
+            scene.standaloneMode = true;
+            controls.infoExpanded = true;
+            const preview = findChild(controls,"displayPreview");
+            const ready = {canApply:true, expectedState:"a".repeat(64), outputs:[{name:"DP-1",rotation:"normal",scale:1}]};
+            finishRequest(preview,ready);
+            const worker = findChild(controls,"displayApply");
+            const apply = findChild(controls,"displayDraftApply");
+            verify(!apply.enabled);
+            verify(controls.stageDisplay("--rotation","90"));
+            verify(controls.stageDisplay("--scale",1.5));
+            verify(apply.enabled);
+            verify(!worker.running);
+            verify(controls.displayRequest === null);
+            controls.resetDisplayDraft();
+            verify(!apply.enabled);
+            verify(!worker.running);
+            verify(controls.stageDisplay("--rotation","90"));
+            verify(controls.stageDisplay("--scale",1.5));
+            verify(controls.applyDisplayDraft());
+            compare(worker.command.slice(-10),["--expected-state",ready.expectedState,"--apply","--gui-confirm","--output","DP-1","--scale","1.5","--rotation","90"]);
+            compare(controls.displayRequest.scale,1.5);
+            compare(controls.displayRequest.rotation,"90");
+            verify(!controls.applyDisplayDraft());
+            verify(!controls.stageDisplay("--scale",2));
+            worker.stdout.read(JSON.stringify({event:"pending",seconds:15,output:"DP-1",transform:"90",scale:1.5}));
+            compare(controls.remainingSeconds,15);
+            verify(controls.answerDisplay(false));
+            compare(worker.writes[worker.writes.length-1],"REVERT\n");
+            worker.running=false;
+            worker.exited(0,0);
+            tryVerify(()=>preview.running);
+            finishRequest(preview,ready);
+            compare(controls.draftDisplayScale,1);
+            compare(controls.draftDisplayRotation,"normal");
+            verify(!apply.enabled);
+            verify(controls.stageDisplay("--scale",2));
+            controls.infoExpanded=false;
+            verify(!controls.applyDisplayDraft());
+            controls.infoExpanded=true;
+            tryVerify(()=>preview.running);
+            finishRequest(preview,ready);
+            compare(controls.draftDisplayScale,1);
+            verify(!apply.enabled);
+        }
         function test_display_confirmation_keep_and_close() {
             scene.standaloneMode = true;
             controls.infoExpanded = true;
