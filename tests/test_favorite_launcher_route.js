@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const Folders = require("./qml_js_loader.js")("FavoriteFolderLogic.js");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/ScreenShell.qml"), "utf8");
+const begin = source.indexOf("    function cancelFilePlace()");
+const end = source.indexOf("    BridgeProcess {", begin);
+const callbackStart = source.indexOf("        onFinished: result => {", end);
+const callbackEnd = source.indexOf("\n        }\n    }", callbackStart);
+assert.ok(begin >= 0 && end > begin && callbackStart > end && callbackEnd > callbackStart);
+const methods = source.slice(begin, end);
+const handler = source.slice(callbackStart + "        onFinished: ".length, callbackEnd + "\n        }".length);
+
+function fixture() {
+    const folder = "/mnt/작업 #?%", opened = [], calls = [];
+    const scene = {page: "apps", theme: {settingsLoaded: true, favoriteFolders: [folder]},
+        filePlacePending: false, filePlaceFavorite: "", filePlaceMessage: "",
+        closeSheet() { this.page = ""; }};
+    const filePlaceRequest = {running: false, accept: true, start(command) {
+        calls.push(command); this.running = this.accept; return this.accept;
+    }};
+    Object.defineProperty(scene, "filePlaceBusy", {get: () => filePlaceRequest.running});
+    const scope = {scene, Folders, theme: scene.theme, filePlaceRequest, qsTr: value => value,
+        Quickshell: {shellPath: file => file}, Qt: {openUrlExternally(url) { opened.push(url); return true; }}};
+    const context = new Proxy(scope, {has(target,key){return key in target || key in scene;},
+        get(target,key){return key in target ? target[key] : scene[key];},
+        set(target,key,value){if(key in target)target[key]=value;else scene[key]=value;return true;}});
+    Object.assign(scene, new Function("context", "with(context){\n" + methods
+        + "\nreturn {cancelFilePlace,hasFavoriteFolder,openFavoriteFolder,openFilePlace, finish:" + handler + "};}")(context));
+    function finish(result) {filePlaceRequest.running = false; scene.finish(result);}
+    return {scene, folder, opened, calls, filePlaceRequest, finish, uri: "file:///mnt/" + encodeURIComponent("작업 #?%")};
+}
+test("favorite opens only after the existing canonical-path helper confirms the exact URI", () => {
+    const f = fixture();
+    assert.equal(f.scene.openFavoriteFolder(f.folder), true);
+    assert.deepEqual(f.calls, [["python3","-B","favorite_folders.py","resolve",f.folder]]);
+    assert.deepEqual(f.opened, []);
+    assert.equal(f.scene.openFavoriteFolder(f.folder), false);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened, [f.uri]);
+    assert.equal(f.scene.page, "");
+});
+test("unregistered, unloaded and off-page favorite requests never start a helper", () => {
+    const f = fixture();
+    assert.equal(f.scene.openFavoriteFolder("/tmp/other"), false);
+    assert.equal(f.scene.openFavoriteFolder(f.folder+"/"), false);
+    f.scene.theme.settingsLoaded = false;
+    assert.equal(f.scene.openFavoriteFolder(f.folder), false);
+    f.scene.theme.settingsLoaded = true;
+    f.scene.page = "controls";
+    assert.equal(f.scene.openFavoriteFolder(f.folder), false);
+    assert.deepEqual(f.calls, []);
+});
+test("removal, canceled search and leaving the launcher discard a delayed favorite reply", () => {
+    for (const change of [s=>{s.theme.favoriteFolders=[];},s=>s.cancelFilePlace(),s=>{s.page="controls";}]) {
+        const f=fixture();assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+        change(f.scene); f.finish({ok:true,value:{uri:f.uri}});
+        assert.deepEqual(f.opened,[]);
+    }
+});
+test("a failed or mismatched helper result preserves the launcher and can be retried", () => {
+    const f=fixture();
+    for(const result of [{ok:false},{ok:true,value:{uri:"file:///tmp/other"}},{ok:true,value:{url:f.uri}}]){
+        assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+        f.finish(result);
+        assert.deepEqual(f.opened,[]);
+        assert.equal(f.scene.page,"apps");
+        assert.ok(f.scene.filePlaceMessage);
+    }
+    assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened,[f.uri]);
+});
+test("failed helper startup releases the favorite request; normal file-place navigation stays independent", () => {
+    const f=fixture();
+    f.filePlaceRequest.accept=false;
+    assert.equal(f.scene.openFavoriteFolder(f.folder),false);
+    assert.equal(f.scene.filePlacePending,false);
+    assert.equal(f.scene.filePlaceFavorite,"");
+    f.filePlaceRequest.accept=true;
+    assert.equal(f.scene.openFilePlace("downloads"),true);
+    assert.deepEqual(f.calls[1],["python3","-B","bridge.py","file-place","downloads"]);
+    f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
+    assert.deepEqual(f.opened,["file:///home/user/Downloads"]);
+});
