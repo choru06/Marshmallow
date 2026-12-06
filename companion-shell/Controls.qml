@@ -675,6 +675,7 @@ Item {
     property bool favoriteFoldersExpanded: false
     property bool audioDevicesExpanded: false
     property bool defaultAppsExpanded: false
+    property bool magnifierExpanded: false
     property var storageSpace: null
     property string storageMessage: ""
     property bool storageAccept: false
@@ -924,6 +925,7 @@ Item {
         accessibilityExpanded = false;
         favoriteFoldersExpanded = false;
         defaultAppsExpanded = false;
+        magnifierExpanded = false;
         editingShortcuts = false;
         timerCard.optionsOpen = false;
     }
@@ -3596,6 +3598,26 @@ Item {
                             Accessible.role: Accessible.AlertMessage
                         }
                     }
+                }
+            }
+
+            DisclosureRow {
+                id: magnifierToggle
+                objectName: "magnifierToggle"
+                visible: controls.stateModel.magnifierAvailable === true
+                text: qsTr("화면 돋보기")
+                label: text
+                symbol: "search"
+                expanded: controls.magnifierExpanded
+                onClicked: controls.magnifierExpanded = !controls.magnifierExpanded
+            }
+            Reveal {
+                expanded: controls.magnifierExpanded && magnifierToggle.visible
+                opener: () => { controls.magnifierExpanded = true; }
+                MagnifierCard {
+                    objectName: "magnifierCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.magnifierExpanded && magnifierToggle.visible
                 }
             }
 

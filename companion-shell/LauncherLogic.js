@@ -376,6 +376,7 @@ var settingPages = [
     {id:"device-info", name:"기기 정보와 문제 해결", keywords:["기기 정보","시스템 정보","문제 해결","device information","system information","troubleshooting"], page:"controls", hint:"제어 센터 · 기기 정보", focusTarget:"deviceInfoToggle"},
     {id:"session-diagnostics", name:"연결 상태 점검", keywords:["시스템 진단","세션 진단","diagnostics","session diagnostics"], page:"controls", hint:"제어 센터 · 기기 정보 · 연결 상태 점검", feature:"standalone", focusTarget:"standaloneDiagnosticsToggle"},
     {id:"default-apps", name:"기본 앱과 연결 프로그램", keywords:["기본 앱","기본 프로그램","연결 프로그램","파일 연결","파일 형식","기본 브라우저","default apps","default browser","file associations","open with"], page:"controls", hint:"제어 센터 · 기본 앱과 연결 프로그램", feature:"standalone", focusTarget:"defaultAppsToggle"},
+    {id:"magnifier", name:"화면 돋보기", keywords:["화면 확대","돋보기","화면 배율 확대","magnifier","magnification","screen zoom"], page:"controls", hint:"제어 센터 · 화면 돋보기", feature:"magnifier", focusTarget:"magnifierToggle"},
     {id:"auto-power", name:"자동 전원 모드", keywords:["자동 전원 모드","배터리 절전","전원 연결","전원 모드","power profile","automatic power mode","battery saver","power policy"], page:"controls", hint:"제어 센터 · 전원 모드", feature:"autoPower", focusTarget:"autoPowerModeToggle"},
     {id:"capture", name:"화면 캡처", keywords:["캡처","스크린샷","screenshot","capture"], page:"capture", hint:"화면 캡처 · Spectacle 필요", feature:"captureReady"},
     {id:"night-light", name:"야간 모드", keywords:["야간 모드","블루라이트 필터","블루라이트","색 온도","눈 보호","night light","blue light","color temperature"], page:"nightlight", hint:"독립 세션 · 야간 모드", feature:"nightLight"}
@@ -467,7 +468,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
+    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))

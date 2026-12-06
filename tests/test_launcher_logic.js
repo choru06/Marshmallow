@@ -204,7 +204,7 @@ test('settings only name allowlisted focus targets', () => {
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
-        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
+        'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
         'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
@@ -535,6 +535,17 @@ test('automatic lock settings are navigation only and require managed standalone
         assert.equal(logic.settingFocusTarget(row), 'autoLockToggle');
         assert.equal(row.run, undefined);
         assert.ok(logic.settingSuggestions(word, {autoLock:true}).some(entry => entry.id === 'auto-lock'), word);
+    }
+});
+
+test('screen magnifier search is capability gated and only navigates', () => {
+    for (const word of ['화면 확대','돋보기','magnifier','magnification','screen zoom']) {
+        assert.equal(logic.settingMatches(word, {}).some(entry => entry.id === 'magnifier'), false);
+        const row = logic.settingMatches(word, {magnifier:true}).find(entry => entry.id === 'magnifier');
+        assert.ok(row, word);
+        assert.equal(logic.settingFocusTarget(row), 'magnifierToggle');
+        assert.equal(row.run, undefined);
+        assert.ok(logic.settingSuggestions(word, {magnifier:true}).some(entry => entry.id === 'magnifier'), word);
     }
 });
 

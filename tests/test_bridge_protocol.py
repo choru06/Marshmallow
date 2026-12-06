@@ -918,5 +918,114 @@ class TimeSettingsTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
+class MagnifierTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.env = patch.dict(os.environ, {
+            "MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "hyprland",
+            "MARSHMALLOW_MAGNIFIER_RESET": "1", "MARSHMALLOW_HYPRLAND_FORMAT": "lua",
+            "HYPRLAND_INSTANCE_SIGNATURE": "fixture", "WAYLAND_DISPLAY": "wayland-1",
+            "MARSHMALLOW_SESSION_CONTROL": str(Path(self.tmp.name) / "control"),
+        }, clear=True)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.factor = 1
+        self.read_override = None
+        self.writes = []
+        self.reply = "ok"
+        self.observe = True
+        for name, kwargs in (
+            ("managed_session_request", {"return_value": True}),
+            ("output", {"side_effect": self.command}),
+        ):
+            mock = patch.object(bridge, name, **kwargs)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def command(self, args, **kwargs):
+        if args[:3] == ["hyprctl", "-j", "getoption"]:
+            expected = "cursor.zoom_factor" if os.environ["MARSHMALLOW_HYPRLAND_FORMAT"] == "lua" else "cursor:zoom_factor"
+            self.assertEqual(args[-1], expected)
+            return self.read_override if self.read_override is not None else json.dumps({"float": self.factor})
+        self.writes.append(args)
+        if self.observe:
+            if args[1] == "eval":
+                self.factor = float(args[-1].split("zoom_factor = ")[1].split(" ")[0])
+            else:
+                self.factor = float(args[-1])
+        return self.reply
+
+    def test_read_and_apply_both_parsers(self):
+        self.assertEqual(bridge.main(["magnifier"]), {"factor": 1})
+        self.assertEqual(self.writes, [])
+        self.assertEqual(bridge.main(["magnifier", "1.25", "1"]), {"factor": 1.25})
+        self.assertEqual(self.writes[-1], ["hyprctl", "eval", "hl.config({ cursor = { zoom_factor = 1.25 } })"])
+        os.environ["MARSHMALLOW_HYPRLAND_FORMAT"] = "conf"
+        self.assertEqual(bridge.main(["magnifier", "3", "1.25"]), {"factor": 3})
+        self.assertEqual(self.writes[-1], ["hyprctl", "keyword", "cursor:zoom_factor", "3"])
+        self.assertEqual(bridge.main(["magnifier", "1", "3"]), {"factor": 1})
+        self.assertEqual(bridge.main(["magnifier", "1", "1"]), {"factor": 1})
+        self.assertEqual(len(self.writes), 3)
+
+    def test_unmanaged_or_other_compositor_never_queries_or_writes(self):
+        for key, value in (("MARSHMALLOW_MAGNIFIER_RESET", "0"), ("MARSHMALLOW_COMPOSITOR", "niri"),
+                           ("MARSHMALLOW_STANDALONE", "0"), ("HYPRLAND_INSTANCE_SIGNATURE", ""),
+                           ("WAYLAND_DISPLAY", ""), ("MARSHMALLOW_HYPRLAND_FORMAT", "unknown")):
+            with self.subTest(key=key), patch.dict(os.environ, {key: value}), patch.object(bridge, "output") as command:
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.magnifier_request("2", "1")
+                command.assert_not_called()
+        with patch.object(bridge, "managed_session_request", return_value=False), patch.object(bridge, "output") as command:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.magnifier_request()
+            command.assert_not_called()
+
+    def test_reject_invalid_or_stale_changes(self):
+        for target, expected in (("2;exec", "1"), ("4", "1"), ("nan", "1"), ("2", "NaN"), ("2", "1.25")):
+            with self.subTest(target=target, expected=expected), self.assertRaises(bridge.BridgeError):
+                bridge.magnifier_request(target, expected)
+        self.assertEqual(self.writes, [])
+        self.factor = 5
+        self.assertEqual(bridge.magnifier_request("1", "5"), {"factor": 1})
+
+    def test_unconfirmed_and_rejected_responses_report_observed_state(self):
+        self.observe = False
+        with self.assertRaises(bridge.BridgeError) as err:
+            bridge.magnifier_request("2", "1")
+        self.assertEqual(err.exception.code, "magnifier-unconfirmed")
+        self.assertEqual(err.exception.value, {"factor": 1})
+        self.observe = True
+        self.reply = "error"
+        with self.assertRaises(bridge.BridgeError) as err:
+            bridge.magnifier_request("2", "1")
+        self.assertEqual(err.exception.code, "magnifier-write")
+        self.assertEqual(err.exception.value, {"factor": 2})
+
+    def test_malformed_observations_fail_closed(self):
+        for raw in ('{"float":true}', '{"float":"2"}', '{"float":NaN}', '{"float":0}', '{"float":101}', '[]', 'oops'):
+            self.read_override = raw
+            with self.subTest(raw=raw), self.assertRaises(bridge.BridgeError):
+                bridge.magnifier_request()
+        self.assertEqual(self.writes, [])
+
+    def test_reuses_display_lock_and_refuses_symlink(self):
+        import fcntl
+        lock = Path(self.tmp.name) / "output.lock"
+        with lock.open("wb") as stream:
+            lock.chmod(0o600)
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(bridge.BridgeError):
+                bridge.magnifier_request("2", "1")
+        lock.unlink()
+        sentinel = Path(self.tmp.name) / "sentinel"
+        sentinel.write_text("untouched")
+        lock.symlink_to(sentinel)
+        with self.assertRaises(bridge.BridgeError):
+            bridge.magnifier_request("2", "1")
+        self.assertEqual(sentinel.read_text(), "untouched")
+        self.assertEqual(self.writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()
