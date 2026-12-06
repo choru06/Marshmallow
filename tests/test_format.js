@@ -19,6 +19,31 @@ test('countdowns round up and elapsed time rounds down', () => {
         assert.equal(format.countdown(bad), '00:00');
 });
 
+test('media time keeps the hour field beside long tracks and marks unknown lengths', () => {
+    assert.equal(format.elapsed(300, 3725), '0:05:00', 'same shape as a 1:02:05 track');
+    assert.equal(format.elapsed(300, 3599), '05:00');
+    assert.equal(format.elapsed(300, 0), '05:00', 'a live stream keeps the short form');
+    assert.equal(format.elapsed(4000, 0), '1:06:40', 'long elapsed time on a stream still shows hours');
+    assert.equal(format.elapsed(36000, 36001), '10:00:00');
+    assert.equal(format.mediaLength(3725), '1:02:05');
+    assert.equal(format.mediaLength(185.9), '03:05');
+    for (const unknown of [0, -1, NaN, Infinity, undefined, null, '60'])
+        assert.equal(format.mediaLength(unknown), '--:--', String(unknown));
+});
+
+test('media time is spoken in Korean units', () => {
+    assert.equal(format.spokenElapsed(80), '1분 20초');
+    assert.equal(format.spokenElapsed(185), '3분 5초');
+    assert.equal(format.spokenElapsed(180), '3분');
+    assert.equal(format.spokenElapsed(3725), '1시간 2분 5초');
+    assert.equal(format.spokenElapsed(3600), '1시간');
+    assert.equal(format.spokenElapsed(0.9), '0초');
+    assert.equal(format.spokenElapsed(NaN), '0초');
+    assert.equal(format.spokenPosition(80, 185), '1분 20초 / 3분 5초');
+    assert.equal(format.spokenPosition(80, 0), '1분 20초 / 길이 알 수 없음');
+    assert.equal(format.spokenPosition(80, Infinity), '1분 20초 / 길이 알 수 없음');
+});
+
 test('the seek step follows the setting within 5 to 60 seconds', () => {
     assert.equal(format.seekStep({mediaSeekStep: 15}), 15);
     assert.equal(format.seekStep({mediaSeekStep: 2}), 5);

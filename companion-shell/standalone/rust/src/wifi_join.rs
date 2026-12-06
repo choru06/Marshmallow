@@ -263,7 +263,11 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
         Ok(Err(_)) => return Err(cleanup(conn, owner, target, &prepared.known, None, "rejected").await),
         Err(_) => return Err(cleanup(conn, owner, target, &prepared.known, None, "timeout").await),
     };
-    match wait_activation(conn, owner, &created, &active, &prepared.point.device, &mut prepared.changes, deadline).await {
+    // Each read inside the wait may itself go unanswered; bound the whole wait
+    // so the cleanup reserve is always reached.
+    let activation = tokio::time::timeout_at(deadline.into(),
+        wait_activation(conn, owner, &created, &active, &prepared.point.device, &mut prepared.changes, deadline)).await;
+    match activation.unwrap_or(Err("timeout")) {
         Ok(()) => Ok(()),
         Err(error) => Err(cleanup(conn, owner, target, &prepared.known, Some(&created), error).await),
     }

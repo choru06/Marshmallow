@@ -90,6 +90,60 @@ Item {
             compare(extras.history.length, 0);
             stop(watcher);
         }
+        function test_clipboard_deadline_is_checked_before_copy_or_watcher_event() {
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "old selection"});
+            extras.togglePin("old selection");
+            Quickshell.clipboardText = "new selection";
+            extras.automaticPaste = true;
+            // Do not process a timer tick or the helper expiry event first.
+            extras.recordingDeadline = Date.now() - 1;
+            verify(!extras.copy("old selection"));
+            compare(Quickshell.clipboardText, "new selection");
+            verify(!extras.recording);
+            verify(!extras.recordingReady);
+            verify(!extras.automaticPaste);
+            compare(extras.history.length, 0);
+            verify(extras.clipboardMessage.includes("시간이 지나"));
+            compare(watcher.sentSignals[0], 15);
+            stop(watcher);
+
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "before expiry"});
+            extras.recordingDeadline = Date.now() - 1;
+            send(watcher, {text: "late watcher text"});
+            verify(!extras.recording);
+            compare(extras.history.length, 0);
+            compare(Quickshell.clipboardText, "new selection");
+            stop(watcher);
+        }
+        function test_clipboard_deadline_is_checked_before_other_history_actions() {
+            const watcher = process("clipboardWatcher");
+            for (const operation of ["pin", "clear", "forget"]) {
+                extras.setRecording(true);
+                send(watcher, {ready: true});
+                send(watcher, {text: "old selection"});
+                extras.recordingDeadline = Date.now() - 1;
+                if (operation === "pin") extras.togglePin("old selection");
+                else if (operation === "clear") verify(!extras.clearConfirmedHistory(extras.clipboardHistory, false));
+                else extras.forgetText("old selection");
+                verify(!extras.recording, operation);
+                compare(extras.history.length, 0);
+                stop(watcher);
+            }
+            extras.recordingMinutes = 0;
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "manual duration"});
+            verify(extras.copy("manual duration"));
+            compare(Quickshell.clipboardText, "manual duration");
+            verify(extras.recording);
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_clipboard_pin_keyboard_clear_and_watcher_exit() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);

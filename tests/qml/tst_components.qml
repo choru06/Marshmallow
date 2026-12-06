@@ -83,6 +83,7 @@ Item {
         Shell.Mascot { id: mascot; theme: theme }
         Shell.Island { id: island; theme: theme; timer: countdown }
     }
+    Component { id: paletteFactory; Shell.PalettePicker { width: 400 } }
     SignalSpy { id: chosen; target: segmented; signalName: "chosen" }
     SignalSpy { id: settled; target: adjust; signalName: "settled" }
     SignalSpy { id: level; target: bar; signalName: "settled" }
@@ -171,6 +172,81 @@ Item {
             slider.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Right);
             tryCompare(slider, "value", 16, 1000);
+        }
+
+        function test_adjust_row_keys_take_large_steps_and_jump_to_the_ends() {
+            adjust.visible = true;
+            adjust.enabled = true;
+            adjust.value = 1;
+            const slider = findChild(adjust, "speedSlider");
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            // 0.5–2 by 0.25 is six steps; a large step is two of them.
+            compare(adjust.largeStep, 0.5);
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            tryCompare(adjust, "value", 1.5);
+            keyClick(Qt.Key_PageDown);
+            tryCompare(adjust, "value", 1);
+            keyClick(Qt.Key_End);
+            tryCompare(adjust, "value", 2);
+            keyClick(Qt.Key_Right, Qt.ShiftModifier);
+            compare(slider.value, 2, "clamped at the top");
+            keyClick(Qt.Key_Home);
+            tryCompare(adjust, "value", 0.5);
+            keyClick(Qt.Key_Left);
+            compare(slider.value, 0.5, "a plain arrow still belongs to the slider");
+            keyClick(Qt.Key_Right);
+            tryCompare(adjust, "value", 0.75);
+            adjust.value = 1;
+        }
+        function test_adjust_row_tells_its_value_and_range() {
+            adjust.value = 1.25;
+            const slider = findChild(adjust, "speedSlider");
+            compare(slider.Accessible.name, "속도");
+            compare(slider.Accessible.description, "1.25, 0.5부터 2까지");
+            adjust.value = 1;
+        }
+        function test_stacked_adjust_row_wraps_a_long_title() {
+            adjust.width = 300;
+            adjust.title = "아주 긴 한글 조절 항목 이름이 두 줄로 넘어갑니다";
+            wait(20);
+            const title = findChild(adjust, "speedTitle");
+            verify(adjust.stacked);
+            verify(title.lineCount >= 2, "wrapped, not cut off");
+            const slider = findChild(adjust, "speedSlider");
+            verify(slider.mapToItem(adjust, 0, 0).y >= title.mapToItem(adjust, 0, title.height).y - 0.5, "the slider stays below the title");
+            adjust.title = "속도";
+            adjust.width = 400;
+            wait(20);
+        }
+        function test_palette_suggestions_move_with_arrows_and_show_a_check() {
+            const picker = createTemporaryObject(paletteFactory, root, {theme: theme});
+            picker.suggestions = [{accent: "#934358", tint: "#f5d1d8"}, {accent: "#2f6b5a", tint: "#cfeee3"},
+                {accent: "#5a4a8a", tint: "#e3dcf5"}];
+            wait(0);
+            const first = findChild(picker, "paletteSuggestion0");
+            const second = findChild(picker, "paletteSuggestion1");
+            compare(first.Accessible.role, Accessible.RadioButton);
+            compare(first.Accessible.checked, true);
+            verify(first.text.indexOf("✓") === 0, "selection is not told by colour alone");
+            verify(second.text.indexOf("✓") < 0);
+            verify(first.Accessible.name.indexOf("강조색 #934358") >= 0);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(picker.selectedIndex, 1);
+            verify(second.activeFocus, "focus follows the choice");
+            verify(second.text.indexOf("✓") === 0);
+            keyClick(Qt.Key_Down);
+            compare(picker.selectedIndex, 2);
+            keyClick(Qt.Key_Right);
+            compare(picker.selectedIndex, 2, "stops at the last");
+            keyClick(Qt.Key_Left);
+            keyClick(Qt.Key_Up);
+            compare(picker.selectedIndex, 0);
+            compare(findChild(picker, "paletteAccentSwatch").Accessible.name, "강조색 #934358");
+            compare(findChild(picker, "paletteTintSwatch").Accessible.name, "바탕색 #f5d1d8");
+            verify(first.height >= 48 && first.width >= 48);
+            picker.destroy();
+            wait(0);
         }
 
         function touchTap(item, x, y) {
@@ -351,6 +427,21 @@ Item {
             theme.highContrast = false;
             button.forceActiveFocus(Qt.TabFocusReason);
             compare(ring.visible, false);
+        }
+
+        function test_list_row_press_takes_pressed_tone_and_releases() {
+            const face = findChild(toggleRow, "listRowFace");
+            verify(face !== null);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => face.color.a === 0, 1000, "an idle row has no tint");
+            const was = toggleRow.current;
+            mousePress(toggleRow, 20, toggleRow.height / 2);
+            tryVerify(() => Qt.colorEqual(face.color, theme.pressed), 1000, "pressing tints the row");
+            mouseRelease(toggleRow, 20, toggleRow.height / 2);
+            compare(toggleRow.current, !was);
+            mouseMove(button, 1, 1);
+            tryVerify(() => face.color.a === 0, 1000, "the tint clears after release");
+            toggleRow.current = was;
         }
 
         function test_return_and_enter_activate_buttons_once() {

@@ -71,18 +71,18 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml Syste
             shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
             MaterialSurface.qml MaterialDecoration.qml ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
-            SquircleSurface.qml StartupReveal.qml \
+            SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \
-            TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
+            TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js ShortcutsNavigation.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
             MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml SheetHandle.qml SwipeGesture.qml gesture.js \
             LauncherLogic.js SettingsLogic.js ActionQueue.js NotificationPolicy.js \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \
-            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml \
+            ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml WorldClock.js WorldClockTool.qml \
             CaptureState.qml CaptureHistory.js CaptureSurface.qml CapturePanel.qml capture.py RemoteState.qml RemotePanel.qml remote.py doctor.py \
             bridge.py wifi_nearby.py sleep_guard.py blur-capability.py BlurMonitor.qml design.js motion.js app-launch/AppLauncher.qml app-launch/qmldir icons/Fluent.js \
-            recent_files.py RecentFilesCard.qml session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
+            recent_files.py RecentFilesCard.qml RecentFileView.js session_extras.py portal_picker.py portal_capture.py cam16_hct.py colorize/LICENSE.txt SessionExtras.qml SessionExtrasCard.qml SessionExtrasLogic.js PalettePicker.qml ClipboardPasteGate.qml DockLiveThumbnail.qml ImeState.qml ImePopup.qml kimpanel_bridge.py TrayDrawer.qml TrayCollection.qml TrayCollectionContent.qml \
             app-icons/AppIcons.qml app-icons/qmldir app-icons/originals.py \
             BridgeProcess.qml DeviceState.qml AudioPrivacyState.qml AudioPrivacyLogic.js AudioDeviceState.qml AudioDeviceLogic.js AudioDevicePanel.qml NotifierState.qml PairingPanel.qml \
             window-state/WindowStateLogic.js \

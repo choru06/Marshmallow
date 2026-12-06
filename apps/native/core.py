@@ -14,7 +14,8 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
 ROLES = ("window", "view", "card", "tint", "accent", "ink", "muted")
 MAX_INPUT = 128
 MAX_DEPTH = 24
-TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d{1,3})?|([+*/()%\-]))", re.ASCII)
+# Validate complete thousands groups before removing commas.
+TOKEN = re.compile(r"\s*(?:((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?|([+*/()%\-]))", re.ASCII)
 
 
 def _read(name):
@@ -279,9 +280,9 @@ def calculate(expression):
     while pos < len(source):
         match = TOKEN.match(source, pos)
         if match is None:
-            return error("숫자, 사칙연산, 괄호와 %만 사용할 수 있습니다.")
+            return error("숫자, 천 단위 쉼표, 사칙연산, 괄호와 %를 확인하세요.")
         number, exponent, operator = match.groups()
-        tokens.append(number + (exponent or "") if number is not None else operator)
+        tokens.append(number.replace(",", "") + (exponent or "") if number is not None else operator)
         pos = match.end()
     at = 0
 

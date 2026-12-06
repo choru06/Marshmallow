@@ -10,7 +10,7 @@ ColumnLayout {
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"]]
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
@@ -27,41 +27,68 @@ ColumnLayout {
     Timer { id: copied; interval: 1800; onTriggered: tools.copyMessage = "" }
     ToolTip.visible: tools.height < 220 && tools.copyMessage !== ""
     ToolTip.text: tools.copyMessage
-    RowLayout {
+    // Tabs share the width while they fit. Past that each keeps a 56 px
+    // target and the strip scrolls sideways, following the chosen tab.
+    Flickable {
+        id: tabStrip
+        objectName: "toolTabStrip"
+        readonly property real tabWidth: Math.max(56, (width - tabRow.spacing * (tools.tabs.length - 1)) / tools.tabs.length)
         Layout.fillWidth: true
-        // Five 48 px tabs still fit the narrowest 240 px panel by giving up the gap.
-        spacing: Math.max(0, Math.min(4, (tools.width - tools.tabs.length * 48) / (tools.tabs.length - 1)))
-        Repeater {
-            id: tabButtons
-            model: tools.tabs
-            TouchButton {
-                id: tab
-                required property var modelData
-                required property int index
-                objectName: "toolTab_" + modelData[0]
-                theme: tools.theme
-                text: modelData[1]
-                label: modelData[1] + " 도구"
-                accent: tools.currentIndex === index
-                Layout.fillWidth: true
-                Layout.preferredWidth: 1
-                Layout.minimumWidth: 48
-                activeFocusOnTab: accent || activeFocus
-                Accessible.role: Accessible.PageTab
-                Accessible.selected: accent
-                function choose(next) {
-                    tools.stateModel.toolTab = tools.tabs[next][0];
-                    tabButtons.itemAt(next).forceActiveFocus(Qt.TabFocusReason);
-                }
-                Keys.onLeftPressed: choose((index + tools.tabs.length - 1) % tools.tabs.length)
-                Keys.onRightPressed: choose((index + 1) % tools.tabs.length)
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                        choose(event.key === Qt.Key_Home ? 0 : tools.tabs.length - 1);
-                        event.accepted = true;
+        implicitHeight: tabRow.implicitHeight
+        contentWidth: tabRow.width
+        contentHeight: height
+        clip: true
+        interactive: contentWidth > width + 0.5
+        flickableDirection: Flickable.HorizontalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        function reveal(item) {
+            if (!item || width <= 0) return;
+            const limit = Math.max(0, contentWidth - width);
+            let x = contentX;
+            if (item.x < x) x = item.x - (item.x > 0 ? 8 : 0);
+            else if (item.x + item.width > x + width) x = item.x + item.width - width + (item.x + item.width < contentWidth ? 8 : 0);
+            contentX = Math.max(0, Math.min(limit, x));
+        }
+        function revealCurrent() { reveal(tabButtons.itemAt(tools.currentIndex)); }
+        onWidthChanged: revealCurrent()
+        ScrollIndicator.horizontal: ScrollIndicator {}
+        Row {
+            id: tabRow
+            spacing: 4
+            // Tab positions settle after a resize; reveal once they have.
+            onPositioningComplete: tabStrip.revealCurrent()
+            Repeater {
+                id: tabButtons
+                model: tools.tabs
+                TouchButton {
+                    id: tab
+                    required property var modelData
+                    required property int index
+                    objectName: "toolTab_" + modelData[0]
+                    theme: tools.theme
+                    text: modelData[1]
+                    label: modelData[1] + " 도구"
+                    accent: tools.currentIndex === index
+                    width: tabStrip.tabWidth
+                    onAccentChanged: if (accent) tabStrip.revealCurrent()
+                    onActiveFocusChanged: if (activeFocus) tabStrip.reveal(tab)
+                    activeFocusOnTab: accent || activeFocus
+                    Accessible.role: Accessible.PageTab
+                    Accessible.selected: accent
+                    function choose(next) {
+                        tools.stateModel.toolTab = tools.tabs[next][0];
+                        tabButtons.itemAt(next).forceActiveFocus(Qt.TabFocusReason);
                     }
+                    Keys.onLeftPressed: choose((index + tools.tabs.length - 1) % tools.tabs.length)
+                    Keys.onRightPressed: choose((index + 1) % tools.tabs.length)
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            choose(event.key === Qt.Key_Home ? 0 : tools.tabs.length - 1);
+                            event.accepted = true;
+                        }
+                    }
+                    onClicked: tools.stateModel.toolTab = modelData[0]
                 }
-                onClicked: tools.stateModel.toolTab = modelData[0]
             }
         }
     }
@@ -91,6 +118,7 @@ ColumnLayout {
         ColorTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
         DateCalculator { theme: tools.theme; today: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
         TextCountTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) }
+        WorldClockTool { theme: tools.theme; now: tools.stateModel.clock.date; onCopyRequested: text => tools.copy(text) }
     }
     ToolLabel {
         objectName: "toolsCopyMessage"

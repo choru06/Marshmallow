@@ -1,0 +1,139 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const load = require('./qml_js_loader.js');
+const { visibleRows, folderChoices, copyValue, extensionOf, extensionChoices, retainedExpandedId, toggleExpandedId, validProperties, formatSize, retainPropertiesId } = load('RecentFileView.js');
+const rows = [
+    {id: '1', name: 'Zulu.blend', folder: '/home/user/Work', canOpen: true},
+    {id: '2', name: 'alpha.txt', folder: '/home/user/work', canOpen: false},
+    {id: '3', name: 'Cafe\u0301.blend', folder: '/home/user/Work', canOpen: true},
+    {id: '4', name: 'Alpha.txt', folder: '/home/user/Archive', canOpen: true},
+];
+const ids = values => Array.from(values, row => row.id);
+
+test('recent preserves provider order; name and folder sort without mutating source', () => {
+    assert.deepEqual(ids(visibleRows(rows, '', '', 'recent')), ['1', '2', '3', '4']);
+    assert.deepEqual(ids(visibleRows(rows, '', '', 'name')), ['2', '4', '3', '1']);
+    assert.deepEqual(ids(visibleRows(rows, '', '', 'folder')), ['4', '3', '1', '2']);
+    assert.deepEqual(ids(rows), ['1', '2', '3', '4']);
+});
+
+test('exact folder path filtering combines with normalized multi-term search and sort', () => {
+    assert.deepEqual(ids(visibleRows(rows, 'ＢＬＥＮＤ work', '/home/user/Work', 'name')), ['3', '1']);
+    assert.deepEqual(ids(visibleRows(rows, 'CAFÉ', '/home/user/Work', 'recent')), ['3']);
+    assert.deepEqual(ids(visibleRows(rows, '', '/home/user/work', 'recent')), ['2']);
+    assert.deepEqual(ids(visibleRows(rows, '', '/home/user/Wor', 'recent')), []);
+    assert.deepEqual(ids(visibleRows(rows, 'missing', '', 'recent')), []);
+    assert.deepEqual(ids(visibleRows(rows, '  \t ', '', 'recent')), ids(rows));
+});
+
+test('folder choices deduplicate exact paths and retain selected missing folder on refresh', () => {
+    assert.deepEqual(ids(folderChoices(rows, '')), ['', '/home/user/Archive', '/home/user/Work', '/home/user/work']);
+    assert.deepEqual(ids(folderChoices([], '/home/user/Work')), ['', '/home/user/Work']);
+    assert.deepEqual(ids(folderChoices(rows, '/gone')), ['', '/gone', '/home/user/Archive', '/home/user/Work', '/home/user/work']);
+    assert.deepEqual(ids(folderChoices([], '')), ['']);
+});
+
+test('filtering never changes IDs, file permissions or original names', () => {
+    const selected = visibleRows(rows, 'alpha', '/home/user/work', 'name');
+    assert.equal(selected[0], rows[1]);
+    assert.equal(selected[0].canOpen, false);
+    assert.equal(visibleRows(rows, 'café', '', 'name')[0].name, 'Cafe\u0301.blend');
+});
+
+test('copies original filename or absolute path without URL encoding or normalization', () => {
+    const row = {name: '한글 # 100% Cafe\u0301.blend', folder: '/home/user/작업', canOpen: true};
+    assert.equal(copyValue(row, 'name'), row.name);
+    assert.equal(copyValue(row, 'path'), row.folder + '/' + row.name);
+    assert.equal(copyValue({name: 'script.sh', folder: '/', canOpen: false}, 'path'), '/script.sh');
+    assert.equal(copyValue({name: 'script.sh', folder: '/', canOpen: false}, 'name'), 'script.sh');
+});
+
+test('rejects malformed paths, unsafe display characters and unknown copy kinds', () => {
+    for (const name of ['', '.', '..', 'a/b', 'a\0b', 'a\nb', 'a\u202eb']) {
+        assert.equal(copyValue({name, folder: '/tmp'}, 'path'), null);
+    }
+    for (const folder of ['', 'relative', '//tmp', '/tmp/', '/tmp/../x', '/tmp/./x', '/tmp//x', '/tmp/\u200f']) {
+        assert.equal(copyValue({name: 'a.txt', folder}, 'path'), null);
+    }
+    assert.equal(copyValue(null, 'path'), null);
+    assert.equal(copyValue({name: 'a.txt', folder: '/tmp'}, 'url'), null);
+    assert.equal(copyValue({name: 42, folder: '/tmp'}, 'name'), null);
+});
+
+
+test('extension uses the last literal dot and ignores case without changing filenames', () => {
+    for (const [name, expected] of [
+        ['Model.BLEND', '.blend'], ['archive.tar.GZ', '.gz'], ['.bashrc', 'none'],
+        ['.config.JSON', '.json'], ['README', 'none'], ['name.', 'none'],
+        ['..hidden', 'none'], ['file．png', 'none'], ['texture.한글', '.한글'],
+        ['file.NONE', '.none'], ['model.blend1', '.blend1'],
+    ]) assert.equal(extensionOf(name), expected, name);
+});
+
+test('extension choices deduplicate and preserve a missing selection on refresh', () => {
+    const samples = [{name:'a.PNG'}, {name:'b.png'}, {name:'.env'}, {name:'x.txt'}];
+    assert.deepEqual(ids(extensionChoices(samples, '')), ['', '.png', '.txt', 'none']);
+    assert.deepEqual(ids(extensionChoices([], '.blend')), ['', '.blend']);
+    assert.deepEqual(ids(extensionChoices([], 'none')), ['', 'none']);
+    assert.deepEqual(ids(extensionChoices([], '')), ['']);
+});
+
+test('extension filters compose with folder search and sort, preserving row identity', () => {
+    const more = rows.concat([{id:'5', name:'.env', folder:'/home/user/Work', canOpen:false},
+        {id:'6', name:'other.BLEND1', folder:'/home/user/Work', canOpen:true}]);
+    assert.deepEqual(ids(visibleRows(more, 'work', '/home/user/Work', 'name', '.blend')), ['3','1']);
+    assert.deepEqual(ids(visibleRows(more, '', '/home/user/Work', 'recent', 'none')), ['5']);
+    assert.deepEqual(ids(visibleRows(more, '', '', 'recent', '.blend1')), ['6']);
+    assert.deepEqual(ids(visibleRows(more, '', '', 'recent', '.missing')), []);
+    assert.equal(visibleRows(more, '', '', 'recent', 'none')[0], more[4]);
+    assert.equal(visibleRows(more, '', '', 'recent', 'none')[0].canOpen, false);
+    assert.deepEqual(ids(more), ['1','2','3','4','5','6']);
+});
+
+
+test('compact expansion is keyed by identity, not result position', () => {
+    assert.equal(toggleExpandedId(rows, '', '2'), '2');
+    assert.equal(toggleExpandedId(rows, '2', '2'), '');
+    assert.equal(toggleExpandedId(rows, '2', '3'), '3');
+    assert.equal(toggleExpandedId(rows, '2', 'missing'), '2');
+    const sorted = visibleRows(rows, '', '', 'name');
+    assert.equal(retainedExpandedId(sorted, '2'), '2');
+});
+
+test('an expanded row that leaves the visible results cannot reappear expanded', () => {
+    const filtered = visibleRows(rows, '', '/home/user/Work', 'recent', '.blend');
+    const cleared = retainedExpandedId(filtered, '2');
+    assert.equal(cleared, '');
+    assert.equal(retainedExpandedId(rows, cleared), '');
+    assert.equal(retainedExpandedId([], '1'), '');
+    assert.equal(toggleExpandedId([], '', '1'), '');
+    assert.equal(toggleExpandedId(filtered, '2', 'missing'), '');
+});
+
+
+test('file properties require exact record ID, canonical byte string and valid timestamp', () => {
+    const id = 'a'.repeat(64);
+    const value = {id, sizeBytes: '9223372036854775807', modifiedMs: 1700000000123};
+    assert.equal(validProperties(value, id), true);
+    assert.equal(validProperties({...value, sizeBytes: '0', modifiedMs: -1000}, id), true);
+    for (const sizeBytes of [1, '', '-1', '01', '1e3', '9223372036854775808', '1\n']) {
+        assert.equal(validProperties({...value, sizeBytes}, id), false);
+    }
+    for (const modifiedMs of ['1', NaN, Infinity, 1.5, 8640000000000001]) {
+        assert.equal(validProperties({...value, modifiedMs}, id), false);
+    }
+    assert.equal(validProperties(value, 'b'.repeat(64)), false);
+    assert.equal(validProperties(null, id), false);
+    assert.equal(validProperties({...value, id: ''}, ''), false);
+    assert.equal(formatSize('9223372036854775807'), '9,223,372,036,854,775,807 B');
+    assert.equal(formatSize('0'), '0 B');
+});
+
+test('properties are retained only while the requested record and its details remain visible', () => {
+    assert.equal(retainPropertiesId(rows, '2', false, ''), '2');
+    assert.equal(retainPropertiesId(rows, '2', true, '2'), '2');
+    assert.equal(retainPropertiesId(rows, '2', true, '1'), '');
+    assert.equal(retainPropertiesId(rows, '2', true, ''), '');
+    assert.equal(retainPropertiesId(rows.filter(row => row.id !== '2'), '2', false, ''), '');
+    assert.equal(retainPropertiesId([], '2', false, ''), '');
+});
