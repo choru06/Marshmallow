@@ -406,14 +406,19 @@ ColumnLayout {
                 () => library.openTrash());
         const minutes = /^(?:(?:타이머|timer)\s*(\d{1,3})\s*(?:분|m|min|minutes?)?|(\d{1,3})\s*(?:분|m|min|minutes?))$/.exec(typed);
         const amount = minutes ? Number(minutes[1] || minutes[2]) : 0;
+        const timerAction = (label, hint, symbol, start) => {
+            const action = Logic.timerSearchAction(s, label, hint, symbol, start);
+            if (action) found.push(action);
+        };
         if (amount > 0 && amount <= 180)
-            add(true, amount + "분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(amount); s.page = ""; });
-        else change(["타이머", "timer"], "5분 타이머 시작", "타이머", "timer", () => { s.shellTimer.start(5); s.page = ""; });
-        change(["집중", "focus", "방해 금지", "방해금지", "dnd"], theme.focusMinutes + "분 집중 시작",
-               theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon",
-               () => { s.shellTimer.startFocus(); s.page = ""; });
-        change(["휴식", "break"], theme.breakMinutes + "분 휴식 시작", "", "timer",
-               () => { s.shellTimer.startBreak(); s.page = ""; });
+            timerAction(amount + "분 타이머 시작", "타이머", "timer", timer => timer.start(amount));
+        else if (["타이머", "timer"].includes(typed))
+            timerAction("5분 타이머 시작", "타이머", "timer", timer => timer.start(5));
+        if (["집중", "focus", "방해 금지", "방해금지", "dnd"].includes(typed))
+            timerAction(theme.focusMinutes + "분 집중 시작",
+                theme.shellNotifications ? "알림 팝업을 숨깁니다" : "설정한 집중 시간", "moon", timer => timer.startFocus());
+        if (["휴식", "break"].includes(typed))
+            timerAction(theme.breakMinutes + "분 휴식 시작", "", "timer", timer => timer.startBreak());
         offer(["바탕 화면 카드", "위젯", "widget"], "바탕 화면 카드 꾸미기", "종류·순서·위치", "configure", () => s.openCustomization("widgets"), ["appearance", "widgets"]);
         offer(["진행 중인 일", "아일랜드", "island"], "진행 중인 일 설정", "표시할 활동과 자동 접기", "timer", () => s.openCustomization("island"), ["appearance", "island"]);
         offer(["저장한 꾸밈", "프리셋", "preset"], "저장한 꾸밈 열기", "저장·가져오기·내보내기", "preferences-desktop-color", () => s.openCustomization("profiles"), ["appearance", "profiles"]);
