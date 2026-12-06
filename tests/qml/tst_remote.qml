@@ -508,11 +508,11 @@ Item {
 
             state.errorMessage = "";
             child("remoteScroller").contentY = 0;
+            const manage = findChild(state, "remoteManageProcess");
+            verify(state.saveProfile(mockRemote.profiles[0], "", false));
             state.phase = "connecting";
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
             verify(probe.running);
-            const manage = findChild(state, "remoteManageProcess");
-            verify(state.saveProfile(mockRemote.profiles[0], "", false));
             const saved = Object.assign({}, mockRemote.profiles[0], {id: "new-id"});
             const result = probeResult([saved]);
             result.savedId = saved.id;
