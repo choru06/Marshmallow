@@ -48,6 +48,22 @@ function filterHistory(history, query, pinnedOnly) {
     });
 }
 
+// An index is a short-lived projection of one immutable history snapshot.
+// Keep the raw value for actions and display; only the normalized text is
+// used for matching. The caller owns its lifetime (no module-global cache).
+function indexHistory(history) {
+    const index = values => values.map(value => ({value: value, text: searchText(value)}));
+    return {pinned: index(history.pinned), recent: index(history.recent)};
+}
+
+function filterIndexedHistory(index, query, pinnedOnly) {
+    if (!index) return [];
+    const words = searchText(query).trim().split(/\s+/).filter(Boolean);
+    const entries = pinnedOnly ? index.pinned : index.pinned.concat(index.recent);
+    return entries.filter(entry => words.every(word => entry.text.includes(word)))
+        .map(entry => entry.value);
+}
+
 // After deletion, keep the next surviving row (or previous at the end).
 function nextAfterRemoval(values, removed) {
     const index = values.indexOf(removed);
