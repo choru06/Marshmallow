@@ -53,6 +53,8 @@ Scope {
     }
     property bool stale: false
     property string message: ""
+    // Shared feedback for native profile writes, including across outputs.
+    property string powerProfileMessage: ""
     property var viewers: []
     readonly property bool detailed: viewers.length > 0
     readonly property bool mutationBusy: mutationToken !== 0

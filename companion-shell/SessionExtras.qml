@@ -54,6 +54,8 @@ Scope {
     property bool powerWatchFailed: false
     property bool powerWatchStopping: false
     property bool powerRefreshPending: false
+    property int powerEpoch: 0
+    property bool powerWriteFeedback: false
 
     function watchPower(owner, wanted) {
         const present = powerViewers.includes(owner);
@@ -61,6 +63,10 @@ Scope {
         else if (!wanted && present) powerViewers = powerViewers.filter(viewer => viewer !== owner);
     }
     onPowerVisibleChanged: {
+        powerEpoch++;
+        power = null;
+        powerMessage = "";
+        powerWriteFeedback = false;
         if (powerVisible) {
             powerWatchFailed = false;
             refreshPower();
@@ -275,29 +281,47 @@ Scope {
     }
 
     function refreshPower() {
+        if (!powerVisible) return;
         if (powerBusy) {
             powerRefreshPending = true;
             return;
         }
         powerRefreshPending = false;
-        powerRequest.start(["python3", "-B", helper, "power"]);
+        powerRequest.epoch = powerEpoch;
+        powerRequest.target = "";
+        if (!powerRequest.start(["python3", "-B", helper, "power"])) {
+            power = null;
+            powerMessage = "전원 모드를 읽지 못했습니다. 다시 확인하세요.";
+        }
     }
     function choosePower(name) {
-        if (powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return;
+        if (!powerVisible || powerBusy || !Logic.validPower(power) || !power.profiles.includes(name) || power.active === name) return false;
         powerMessage = "";
-        powerRequest.start(["python3", "-B", helper, "power-set", name]);
+        powerWriteFeedback = true;
+        powerRequest.epoch = powerEpoch;
+        powerRequest.target = name;
+        if (powerRequest.start(["python3", "-B", helper, "power-set", name])) return true;
+        powerMessage = "전원 모드를 변경하지 못했습니다. 다시 시도하세요.";
+        return false;
     }
     BridgeProcess {
         id: powerRequest
         objectName: "powerRequest"
         timeoutMs: 20000
+        property int epoch: -1
+        property string target: ""
         onFinished: result => {
-            if (result && result.ok && Logic.validPower(result.value)) {
-                extras.power = result.value;
-                extras.powerMessage = "";
-            } else {
-                extras.powerMessage = "전원 프로필을 읽거나 변경하지 못했습니다.";
-                extras.power = null;
+            // A read or write from a retired provider/view must not restore
+            // stale options after the last viewer closes or the daemon returns.
+            if (extras.powerVisible && epoch === extras.powerEpoch) {
+                const observed = result && result.ok && Logic.validPower(result.value);
+                extras.power = observed ? result.value : null;
+                if (!observed || (target !== "" && result.value.active !== target))
+                    extras.powerMessage = "전원 모드를 확인하지 못했습니다. 다시 시도하세요.";
+                else if (target !== "")
+                    extras.powerMessage = "전원 모드를 변경했습니다.";
+                else if (!extras.powerWriteFeedback)
+                    extras.powerMessage = "";
             }
             if (extras.powerRefreshPending && extras.powerVisible)
                 Qt.callLater(() => { if (extras.powerVisible && extras.powerRefreshPending) extras.refreshPower(); });

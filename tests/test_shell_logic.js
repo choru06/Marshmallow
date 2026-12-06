@@ -243,3 +243,48 @@ test('production session dispatch refuses busy requests in Plasma and standalone
         }
     }
 });
+
+test('power profile requests cannot enter the delayed action queue', () => {
+    const pending = [['brightness', '60']];
+    for (const profile of ['power-saver','balanced','performance']) {
+        assert.equal(queue.append([], 'power-profile', profile, 8), null);
+        assert.equal(queue.append(pending, 'power-profile', profile, 8), null);
+    }
+    assert.deepEqual(pending, [['brightness','60']]);
+});
+
+test('production power profile dispatch rejects contention and rechecks live support', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../companion-shell', 'ScreenShell.qml'), 'utf8');
+    const start = source.indexOf('    function runAction(');
+    const end = source.indexOf('\n    }', start);
+    const makeRun = new Function('scope', 'with (scope) {' + source.slice(start, end + 6) + '; return runAction;}');
+    for (const reason of ['running','token','queue','shared','radio','fallback','revoked','unsupported','already-active']) {
+        const pending = reason === 'queue' ? [['volume','65']] : [];
+        const calls = [];
+        const scope = {
+            standaloneMode:true,sessionActions:[],actionMessage:'',
+            action:{running:reason==='running',mutationToken:reason==='token'?1:0},
+            actionQueue:pending.slice(),deviceState:{mutationBusy:reason==='shared',powerProfileMessage:''},
+            sessionExtras:{powerBusy:reason==='fallback'},
+            deviceActionBlocked:()=>reason==='radio'||reason==='shared',
+            ActionQueue:queue,Qt:{callLater(){}},nextAction(){},
+            startAction(...args){calls.push(args)},nativeRadio:()=>reason!=='revoked',
+            taskMonitor:{deviceFields:{powerProfiles:reason==='unsupported'?['balanced']:['balanced','power-saver'],
+                powerProfile:reason==='already-active'?'power-saver':'balanced'}}
+        };
+        const run = makeRun(scope);
+        assert.equal(run('power-profile','power-saver'),false,reason);
+        assert.deepEqual(scope.actionQueue,pending);
+        assert.deepEqual(calls,[]);
+        scope.action={running:false,mutationToken:0};
+        scope.actionQueue=[];
+        scope.deviceState.mutationBusy=false;
+        scope.sessionExtras.powerBusy=false;
+        scope.deviceActionBlocked=()=>false;
+        scope.nativeRadio=()=>true;
+        scope.taskMonitor.deviceFields={powerProfiles:['balanced','power-saver'],powerProfile:'balanced'};
+        assert.deepEqual(calls,[], 'becoming ready cannot replay a request');
+        assert.equal(run('power-profile','power-saver'),true,reason);
+        assert.deepEqual(calls,[['power-profile','power-saver']]);
+    }
+});

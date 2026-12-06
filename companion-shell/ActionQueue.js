@@ -3,8 +3,8 @@
 // Consecutive writes to the same setting can share a slot. Relative changes
 // and toggles keep their order, including when the queue is full.
 function append(queue, verb, argument, limit) {
-    // Session commands require an immediate, explicit request, never replay.
-    if (verb === "session" || verb === "wifi-disconnect") return null;
+    // Session and power-mode choices require an immediate, explicit request.
+    if (verb === "session" || verb === "power-profile" || verb === "wifi-disconnect") return null;
     const result = queue.slice();
     const latest = result.length ? result[result.length - 1] : null;
     const absolute = (action, value) => action === "volume" || action === "mic-volume" || action === "brightness" || action === "set-sink"
