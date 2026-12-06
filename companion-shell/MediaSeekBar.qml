@@ -180,6 +180,13 @@ ColumnLayout {
             event.accepted = true;
             if (!event.isAutoRepeat) progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
         }
+        Keys.onReleased: event => {
+            if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
+                    && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                event.accepted = true;
+            else if (event.key === Qt.Key_Escape && progress.editing && progress.invalidated && !event.modifiers)
+                event.accepted = true;
+        }
         Binding {
             target: seek
             property: "value"
