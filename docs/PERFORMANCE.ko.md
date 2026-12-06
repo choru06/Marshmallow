@@ -403,3 +403,22 @@ python3 -B tests/shell_components.py --require-runtime --suite settings --suite 
 ```sh
 python3 -B tests/shell_components.py --require-runtime --suite island --suite ambient_motion --suite island_theme
 ```
+
+## 16차: 선택적 백그라운드 조회를 첫 페이지 요청으로 이동
+
+셸 시작 시 원격 데스크톱의 remote.py probe와 앱 꾸미기 실험실의
+cli.py list가 사용자 요청 없이 실행되었다. ShellRoot의 공유 상태 객체는
+유지하되 preloadProbe/preloadApps를 끄고, 각 페이지 최초 생성 시 기존
+조회 경로를 사용한다. 원격 조회에는 모니터 및 저장 프로필, 키링 상태 등
+관측 작업이 포함된다. 앱 목록 초기 요청은 공유 상태의 listRequested로
+중복 방지하며 빈 성공 목록도 재조회하지 않는다. 수동 새로 고침은 유지한다.
+독립 컴포넌트의 기본 preload 정책은 이전과 동일하다.
+앱 실행과 사용자 지정 아이콘에 필요한 AppIcons overrides 조회 및 원본
+아이콘 조회는 변경하지 않는다. 원격 연결 세션의 수명과 관리 작업도 유지한다.
+
+두 페이지를 열지 않은 로그인에서는 위 두 Python helper 초기 실행을
+생략한다. 실제 I/O 바이트/CPU 시간/콜드 스타트 개선율은 아직 측정하지 않았다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite remote --suite app_lab --suite app_lab_transport
+```

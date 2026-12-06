@@ -83,6 +83,7 @@ ShellRoot {
     AppLabState {
         id: appLaboratory
         theme: palette
+        preloadApps: false
         onConfigurationChanged: Artwork.AppIcons.refreshOverrides()
     }
     Weather.WeatherProvider {
@@ -261,7 +262,7 @@ ShellRoot {
         id: sharedRecording
         allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
     }
-    RemoteState { id: sharedRemote }
+    RemoteState { id: sharedRemote; preloadProbe: false }
     SpectrumState { id: spectrumMonitor }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
