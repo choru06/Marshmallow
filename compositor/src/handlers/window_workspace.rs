@@ -26,9 +26,8 @@ fn number(n: u32) -> Option<u8> {
 fn snapshot(state: &State) -> Option<Vec<(String, u32)>> {
     let mut rows = Vec::new();
     let mut ids = std::collections::BTreeSet::new();
-    for window in state.stack.all() {
+    for (window, workspace) in state.stack.all_with_workspace() {
         let id = State::foreign_identifier(window)?;
-        let workspace = state.stack.workspace_of(window)?;
         if !valid_identifier(&id) || rows.len() >= MAX_ROWS || !ids.insert(id.clone()) {
             return None;
         }
@@ -79,9 +78,9 @@ impl Dispatch<Manager, ()> for State {
                     || !state.membership_subscribers.contains(resource) { return; }
                 let (Some(source), Some(destination)) = (number(expected_source), number(destination)) else { return; };
                 if source == destination { return; }
-                let window = state.stack.all().find(|window|
-                    state.stack.workspace_of(window) == Some(source)
-                    && State::foreign_identifier(window).as_deref() == Some(identifier.as_str())).cloned();
+                let window = state.stack.all_with_workspace().find_map(|(window, workspace)|
+                    (workspace == source && State::foreign_identifier(window).as_deref() == Some(identifier.as_str()))
+                        .then(|| window.clone()));
                 if let Some(window) = window { state.move_window_to_workspace(&window, destination); }
             }
             Request::Destroy => state.membership_subscribers.retain(|manager| manager != resource),

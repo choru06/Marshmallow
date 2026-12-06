@@ -59,6 +59,16 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
 };
 
+mod membership_protocol {
+    use wayland_client;
+    pub mod __interfaces {
+        wayland_scanner::generate_interfaces!("../protocols/marshmallow-window-workspace-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("../protocols/marshmallow-window-workspace-v1.xml");
+}
+use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
+
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -158,6 +168,10 @@ struct Client {
     workspace_active: std::collections::BTreeMap<u32, bool>,
     workspace_committed: Vec<String>,
     workspace_done: usize,
+    membership_manager: Option<membership::MarshmallowWindowWorkspaceManagerV1>,
+    membership_pending: std::collections::BTreeMap<String,u32>,
+    membership_rows: std::collections::BTreeMap<String,u32>,
+    membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
@@ -226,6 +240,7 @@ impl Dispatch<WlRegistry, ()> for Client {
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
             "ext_workspace_manager_v1" => state.workspace_manager = Some(registry.bind(name, 1, qh, ())),
+            "marshmallow_window_workspace_manager_v1" => state.membership_manager = Some(registry.bind(name, 1, qh, ())),
             _ => {}
         }
     }
@@ -323,6 +338,24 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for Client {
                     state.foreign_titles.push(title);
                 }
             }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<membership::MarshmallowWindowWorkspaceManagerV1, ()> for Client {
+    fn event(state: &mut Self, _: &membership::MarshmallowWindowWorkspaceManagerV1, event: membership::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match event {
+            membership::Event::Begin { available, can_move } => {
+                assert_eq!(available,1);
+                state.membership_pending.clear();
+                state.membership_can_move = can_move == 1;
+            }
+            membership::Event::Member { identifier, workspace } => {
+                assert!(state.membership_pending.insert(identifier,workspace).is_none());
+            }
+            membership::Event::Done => state.membership_rows = std::mem::take(&mut state.membership_pending),
             _ => {}
         }
     }
@@ -442,6 +475,27 @@ fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &To
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();
+}
+
+#[test]
+fn membership_reports_windows_but_moves_are_disabled_by_default() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "membership window");
+    map_toplevel(&mut queue, &mut client, &window, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "membership", |c| c.membership_rows.len()==1);
+    assert!(!client.membership_can_move);
+    let id = client.membership_rows.keys().next().unwrap().clone();
+    assert_eq!(client.membership_rows[&id],1);
+    let manager = Client::global(&client.membership_manager,"membership manager");
+    manager.move_window(id.clone(),1,2);
+    queue.roundtrip(&mut client).expect("disabled move");
+    assert_eq!(client.membership_rows[&id],1);
+    window.toplevel.destroy();
+    window.xdg_surface.destroy();
+    window.surface.destroy();
+    wait_until(&mut queue, &mut client, "closed membership", |c| c.membership_rows.is_empty());
 }
 
 #[test]

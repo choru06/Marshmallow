@@ -444,6 +444,15 @@ mod tests {
     }
 
     #[test]
+    fn workspace_window_control_requires_explicit_boolean_opt_in() {
+        assert!(!Config::default().workspace_window_control);
+        assert!(!parse("").unwrap().workspace_window_control);
+        assert!(parse("workspace_window_control = true").unwrap().workspace_window_control);
+        assert!(parse("workspace_window_control = \"true\"").is_err());
+        assert_eq!(action_for(&parse("").unwrap(),"Super+Shift+2"), Some(Action::MoveToWorkspace(2)));
+    }
+
+    #[test]
     fn edge_drop_can_be_disabled_without_disabling_keyboard_snap() {
         assert!(Config::default().drag_snap);
         assert!(parse("").unwrap().drag_snap);

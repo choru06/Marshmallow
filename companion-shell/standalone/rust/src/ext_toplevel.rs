@@ -336,6 +336,32 @@ mod tests {
         assert_eq!(snapshot(&entries).unwrap()["windows"], json!([]));
     }
     #[test]
+    fn membership_joins_by_foreign_identifier_not_title_or_app_id() {
+        let mut entries = BTreeMap::new();
+        for (key, serial, id) in [(1, 41, "alpha"), (2, 42, "beta")] {
+            let mut entry = Entry::new(serial);
+            entry.pending.identifier = Some(id.into());
+            entry.pending.app = "same.desktop".into();
+            entry.pending.title = "same".into();
+            entry.done().unwrap();
+            entries.insert(key, entry);
+        }
+        let mut membership = window_workspace::Membership {
+            rows:BTreeMap::from([("alpha".into(),1),("beta".into(),2)]),can_move:true,
+        };
+        let joined = join_membership(&entries,&membership).unwrap();
+        assert_eq!(joined["ext-toplevel:41"], ("alpha".into(),1));
+        assert_eq!(joined["ext-toplevel:42"], ("beta".into(),2));
+        membership.rows.remove("alpha");
+        membership.rows.insert("stale".into(),1);
+        assert!(join_membership(&entries,&membership).is_none());
+        entries.remove(&1);
+        assert!(join_membership(&entries,&membership).is_none());
+        membership.rows.remove("stale");
+        assert_eq!(join_membership(&entries,&membership).unwrap().len(),1);
+    }
+
+    #[test]
     fn refuses_invalid_or_duplicate_identifiers_and_actions() {
         for id in ["", "é", "\n"] { assert!(!valid_identifier(id)); }
         assert!(!valid_identifier(&"a".repeat(33)));
