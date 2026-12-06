@@ -137,12 +137,19 @@ fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>
     pieces
 }
 
+// Round absolute edges so neighbouring pieces meet at fractional scales.
+fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+    let start = rect.loc.to_physical_precise_round(scale);
+    let end = (rect.loc + rect.size.to_point()).to_physical_precise_round(scale);
+    Rectangle::new(start, (end - start).to_size())
+}
+
 impl PreviewPaint {
     fn elements<R: Renderer + ImportAll>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
-            let geometry = rect.to_physical_precise_round(scale);
+            let geometry = preview_physical_rect(rect, scale);
             (geometry.size.w > 0 && geometry.size.h > 0).then(|| {
                 SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into()
             })
@@ -442,11 +449,11 @@ mod tests {
         let paint = PreviewPaint::default();
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let scale = Scale::from(1.25);
-        let target = rect.to_physical_precise_round(scale);
+        let target = preview_physical_rect(rect, scale);
         // Round each rectangle's two edges consistently; adjacent parts share
         // an edge at any fractional scale.
         let pieces: Vec<_> = preview_pieces(rect).into_iter()
-            .map(|(piece, _)| piece.to_physical_precise_round(scale)).collect();
+            .map(|(piece, _)| preview_physical_rect(piece, scale)).collect();
         assert_eq!(pieces.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), target.size.w * target.size.h);
         for (i, a) in pieces.iter().enumerate() {
             assert!(a.loc.x >= target.loc.x && a.loc.y >= target.loc.y);
