@@ -298,13 +298,14 @@ MallowWindow {
     }
     function askReplaceAll() {
         if (!replaceReady || dialogOpen) return
-        const edit = NoteEditor.replacementEdit(editor.text, bodySearchField.text, replaceField.text, -1, true)
-        if (!edit) {
+        // Validate and count now; construct replacement text only after confirmation.
+        const plan = NoteEditor.replacementPlan(editor.text, bodySearchField.text, replaceField.text, -1, true)
+        if (!plan) {
             statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
             return
         }
         replaceSnapshot = {id:noteId, revision:revision, source:editor.text,
-            query:bodySearchField.text, replacement:replaceField.text, count:edit.count}
+            query:bodySearchField.text, replacement:replaceField.text, count:plan.count}
         replaceDialog.open()
     }
     function confirmReplaceAll() {

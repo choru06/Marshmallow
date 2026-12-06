@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const load = require('./qml_js_loader.js');
-const { characterCount, matchStarts, stepMatch, resetText, formatEdit, replacementEdit } = load(path.join(__dirname, '../apps/native/qml/NoteEditor.js'));
+const { characterCount, matchStarts, stepMatch, resetText, formatEdit, replacementEdit, replacementPlan } = load(path.join(__dirname, '../apps/native/qml/NoteEditor.js'));
 const starts = (text, query) => Array.from(matchStarts(text, query));
 
 test('counts Unicode code points like Python rather than UTF-16 units', () => {
@@ -128,4 +128,40 @@ test('replace all uses original nonoverlapping literal matches without recursive
     assert.equal(replacementEdit('a','a','\0',0,false),null);
     assert.equal(replacementEdit('a','a','\ud800',0,false),null);
     assert.equal(replacementEdit('😀','\ud83d','x',0,false),null);
+});
+
+test('replacement preview validates budget and returns only the range and count', () => {
+    assert.deepEqual(replacementPlan('😀한글 한글', '한글', '$&', -1, true),
+        {start:2,end:7,count:2});
+    assert.deepEqual(replacementPlan('aaaaa', 'aa', 'x', 2, false),
+        {start:2,end:4,count:1});
+    assert.equal(replacementPlan('aaaaa', 'aa', 'x', 1, false), null);
+    assert.equal(replacementPlan('a'.repeat(65536), 'a', 'aa', -1, true), null);
+    assert.equal(replacementPlan('😀'.repeat(65536), '😀', '', -1, true).count, 65536);
+    assert.equal(replacementPlan('a', 'a', '\0', -1, true), null);
+    assert.equal(replacementPlan('a', 'a', 'a', -1, true), null);
+});
+
+test('character counting preserves code-point semantics including unpaired surrogates', () => {
+    for (const text of ['', '한국어\nabc'.repeat(100), '👩‍💻😀'.repeat(100),
+                        '\ud800a\udc00\ud800\ud800\udc00\udc00', '\udfff\ud800',
+                        '\ud800\udc00\udbff\udfff']) {
+        assert.equal(characterCount(text), Array.from(text).length);
+    }
+});
+
+test('replacement preview and edit agree for every offset and literal query', () => {
+    for (const source of ['aaaaa', '😀한글😀한글', 'a.a a.a', 'aAaA', '']) {
+        for (const query of ['aa', '한글', '😀', 'a', 'a.a', '']) {
+            for (const replacement of ['', 'x', '$&', '😀', query]) {
+                for (const all of [false, true]) {
+                    for (let offset = -1; offset <= source.length; offset++) {
+                        const plan = replacementPlan(source, query, replacement, offset, all);
+                        const edit = replacementEdit(source, query, replacement, offset, all);
+                        assert.deepEqual(plan, edit && {start:edit.start,end:edit.end,count:edit.count});
+                    }
+                }
+            }
+        }
+    }
 });
