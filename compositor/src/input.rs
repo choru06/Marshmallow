@@ -133,6 +133,11 @@ impl State {
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::Snap(_) | Action::RestoreFloating)
+                && (!state.can_toggle_desktop() || state.focused_window().is_none())
+            {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -177,6 +182,20 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::Snap(side) => {
+                if self.can_toggle_desktop() {
+                    if let Some(window) = self.focused_window() {
+                        self.snap_window(&window, side);
+                    }
+                }
+            }
+            Action::RestoreFloating => {
+                if self.can_toggle_desktop() {
+                    if let Some(window) = self.focused_window() {
+                        self.restore_floating(&window);
+                    }
+                }
+            }
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);

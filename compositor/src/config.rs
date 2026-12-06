@@ -17,6 +17,8 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
+use crate::wm::geometry::SnapSide;
+
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -29,6 +31,8 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     ToggleDesktop,
+    Snap(SnapSide),
+    RestoreFloating,
 }
 
 /// Modifier set of a keybinding. Only these four are matched; lock keys are ignored.
@@ -202,6 +206,9 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "toggle-desktop" => Action::ToggleDesktop,
+        "snap-left" => Action::Snap(SnapSide::Left),
+        "snap-right" => Action::Snap(SnapSide::Right),
+        "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => return Err(error(&format!("unknown action {other:?}"))),
@@ -267,7 +274,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 10] = [
+    let table: [(&str, Action); 13] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -278,6 +285,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Left", Action::Snap(SnapSide::Left)),
+        ("Super+Right", Action::Snap(SnapSide::Right)),
+        ("Super+Down", Action::RestoreFloating),
     ];
     table
         .into_iter()
@@ -362,6 +372,32 @@ mod tests {
             action_for(&config, "Ctrl+Alt+D"),
             Some(Action::ToggleDesktop)
         );
+    }
+
+    #[test]
+    fn snap_bindings_preserve_existing_maximize_and_minimize() {
+        let config = Config::default();
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        assert_eq!(action_for(&config, "Super+Right"), Some(Action::Snap(SnapSide::Right)));
+        assert_eq!(action_for(&config, "Super+Down"), Some(Action::RestoreFloating));
+        assert_eq!(action_for(&config, "Super+Up"), Some(Action::ToggleMaximize));
+        assert_eq!(action_for(&config, "Super+M"), Some(Action::Minimize));
+        let custom = parse(r#"
+            default_bindings = false
+            [[binding]]
+            keys = "Ctrl+Alt+Left"
+            action = "snap-left"
+            [[binding]]
+            keys = "Ctrl+Alt+Right"
+            action = "snap-right"
+            [[binding]]
+            keys = "Ctrl+Alt+Down"
+            action = "restore-floating"
+            "#).unwrap();
+        assert_eq!(action_for(&custom, "Super+Left"), None);
+        assert_eq!(action_for(&custom, "Ctrl+Alt+Left"), Some(Action::Snap(SnapSide::Left)));
+        assert_eq!(action_for(&custom, "Ctrl+Alt+Right"), Some(Action::Snap(SnapSide::Right)));
+        assert_eq!(action_for(&custom, "Ctrl+Alt+Down"), Some(Action::RestoreFloating));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use smithay::{
         seat::WaylandFocus,
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer},
-            xdg::XdgToplevelSurfaceData,
+            xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
         },
     },
 };
@@ -27,7 +27,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{fit_size, keep_reachable, place_new_window},
+        geometry::{fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -35,8 +35,8 @@ use crate::{
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
 struct WindowExtra {
-    /// Geometry to return to after unmaximize/unfullscreen.
-    restore: Option<Rectangle<i32, Logical>>,
+    /// Original floating geometry, preserved across snap/maximize/fullscreen.
+    placement: PlacementMemory,
     /// Where the window was when it got minimized.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -76,6 +76,30 @@ fn has_state(window: &Window, state: xdg_toplevel::State) -> bool {
     window
         .toplevel()
         .is_some_and(|toplevel| toplevel.with_pending_state(|pending| pending.states.contains(state)))
+}
+
+pub(crate) fn window_size_limits(window: &Window) -> SizeLimits {
+    window.wl_surface().map(|surface| {
+        with_states(&surface, |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let current = cached.current();
+            SizeLimits { min: current.min_size, max: current.max_size }
+        })
+    }).unwrap_or_default()
+}
+
+// Advertise tiled edges so client-side decorations can adapt to the split.
+fn set_tiled(window: &Window, tiled: bool) {
+    if let Some(toplevel) = window.toplevel() {
+        toplevel.with_pending_state(|state| {
+            for edge in [
+                xdg_toplevel::State::TiledLeft, xdg_toplevel::State::TiledRight,
+                xdg_toplevel::State::TiledTop, xdg_toplevel::State::TiledBottom,
+            ] {
+                if tiled { state.states.set(edge); } else { state.states.unset(edge); }
+            }
+        });
+    }
 }
 
 fn layer_level(layer: Layer) -> LayerLevel {
@@ -178,6 +202,13 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        if self.is_snapped(window) {
+            with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
+            set_tiled(window, false);
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| state.size = None);
+            }
+        }
         self.space.unmap_elem(window);
         self.stack.remove(window);
         self.retract_toplevel(window);
@@ -330,6 +361,19 @@ impl State {
             let Some(toplevel) = window.toplevel() else {
                 continue;
             };
+            let snap = with_extra(&window, |extra| extra.placement.side());
+            if let Some(side) = snap {
+                if let Some(rect) = snap_rect(usable, side, window_size_limits(&window)) {
+                    toplevel.with_pending_state(|state| state.size = Some(rect.size));
+                    toplevel.send_pending_configure();
+                    self.space.map_element(window.clone(), rect.loc, false);
+                } else {
+                    // A smaller output or larger client minimum can invalidate
+                    // the split; fall back to reachable floating geometry.
+                    self.unsnap_window(&window);
+                }
+                continue;
+            }
             let target = if has_state(&window, xdg_toplevel::State::Fullscreen) {
                 Some(output)
             } else if has_state(&window, xdg_toplevel::State::Maximized) {
@@ -373,6 +417,74 @@ impl State {
         })
     }
 
+    pub fn is_snapped(&self, window: &Window) -> bool {
+        with_extra(window, |extra| extra.placement.side().is_some())
+    }
+
+    pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
+        if !self.stack.contains(window) || self.stack.is_minimized(window)
+            || has_state(window, xdg_toplevel::State::Fullscreen)
+        {
+            return;
+        }
+        let previous = with_extra(window, |extra| extra.placement.side());
+        if previous == Some(side) {
+            self.unsnap_window(window);
+            self.sync_space();
+            return;
+        }
+        let Some(rect) = snap_rect(self.usable_area(), side, window_size_limits(window)) else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel() else { return; };
+        let current = self.window_geometry_for_restore(window);
+        with_extra(window, |extra| extra.placement.enter(current, Some(side)));
+        crate::grabs::clear_resize_tracking(window);
+        set_tiled(window, true);
+        toplevel.with_pending_state(|state| {
+            state.states.unset(xdg_toplevel::State::Maximized);
+            state.states.unset(xdg_toplevel::State::Resizing);
+            state.size = Some(rect.size);
+        });
+        self.move_or_remember(window, rect.loc);
+        toplevel.send_pending_configure();
+        self.sync_space();
+    }
+
+    fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let usable = self.usable_area();
+        let size = fit_size(rect.size, usable);
+        let size = window_size_limits(window).clamp(size.w, size.h);
+        Rectangle::new(keep_reachable(rect.loc, size, usable), size)
+    }
+
+    // Return the requested floating geometry for the drag path as well.
+    pub fn unsnap_window(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        if !self.is_snapped(window) { return None; }
+        let toplevel = window.toplevel()?;
+        let restore = with_extra(window, |extra| extra.placement.restore());
+        set_tiled(window, false);
+        let rect = restore.map(|rect| self.reachable_restore_rect(window, rect));
+        toplevel.with_pending_state(|state| state.size = rect.map(|value| value.size));
+        if let Some(rect) = rect {
+            self.move_or_remember(window, rect.loc);
+        }
+        toplevel.send_pending_configure();
+        self.needs_redraw = true;
+        rect
+    }
+
+    pub fn restore_floating(&mut self, window: &Window) {
+        if self.is_snapped(window) {
+            self.unsnap_window(window);
+            self.sync_space();
+        } else if has_state(window, xdg_toplevel::State::Maximized)
+            && !has_state(window, xdg_toplevel::State::Fullscreen)
+        {
+            self.set_maximized(window, false);
+        }
+    }
+
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
         let Some(toplevel) = window.toplevel() else {
             return;
@@ -384,21 +496,19 @@ impl State {
         if maximized {
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
-            with_extra(window, |extra| {
-                if extra.restore.is_none() {
-                    extra.restore = current;
-                }
-            });
+            with_extra(window, |extra| extra.placement.enter(current, None));
+            set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Maximized);
                 state.size = Some(usable.size);
             });
             self.move_or_remember(window, usable.loc);
         } else {
-            let restore = with_extra(window, |extra| extra.restore.take());
+            let restore = with_extra(window, |extra| extra.placement.restore())
+                .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Maximized);
-                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+                state.size = restore.map(|rect| rect.size);
             });
             if let Some(rect) = restore {
                 self.move_or_remember(window, rect.loc);
@@ -420,11 +530,8 @@ impl State {
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
-            with_extra(window, |extra| {
-                if extra.restore.is_none() {
-                    extra.restore = current;
-                }
-            });
+            with_extra(window, |extra| extra.placement.enter(current, None));
+            set_tiled(window, false);
             toplevel.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Fullscreen);
                 if was_maximized {
@@ -437,10 +544,11 @@ impl State {
                 self.stack.raise(window);
             }
         } else {
-            let restore = with_extra(window, |extra| extra.restore.take());
+            let restore = with_extra(window, |extra| extra.placement.restore())
+                .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
-                state.size = restore.map(|rect| fit_size(rect.size, self.usable_area));
+                state.size = restore.map(|rect| rect.size);
             });
             if let Some(rect) = restore {
                 self.move_or_remember(window, rect.loc);
@@ -508,7 +616,11 @@ impl State {
             .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
         self.space.map_element(window.clone(), location, false);
         self.requested_layer = None;
-        self.sync_space();
+        if self.is_snapped(window) {
+            self.refit_windows();
+        } else {
+            self.sync_space();
+        }
         self.update_focus();
     }
 

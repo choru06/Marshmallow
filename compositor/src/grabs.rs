@@ -24,10 +24,11 @@ use smithay::{
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Rectangle, Serial},
-    wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::SurfaceCachedState},
+    wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
 use crate::{
+    shell::window_size_limits,
     state::State,
     wm::geometry::{anchored_origin, keep_reachable, resize_rect, Edges, SizeLimits},
 };
@@ -224,19 +225,7 @@ pub struct ResizeGrab {
 
 impl ResizeGrab {
     fn limits(&self) -> SizeLimits {
-        self.window
-            .wl_surface()
-            .map(|surface| {
-                with_states(&surface, |states| {
-                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let current = cached.current();
-                    SizeLimits {
-                        min: current.min_size,
-                        max: current.max_size,
-                    }
-                })
-            })
-            .unwrap_or_default()
+        window_size_limits(&self.window)
     }
 }
 
@@ -289,6 +278,12 @@ impl PointerGrab<State> for ResizeGrab {
 }
 
 
+pub(crate) fn clear_resize_tracking(window: &Window) {
+    if let Some(surface) = window.wl_surface() {
+        with_resize_state(&surface, |resize| *resize = ResizeState::Idle);
+    }
+}
+
 impl State {
     pub fn start_move(
         &mut self,
@@ -308,7 +303,13 @@ impl State {
         {
             return;
         }
-        if window
+        if self.is_snapped(&window) {
+            let restored = self.unsnap_window(&window);
+            let width = restored.map(|rect| rect.size.w).unwrap_or_else(|| window.geometry().size.w);
+            let usable = self.usable_area();
+            let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
+            self.space.map_element(window.clone(), location, true);
+        } else if window
             .toplevel()
             .is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Maximized)))
         {
@@ -343,7 +344,7 @@ impl State {
             state.states.contains(xdg_toplevel::State::Maximized)
                 || state.states.contains(xdg_toplevel::State::Fullscreen)
         });
-        if fixed || edges.is_empty() {
+        if fixed || self.is_snapped(&window) || edges.is_empty() {
             return;
         }
         let Some(location) = self.space.element_location(&window) else {
