@@ -74,6 +74,7 @@ macro_rules! scene {
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
             dnd_icon: None,
+            snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
         }
     };
 }
