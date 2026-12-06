@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/SessionExtrasLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded})");
+const logic = vm.runInNewContext(source + "\n({addText, togglePin, historyLimit, pinLimit, validPower, validPalette, paletteOptions, filterHistory, nextAfterRemoval, clearRecorded, previewTarget})");
 test("clipboard history is bounded, deduplicated and ignores invalid inputs", () => {
     let history = [];
     for (let i = 0; i < 60; i++) history = logic.addText(history, "item " + i);
@@ -155,4 +155,19 @@ test("repeated current clipboard selection is a no-op, but an older selection is
     assert.notEqual(changed, recent);
     assert.deepEqual(Array.from(changed), ["older", "current"]);
     assert.equal(logic.clearRecorded(snapshot, snapshot, false).recent.length, 0);
+});
+
+
+test("clipboard preview is bound to a visible recorded value and never normalizes it", () => {
+    const raw = "  첫 줄\n\t<b>literal</b>\n" + "긴 텍스트 ".repeat(200);
+    const other = "다른 기록";
+    const visible = [raw, other];
+    assert.equal(logic.previewTarget(visible, raw, true), raw);
+    assert.equal(logic.previewTarget([other], raw, true), "");
+    assert.equal(logic.previewTarget(visible, raw.trim(), true), "");
+    assert.equal(logic.previewTarget(visible, raw, false), "");
+    assert.equal(logic.previewTarget(visible, raw, 1), "");
+    assert.equal(logic.previewTarget(null, raw, true), "");
+    assert.equal(logic.previewTarget(visible, null, true), "");
+    assert.deepEqual(visible, [raw, other]);
 });
