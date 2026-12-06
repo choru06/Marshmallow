@@ -558,6 +558,40 @@ function windowOutputFilterRows(windows, output, names) {
     return output && names.includes(output) ? windows.filter(row => row.output === output) : windows;
 }
 
+
+// A workspace undo is a single in-memory, connection-bound inverse move.
+// It never creates a workspace or assumes a command acknowledgement is a
+// compositor observation. Treat opaque IDs as strings throughout.
+function workspaceUndoStart(snapshot, row, target) {
+    if (!snapshot || !Number.isInteger(snapshot.sessionEpoch) || snapshot.sessionEpoch <= 0
+            || !row || !row.appId || typeof row.id !== "string" || typeof row.workspaceRef !== "string"
+            || !Array.isArray(snapshot.workspaces) || !Array.isArray(snapshot.windows)
+            || !canMoveToWorkspace(row,snapshot.workspaces,target,snapshot.capabilities)
+            || !snapshot.workspaces.some(ws=>ws.id===row.workspaceRef)
+            || !snapshot.windows.some(w=>w.id===row.id && w.appId===row.appId && w.workspaceRef===row.workspaceRef))
+        return null;
+    return {backend:snapshot.backend,epoch:snapshot.sessionEpoch,id:row.id,appId:row.appId,
+        from:row.workspaceRef,to:target,acked:false,observed:false};
+}
+function workspaceUndoObserve(record,snapshot) {
+    if (!record || !snapshot || record.backend!==snapshot.backend || record.epoch!==snapshot.sessionEpoch
+            || !snapshot.capabilities.includes("window-move-workspace-ref") || !Array.isArray(snapshot.workspaces)
+            || !snapshot.workspaces.some(ws=>ws.id===record.from) || !snapshot.workspaces.some(ws=>ws.id===record.to))
+        return null;
+    const row=snapshot.windows.find(w=>w.id===record.id && w.appId===record.appId);
+    if (!row) return null;
+    if (row.workspaceRef===record.to) return record.observed ? record : Object.assign({},record,{observed:true});
+    if (row.workspaceRef===record.from && !record.observed) return record;
+    return null;
+}
+function workspaceUndoAck(record,ok) {
+    return record && ok === true ? Object.assign({},record,{acked:true}) : null;
+}
+function workspaceUndoReady(record,snapshot) {
+    return !!record && record.acked === true && record.observed === true
+        && workspaceUndoObserve(record,snapshot) !== null;
+}
+
 // Resolve an output to its observed active workspace. Never create a
 // workspace, guess from geometry, or fall back to a different screen.
 function outputMoveChoices(row,workspaces,screens,caps,epoch) {
