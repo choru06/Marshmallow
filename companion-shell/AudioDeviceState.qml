@@ -42,11 +42,17 @@ QtObject {
 
     // A no-op click on the observed current device must not abandon an
     // in-flight request. New non-current choices replace only their direction.
+    function liveNodes() {
+        return Pipewire.ready && Pipewire.nodes ? Pipewire.nodes.values || [] : [];
+    }
+    function observedDefault(sink) {
+        return sink ? Pipewire.defaultAudioSink : Pipewire.defaultAudioSource;
+    }
     function select(sink, node) {
-        if (!ready || !node || !Number.isInteger(node.id)) return false;
-        const list = sink ? outputs : inputs;
+        if (!Pipewire.ready || !node || !Number.isInteger(node.id)) return false;
+        const list = Logic.hardwareDevices(liveNodes(), sink);
         if (!Logic.liveNode(list, node)) return false;
-        const current = sink ? defaultSink : defaultSource;
+        const current = observedDefault(sink);
         const pending = pendingFor(sink);
         if (current === node || (pending && pending.node === node)) return false;
         setMessage(sink, "");
@@ -74,19 +80,20 @@ QtObject {
     function check(sink) {
         const pending = pendingFor(sink);
         if (!pending) return;
-        if (!ready) {
+        if (!Pipewire.ready) {
             fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
             return;
         }
-        const list = sink ? outputs : inputs;
+        const list = Logic.hardwareDevices(liveNodes(), sink);
         if (!Logic.liveNode(list, pending.node)) {
             fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
             return;
         }
-        const current = sink ? defaultSink : defaultSource;
+        const current = observedDefault(sink);
         if (current === pending.node) clear(sink);
     }
     function expired(sink) {
+        check(sink);
         const pending = pendingFor(sink);
         if (!pending) return;
         fail(sink, (sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
@@ -110,10 +117,9 @@ QtObject {
     // App streams and the chosen microphone. A node must be bound before its
     // volume can be read or set; volumes above 100% are left alone until moved.
     function canAdjustNode(node) {
-        const liveNodes = Pipewire.ready && Pipewire.nodes ? Pipewire.nodes.values : [];
-        const source = Pipewire.defaultAudioSource;
+        const source = observedDefault(false);
         return !(inputRequest && node === source)
-            && Logic.adjustableNode(Pipewire.ready, liveNodes, source, node);
+            && Logic.adjustableNode(Pipewire.ready, liveNodes(), source, node);
     }
     function setNodeVolume(node, level) {
         if (!canAdjustNode(node) || !Number.isFinite(level)) return false;
