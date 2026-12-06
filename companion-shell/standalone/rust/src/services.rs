@@ -275,10 +275,11 @@ async fn bluetooth(conn: &Connection, owner: &str) -> zbus::Result<Value> {
                     let name = string(properties,"Alias").filter(|s| !s.is_empty()).unwrap_or(&address);
                     let connected = boolean(properties,"Connected").unwrap_or(false);
                     let mut row = json!({"address":address,"name":name,"connected":connected});
-                    // Only the Battery1 interface of this exact Device1 object
-                    // is authoritative. An address shared by two adapters is
-                    // ambiguous, so do not attach a battery to that row.
+                    // Optional metadata belongs to this exact Device1 object.
+                    // An address shared by two adapters is ambiguous: omit it.
                     if !paired.contains_key(&address) {
+                        let kind = crate::bt_pairing::device_kind(string(properties, "Icon"));
+                        if kind != "other" { row["kind"] = json!(kind); }
                         let battery = interfaces.iter().find(|(i,_)| i.as_str() == "org.bluez.Battery1").map(|(_,p)| p);
                         if let Some(percent) = bluetooth_battery(battery, connected) {
                             row["batteryPercent"] = json!(percent);
@@ -768,7 +769,7 @@ fn relevant(service: &str, message: &Message) -> bool {
         (NM,"org.freedesktop.NetworkManager.Device") => &["State","ActiveConnection"],
         (NM,"org.freedesktop.NetworkManager.Connection.Active") => &["Id","State"],
         (BLUEZ,"org.bluez.Adapter1") => &["Powered"],
-        (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired"],
+        (BLUEZ,"org.bluez.Device1") => &["Alias","Address","Connected","Paired","Icon"],
         (BLUEZ,"org.bluez.Battery1") => &["Percentage"],
         (POWER,"org.freedesktop.UPower") => &["OnBattery"],
         (POWER,"org.freedesktop.UPower.Device") => &["IsPresent","Percentage","Type","State","TimeToEmpty","TimeToFull"],
@@ -1089,6 +1090,23 @@ mod tests {
         let wrong_type = HashMap::from([("Percentage".into(), OwnedValue::from(60u32))]);
         assert_eq!(bluetooth_battery(Some(&wrong_type), true), None);
         assert_eq!(bluetooth_battery(Some(&HashMap::new()), true), None);
+    }
+
+    #[test]
+    fn bluetooth_device_icon_changes_and_invalidations_refresh_kind() {
+        for (property, expected) in [("Icon", true), ("Unrelated", false)] {
+            for invalidated in [true, false] {
+                let changed: Properties = if invalidated { HashMap::new() } else {
+                    HashMap::from([(property.into(), text("input-keyboard"))])
+                };
+                let invalid = if invalidated { vec![property.to_string()] } else { vec![] };
+                let message = Message::signal("/org/bluez/hci0/dev_00_11_22_33_44_55",
+                    "org.freedesktop.DBus.Properties", "PropertiesChanged").unwrap()
+                    .build(&("org.bluez.Device1", changed, invalid)).unwrap();
+                assert_eq!(relevant(BLUEZ, &message), expected);
+                assert!(!relevant(NM, &message));
+            }
+        }
     }
 
     #[test]
@@ -1540,6 +1558,7 @@ mod tests {
             result.insert(path("/org/bluez/hci0"),HashMap::from([("org.bluez.Adapter1".try_into().unwrap(),HashMap::from([("Powered".into(),OwnedValue::from(true))]))]));
             result.insert(path(FAKE_BT),HashMap::from([("org.bluez.Device1".try_into().unwrap(),HashMap::from([
                 ("Address".into(),text("00:11:22:33:44:55")),("Alias".into(),text("Fixture headset")),
+                ("Icon".into(),text("audio-headset")),
                 ("Paired".into(),OwnedValue::from(self.0.paired.load(Ordering::SeqCst))),
                 ("Connected".into(),OwnedValue::from(self.0.connected.load(Ordering::SeqCst)))
             ])), ("org.bluez.Battery1".try_into().unwrap(),HashMap::from([
@@ -1566,11 +1585,14 @@ mod tests {
         let value = value.unwrap();
         assert_eq!(value["btDevices"][0]["connected"],true);
         assert_eq!(value["btDevices"][0]["batteryPercent"],64);
+        assert_eq!(value["btDevices"][0]["kind"],"audio");
         assert_eq!(value["pairingControl"],false,"no AgentManager1, no pairing UI");
         assert_eq!(radio_action(&client,&request("bt-connect",address)).await.1,"");
         let (value,error) = radio_action(&client,&request("bt-disconnect",address)).await;
         assert_eq!(error,"");
-        assert!(value.unwrap()["btDevices"][0].get("batteryPercent").is_none());
+        let value = value.unwrap();
+        assert!(value["btDevices"][0].get("batteryPercent").is_none());
+        assert_eq!(value["btDevices"][0]["kind"],"audio");
         assert_eq!(state.writes.load(Ordering::SeqCst),2);
     }
 
