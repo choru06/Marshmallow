@@ -1918,12 +1918,27 @@ Item {
                     visible: !!controls.stateModel.notify || controls.dnd !== null
                     text: "방해 금지"
                     symbol: "moon"
-                    // Allow a second tap to reverse the still-pending choice.
-                    on: controls.stateModel.notify && controls.theme.editingOptions
-                        ? controls.theme.editingOptions.doNotDisturb === true : controls.stateModel.quiet === true
-                    status: on ? "알림 숨김" : "꺼짐"
-                    onClicked: controls.stateModel.notify ? controls.theme.setOption("doNotDisturb", !on)
-                                                          : controls.stateModel.runAction("dnd", on ? "off" : "on")
+                    // Keep the pending manual/focus choice reversible, and
+                    // display the shared temporary period on every output.
+                    readonly property bool persistentOn: controls.stateModel.notify
+                        ? (controls.theme.editingOptions ? controls.theme.editingOptions.doNotDisturb === true
+                            : controls.theme.doNotDisturb === true) : controls.stateModel.quiet === true
+                    readonly property bool timedQuiet: !!controls.stateModel.notify
+                        && controls.stateModel.notify.temporaryQuietRemaining > 0
+                    on: persistentOn || timedQuiet
+                    status: persistentOn ? "알림 숨김" : timedQuiet
+                        ? controls.stateModel.notify.temporaryQuietRemaining + "분 남음" : "꺼짐"
+                    onClicked: {
+                        if (!controls.stateModel.notify) {
+                            controls.stateModel.runAction("dnd", on ? "off" : "on");
+                            return;
+                        }
+                        const wasTimed = timedQuiet;
+                        const wasPersistent = persistentOn;
+                        if (wasTimed) controls.stateModel.notify.stopTemporaryQuiet();
+                        if (wasPersistent || !wasTimed)
+                            controls.theme.setOption("doNotDisturb", !wasPersistent);
+                    }
                 }
                 ToggleTile {
                     objectName: "muteToggle"

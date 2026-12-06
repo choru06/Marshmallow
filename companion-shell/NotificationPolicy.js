@@ -53,6 +53,14 @@ function changeMutedApps(apps, app, muted) {
     if (muted) return apps.includes(key) || apps.length >= mutedAppLimit ? apps : apps.concat([key]);
     return apps.includes(key) ? apps.filter(value=>value !== key) : apps;
 }
+// A temporary quiet period is session-only and bounded to one hour. A
+// clock change that would put the deadline more than an hour away ends it.
+function temporaryQuietMinutes(until, now) {
+    if (!Number.isSafeInteger(until) || !Number.isSafeInteger(now) || until <= 0) return 0;
+    const remaining = until - now;
+    return remaining > 0 && remaining <= 60 * 60000 ? Math.ceil(remaining / 60000) : 0;
+}
+
 function popupAllowed(note, criticalUrgency, quiet, mutedApps) {
     if (note.urgency === criticalUrgency) return true;
     const key = muteKey(note.appName);

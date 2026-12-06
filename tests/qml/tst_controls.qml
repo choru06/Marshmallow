@@ -14,6 +14,7 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
         id: autoLockFixture
         Standalone.AutoLockState {
@@ -346,6 +347,26 @@ Item {
             config.settingsWritable = true;
             controls.visible = false;
             verify(!controls.accessibilityExpanded);
+        }
+        function test_temporary_quiet_tile_cancels_without_writing_preferences() {
+            const liveCenter = createTemporaryObject(timedQuietCenterComponent, root);
+            verify(liveCenter !== null);
+            scene.notify = liveCenter;
+            try {
+                verify(!config.editingOptions.doNotDisturb);
+                verify(liveCenter.startTemporaryQuiet());
+                const tile = button("dndToggle");
+                tryCompare(tile, "on", true);
+                compare(tile.status, "60분 남음");
+                tile.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(liveCenter, "temporaryQuietRemaining", 0);
+                tryCompare(tile, "on", false);
+                verify(!config.editingOptions.doNotDisturb);
+                compare(config.pendingOptions, null);
+            } finally {
+                scene.notify = null;
+            }
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
