@@ -849,6 +849,31 @@ Item {
             compare(findChild(board, "widgetClockStatus").visible, true);
             compare(findChild(board, "widgetTimerReadout").visible, true);
         }
+        function test_completed_plain_timer_repeats_in_widget_and_restores_focus() {
+            theme.widgetEnabled = ["timer"];
+            verify(countdown.startSeconds(90));
+            countdown.add(1);
+            countdown.tick(countdown.endsAt);
+            wait(20);
+            const repeat = findChild(board, "widgetTimerRepeat");
+            const pause = findChild(board, "widgetTimerPause");
+            verify(repeat.visible && repeat.enabled && repeat.strong);
+            verify(repeat.width >= 48 && repeat.height >= 48);
+            compare(findChild(board, "widgetTimerReadout").text, "02:30 완료");
+            verify(findChild(board, "widgetTimerBreak").visible);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.total, 150);
+            compare(countdown.remaining, 150);
+            verify(countdown.running && !countdown.finished && !countdown.focus);
+            tryVerify(() => pause.activeFocus);
+            verify(!repeat.visible);
+            countdown.cancel();
+            countdown.startFocus(5);
+            countdown.tick(countdown.endsAt);
+            verify(!repeat.visible);
+            verify(findChild(board, "widgetTimerBreak").visible);
+        }
         function test_completed_focus_can_start_the_configured_break() {
             theme.widgetEnabled = ["timer"];
             countdown.startFocus(5);
