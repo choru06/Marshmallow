@@ -243,6 +243,9 @@ function displayIdentificationRows(screens) {
     if (!Array.isArray(screens) || screens.length < 2 || screens.length > 128) return [];
     const rows = screenLayout(screens);
     if (rows.length !== screens.length || rows.some(row => /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return [];
+    // Use a code-unit tie-breaker, not locale-sensitive collation: distinct
+    // canonically equivalent names at the same position must not swap numbers.
+    rows.sort((a,b) => a.x-b.x || a.y-b.y || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     return rows.map((row, index) => Object.assign({number:index+1}, row));
 }
 

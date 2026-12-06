@@ -820,6 +820,8 @@ test("display identification is deterministic across providers and rejects ambig
     const ids=rows=>Array.from(context.displayIdentificationRows(rows),row=>[row.number,row.name]);
     assert.deepEqual(ids([a,b,c]),[[1,b.name],[2,c.name],[3,a.name]]);
     assert.deepEqual(ids([c,a,b]),ids([a,b,c]));
+    const equivalent=[{...a,name:"é"},{...a,name:"e\u0301"}];
+    assert.deepEqual(ids(equivalent),ids(equivalent.slice().reverse()));
     assert.deepEqual(ids([a]),[]);
     assert.deepEqual(ids([a,{...b,name:a.name}]),[]);
     assert.deepEqual(ids([a,{...b,width:0}]),[]);

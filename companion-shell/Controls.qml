@@ -365,7 +365,8 @@ Item {
     readonly property var displays: stateModel.standaloneMode === true ? (stateModel.standaloneDisplays || []) : []
     readonly property var displayLayout: Standalone.screenLayout(stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
     readonly property string currentDisplay: stateModel.targetScreen ? String(stateModel.targetScreen.name) : ""
-    readonly property var displayIdentityRows: Standalone.displayIdentificationRows(displayLayout)
+    readonly property var displayIdentityRows: Standalone.displayIdentificationRows(
+        stateModel.standaloneMode === true ? (stateModel.standaloneScreens || []) : [])
     readonly property bool displayIdentifyActive: stateModel.displayIdentificationActive === true
     readonly property bool displayIdentifyReady: displayOpen && displayIdentityRows.length > 1
         && stateModel.displayIdentificationAvailable === true

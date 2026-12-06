@@ -3882,6 +3882,8 @@ Scope {
                 color: scene.theme.ink
                 font.family: scene.theme.fontFamily
                 font.pixelSize: Math.max(12, Math.min(68, height))
+                fontSizeMode: Text.Fit
+                minimumPixelSize: 10
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true
