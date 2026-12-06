@@ -43,6 +43,8 @@ class QmlTests(unittest.TestCase):
 
     def close(self):
         self.window.close()
+        if hasattr(self.host, "wait_for_monitor"):
+            self.host.wait_for_monitor()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -109,6 +111,31 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertFalse(self.host.busy)
         self.assertEqual(self.warnings, [])
+
+    def test_process_shutdown_waits_for_running_reader(self):
+        from threading import Event, Thread
+        started, release, finished = Event(), Event(), Event()
+        def reader():
+            started.set()
+            release.wait(5)
+            return {"rows": [], "skipped": 0, "limited": False}
+        self.load("processes", process_reader=reader)
+        try:
+            self.assertTrue(started.wait(1))
+            self.host.closeMonitor()
+            def drain():
+                self.host.wait_for_monitor()
+                finished.set()
+            worker = Thread(target=drain)
+            worker.start()
+            try:
+                self.assertFalse(finished.wait(0.05))
+            finally:
+                release.set()
+                worker.join(5)
+            self.assertTrue(finished.is_set())
+        finally:
+            release.set()
 
     def test_process_live_refresh_and_failure(self):
         calls = []

@@ -323,3 +323,8 @@ class ProcessHost(AppHost):
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._future = None
         self.busyChanged.emit()
+
+    def wait_for_monitor(self):
+        """After the event loop exits, retain the bundle guard until workers stop."""
+        self.closeMonitor()
+        self._pool.shutdown(wait=True, cancel_futures=True)
