@@ -1200,7 +1200,7 @@ FocusScope {
                                     theme: island.theme
                                     artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
                                     title: island.media ? island.media.title : ""
-                                    active: island.expanded && island.hasMedia && island.visible
+                                    active: island.expanded && island.hasMedia && island.presentationVisible
                                     foreground: island.text
                                     visible: mode !== "off"
                                     Layout.preferredWidth: activities.width < 280 ? 56 : 64

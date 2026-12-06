@@ -27,6 +27,7 @@ TestCase {
     SignalSpy { id: materialsSpy; target: config; signalName: "surfaceMaterialsChanged" }
     SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
     SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
+    SignalSpy { id: decodeSizeSpy; signalName: "decodeSizeChanged" }
     function init() {
         failOnWarning(/Binding loop detected/);
         config.pendingOptions = null;
@@ -688,6 +689,61 @@ TestCase {
         }, 5000, "the opaque part of the image is painted after the fade");
         compare(composited.pixel(cornerX, cornerY), expectedCorner,
                 "the transparent corner still shows the theme");
+    }
+
+    function test_native_wallpaper_coalesces_resize_decode_requests() {
+        const path = Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString();
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {mode: "media", mediaPath: path, width: 160, height: 160});
+        verify(wallpaper !== null);
+        tryCompare(wallpaper, "mediaReady", true);
+        const still = findChild(wallpaper, "nativeWallpaperImage");
+        const gif = findChild(wallpaper, "nativeWallpaperGif");
+        const timer = findChild(wallpaper, "nativeWallpaperDecodeTimer");
+        compare(wallpaper.decodeSize, Qt.size(160, 160));
+        decodeSizeSpy.target = wallpaper;
+        decodeSizeSpy.clear();
+        for (let i = 1; i <= 60; ++i) {
+            wallpaper.width = 160 + i;
+            wallpaper.height = 160 + i * 2;
+        }
+        compare(decodeSizeSpy.count, 0, "intermediate geometry keeps the existing decoded size");
+        compare(still.sourceSize, Qt.size(160, 160));
+        verify(timer.running);
+        tryCompare(wallpaper, "decodeSize", Qt.size(220, 280));
+        compare(still.sourceSize, Qt.size(220, 280));
+        compare(gif.sourceSize, Qt.size(220, 280));
+        compare(decodeSizeSpy.count, 1, "only one final sourceSize change");
+        tryCompare(wallpaper, "mediaReady", true);
+        wallpaper.width = 300;
+        verify(timer.running);
+        wallpaper.mode = "theme";
+        verify(!timer.running);
+        compare(String(still.source), "");
+        compare(String(gif.source), "");
+        wallpaper.width = 350;
+        wait(160);
+        compare(decodeSizeSpy.count, 1, "inactive media performs no resize decoding");
+        wallpaper.mode = "media";
+        tryCompare(wallpaper, "decodeSize", Qt.size(350, 280));
+        tryCompare(wallpaper, "mediaReady", true);
+        compare(decodeSizeSpy.count, 2);
+        decodeSizeSpy.target = null;
+    }
+
+    function test_native_wallpaper_waits_for_nonzero_geometry() {
+        const wallpaper = createTemporaryObject(nativeWallpaper, test, {
+            mode: "media", mediaPath: Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString(),
+            width: 0, height: 0
+        });
+        verify(wallpaper !== null);
+        const still = findChild(wallpaper, "nativeWallpaperImage");
+        verify(!wallpaper.decodeReady);
+        compare(String(still.source), "");
+        wallpaper.width = 160;
+        compare(String(still.source), "");
+        wallpaper.height = 160;
+        tryCompare(wallpaper, "decodeSize", Qt.size(160, 160));
+        tryCompare(wallpaper, "mediaReady", true);
     }
 
     function test_native_wallpaper_weather_is_created_only_on_first_use() {

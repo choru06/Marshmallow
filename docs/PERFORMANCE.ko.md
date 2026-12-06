@@ -271,3 +271,29 @@ python3 -B tests/shell_components.py --require-runtime --suite spectrum_state --
 
 실기기에서 다중 출력, 출력 제거, 재생 정지, 창 가림과 reduced motion 상태의
 분석기/recorder 종료 및 CPU 사용량을 검증한다.
+
+## 배경 이미지/GIF 리사이즈 디코딩 요청 합치기
+
+Qt Quick Image.sourceSize를 변경하면 같은 URL이라도 이미지가 다시 로드된다.
+([Qt Quick 성능 가이드](https://doc.qt.io/qt-6/qtquick-performance.html)).
+독립 세션의 배경화면은 출력/미리 보기 크기와 디코딩 크기를 분리한다.
+유효한 미디어와 0보다 큰 가로·세로 크기가 처음 준비되면 즉시 읽고,
+이후 resize burst는 120ms 안정화 후 최종 크기만 제출한다.
+미디어 모드를 나가면 대기 중인 resize를 취소한다.
+원래의 3840px 축별 제한과 미리 보기 2배 배율, 비동기 이미지 읽기,
+PreserveAspectCrop, 밉맵 및 cache:false(GIF 전체 프레임 캐시 비활성화 포함)를
+유지한다. 장시간 연속 resize 중에는 기존 해상도로 표시하며,
+마지막 resize 후 최종 해상도를 요청한다. Qt의 실제 디코더가 소비하는
+최대 메모리 또는 GPU 텍스처 사용량의 상한을 보장하는 것은 아니다.
+
+확장 아일랜드 앨범 표지도 네이티브 창의 실제 presentationVisible을
+확인해 숨겨진 창에서 이미지 로딩을 요청하지 않도록 한다.
+
+합성 함수 검사: 60회 가로+세로 크기 변경(120개 distinct geometry event)을
+한 resize burst로 공급하면 기존 직접 바인딩에서 최대 120회 sourceSize
+변경에 해당하는 입력을 최종 1회 할당으로 통합한다. 실제 Qt 디코딩
+실행 횟수, 화질 및 GPU 성능은 별도 실측한다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite settings --suite island --suite ambient_motion
+```
