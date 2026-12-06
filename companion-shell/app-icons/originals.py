@@ -193,7 +193,7 @@ def original_icons(environment=None):
         for desktop in desktop_files(root / "applications"):
             try:
                 for name in desktop_icon_names(desktop):
-                    if name.startswith(("/", "file:///")):
+                    if name.startswith(("/", "file:///")) and name not in icons:
                         path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
                         if path.is_file():
                             icons[name] = path.as_uri()
