@@ -109,8 +109,9 @@ Shell.DeviceState {
         self.reader = self.transport.findChild(QObject, "bridgeWorker")
         self.assertIsNotNone(self.reader)
         self.owners = [QObject(), QObject(), QObject()]
-        QTest.qWait(10)
         self.assertEqual(self.reader.property("starts"), 1, "\n".join(self.warnings))
+        QTest.qWait(10)
+        self.assertEqual(self.reader.property("starts"), 1, "initial read must not be duplicated by a timer")
         self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
         self.assertEqual(value(self.reader, "environment"), {})
 

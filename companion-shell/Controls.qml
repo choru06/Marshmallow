@@ -3585,10 +3585,18 @@ Item {
                     Layout.fillWidth: true
                     // Keep the shared session state running, but construct its
                     // expensive UI only on disclosure or a direct clipboard request.
-                    active: !!controls.stateModel.sessionExtras && (visited || moreSection.expanded
-                        || Number(controls.stateModel.sessionExtrasRequest) > 0)
+                    active: false
                     visible: active
-                    property bool visited: false
+                    readonly property bool hasExtras: !!controls.stateModel.sessionExtras
+                    readonly property bool requested: moreSection.expanded
+                        || Number(controls.stateModel.sessionExtrasRequest) > 0
+                    function syncActivation() {
+                        const next = hasExtras && (active || requested);
+                        if (active !== next) active = next;
+                    }
+                    onHasExtrasChanged: syncActivation()
+                    onRequestedChanged: syncActivation()
+                    Component.onCompleted: syncActivation()
                     property int handledRequest: 0
                     property bool scrollPending: false
                     function revealRequested() {
@@ -3610,15 +3618,10 @@ Item {
                             controls.focusControl(item.extras.recording ? "clipboardHistorySearch" : "clipboardRecordingToggle");
                     }
                     onActiveChanged: if (!active) {
-                        visited = false;
                         handledRequest = 0;
                         scrollPending = false;
                     }
-                    onLoaded: Qt.callLater(() => {
-                        if (!sessionCard.item) return;
-                        sessionCard.visited = true;
-                        sessionCard.revealRequested();
-                    })
+                    onLoaded: Qt.callLater(sessionCard.revealRequested)
                     Connections {
                         target: controls.stateModel
                         ignoreUnknownSignals: true

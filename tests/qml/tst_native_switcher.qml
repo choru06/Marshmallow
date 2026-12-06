@@ -111,6 +111,19 @@ Item {
             tryVerify(() => inView(switcher.currentIndex));
         }
 
+        function test_same_turn_cancel_retains_the_first_panel() {
+            const loader = part("nativeSwitcherPanelLoader");
+            compare(loader.item, null);
+            compare(switcher.open(false, true), "opened");
+            const panel = loader.item;
+            verify(panel !== null);
+            compare(switcher.cancel(), "cancelled");
+            compare(loader.item, panel);
+            compare(switcher.open(false, true), "opened");
+            compare(loader.item, panel);
+            tryVerify(() => inView(switcher.currentIndex));
+        }
+
         function test_geometry_rotation_and_keyboard_commit() {
             show();
             compare(switcher.currentIndex, 1);

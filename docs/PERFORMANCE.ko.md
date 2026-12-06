@@ -319,3 +319,24 @@ python3 -B tests/shell_smoke.py --require-runtime --latency-report
 ```
 
 GPU와 전체 콜드 스타트, 실제 첫 Alt+Tab 시간은 별도 검증한다.
+
+## 12차: CI 회귀 및 빠른 토글의 수명 경합 정리
+
+11차 head 3aad79e의 CI는 7개 중 4개 성공/3개 실패였다.
+QML은 81개 suite 중 73개 성공, 8개 실패였고 DeviceState 초기화와
+start.sh 파일 목록 검사도 실패했다. 작업 중 main의 독립 수정이 브랜치에
+통합되어 b6a5ec1까지 진행된 것을 확인했다. 이 시점에 글꼴의 빈 source
+재설정 방지, 한국어 줄바꿈 테스트, 새 필수 파일 등록, 날씨 Loader의
+onLoaded 바인딩 루프 및 스펙트럼 deferred deletion 테스트 수정이
+이미 적용되어 있었으므로 덮어쓰지 않는다. 선택적 글꼴은 최초 로드된
+파일을 이후 설정 전환에서도 유지한다.
+
+추가로 DeviceState의 첫 읽기는 animation timer의 tick을 기다리지 않고
+Component.onCompleted에서 요청한다. 상세 구독/주기적 polling은 유지한다.
+제어 센터의 세션 카드와 창 전환기는 onLoaded 뒤 다음 turn에 visited를
+설정하는 대신 최초 명시 요청 시 active를 latch한다. 동일 이벤트 턴에서
+열고 닫아도 정상 패널을 즉시 파괴하지 않으며 세션 provider 제거는
+기존대로 카드 해제와 요청 상태 초기화를 수행한다. 공유 오디오로 전환할 때
+deferred deletion 전에 로컬 분석기 실행 요청을 즉시 끈다.
+초기 조회 중복 방지와 창 전환기 즉시 취소 후 재사용 테스트를 추가했다.
+새 head의 CI가 완료되지 않았으므로 실제 통과 여부는 미확인이다.

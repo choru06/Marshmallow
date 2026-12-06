@@ -134,6 +134,9 @@ Scope {
         const count = rows.length;
         currentIndex = count === 0 ? -1 : reverse ? count - 1
             : count > 1 && rows[0].active ? 1 : 0;
+        // Latch before showing; even a same-turn shortcut cancellation
+        // must not destroy the view before the exit transition.
+        panelLoader.active = true;
         shown = true;
         emptyClose.restart();
         return count > 0 ? "opened" : "empty";
@@ -226,12 +229,8 @@ Scope {
             objectName: "nativeSwitcherPanelLoader"
             anchors.fill: parent
             focus: true
-            property bool visited: false
-            active: visited || switcher.shown
-            onLoaded: {
-                Qt.callLater(() => { if (panelLoader.item) panelLoader.visited = true; });
-                if (switcher.shown) item.focusSelection();
-            }
+            active: false
+            onLoaded: if (switcher.shown) item.focusSelection()
             sourceComponent: FocusScope {
                 id: surface
                 objectName: "nativeSwitcher"
