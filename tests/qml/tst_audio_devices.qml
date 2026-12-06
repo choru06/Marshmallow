@@ -69,8 +69,10 @@ Item {
             Pipewire.preferredDefaultAudioSink = null;
             Pipewire.preferredDefaultAudioSource = null;
             state.verifyTimeout = 4000;
-            state.pending = null;
-            state.message = "";
+            state.clear(true);
+            state.clear(false);
+            state.outputMessage = "";
+            state.inputMessage = "";
             playerAudio.volume = 0.8;
             playerAudio.muted = false;
             micAudio.volume = 0.4;
@@ -107,47 +109,91 @@ Item {
             live();
             verify(state.select(true, root.hdmi));
             compare(Pipewire.preferredDefaultAudioSink, root.hdmi);
-            compare(state.pending.id, 41);
+            compare(state.outputRequest.id, 41);
             compare(state.defaultSinkId, 40, "nothing claims success before PipeWire reports it");
             Pipewire.defaultAudioSink = root.hdmi;
-            compare(state.pending, null);
-            compare(state.message, "");
+            compare(state.outputRequest, null);
+            compare(state.outputMessage, "");
             verify(!state.select(true, root.hdmi), "the current device is not chosen again");
             verify(!state.select(true, root.nullSink), "a virtual node cannot be chosen from here");
             verify(!state.select(false, root.speaker), "an output is not a microphone");
             verify(state.select(false, root.headset));
             compare(Pipewire.preferredDefaultAudioSource, root.headset);
             Pipewire.defaultAudioSource = root.headset;
-            compare(state.pending, null);
+            compare(state.inputRequest, null);
         }
 
         function test_unanswered_choice_fails_honestly() {
             live();
             state.verifyTimeout = 60;
             verify(state.select(true, root.buds));
-            verify(state.pendingOutput);
-            tryVerify(() => state.pending === null, 1000);
-            verify(state.message.indexOf("바뀌지 않았습니다") >= 0, state.message);
-            verify(state.message.indexOf("무선 이어폰") >= 0);
-            verify(state.messageForOutput);
+            verify(state.outputRequest);
+            tryVerify(() => state.outputRequest === null, 1000);
+            verify(state.outputMessage.indexOf("바뀌지 않았습니다") >= 0, state.outputMessage);
+            verify(state.outputMessage.indexOf("무선 이어폰") >= 0);
             compare(state.defaultSinkId, 40);
             verify(state.select(false, root.headset));
-            tryVerify(() => state.pending === null, 1000);
-            verify(state.message.indexOf("마이크가 바뀌지") >= 0, state.message);
-            verify(!state.messageForOutput);
+            tryVerify(() => state.inputRequest === null, 1000);
+            verify(state.inputMessage.indexOf("마이크가 바뀌지") >= 0, state.inputMessage);
+            verify(state.outputMessage.includes("무선 이어폰"), "input failure does not erase output failure");
         }
 
         function test_unplug_or_pipewire_loss_while_waiting() {
             live();
             verify(state.select(true, root.buds));
             Pipewire.nodes = {values: root.everything.filter(node => node !== root.buds)};
-            compare(state.pending, null);
-            verify(state.message.indexOf("분리") >= 0, state.message);
+            compare(state.outputRequest, null);
+            verify(state.outputMessage.indexOf("분리") >= 0, state.outputMessage);
             verify(state.select(true, root.hdmi));
-            compare(state.message, "", "a new choice clears the old failure");
+            compare(state.outputMessage, "", "a new choice clears the old failure");
             Pipewire.ready = false;
-            compare(state.pending, null);
-            verify(state.message.indexOf("PipeWire") >= 0);
+            compare(state.outputRequest, null);
+            verify(state.outputMessage.indexOf("PipeWire") >= 0);
+        }
+
+        function test_concurrent_output_and_input_have_independent_confirmation() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            const audio = panel.audio;
+            audio.verifyTimeout = 100;
+            const out = findChild(panel, "audioDeviceOutput_41");
+            const input = findChild(panel, "audioDeviceInput_51");
+            verify(audio.select(true, root.hdmi));
+            verify(audio.select(false, root.headset));
+            compare(out.status, "바꾸는 중…");
+            compare(input.status, "바꾸는 중…");
+            verify(!audio.select(true, root.speaker), "current output does not cancel an in-flight choice");
+            verify(!audio.select(false, root.headset), "repeated request does not restart the deadline");
+            Pipewire.defaultAudioSource = root.headset;
+            compare(input.status, "사용 중");
+            compare(out.status, "바꾸는 중…");
+            compare(audio.inputRequest, null);
+            tryVerify(() => findChild(panel, "audioOutputMessage").visible, 1000);
+            verify(!findChild(panel, "audioInputMessage").visible);
+            compare(audio.defaultSinkId, 40);
+        }
+
+        function test_concurrent_failures_and_directional_retry() {
+            live();
+            state.verifyTimeout = 80;
+            verify(state.select(true, root.buds));
+            verify(state.select(false, root.headset));
+            Pipewire.nodes = {values: root.everything.filter(node => node !== root.buds)};
+            compare(state.outputRequest, null);
+            verify(state.outputMessage.includes("분리"));
+            compare(state.inputRequest.id, 51);
+            tryVerify(() => state.inputRequest === null, 1000);
+            verify(state.inputMessage.includes("마이크가 바뀌지"));
+            verify(state.outputMessage.includes("분리"));
+            verify(state.select(true, root.hdmi));
+            compare(state.outputMessage, "");
+            verify(state.inputMessage.includes("마이크가 바뀌지"));
+            verify(state.select(false, root.headset));
+            Pipewire.ready = false;
+            compare(state.outputRequest, null);
+            compare(state.inputRequest, null);
+            verify(state.outputMessage.includes("PipeWire"));
+            verify(state.inputMessage.includes("PipeWire"));
         }
 
         function test_device_labels_and_kinds() {
