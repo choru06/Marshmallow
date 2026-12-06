@@ -3,6 +3,7 @@ import QtQml
 // Tests explicitly finish streams and the process to exercise either signal order.
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool stdinEnabled: false
     property var writes: []

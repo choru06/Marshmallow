@@ -38,7 +38,7 @@ def call(obj, method, *args):
     # Production callers pass JavaScript arrays. A Python list in QVariant is a
     # Qt sequence wrapper, for which Array.isArray correctly returns false.
     engine = QQmlEngine.contextForObject(obj).engine()
-    args = [engine.evaluate(json.dumps(arg)) if isinstance(arg, (list, dict)) else arg for arg in args]
+    args = [engine.evaluate("(" + json.dumps(arg) + ")") if isinstance(arg, (list, dict)) else arg for arg in args]
     return variant(QMetaObject.invokeMethod(obj, method, Q_RETURN_ARG("QVariant"),
                    *[Q_ARG("QVariant", arg) for arg in args]))
 
@@ -59,6 +59,7 @@ class BridgeProcessTests(unittest.TestCase):
         (io / "Process.qml").write_text('''import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool failStart: false
     property QtObject stdout
@@ -241,6 +242,18 @@ QtObject {
         self.assertFalse(call(self.request, "start", ["second"]))
         self.assertEqual(self.worker.property("starts"), 1)
         self.assertEqual(variant(self.worker.property("command")), ["first", "argument"])
+        self.finish('{"ok":true}')
+
+    def test_private_environment_is_scoped_to_one_request(self):
+        payload = {"MARSHMALLOW_RDP_PAYLOAD": "fixture-only"}
+        self.assertTrue(call(self.request, "startWithEnvironment", ["first"], payload))
+        self.assertEqual(variant(self.worker.property("environment")), payload)
+        self.assertFalse(call(self.request, "startWithEnvironment", ["second"], {"OTHER": "ignored"}))
+        self.assertEqual(variant(self.worker.property("environment")), payload)
+        self.finish('{"ok":true}')
+        self.assertEqual(variant(self.worker.property("environment")), {})
+        self.start(["second"])
+        self.assertEqual(variant(self.worker.property("environment")), {})
         self.finish('{"ok":true}')
 
     def test_invalid_commands_do_not_acquire_busy_state(self):

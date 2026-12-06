@@ -48,6 +48,10 @@ class StandaloneInstallTests(unittest.TestCase):
                 self.write(name, "fixture\n")
         for name in ("touch_session.py", "manage.py"):
             shutil.copy2(ROOT / name, self.source / name)
+        shutil.copy2(ROOT / "apps/__init__.py", self.source / "apps/__init__.py")
+        shutil.copytree(ROOT / "apps/native", self.source / "apps/native",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "tests"))
+        shutil.copy2(ROOT / "source/design.json", self.source / "source/design.json")
         self.write("companion-shell/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
         self.write("companion-shell/standalone/start.sh", "#!/bin/sh\nexit 0\n", executable=True)
         self.daemon = self.source / "build/standalone-rust/release/marshmallow-daemon"
@@ -106,6 +110,69 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertTrue(self.plasma.bundle.is_dir())
         self.assertEqual(kwinrc.read_text(), "user-owned configuration\n")
         self.assertFalse(self.calls.exists())
+
+    def test_native_package_and_managed_launcher_lifecycle(self):
+        self.build()
+        self.cli("install", "--standalone")
+        self.assertFalse(self.standalone.task_manager.exists())
+        self.assertFalse(self.standalone.base.exists())
+        self.cli("install", "--standalone", "--apply")
+        bundle = self.standalone.bundle
+        self.assertTrue((bundle / "apps/native/qml/Processes.qml").is_file())
+        self.assertTrue((bundle / "source/design.json").is_file())
+        self.assertFalse((bundle / "apps/native/tests").exists())
+        self.assertFalse(self.standalone.task_manager.exists())
+        self.cli("install", "--standalone", "--task-manager", "--apply")
+        entry = self.standalone.task_manager
+        self.assertIn("Path=" + str(bundle), entry.read_text())
+        self.assertIn("X-Marshmallow-Managed=standalone", entry.read_text())
+        receipt = json.loads(self.standalone.receipt.read_bytes())
+        self.assertEqual(set(receipt["units"]), {"bundle", "task-manager"})
+        self.build("daemon-v2")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(set(json.loads(self.standalone.receipt.read_bytes())["units"]), {"bundle", "task-manager"})
+        self.cli("remove", "--apply", installed=True)
+        self.assertFalse(entry.exists())
+        self.assertFalse(bundle.exists())
+
+    def test_manual_launcher_conflict_and_user_edits_preserved(self):
+        self.build()
+        entry = self.standalone.task_manager
+        entry.parent.mkdir(parents=True)
+        entry.write_text("manual")
+        self.cli("install", "--standalone", "--task-manager", "--apply", code=1)
+        self.assertEqual(entry.read_text(), "manual")
+        self.assertFalse(self.standalone.bundle.exists())
+        entry.unlink()
+        self.cli("install", "--standalone", "--task-manager", "--apply")
+        entry.write_text("edited")
+        self.build("daemon-v2")
+        self.cli("update", "--standalone", "--apply")
+        self.assertEqual(entry.read_text(), "edited")
+        self.assertNotIn("task-manager", json.loads(self.standalone.receipt.read_bytes())["units"])
+        self.cli("remove", "--apply", installed=True)
+        self.assertEqual(entry.read_text(), "edited")
+
+    def test_native_app_guard_blocks_update_and_remove(self):
+        from apps.native.native_package import installed_bundle_guard
+        self.build()
+        self.cli("install", "--standalone", "--task-manager", "--apply")
+        receipt = self.standalone.receipt.read_bytes()
+        self.build("daemon-v2")
+        with installed_bundle_guard(self.standalone.bundle):
+            self.cli("update", "--standalone", "--apply", code=1)
+            self.cli("remove", "--standalone", "--apply", code=1)
+            self.assertEqual(self.standalone.receipt.read_bytes(), receipt)
+            self.assertFalse(self.standalone.journal.exists())
+        self.cli("update", "--standalone", "--apply")
+        self.cli("remove", "--standalone", "--apply")
+
+    def test_missing_native_runtime_and_plasma_option_rejected(self):
+        self.build()
+        self.cli("install", "--task-manager", "--apply", code=2)
+        (self.source / "apps/native/process_intel.py").unlink()
+        self.cli("install", "--standalone", "--apply", code=1)
+        self.assertFalse(self.data.exists())
 
     def test_plasma_only_modules_are_not_copied_or_fingerprinted(self):
         omitted = ("companion-shell/NotificationAction.qml", "companion-shell/ClockWindowState.qml",

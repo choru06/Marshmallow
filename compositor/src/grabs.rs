@@ -150,10 +150,20 @@ pub struct ResizeStart {
     pub start: PointerGrabStartData<State>,
 }
 
+/// One active move session. Preview and drop use this exact same candidate.
+pub struct DragSnap {
+    pub window: Window,
+    pub start: Point<f64, Logical>,
+    pub pointer: Point<f64, Logical>,
+}
+
 pub struct MoveGrab {
     start: PointerGrabStartData<State>,
     window: Window,
     initial_location: Point<i32, Logical>,
+    // Retain the pre-drag floating size even before a restore configure is acked.
+    original: Rectangle<i32, Logical>,
+    canceled: bool,
 }
 
 impl PointerGrab<State> for MoveGrab {
@@ -166,9 +176,19 @@ impl PointerGrab<State> for MoveGrab {
     ) {
         // No client has pointer focus while the grab is active.
         handle.motion(state, None, event);
+        if self.canceled || !state.can_move_floating(&self.window)
+            || !state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+        {
+            self.canceled = true;
+            state.clear_drag_snap();
+            return;
+        }
+        if let Some(drag) = &mut state.drag_snap {
+            drag.pointer = event.location;
+        }
         let delta = event.location - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let location = keep_reachable(wanted, self.window.geometry().size, state.usable_area());
+        let location = keep_reachable(wanted, self.original.size, state.usable_area());
         state.space.map_element(self.window.clone(), location, true);
         state.needs_redraw = true;
     }
@@ -176,7 +196,20 @@ impl PointerGrab<State> for MoveGrab {
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
         handle.button(state, event);
         if handle.current_pressed().is_empty() {
+            let target = if self.canceled {
+                None
+            } else {
+                state.drag_snap_candidate(&self.window).map(|(side, _)| side)
+            };
+            let window = self.window.clone();
+            let original = self.original;
+            // Finish the grab first; no snap on cancellation or an intermediate
+            // button release. The normal motion path remains floating.
+            state.clear_drag_snap();
             handle.unset_grab(self, state, event.serial, event.time, true);
+            if let Some(side) = target {
+                state.snap_window_from_drag(&window, side, original);
+            }
         }
     }
 
@@ -184,7 +217,9 @@ impl PointerGrab<State> for MoveGrab {
         &self.start
     }
 
-    fn unset(&mut self, _state: &mut State) {}
+    fn unset(&mut self, state: &mut State) {
+        state.clear_drag_snap();
+    }
 
     forward_pointer_grab_methods!();
 }
@@ -297,15 +332,20 @@ impl State {
         };
         // A delayed client move request must not remap a hidden window,
         // including one that was maximized before show-desktop.
-        if self.stack.is_minimized(&window)
+        if self.lock.is_locked() || !self.stack.contains(&window)
+            || self.stack.is_minimized(&window)
             || self.space.element_location(&window).is_none()
-            || self.top_fullscreen_window().as_ref() == Some(&window)
+            || window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))
         {
             return;
         }
+        let Some(original) = self.floating_drag_geometry(&window) else {
+            return;
+        };
+        clear_resize_tracking(&window);
         if self.is_snapped(&window) {
-            let restored = self.unsnap_window(&window);
-            let width = restored.map(|rect| rect.size.w).unwrap_or_else(|| window.geometry().size.w);
+            self.unsnap_window(&window);
+            let width = original.size.w;
             let usable = self.usable_area();
             let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
             self.space.map_element(window.clone(), location, true);
@@ -315,7 +355,7 @@ impl State {
         {
             // Dragging a maximized window restores it under the pointer.
             self.set_maximized(&window, false);
-            let width = window.geometry().size.w;
+            let width = original.size.w;
             let usable = self.usable_area();
             let location = Point::from((start.location.x as i32 - width / 2, usable.loc.y));
             self.space.map_element(window.clone(), location, true);
@@ -324,12 +364,20 @@ impl State {
             return;
         };
         self.activate_window(&window);
+        let drag = DragSnap {
+            window: window.clone(),
+            start: start.location,
+            pointer: start.location,
+        };
         let grab = MoveGrab {
             start,
             window,
             initial_location,
+            original,
+            canceled: false,
         };
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.drag_snap = Some(drag);
     }
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {

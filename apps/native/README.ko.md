@@ -122,3 +122,15 @@ NVIDIA 장치가 발견된 경우에만 별도의 '선택한 프로세스 NVIDIA
 ### Intel 장치 전체 엔진/전용 VRAM 상세 (실험)
 
 'Intel 상세 1회 조회'는 PCI의 i915/Xe 장치 최대 4개, 물리 엔진 최대 32개씩에 한정합니다. Linux x86-64/aarch64의 DRM UAPI와 perf PMU를 사용합니다. i915 busy ns는 실행 시간 대비, Xe active/total ticks는 같은 perf group의 변화량 비율입니다. 멀티플렉싱·카운터 역행·권한 거부·미지원은 미확인. 단일 장치 전체 %를 임의 합산하지 않습니다. 전용 VRAM은 DRM 메모리 region의 로컬 용량만 집계하며 i915의 unallocated 및 Xe의 used가 권한 때문에 숨겨질 수 있어 0으로 보이는 사용량도 미확인으로 처리합니다. 통합 GPU의 공유 시스템 RAM은 VRAM이 아닙니다. 외부 도구/관리자 권한 획득/커널 설정 변경 없이 현재 권한만 사용합니다. 일반 조회는 이 상세 경로를 호출하지 않으며 다음 일반 갱신에서 값이 초기화됩니다. 실제 하드웨어 및 커널별 검증 필요.
+
+### 독립 셸 설치 번들에서 작업 관리자 실행
+
+새 독립 셸 배포본은 앱의 Python/QML/공통 디자인 토큰을 설치 번들에 포함합니다. 테스트·캐시 제외. 설치 및 업데이트는 기존 `touch_session.py`를 사용하며 시스템 Python의 Qt 의존성은 자동 설치하지 않습니다. 배포판에서 /usr/bin/python3와 호환되는 PySide6(QtQuick/QtQuickControls2)를 준비하고 아래처럼 확인하세요.
+
+```sh
+/usr/bin/python3 -E -s -c 'from PySide6 import QtQuick, QtQuickControls2'
+python3 touch_session.py install --standalone --task-manager
+python3 touch_session.py install --standalone --task-manager --apply
+```
+
+런처는 명시적 옵션이며 설치된 번들의 절대 경로를 사용합니다. 기본 설치는 앱 코드만 포함하고 앱 메뉴를 수정하지 않습니다. 기존 수동 등록 파일은 자동 인수하지 않으므로 먼저 원래 체크아웃·Python에서 직접 제거하세요. 관리 런처는 기존 영수증에 등록되며 update/remove/recover의 대상입니다. 사용자 변경은 보존됩니다. 기존 설치는 새 배포본으로 update 후 install --standalone --task-manager --apply를 실행합니다. 등록 자체는 Qt 의존성 설치 또는 GUI 실행 성공을 보장하지 않습니다. 설치 위치는 기존 Desktop Entry와 같은 절대 ASCII 경로 제한을 적용합니다. 설치된 네이티브 앱이 공유하는 디렉터리 잠금 때문에 실행 중에는 설치/업데이트/제거/복구 적용이 거절됩니다. 모든 앱을 종료한 뒤 다시 실행하세요. 소스 체크아웃 런처 및 기존 프로필의 단축키는 자동 변환하지 않습니다.

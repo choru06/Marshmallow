@@ -215,6 +215,34 @@ test('copy returns full plain title and body without opening links or actions', 
 });
 
 
+test('app popup mute preserves critical alerts, other apps and nontransient history', () => {
+    const mail = {id:1,appName:"  메일  앱 ",urgency:1};
+    const transient = {id:2,appName:"메일 앱",urgency:1,transient:true};
+    const critical = {id:3,appName:"메일 앱",urgency:2};
+    const other = {id:4,appName:"메신저",urgency:1};
+    const anonymous = {id:5,appName:"",summary:"메일 앱",urgency:1};
+    const muted = policy.changeMutedApps([], "메일 앱", true);
+    assert.deepEqual(Array.from(muted),["메일 앱"]);
+    assert.equal(policy.muteKey(mail.appName),"메일 앱");
+    assert.equal(policy.muteKey("a".repeat(129)),"");
+    assert.equal(policy.muteKey("bad\u0000name"),"");
+    assert.equal(policy.changeMutedApps(muted,"",true),muted);
+    assert.equal(policy.changeMutedApps(muted,"메일 앱",true),muted);
+    const plan = policy.suppressedPopups([mail,transient,critical,other,anonymous],2,false,muted);
+    assert.deepEqual(Array.from(plan.retained),[critical,other,anonymous]);
+    assert.deepEqual(Array.from(plan.expire),[transient]);
+    assert.deepEqual(Array.from(policy.popupPlan([critical,other],mail,4,2,false,muted).retained),[critical,other]);
+    assert.deepEqual(Array.from(policy.popupPlan([critical,other],transient,4,2,false,muted).expire),[transient]);
+    assert.deepEqual(Array.from(policy.popupPlan([other],anonymous,4,2,false,muted).retained),[anonymous,other]);
+    assert.deepEqual(Array.from(policy.popupPlan([other],critical,4,2,true,muted).retained),[critical]);
+    assert.deepEqual(Array.from(policy.changeMutedApps(muted,"메일 앱",false)),[]);
+    const full=Array.from({length:32},(_,i)=>"App "+i);
+    assert.equal(policy.changeMutedApps(full,"New app",true),full);
+    assert.deepEqual(Array.from(policy.changeMutedApps(["__proto__"],"__proto__",false)),[]);
+    assert.deepEqual(Array.from(muted),["메일 앱"]);
+});
+
+
 test('unread history composes with app and text filters without mutating or acknowledging notes', () => {
     const a = {id:1,summary:'회의',body:'PDF'};
     const b = {id:2,summary:'회의',body:'PDF'};
