@@ -203,3 +203,12 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 창 닫기에서 worker 취소 요청 후 앱 이벤트 루프 종료 시 남은 worker 완료를 기다려 bundle guard 수명 보존. 강제 종료/커널 I/O deadline 없음. QML load 실패 경로도 host 정리 수행.
 - --check-runtime(작업 관리자 전용)으로 실제 QML 로드 및 warning 확인 후 종료, Qt import 실패 진단. 실제 standalone sources/copy_payload로 구성한 임시 설치 번들에서 Qt CI interpreter로 subprocess 실행, exclusive lock 차단 및 내용/권한 불변 검증. 실제 설치 메뉴와 Wayland 검증은 별도.
 - 검증: 로컬 일반 사용자 신규 3개 실패 재현 후 10/10 PASS. Qt worker drain 및 설치된 번들 smoke는 신규 CI 테스트로 추가, 로컬 PySide6/전체 checkout 부재로 미실행. 기존 설치 통합 테스트/CI 결과는 아직 확인되지 않음.
+
+## 18. OS-08 1단계: 반복 시작 실패 차단 및 진단 전용 안전 모드
+
+- 목표: 기존 session_supervisor(컴포지터 수명)·데몬 backoff·doctor·설정 rescue와 중복 없이 독립 셸의 초기 반복 종료를 제한. 기준 main 471424f0, 기존 열린 PR #268~275의 모션/외형/프로세스 탐색/캡처와 범위 분리.
+- 기본 정책: 사용자 소유 Wayland socket device/inode/ctime의 해시 단위, 30초 이내 비정상 종료 3회/120초. 정상/의도적 신호/장기 실행은 연속 실패 해제, 오래된 기록 제외. 일반 --run 거절 76, 중복 실행 75, --retry 1회 수동 재시도. 자동 재실행/자동 설정 초기화 없음.
+- --recovery-status 읽기 전용 ready/blocked/active, active count null. --safe-mode는 기존 doctor의 TTY 가능 진단 전용; 그래픽 복구 셸/잠금 해제 아님. --check/--probe 유지.
+- XDG_RUNTIME_DIR 사용자 소유 및 private, 디렉터리 FD/no-follow/비차단 flock, 최대 1KiB state 및 monotonic timestamp 3개, fsync+원자 교체, 손상 기록 보존. 자식 직접 소유 및 SIGTERM 전달만, SIGKILL 없음. 외부 명령 임의 인자/창·사용자 설정·로그 수집 없음.
+- 검증: 로컬 일반 사용자 guard 8/8 + launcher integration 2/2, 총 10/10 PASS, standalone start.sh sh -n. 기존 launcher fixture를 실제 Python 및 private runtime에 맞게 수정. 실제 Quickshell/Wayland 및 전체 CI 미실행.
+- 제한: 같은 Wayland 소켓 생존 기간의 초기 종료 관측; 진입점 이전 preflight, guard 자체 SIGKILL, compositor 재생성, 직접 우회 실행은 보호 범위 밖. 다음 단계: 최소 그래픽 복구 화면(인증 우회 없음), 명시적 설정 snapshot/복원, 업데이트 상태와 복구 경로 연결, 실제 Wayland 검증.
