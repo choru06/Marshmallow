@@ -175,3 +175,12 @@ function markRead(notes, order, readOrder, targets) {
     }
     return next;
 }
+
+
+// The read filter is a view over existing history, not an acknowledgement.
+// Unknown read state must never be presented as unread.
+function filterHistory(entries, app, terms, unreadOnly, order, readOrder) {
+    return entries.filter(entry => (!app || entry.app === app)
+        && matchesSearch(entry.searchText, terms)
+        && (!unreadOnly || (readOrder != null && isUnread(entry.note, order, readOrder))));
+}

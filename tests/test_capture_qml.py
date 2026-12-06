@@ -1089,6 +1089,36 @@ QtObject {
         self.assertFalse(notice.isVisible())
         self.assertTrue(self.button("captureStatus").isVisible())
 
+    def test_retry_survives_panel_recreation_but_never_changes_output(self):
+        self.state.setProperty("standaloneMode", True)
+        self.panel.setProperty("requestingOutput", "DP-1")
+        self.assertTrue(call(self.state, "startForOutput", "current", 0, False, "DP-1"))
+        self.timer("captureSettle")
+        self.complete(raw='{"ok":false,"message":"저장 실패"}', code=1)
+        QTest.qWait(30)
+        self.assertTrue(self.button("captureRetry").isVisible())
+        # Replace the actual panel instance as the shell does after hiding it.
+        old = self.panel
+        old.setParentItem(None)
+        self.panel = self.create("CapturePanel.qml", {"theme": self.theme, "captureState": self.state,
+                                                     "requestingOutput": "DP-2"})
+        self.panel.setParentItem(self.window.contentItem())
+        self.panel.setSize(self.window.size())
+        self.scroller = self.panel.findChild(QObject, "captureScroller")
+        QTest.qWait(30)
+        self.assertFalse(self.button("captureRetry").isVisible())
+        self.panel.setProperty("requestingOutput", "DP-1")
+        QTest.qWait(30)
+        self.assertTrue(self.button("captureRetry").isVisible())
+        self.click("captureDelay_3")
+        self.assertFalse(self.button("captureRetry").isVisible())
+        self.click("captureDelay_0")
+        self.assertTrue(self.button("captureRetry").isVisible())
+        self.click("captureRetry")
+        self.assertEqual(self.state.property("captureOutput"), "DP-1")
+        self.assertTrue(self.state.property("busy"))
+        call(self.state, "cancel")
+
     def test_failed_capture_offers_retry_but_cancel_does_not(self):
         QTest.qWait(30)
         self.assertFalse(self.button("captureRetry").isVisible())

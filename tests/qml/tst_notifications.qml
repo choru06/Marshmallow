@@ -163,6 +163,85 @@ Item {
             compare(list.count,2);
             compare(root.dismissCalls,0);
         }
+        function test_unread_filter_composes_with_search_and_app_without_dismissal() {
+            const first = root.note(1), second = root.note(2), third = root.note(3);
+            first.appName = "메일";
+            first.summary = "회의 PDF";
+            second.appName = "메일";
+            second.summary = "회의 PDF";
+            third.appName = "채팅";
+            third.summary = "다른 알림";
+            notificationCenter.list = [first, second, third];
+            notificationCenter.arrivalOrder = ({1:3,2:2,3:1});
+            notificationCenter.readOrder = ({1:3});
+            const history = createTemporaryObject(historyComponent, root, {width:280,height:480});
+            verify(!!history);
+            waitForRendering(history);
+            const toggle = findChild(history,"notificationUnreadToggle");
+            const list = findChild(history,"notificationHistory");
+            const clear = findChild(history,"notificationClearAll");
+            const mark = findChild(history,"notificationMarkRead");
+            verify(!!toggle && !!list && !!clear && !!mark);
+            verify(toggle.visible && toggle.width >= 48 && toggle.height >= 48);
+            compare(list.count,3);
+            mouseClick(clear);
+            tryCompare(clear,"armed",true);
+            mouseClick(toggle);
+            tryCompare(history,"unreadOnly",true);
+            tryCompare(list,"count",2);
+            verify(toggle.Accessible.checked);
+            verify(!clear.armed && !clear.visible);
+            history.selectedApp = "메일";
+            tryCompare(list,"count",1);
+            list.forceLayout();
+            const kept = list.itemAtIndex(0);
+            verify(!!kept);
+            compare(kept.note,second);
+            history.openSearch();
+            const field = findChild(history,"notificationSearch");
+            verify(!!field);
+            field.text = "회의 ＰＤＦ";
+            tryCompare(list,"count",1);
+            compare(list.itemAtIndex(0),kept);
+            verify(!mark.visible);
+            keyClick(Qt.Key_Escape);
+            tryCompare(field,"text","");
+            keyClick(Qt.Key_Escape);
+            tryCompare(history,"searchOpen",false);
+            verify(history.unreadOnly);
+            // Read acknowledgement from a different output updates the view.
+            notificationCenter.readOrder = ({1:3,2:2});
+            tryCompare(list,"count",0);
+            verify(findChild(history,"notificationEmptyMessage").text.includes("읽지 않은"));
+            verify(toggle.visible);
+            // A replacement with the same ID but a new delivery is unread.
+            notificationCenter.arrivalOrder = ({1:4,2:2,3:1});
+            tryCompare(list,"count",1);
+            list.forceLayout();
+            compare(list.itemAtIndex(0).note,first);
+            tryCompare(mark,"visible",true);
+            mark.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            tryCompare(list,"count",0);
+            tryCompare(toggle,"activeFocus",true);
+            compare(notificationCenter.readOrder[1],4);
+            verify(notificationCenter.readOrder[3] === undefined);
+            keyClick(Qt.Key_Escape);
+            tryCompare(history,"unreadOnly",false);
+            tryCompare(list,"count",2);
+            verify(clear.visible);
+            compare(notificationCenter.list.length,3);
+            compare(root.dismissCalls,0);
+        }
+        function test_unread_filter_is_not_offered_when_read_state_is_unavailable() {
+            notificationCenter.list = [root.note(1)];
+            const history = createTemporaryObject(historyComponent, root);
+            verify(!!history);
+            const toggle = findChild(history,"notificationUnreadToggle");
+            verify(!!toggle);
+            verify(!toggle.visible);
+            compare(findChild(history,"notificationHistory").count,1);
+        }
         function test_touch_tracks_finger_then_commits_without_activation() {
             const card = makeCard();
             const seq = touchEvent(card);
