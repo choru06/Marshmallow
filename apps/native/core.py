@@ -22,12 +22,21 @@ def _read(name):
     return json.loads((ROOT / "source" / name).read_text(encoding="utf-8"))
 
 
+def _linear_channel(x):
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+
+# Every accepted color is #RRGGBB. Precompute the 256 possible channel
+# conversions, retaining the same arithmetic and summation order.
+_LINEAR_CHANNELS = tuple(_linear_channel(value / 255) for value in range(256))
+
+
 def luminance(color):
     if not isinstance(color, str) or not HEX.fullmatch(color):
         raise ValueError("Invalid color")
-    channels = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
-    linear = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in channels]
-    return sum(x * w for x, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+    return sum((_LINEAR_CHANNELS[int(color[1:3], 16)] * 0.2126,
+                _LINEAR_CHANNELS[int(color[3:5], 16)] * 0.7152,
+                _LINEAR_CHANNELS[int(color[5:7], 16)] * 0.0722))
 
 
 def contrast(a, b):
