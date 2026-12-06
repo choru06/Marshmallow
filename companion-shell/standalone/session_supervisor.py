@@ -19,6 +19,9 @@ import tempfile
 import time
 
 COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri")
+MAX_CLIENTS = 8
+REQUEST_TIMEOUT = 0.25
+MAX_REQUEST = 32
 
 
 def runtime_directory(value):
@@ -31,22 +34,18 @@ def runtime_directory(value):
     return path
 
 
-def read_request(connection, timeout=0.25):
-    """Read one bounded newline frame despite arbitrary stream fragmentation."""
-    data = bytearray()
-    expires = time.monotonic() + timeout
-    while len(data) < 32:
-        remaining = expires - time.monotonic()
-        if remaining <= 0:
-            return None
-        connection.settimeout(remaining)
-        chunk = connection.recv(32 - len(data))
-        if not chunk:
-            return None
-        data.extend(chunk)
-        if b"\n" in data:
-            return bytes(data) if data.count(b"\n") == 1 and data.endswith(b"\n") else None
-    return None
+def read_request(connection, data):
+    """Consume one available chunk; distinguish incomplete and invalid frames."""
+    try:
+        chunk = connection.recv(MAX_REQUEST - len(data))
+    except BlockingIOError:
+        return False, None
+    if not chunk:
+        return True, None
+    data.extend(chunk)
+    if b"\n" in data:
+        return True, bytes(data) if data.count(b"\n") == 1 and data.endswith(b"\n") else None
+    return len(data) >= MAX_REQUEST, None
 
 
 def supervise(command, runtime, *, stop_timeout=8):
@@ -58,7 +57,7 @@ def supervise(command, runtime, *, stop_timeout=8):
             server.bind(endpoint)
             os.chmod(endpoint, 0o600)
             server.listen(4)
-            server.settimeout(0.25)
+            server.setblocking(False)
             child = None
             stopping_since = None
             stop_requested = False
@@ -85,6 +84,12 @@ def supervise(command, runtime, *, stop_timeout=8):
             wake_writer.setblocking(False)
             selector.register(server, selectors.EVENT_READ)
             selector.register(wake_reader, selectors.EVENT_READ)
+            clients = {}
+
+            def close_client(connection):
+                clients.pop(connection)
+                selector.unregister(connection)
+                connection.close()
             old_fd = signal.set_wakeup_fd(wake_writer.fileno(), warn_on_full_buffer=False)
             stack.callback(signal.set_wakeup_fd, old_fd)
             for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGCHLD):
@@ -99,7 +104,10 @@ def supervise(command, runtime, *, stop_timeout=8):
                         terminate()
                     if child.poll() is not None:
                         break
-                    ready = {key.fileobj for key, _ in selector.select()}
+                    # Only incomplete clients need a timer. Idle sessions
+                    # still sleep indefinitely until an FD or signal is ready.
+                    timeout = max(0, min(deadline for deadline, _ in clients.values()) - time.monotonic()) if clients else None
+                    ready = {key.fileobj for key, _ in selector.select(timeout)}
                     if wake_reader in ready:
                         # A full buffer already guarantees a wakeup. One bounded
                         # read is enough; any remaining bytes wake the next wait.
@@ -108,30 +116,30 @@ def supervise(command, runtime, *, stop_timeout=8):
                         terminate()
                     if child.poll() is not None:
                         break
-                    if server not in ready:
-                        continue
-                    try:
-                        connection, _ = server.accept()
-                    except socket.timeout:
-                        continue
-                    with connection:
-                        connection.settimeout(0.25)
+                    # Handle already accepted peers before admitting another.
+                    # Each receives one bounded read per selector iteration.
+                    for connection, (deadline, data) in list(clients.items()):
+                        if time.monotonic() >= deadline:
+                            close_client(connection)
+                            continue
+                        if connection not in ready:
+                            continue
+                        if stop_requested:
+                            terminate()
+                        if child.poll() is not None:
+                            break
+                        done = True
                         try:
-                            pid, uid, gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
-                            if uid != os.getuid():
+                            done, request = read_request(connection, data)
+                            if not done:
                                 continue
-                            request = read_request(connection)
-                            if stop_requested:
-                                terminate()
                             if request == b"status\n":
                                 connection.sendall(status())
                             elif request == b"probe\n" and stopping_since is None:
                                 connection.sendall(b"ready\n")
                             elif request == b"logout\n" and stopping_since is None:
-                                # Acknowledge the request, not completion. The
-                                # compositor receives SIGTERM only once.
-                                # Losing the acknowledgement must not cancel an
-                                # already validated logout request.
+                                # Losing the acknowledgement must not cancel
+                                # an already validated, one-shot logout.
                                 try:
                                     connection.sendall(b"accepted\n")
                                 finally:
@@ -139,9 +147,33 @@ def supervise(command, runtime, *, stop_timeout=8):
                             else:
                                 connection.sendall(b"denied\n")
                         except (OSError, ValueError):
-                            continue
+                            done = True
+                        finally:
+                            if done:
+                                close_client(connection)
+                    if child.poll() is not None or server not in ready:
+                        continue
+                    try:
+                        connection, _ = server.accept()
+                    except BlockingIOError:
+                        continue
+                    admitted = False
+                    try:
+                        connection.setblocking(False)
+                        _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+                        if uid == os.getuid() and len(clients) < MAX_CLIENTS:
+                            selector.register(connection, selectors.EVENT_READ)
+                            clients[connection] = (time.monotonic() + REQUEST_TIMEOUT, bytearray())
+                            admitted = True
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        if not admitted:
+                            connection.close()
                 return child.returncode if child.returncode >= 0 else (0 if stopping_since is not None else 128 - child.returncode)
             finally:
+                for connection in list(clients):
+                    close_client(connection)
                 if child is not None and child.poll() is None:
                     terminate()
                     # Do not forcibly kill a compositor with SIGKILL.
