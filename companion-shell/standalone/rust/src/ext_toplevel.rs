@@ -3,6 +3,7 @@
 use crate::{invalid, WindowBackend, ext_workspace::{self, Group, Handle, Manager, Published, Row}};
 use wayland_protocols::ext::workspace::v1::client::{ext_workspace_manager_v1 as wm, ext_workspace_group_handle_v1 as wg, ext_workspace_handle_v1 as wh};
 use wayland_client::WEnum;
+use crate::window_workspace::{self, Manager as MembershipManager};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -60,6 +61,8 @@ struct State {
     workspace_members: BTreeSet<u32>,
     workspace_published: Option<Published>,
     workspace_failed: bool,
+    membership_manager: Option<(u32, MembershipManager)>,
+    membership_feed: window_workspace::Feed,
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(s: &mut Self, registry: &wl_registry::WlRegistry, e: wl_registry::Event, _: &(), _: &Connection, q: &QueueHandle<Self>) {
@@ -72,6 +75,13 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 if interface == "ext_workspace_manager_v1" && version >= 1 && s.workspace_manager.is_none() && !s.workspace_failed => {
                     s.workspace_manager = Some((name, registry.bind::<Manager, _, _>(name, 1, q, ())));
                 }
+            wl_registry::Event::Global { name, interface, version }
+                if interface == "marshmallow_window_workspace_manager_v1" && version >= 1 && s.membership_manager.is_none() => {
+                    s.membership_manager = Some((name, registry.bind::<MembershipManager, _, _>(name, 1, q, ())));
+                }
+            wl_registry::Event::GlobalRemove { name } if s.membership_manager.as_ref().is_some_and(|(id,_)| *id == name) => {
+                s.membership_manager = None; s.membership_feed = window_workspace::Feed::default();
+            }
             wl_registry::Event::GlobalRemove { name } if s.workspace_manager.as_ref().is_some_and(|(id,_)| *id == name) => {
                 s.workspace_manager = None; s.workspace_published = None; s.workspace_failed = true;
             }
@@ -184,7 +194,37 @@ impl Dispatch<Handle, ()> for State {
     }
 }
 
-struct Snapshot { value: Value, workspace: Option<Published> }
+impl Dispatch<MembershipManager, ()> for State {
+    fn event(s: &mut Self, proxy: &MembershipManager, event: window_workspace::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if !s.membership_manager.as_ref().is_some_and(|(_, manager)| manager == proxy) { return; }
+        match event {
+            window_workspace::Event::Begin { available, can_move } => s.membership_feed.begin(available, can_move),
+            window_workspace::Event::Member { identifier, workspace } => s.membership_feed.member(identifier, workspace),
+            window_workspace::Event::Done => s.membership_feed.done(),
+            _ => ()
+        }
+    }
+}
+
+struct MoveAuthority {
+    manager: MembershipManager,
+    connection: Connection,
+    targets: BTreeMap<String, (String, u8)>,
+}
+fn join_membership(entries: &BTreeMap<u32, Entry>, membership: &window_workspace::Membership)
+    -> Option<BTreeMap<String, (String, u8)>> {
+    if entries.len() != membership.rows.len() { return None; }
+    let mut targets = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    for entry in entries.values() {
+        let id = entry.current.as_ref()?.identifier.as_ref()?;
+        if !ids.insert(id.clone()) { return None; }
+        let number = *membership.rows.get(id)?;
+        targets.insert(format!("ext-toplevel:{}",entry.serial), (id.clone(),number));
+    }
+    Some(targets)
+}
+struct Snapshot { value: Value, workspace: Option<Published>, moves: Option<MoveAuthority> }
 pub struct ExtToplevelBackend { shared: Arc<Mutex<Option<Snapshot>>>, serial: Arc<AtomicU64> }
 impl ExtToplevelBackend {
     pub fn new() -> Self { Self { shared: Arc::new(Mutex::new(None)), serial: Arc::new(AtomicU64::new(1)) } }
@@ -202,7 +242,27 @@ impl Feed {
             if ws.can_activate { caps.push(json!("workspace-focus")); }
             value["capabilities"] = json!(caps);
         }
-        *self.shared.lock().map_err(|_| invalid())? = Some(Snapshot { value, workspace });
+        let mut moves = None;
+        if let (Some(ws), Some((_, manager)), Some(membership)) =
+            (&workspace, &self.state.membership_manager, &self.state.membership_feed.current) {
+            if let Some(targets) = join_membership(&self.state.entries, membership) {
+                if let Some(rows) = value["windows"].as_array_mut() {
+                    for row in rows {
+                        if let Some((_, number)) = row["id"].as_str().and_then(|id| targets.get(id)) {
+                            row["workspaceRef"] = json!(format!("marshmallow:{number}"));
+                        }
+                    }
+                }
+                if let Some(caps) = value["capabilities"].as_array_mut() {
+                    caps.push(json!("window-workspace-membership"));
+                    if membership.can_move {
+                        caps.push(json!("window-move-workspace-ref"));
+                        moves = Some(MoveAuthority { manager:manager.clone(), connection:ws.connection.clone(), targets });
+                    }
+                }
+            }
+        }
+        *self.shared.lock().map_err(|_| invalid())? = Some(Snapshot { value, workspace, moves });
         Ok(())
     }
 }
@@ -229,6 +289,14 @@ impl WindowBackend for ExtToplevelBackend {
         let shared = self.shared.lock().map_err(|_| invalid())?;
         shared.as_ref().and_then(|v| v.workspace.as_ref()).ok_or_else(unavailable)?.focus(id)
     }
+    fn move_to_workspace_checked(&self, id: &str, source: Option<&str>, destination: &str) -> io::Result<()> {
+        let shared = self.shared.lock().map_err(|_| invalid())?;
+        let authority = shared.as_ref().and_then(|v| v.moves.as_ref()).ok_or_else(unavailable)?;
+        let (identifier, number) = authority.targets.get(id).ok_or_else(invalid)?;
+        if source.and_then(ext_workspace::number) != Some(*number) { return Err(invalid()); }
+        let destination = ext_workspace::number(destination).ok_or_else(invalid)?;
+        window_workspace::move_window(&authority.manager, &authority.connection, identifier, *number, destination)
+    }
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { reader.read_exact(&mut [0u8; 1]) }
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>> {
         let connection = Connection::connect_to_env().map_err(transport)?;
@@ -236,7 +304,8 @@ impl WindowBackend for ExtToplevelBackend {
         let registry = connection.display().get_registry(&queue.handle(), ());
         let mut state = State { manager: None, entries: BTreeMap::new(), serial: self.serial.clone(), failed: false,
             workspace_manager:None, workspace_group:None, workspace_rows:BTreeMap::new(),
-            workspace_members:BTreeSet::new(), workspace_published:None, workspace_failed:false };
+            workspace_members:BTreeSet::new(), workspace_published:None, workspace_failed:false,
+            membership_manager:None, membership_feed:window_workspace::Feed::default() };
         queue.roundtrip(&mut state).map_err(transport)?;
         if state.manager.is_none() { return Err(unavailable()); }
         queue.roundtrip(&mut state).map_err(transport)?;

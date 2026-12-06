@@ -14,13 +14,15 @@ function decodeValue(v) {
             return null;
         if (v.sessionEpoch !== undefined && (!Number.isInteger(v.sessionEpoch) || v.sessionEpoch < 1 || v.sessionEpoch > 2147483647)) return null;
         if (v.backend === "ext-toplevel" && (v.outputs.length !== 0
-                || v.capabilities.some(cap => !["window-list","workspace-list","workspace-focus"].includes(cap))
+                || v.capabilities.some(cap => !["window-list","workspace-list","workspace-focus","window-workspace-membership","window-move-workspace-ref"].includes(cap))
                 || new Set(v.capabilities).size !== v.capabilities.length
-                || (v.capabilities.includes("workspace-focus") && !v.capabilities.includes("workspace-list")))) return null;
+                || (v.capabilities.includes("workspace-focus") && !v.capabilities.includes("workspace-list"))
+                || (v.capabilities.includes("window-workspace-membership") && !v.capabilities.includes("workspace-list"))
+                || (v.capabilities.includes("window-move-workspace-ref") && !v.capabilities.includes("window-workspace-membership")))) return null;
         const workspaceRows = decodeWorkspaces(v);
         const displays = decodeDisplays(v);
         const capabilities = v.capabilities.filter(cap => typeof cap === "string"
-            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-move-workspace-ref"].includes(cap))
+            && (workspaceRows !== null || !["workspace-list","workspace-focus","window-workspace-membership","window-move-workspace-ref"].includes(cap))
             && (displays !== null || cap !== "display-details"));
         const counts = Object.create(null), seen = Object.create(null), asking = Object.create(null);
         let active = null;
@@ -42,6 +44,9 @@ function decodeValue(v) {
             }
             if (v.backend === "niri" && validWorkspaceRef(row.workspaceRef, "niri"))
                 normalized.workspaceRef = row.workspaceRef;
+            if (v.backend === "ext-toplevel" && capabilities.includes("window-workspace-membership")
+                    && workspaceRows && workspaceRows.some(ws=>ws.id===row.workspaceRef))
+                normalized.workspaceRef = row.workspaceRef;
             for (const flag of ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"])
                 if (typeof row[flag] === "boolean") normalized[flag] = row[flag];
             if (v.backend === "kwin") {
@@ -58,6 +63,14 @@ function decodeValue(v) {
             if (row.active) {
                 if (active !== null) return null;
                 active = row;
+            }
+        }
+        if (v.backend === "ext-toplevel" && capabilities.includes("window-workspace-membership")
+                && windows.some(row=>!row.workspaceRef)) {
+            for (const row of windows) delete row.workspaceRef;
+            for (const cap of ["window-workspace-membership","window-move-workspace-ref"]) {
+                const index = capabilities.indexOf(cap);
+                if (index !== -1) capabilities.splice(index,1);
             }
         }
         const result = {appIds: Object.keys(counts).sort(), appCounts: counts, attentionIds: Object.keys(asking).sort(),
@@ -377,7 +390,7 @@ function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
 }
 function canMoveToWorkspace(row,rows,id,caps) {
-    return !!row && caps.includes("window-move-workspace-ref") && row.workspaceRef !== id
+    return !!row && caps.includes("window-move-workspace-ref") && typeof row.workspaceRef === "string" && row.workspaceRef !== id
         && rows.some(workspace=>workspace.id===id);
 }
 function validWorkspace(value) {

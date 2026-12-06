@@ -69,6 +69,7 @@ pub mod kwin;
 pub mod labwc;
 pub mod ext_toplevel;
 mod ext_workspace;
+mod window_workspace;
 mod wayland_outputs;
 pub use wayland_outputs::stream_displays;
 
@@ -81,6 +82,9 @@ pub trait WindowBackend: Send + Sync {
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> { next_change(reader) }
     fn focus_workspace(&self, _id: &str) -> io::Result<()> { Err(invalid()) }
     fn move_to_workspace(&self, _window: &str, _workspace: &str) -> io::Result<()> { Err(invalid()) }
+    fn move_to_workspace_checked(&self, window: &str, _source: Option<&str>, workspace: &str) -> io::Result<()> {
+        self.move_to_workspace(window, workspace)
+    }
     fn snapshot(&self) -> io::Result<Value>;
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
 }
@@ -326,7 +330,12 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
         let same = row["workspaceRef"] == destination || (backend.name()=="hyprland" &&
             hypr_workspace_id(destination).is_some_and(|n| row["workspace"] == n));
         if same { return reply(true,"",1); }
-        if backend.move_to_workspace(id,destination).is_err() { return reply(false,"dispatch-failed",0); }
+        let observed_source = row["workspaceRef"].as_str();
+        if backend.name() == "ext-toplevel" && (observed_source.is_none()
+            || request["sourceWorkspaceRef"].as_str() != observed_source) {
+            return reply(false,"stale-workspace",0);
+        }
+        if backend.move_to_workspace_checked(id,observed_source,destination).is_err() { return reply(false,"dispatch-failed",0); }
         return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
     }
     if request.get("workspaceRef").is_some() { return reply(false,"invalid-action",0); }

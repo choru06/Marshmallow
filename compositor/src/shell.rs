@@ -238,12 +238,14 @@ impl State {
             .new_toplevel::<State>(title, app_id);
         handle.send_done();
         with_extra(window, |extra| extra.foreign = Some(handle));
+        self.refresh_membership_subscribers();
     }
 
     fn retract_toplevel(&mut self, window: &Window) {
         if let Some(handle) = with_extra(window, |extra| extra.foreign.take()) {
             handle.send_closed();
             self.foreign_toplevel_state.remove_toplevel(&handle);
+            self.refresh_membership_subscribers();
         }
     }
 
@@ -320,18 +322,39 @@ impl State {
     }
 
     pub fn move_focused_to_workspace(&mut self, workspace: u8) {
-        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
-            return;
-        }
         let Some(window) = self.focused_window() else { return; };
-        if self.stack.move_visible_to_workspace(&window, workspace) {
-            self.clear_drag_snap();
-            self.hide_workspace_window(&window);
-            self.sync_space();
-            self.update_focus();
-            self.refresh_workspace_pointer();
-            debug!(workspace, "window moved to workspace");
+        if self.stack.is_visible(&window) {
+            self.move_window_to_workspace(&window, workspace);
         }
+    }
+
+    pub fn move_window_to_workspace(&mut self, window: &Window, workspace: u8) -> bool {
+        if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited() {
+            return false;
+        }
+        let was_visible = self.stack.is_visible(window);
+        if !self.stack.move_to_workspace(window, workspace) {
+            return false;
+        }
+        self.clear_drag_snap_for(window);
+        if was_visible {
+            self.hide_workspace_window(window);
+        } else if self.stack.is_visible(window) {
+            let usable = self.usable_area();
+            let location = with_extra(window, |extra| extra.minimized_at.take())
+                .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
+            self.space.map_element(window.clone(), location, false);
+        }
+        self.refit_windows();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+        self.refresh_membership_subscribers();
+        debug!(workspace, "window moved to workspace");
+        true
+    }
+
+    pub(crate) fn foreign_identifier(window: &Window) -> Option<String> {
+        with_extra(window, |extra| extra.foreign.as_ref().map(|handle| handle.identifier()))
     }
 
     /// Switch immediately among visible windows. Never take focus away from

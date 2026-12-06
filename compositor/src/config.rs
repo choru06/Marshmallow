@@ -89,6 +89,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Allow connected Wayland clients to request moves of other windows.
+    pub workspace_window_control: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -99,6 +101,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            workspace_window_control: false,
             autostart: Vec::new(),
         }
     }
@@ -132,6 +135,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default)]
+    workspace_window_control: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -191,6 +196,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        workspace_window_control: raw.workspace_window_control,
         autostart,
     })
 }

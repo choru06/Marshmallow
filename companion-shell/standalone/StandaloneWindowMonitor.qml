@@ -454,6 +454,7 @@ QtObject {
         pending = serial;
         const request = {version:1,requestId:serial,verb:"move-workspace-ref",
             targets:[{id:row.id,appId:row.appId}],workspaceRef:id};
+        if (snapshot.backend === "ext-toplevel") request.sourceWorkspaceRef = row.workspaceRef;
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }

@@ -83,7 +83,20 @@ impl<T: Clone + PartialEq> Stack<T> {
         {
             return false;
         }
+        self.move_to_workspace(item, workspace)
+    }
+
+    /// Explicit relocation preserves minimized state but supersedes a
+    /// show-desktop batch from the old workspace.
+    pub fn move_to_workspace(&mut self, item: &T, workspace: u8) -> bool {
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) {
+            return false;
+        }
         let Some(index) = self.position(item) else { return false; };
+        if self.entries[index].workspace == workspace {
+            return false;
+        }
+        self.desktop_hidden.retain(|other| other != item);
         self.entries[index].workspace = workspace;
         self.raise(item)
     }
