@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import struct
 import sys
-import time
 import unittest
 
 spec = importlib.util.spec_from_file_location("microphone_test", Path(__file__).resolve().parents[1] / "companion-shell/microphone_test.py")
@@ -45,7 +44,7 @@ class MicrophoneTest(unittest.TestCase):
                 events.append(event)
                 if stop_after_sample:
                     os.write(w,b"STOP")
-            reason=meter.measure([sys.executable,"-c",code],r,emit,duration=duration)
+            reason=meter.measure([sys.executable,"-S","-c",code],r,emit,duration=duration)
             return reason,events
         finally:
             os.close(r)
@@ -61,12 +60,19 @@ class MicrophoneTest(unittest.TestCase):
     def test_timeout_eof_and_no_samples_are_distinct(self):
         reason,events=self.run_measure("import time; time.sleep(5)")
         self.assertEqual((reason,events),("no-samples",[]))
-        reason,events=self.run_measure("pass")
+        reason,events=self.run_measure("pass",duration=2)
         self.assertEqual((reason,events),("disconnected",[]))
         reason,events=self.run_measure("raise SystemExit(99)",close=True)
         self.assertEqual((reason,events),("stopped",[]))
-        reason,events=self.run_measure("import os,time; os.write(1,b'\\0'*3200); time.sleep(5)",duration=0.5)
+        reason,events=self.run_measure("import os,time; os.write(1,b'\\0'*3200); time.sleep(5)",duration=2)
         self.assertEqual((reason,events),("finished",[{"event":"level","peak":0}]))
+
+    def test_fast_provider_cannot_exceed_sample_budget(self):
+        code="import os,time; b=bytes(3200); [os.write(1,b) for _ in range(150)]; time.sleep(5)"
+        reason,events=self.run_measure(code,duration=3)
+        self.assertEqual(reason,"finished")
+        self.assertEqual(len(events),100)
+        self.assertTrue(all(event == {"event":"level","peak":0} for event in events))
 
 
 if __name__ == "__main__":

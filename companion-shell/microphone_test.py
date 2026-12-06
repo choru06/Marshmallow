@@ -51,7 +51,7 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, preexec_fn=parent_death,
                                env={**os.environ, "LC_ALL": "C"})
-    received = False
+    received = 0
     buffer = bytearray()
     try:
         fd = process.stdout.fileno()
@@ -72,8 +72,12 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
             if len(buffer) == BLOCK:
                 peak = peak_percent(buffer)
                 buffer.clear()
-                received = True
+                received += 1
                 emit({"event": "level", "peak": peak})
+                # Also cap the number of blocks if a provider sends data faster
+                # than real time; at most ten seconds of 16kHz PCM are read.
+                if received >= int(DURATION * 10):
+                    return "finished"
     finally:
         # Reap even if stdout is closed, the deadline expires or SIGTERM arrives.
         try:
@@ -86,8 +90,16 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
 
 def main(argv):
     run = argv[1] if len(argv) == 2 else ""
+    # Do not let a stalled UI extend capture by blocking on meter output.
+    fd = sys.stdout.fileno()
+    os.set_blocking(fd, False)
     def emit(value):
-        print(json.dumps({**value, "run": run}, separators=(",", ":")), flush=True)
+        data = (json.dumps({**value, "run": run}, separators=(",", ":")) + "\n").encode("ascii")
+        try:
+            os.write(fd, data)
+        except BlockingIOError:
+            # Each message is smaller than PIPE_BUF and may be dropped whole.
+            pass
     def interrupted(*_):
         raise SystemExit(1)
     signal.signal(signal.SIGTERM, interrupted)
