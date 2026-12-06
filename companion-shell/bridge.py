@@ -1223,7 +1223,7 @@ def screensaver_confirmed(owner, context):
     return screensaver_binding(context) == owner and screensaver_active(owner) is True
 
 
-def standalone_locker():
+def standalone_locker(*, session_probe=None):
     """Select one known locker. Never invoke a desktop-wide logout service."""
     if not os.environ.get("WAYLAND_DISPLAY"):
         return None
@@ -1235,7 +1235,7 @@ def standalone_locker():
         if backend != "kwin":
             return None
         try:
-            owner = screensaver_binding(local_session())
+            owner = screensaver_binding((session_probe or local_session)())
             if owner and type(screensaver_active(owner)) is bool:
                 return ("kwin", owner)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1430,6 +1430,16 @@ def can_power(context, method):
 def power_actions():
     context = local_session()
     return [action for action, method in POWER_METHODS.items() if can_power(context, method)]
+
+
+def capability_power_actions(context, *, include_suspend):
+    """Read independent permissions on one pinned owner for display only."""
+    if not context:
+        return []
+    methods = {"suspend": "Suspend", **POWER_METHODS} if include_suspend else POWER_METHODS
+    with ThreadPoolExecutor(max_workers=len(methods)) as pool:
+        futures = {action: pool.submit(can_power, context, method) for action, method in methods.items()}
+        return [action for action in methods if futures[action].result()]
 
 
 def suspend_context():
@@ -1997,16 +2007,20 @@ def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
         pairing = pairing_available() if kwin else False
-        locker = standalone_locker()
         managed = managed_session_request("probe")
+        # Share only this read-only observation. Execution paths resolve and
+        # validate the current session again when the user confirms an action.
+        context = local_session()
+        locker = standalone_locker(session_probe=lambda: context)
+        allowed = capability_power_actions(context, include_suspend=managed)
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
-        can_suspend = bool(managed and suspend_context())
+        can_suspend = "suspend" in allowed
         native_suspend = can_suspend and not kwin
         if managed and locker and can_suspend:
             session.append("suspend")
-        session.extend(power_actions())
+        session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
                 "capture": capture_available(),
                 "modules": [], "pairing": pairing is True, "notifications": False,
