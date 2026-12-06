@@ -14,7 +14,7 @@ usage: marshmallow-compositor [options]
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
-  --screenshot PATH          write the composited output to PATH (PNG)
+  --screenshot PATH          write unlocked output to a new PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
   -h, --help                 show this help
   -V, --version              show the version

@@ -10,7 +10,7 @@
 pub mod headless;
 pub mod winit;
 
-use std::{path::Path, time::Duration};
+use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
 
 use smithay::{
     backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
@@ -156,26 +156,87 @@ impl State {
         feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
     }
 
-    /// Writes the composited output to `path` as PNG.
-    pub fn take_screenshot(&mut self, path: &Path) {
-        let cursor = self.cursor_surface();
+    /// Read one bounded frame without performing file I/O or compression.
+    fn capture_frame(&mut self, include_cursor: bool) -> Result<render::CapturedFrame, render::ScreenshotError> {
+        if self.lock.is_locked() {
+            return Err(render::ScreenshotError::Render("capture is disabled while locking or locked".into()));
+        }
+        let cursor = if include_cursor { self.cursor_surface() } else { None };
         let fullscreen = self.top_fullscreen_window();
         let scene = scene!(
             self,
             fullscreen.as_ref(),
             cursor.as_ref().map(|(surface, pos)| (surface, *pos))
         );
-        let result = match &mut self.backend {
+        match &mut self.backend {
             Backend::Winit(backend) => {
-                render::capture_png::<_, GlesRenderbuffer>(backend.renderer(), &scene, path)
+                render::capture_rgba::<_, GlesRenderbuffer>(backend.renderer(), &scene)
             }
             Backend::Headless(backend) => {
-                render::capture_png::<_, Image<'static, 'static>>(backend.renderer(), &scene, path)
+                render::capture_rgba::<_, Image<'static, 'static>>(backend.renderer(), &scene)
             }
-        };
-        match result {
+        }
+    }
+
+    /// Explicit startup screenshot used by headless tests and development.
+    pub fn take_screenshot(&mut self, path: &Path) {
+        match self.capture_frame(true).and_then(|frame| {
+            frame.save_png(path)?;
+            Ok(frame.size)
+        }) {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "screenshot written"),
             Err(err) => warn!(%err, path = %path.display(), "screenshot failed"),
+        }
+    }
+
+    /// Native Print Screen: one in-flight job, no external capture client.
+    pub fn take_user_screenshot(&mut self) {
+        if self.lock.is_locked() {
+            return;
+        }
+        if self.screenshot_job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        if let Some(job) = self.screenshot_job.take() {
+            if job.join().is_err() {
+                warn!("screenshot worker terminated unexpectedly");
+            }
+        }
+        let folder = std::env::var_os("MARSHMALLOW_SCREENSHOT_DIR").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures/Screenshots")));
+        let Some(folder) = folder.filter(|folder| folder.is_absolute()) else {
+            warn!("no absolute screenshot directory");
+            return;
+        };
+        let frame = match self.capture_frame(false) {
+            Ok(frame) => frame,
+            Err(err) => {
+                warn!(%err, "screenshot failed");
+                return;
+            }
+        };
+        let filename = format!("marshmallow-native-{}.png", render::capture_id());
+        let path = folder.join(&filename);
+        let socket = self.socket_name.clone();
+        // No renderer, Wayland objects or mutable compositor state cross the
+        // thread boundary. Only the owned pixels are sent to the PNG worker.
+        match thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let result = fs::create_dir_all(&folder)
+                .map_err(|err| render::ScreenshotError::Encode(err.to_string()))
+                .and_then(|()| frame.save_png(&path));
+            match result {
+                Ok(()) => {
+                    info!(path = %path.display(), "screenshot written");
+                    crate::spawn::spawn(&["notify-send".into(), "--".into(), "스크린샷을 저장했습니다".into(), filename], &socket);
+                }
+                Err(err) => {
+                    warn!(%err, "screenshot failed");
+                    crate::spawn::spawn(&["notify-send".into(), "--".into(), "스크린샷을 저장하지 못했습니다".into(), "저장 폴더와 공간을 확인하세요.".into()], &socket);
+                }
+            }
+        }) {
+            Ok(job) => self.screenshot_job = Some(job),
+            Err(err) => warn!(%err, "cannot start screenshot worker"),
         }
     }
 }

@@ -11,6 +11,8 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Print captures the current output (without cursor) to ~/Pictures/Screenshots.
+# Set MARSHMALLOW_SCREENSHOT_DIR to an absolute path before starting the compositor to override.
 # Super+D show desktop / restore the hidden windows.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.

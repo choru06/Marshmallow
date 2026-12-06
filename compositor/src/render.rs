@@ -5,7 +5,14 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
-use std::{fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use smithay::{
     backend::{
@@ -360,18 +367,47 @@ impl std::fmt::Display for ScreenshotError {
 
 impl std::error::Error for ScreenshotError {}
 
-/// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
-pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
+// A single bounded, tightly packed top-down frame. Keep acquisition separate
+// from compression and publication so recording can consume pixels directly.
+pub struct CapturedFrame {
+    pub size: Size<i32, Physical>,
+    pub rgba: Vec<u8>,
+}
+
+const MAX_CAPTURE_PIXELS: usize = 16_000_000;
+static CAPTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn rgba_byte_len(width: i32, height: i32) -> Result<usize, ScreenshotError> {
+    let pixels = usize::try_from(width).ok().zip(usize::try_from(height).ok())
+        .and_then(|(w, h)| w.checked_mul(h))
+        .filter(|pixels| (1..=MAX_CAPTURE_PIXELS).contains(pixels));
+    pixels.and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| ScreenshotError::Render("capture size exceeds 16 million pixels".into()))
+}
+
+pub fn capture_id() -> String {
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let sequence = CAPTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{:09}-{}-{sequence}", timestamp.as_secs(), timestamp.subsec_nanos(), std::process::id())
+}
+
+/// Renders an unlocked scene into an offscreen RGBA buffer.
+pub fn capture_rgba<R, T>(renderer: &mut R, scene: &Scene<'_>) -> Result<CapturedFrame, ScreenshotError>
 where
     R: Renderer + ImportAll + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
+    if scene.lock.is_some() {
+        return Err(ScreenshotError::Render("capture is disabled while locking or locked".into()));
+    }
     let output = scene.output;
     let mode = output
         .current_mode()
         .ok_or_else(|| ScreenshotError::Render("output has no mode".into()))?;
     let size = mode.size;
+    // Refuse oversized targets before allocating GPU or CPU storage.
+    let byte_len = rgba_byte_len(size.w, size.h)?;
     let scale = output.current_scale().fractional_scale();
 
     let elements = scene_elements(renderer, scene);
@@ -394,32 +430,43 @@ where
     // `flipped()` for the raw GL convention, which does not apply here).
     let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
 
-    let width = usize::try_from(size.w).map_err(|err| render_err(&err))?;
-    let height = usize::try_from(size.h).map_err(|err| render_err(&err))?;
-    let stride = width * 4;
-    if pixels.len() < stride * height {
-        return Err(ScreenshotError::Render("short pixel read-back".into()));
-    }
-    let mut rgba = Vec::with_capacity(stride * height);
-    for row in 0..height {
-        rgba.extend_from_slice(&pixels[row * stride..(row + 1) * stride]);
-    }
-
-    write_png(path, size, &rgba)?;
-    Ok(size)
+    let pixels = pixels.get(..byte_len)
+        .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
+    Ok(CapturedFrame { size, rgba: pixels.to_vec() })
 }
 
-fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), ScreenshotError> {
-    let encode_err = |err: &dyn std::fmt::Display| ScreenshotError::Encode(err.to_string());
-    let width = u32::try_from(size.w).map_err(|err| encode_err(&err))?;
-    let height = u32::try_from(size.h).map_err(|err| encode_err(&err))?;
-    let file = File::create(path).map_err(|err| encode_err(&err))?;
-    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|err| encode_err(&err))?;
-    writer.write_image_data(rgba).map_err(|err| encode_err(&err))?;
-    writer.finish().map_err(|err| encode_err(&err))
+impl CapturedFrame {
+    /// Publish a completed private file without truncating an existing path.
+    /// The stage is in the destination directory; a hard link publishes it
+    /// atomically without replacing a file or following a final symlink.
+    pub fn save_png(&self, path: &Path) -> Result<(), ScreenshotError> {
+        let encode_err = |err: &dyn std::fmt::Display| ScreenshotError::Encode(err.to_string());
+        if self.rgba.len() != rgba_byte_len(self.size.w, self.size.h)? {
+            return Err(ScreenshotError::Encode("invalid frame length".into()));
+        }
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let stage = parent.join(format!(".marshmallow-shot-{}.tmp", capture_id()));
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(&stage).map_err(|err| encode_err(&err))?;
+        let result = (|| {
+            let mut output = BufWriter::new(file);
+            let width = u32::try_from(self.size.w).map_err(|err| encode_err(&err))?;
+            let height = u32::try_from(self.size.h).map_err(|err| encode_err(&err))?;
+            let mut encoder = png::Encoder::new(&mut output, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|err| encode_err(&err))?;
+            writer.write_image_data(&self.rgba).map_err(|err| encode_err(&err))?;
+            writer.finish().map_err(|err| encode_err(&err))?;
+            output.flush().map_err(|err| encode_err(&err))?;
+            output.get_ref().sync_all().map_err(|err| encode_err(&err))?;
+            fs::hard_link(&stage, path).map_err(|err| encode_err(&err))
+        })();
+        // Never remove the destination, even on failure. Only our exclusive stage.
+        let cleanup = fs::remove_file(&stage).map_err(|err| encode_err(&err));
+        result.and(cleanup)
+    }
 }
 
 #[cfg(test)]

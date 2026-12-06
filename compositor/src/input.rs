@@ -160,6 +160,7 @@ impl State {
                 self.loop_signal.stop();
             }
             Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
+            Action::Screenshot => self.take_user_screenshot(),
             Action::CloseWindow => {
                 if let Some(toplevel) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
                     toplevel.send_close();
