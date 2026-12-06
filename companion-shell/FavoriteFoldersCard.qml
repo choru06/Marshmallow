@@ -23,10 +23,17 @@ Group {
         searchRows = [];
         searchMessage = "";
     }
-    function closeSearch() {
+    function closeSearch(restoreFocus = false) {
+        const previous = searchFolder;
         searchFolder = "";
         if (searchField) searchField.clear();
         invalidateSearch();
+        if (restoreFocus) Qt.callLater(() => {
+            if (!requested || searchFolder) return;
+            const index = folders.indexOf(previous);
+            const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
+            if (entry) entry.searchControl.forceActiveFocus(Qt.TabFocusReason);
+        });
     }
     function chooseSearch(path) {
         if (!requested || busy || !folders.includes(path)) return;
@@ -302,7 +309,7 @@ Group {
                     theme: card.theme
                     Layout.fillWidth: true
                     text: qsTr("닫기")
-                    onClicked: card.closeSearch()
+                    onClicked: card.closeSearch(true)
                 }
             }
             ToolLabel {
@@ -362,11 +369,13 @@ Group {
             }
         }
         Repeater {
+            id: favoriteRepeater
             model: card.requested ? card.folders : []
             ColumnLayout {
                 id: entry
                 required property string modelData
                 required property int index
+                readonly property alias searchControl: folderSearch
                 Layout.fillWidth: true
                 spacing: 4
                 ToolLabel {
@@ -396,6 +405,7 @@ Group {
                         onClicked: card.select(entry.modelData)
                     }
                     TouchButton {
+                        id: folderSearch
                         objectName: "favoriteFolderSearch_" + entry.index
                         theme: card.theme
                         Layout.fillWidth: true

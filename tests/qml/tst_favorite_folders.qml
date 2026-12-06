@@ -182,6 +182,15 @@ Item {
             compare(card.searchRows.length,0);
             verify(!card.openSearchResult(hit.path,hit.kind));
             compare(store.pending,null);
+            const other = findChild(card, "favoriteFolderSearch_0");
+            other.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(field,"activeFocus",true);
+            const close = findChild(card,"favoriteSearchClose");
+            close.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(other,"activeFocus",true);
+            compare(card.searchFolder,"");
         }
         function test_invalid_path_and_closed_add_do_not_write() {
             const input = findChild(card, "favoriteFolderPath");
