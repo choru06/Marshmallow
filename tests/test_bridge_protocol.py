@@ -962,6 +962,60 @@ class TimeSettingsTests(unittest.TestCase):
             bridge.time_settings("zone", "Asia/Seoul", "UTC")
         self.assertEqual(self.writes, [])
 
+    def test_snapshot_reads_state_and_catalog_concurrently(self):
+        barrier = threading.Barrier(2)
+
+        def reply(args, **kwargs):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 2) from error
+            return self.reply(args, **kwargs)
+
+        with patch.object(bridge, "output", side_effect=reply):
+            result = bridge.time_settings()
+        self.assertEqual(result["zone"], "UTC")
+        self.assertEqual(result["zones"], ["America/New_York", "Asia/Seoul", "UTC"])
+        self.assertEqual(self.writes, [])
+
+    def test_parallel_reads_finish_before_write_and_refresh_after_write(self):
+        completed = []
+        lock = threading.Lock()
+
+        def reply(args, **kwargs):
+            if args[-1] in ("show", "list-timezones"):
+                value = self.reply(args, **kwargs)
+                with lock:
+                    completed.append(args[-1])
+                return value
+            with lock:
+                self.assertCountEqual(completed, ["show", "list-timezones"])
+                completed.clear()
+            value = self.reply(args, **kwargs)
+            # The post-write read must use a fresh catalog too.
+            self.zones += "Europe/Paris\n"
+            return value
+
+        with patch.object(bridge, "output", side_effect=reply):
+            result = bridge.time_settings("zone", "Asia/Seoul", "UTC")
+        self.assertCountEqual(completed, ["show", "list-timezones"])
+        self.assertEqual(result["zone"], "Asia/Seoul")
+        self.assertIn("Europe/Paris", result["zones"])
+        self.assertEqual(self.writes, [["set-timezone", "Asia/Seoul"]])
+
+    def test_failed_read_prevents_write_even_if_other_read_succeeds(self):
+        for failed in ("show", "list-timezones"):
+            with self.subTest(failed=failed):
+                def reply(args, **kwargs):
+                    if args[-1] == failed:
+                        raise subprocess.TimeoutExpired(args, 4)
+                    return self.reply(args, **kwargs)
+                with patch.object(bridge, "output", side_effect=reply):
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.time_settings("zone", "Asia/Seoul", "UTC")
+                self.assertEqual(error.exception.code, "time-unavailable")
+                self.assertEqual(self.writes, [])
+
 
 class MagnifierTests(unittest.TestCase):
     def setUp(self):

@@ -46,6 +46,7 @@ Item {
     // Stands in for the sheet: an Esc the page leaves alone closes it.
     property int sheetCloses: 0
     Keys.onEscapePressed: sheetCloses += 1
+    Component { id: spyFactory; SignalSpy {} }
     Component { id: windowsComponent; Shell.Windows { anchors.fill: parent; stateModel: windowState } }
 
     TestCase {
@@ -628,6 +629,33 @@ Item {
             compare(grid.columns, 1);
             keyClick(Qt.Key_Down);
             verify(part("windowActivate-b").activeFocus, "one column: Down is the next window");
+        }
+        function test_window_rotation_uses_one_move_and_keeps_the_selected_card() {
+            const a=windowRow("a"), b=windowRow("b"), c=windowRow("c"), d=windowRow("d");
+            open([a,b,c,d],"");
+            const grid=part("windowGrid");
+            const row=part("windowActivate-b");
+            const card=part("windowCard-b");
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            verify(row.activeFocus);
+            compare(page.selectedWindow.id,"b");
+            const moves=createTemporaryObject(spyFactory,root,{target:grid.model,signalName:"rowsMoved"});
+            verify(moves !== null && moves.valid);
+            windowState.windows=[b,c,d,a];
+            tryCompare(grid,"count",4);
+            compare(moves.count,1,"one displaced window needs one model move");
+            compare(grid.model.get(0).windowId,"b");
+            compare(grid.model.get(3).windowId,"a");
+            compare(part("windowCard-b"),card);
+            compare(part("windowActivate-b"),row);
+            compare(page.selectedWindow.id,"b");
+            tryVerify(() => row.activeFocus);
+            windowState.windows=[Object.assign({},b,{title:"새 제목"}),c,d,a];
+            compare(moves.count,1,"caption-only change never moves rows");
+            compare(card.caption,"새 제목");
+            verify(row.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(lastCall().argument,"b");
         }
         function test_delete_and_ctrl_w_close_the_focused_window_and_focus_moves_on() {
             open([windowRow("a"), windowRow("b"), windowRow("c")], "");

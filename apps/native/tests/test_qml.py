@@ -28,6 +28,10 @@ class QmlTests(unittest.TestCase):
             from contextlib import closing
             with closing(DraftStore(Path(self.notes_temp.name) / "draft-recovery.sqlite3")) as store:
                 store.checkpoint(*seed_draft)
+        if name == "files" and "favorites_path" not in options:
+            favorites_temp = tempfile.TemporaryDirectory()
+            self.addCleanup(favorites_temp.cleanup)
+            options["favorites_path"] = Path(favorites_temp.name) / "private/favorites.json"
         self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
@@ -75,6 +79,55 @@ class QmlTests(unittest.TestCase):
         self.assertGreaterEqual(item.height(), 48)
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
+
+    def test_files_places_responsive_persistent_and_missing(self):
+        from apps.native.files_places import PlacesStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "작업"
+            folder.mkdir()
+            storage = path / "private" / "favorites.json"
+            self.load("files", files_home=path, favorites_path=storage)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.assertFalse(self.item("filesPlacesPanel").property("visible"))
+            self.click("filesPlaces")
+            self.assertTrue(self.item("filesPlacesPanel").property("visible"))
+            self.assertFalse(self.item("filesListing").property("visible"))
+            self.click("filesToggleFavorite")
+            self.assertTrue(self.host.currentFavorite)
+            self.assertEqual(PlacesStore(storage).list(), [tmp])
+            self.click("filesPlaces")
+            self.assertTrue(self.item("filesListing").property("visible"))
+            self.window.resize(1000, 700)
+            QTest.qWait(50)
+            self.assertTrue(self.item("filesPlacesPanel").property("visible"))
+            self.assertTrue(self.item("filesListing").property("visible"))
+            PlacesStore(storage).set(str(folder), True)
+            self.click("filesReloadPlaces")
+            self.click("favoriteOpen1")
+            settled()
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertTrue(self.host.currentFavorite)
+            self.click("favoriteOpen0")
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            folder.rmdir()
+            self.click("favoriteOpen1")
+            settled()
+            self.assertTrue(self.host.error)
+            self.assertEqual(self.host.currentPath, tmp)
+            self.click("favoriteRemove1")
+            self.assertEqual(PlacesStore(storage).list(), [tmp])
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_files_preview_text_image_and_replaced_file(self):
         from PySide6.QtGui import QImage

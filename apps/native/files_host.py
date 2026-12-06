@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 from .host import AppHost
 from .files import scan_directory, filter_rows
 from .files_image_preview import load_preview
+from .files_places import PlacesStore, places_path
 
 
 class FilesHost(AppHost):
@@ -15,8 +16,9 @@ class FilesHost(AppHost):
     pathChanged = Signal()
     busyChanged = Signal()
     previewChanged = Signal()
+    placesChanged = Signal()
 
-    def __init__(self, *args, files_home=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._snapshot = {'path': '', 'parent': '', 'rows': [], 'skipped': 0, 'limited': False}
@@ -39,6 +41,58 @@ class FilesHost(AppHost):
         self._preview_poll = QTimer(self)
         self._preview_poll.setInterval(30)
         self._preview_poll.timeout.connect(self._finish_preview)
+        self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
+        self._favorites = []
+        self._places_error = ''
+        self.reloadPlaces()
+
+    @Property('QVariantList', notify=placesChanged)
+    def favorites(self):
+        return [{'path': path, 'name': Path(path).name or '/'} for path in self._favorites]
+
+    @Property(str, notify=placesChanged)
+    def placesError(self):
+        return self._places_error
+
+    @Property(bool, notify=placesChanged)
+    def currentFavorite(self):
+        return self.currentPath in self._favorites
+
+    @Slot()
+    def reloadPlaces(self):
+        try:
+            self._favorites = self._places.list()
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 읽지 못했습니다. 기존 설정은 변경하지 않습니다.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    def _set_favorite(self, path, present):
+        if self._closed or self.busy:
+            return
+        try:
+            self._favorites = self._places.set(path, present)
+        except (OSError, ValueError, RuntimeError):
+            self._places_error = '즐겨찾기를 저장하지 못했습니다. 최대 32개와 저장소 권한을 확인하세요.'
+        else:
+            self._places_error = ''
+        self.placesChanged.emit()
+
+    @Slot()
+    def toggleCurrentFavorite(self):
+        if self.currentPath:
+            self._set_favorite(self.currentPath, not self.currentFavorite)
+
+    @Slot(str)
+    def removeFavorite(self, path):
+        if path in self._favorites:
+            self._set_favorite(path, False)
+
+    @Slot(str)
+    def openFavorite(self, path):
+        if path in self._favorites:
+            self._start(path)
 
     @Property(str, constant=True)
     def homePath(self):
@@ -118,6 +172,7 @@ class FilesHost(AppHost):
             self._rows = filter_rows(result['rows'], self._query, self._hidden)
             if previous != self.currentPath:
                 self.pathChanged.emit()
+                self.placesChanged.emit()
         self.snapshotChanged.emit()
         self.busyChanged.emit()
 

@@ -1263,8 +1263,8 @@ Item {
             const drawer = findChild(controls, "radioDrawer");
             const list = findChild(controls, "radioDrawerList");
             const settings = button("radioDrawerSettings");
-            verify(drawer.height <= 360, "the drawer remains bounded");
-            compare(list.height, 240);
+            tryCompare(list, "height", 240);
+            verify(drawer.height < list.contentHeight, "the drawer stays smaller than its scrolling content");
             verify(settings.visible);
             const listBottom = list.mapToItem(drawer, 0, list.height).y;
             const settingsTop = settings.mapToItem(drawer, 0, 0).y;
@@ -1319,6 +1319,57 @@ Item {
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
         }
+        function test_local_input_check_is_explicit_focus_bounded_and_cleared_on_close() {
+            controls.width=260;
+            activate("deviceInfoToggle");
+            activate("inputCheckToggle");
+            const card=findChild(controls,"inputCheckCard");
+            const pad=findChild(controls,"inputCheckPad");
+            verify(!card.testing && !pad.visible);
+            const before=scene.actions.length;
+            activate("inputCheckStart");
+            tryVerify(()=>card.testing && pad.activeFocus && pad.width>=48 && pad.height>=48);
+            keyPress(Qt.Key_A);
+            compare(card.observation.held,["a"]);
+            compare(card.observation.seen,["a"]);
+            keyRelease(Qt.Key_A);
+            compare(card.observation.held,[]);
+            keyClick(Qt.Key_B);
+            // QtTest may synthesize a separate modifier key press for a chord.
+            // Check the modified event itself without relying on that sequence.
+            const chord={key:Qt.Key_Right,modifiers:Qt.ControlModifier,isAutoRepeat:false,accepted:true};
+            card.handleKey(chord,true);
+            verify(!chord.accepted);
+            compare(card.observation.seen,["a"]);
+            keyPress(Qt.Key_Left);
+            compare(card.observation.held,["left"]);
+            const start=button("inputCheckStart");
+            start.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>card.observation.held.length===0);
+            keyRelease(Qt.Key_Left);
+            keyClick(Qt.Key_A);
+            compare(card.observation.seen,["a","left"]);
+            pad.forceActiveFocus(Qt.TabFocusReason);
+            controls.revealItem(pad);
+            waitForRendering(controls);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.RightButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
+            mouseWheel(pad,pad.width/2,pad.height/2,0,120);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            activate("inputCheckReset");
+            tryVerify(()=>pad.activeFocus);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            keyClick(Qt.Key_A);
+            controls.infoExpanded=false;
+            tryCompare(card,"testing",false);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            verify(!controls.inputCheckExpanded);
+            compare(scene.actions.length,before,"test never dispatches device actions");
+        }
+
         function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
             scene.standaloneMode=true;
             const a={name:"DP-1",x:0,y:0,width:1280,height:720};

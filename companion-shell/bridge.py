@@ -1657,7 +1657,14 @@ def valid_time_zone(value):
 
 
 def time_snapshot():
-    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
+    # The current clock state and installed zone catalog are independent reads.
+    # Join both before any write; every snapshot still reads fresh values.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        state = pool.submit(output, ["timedatectl", "--no-ask-password", "--all",
+                                     *["--property=" + key for key in TIME_FIELDS], "show"])
+        catalog = pool.submit(output, ["timedatectl", "--no-ask-password", "list-timezones"])
+        raw = state.result()
+        zone_text = catalog.result()
     fields = {}
     for line in raw.splitlines():
         key, sep, value = line.partition("=")
@@ -1666,7 +1673,7 @@ def time_snapshot():
         fields[key] = value
     if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
         raise ValueError("invalid timedate state")
-    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
+    zones = zone_text.splitlines()
     if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
         raise ValueError("invalid zone list")
     return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",

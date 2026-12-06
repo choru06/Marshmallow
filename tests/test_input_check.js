@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+const context = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/InputCheckLogic.js"),"utf8").replace(/^\.pragma library\s*$/m,""),context);
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test("only fixed test keys are observed; repeats and unobserved releases do nothing", () => {
+    const start=context.fresh();
+    assert.equal(context.keyDown(start,"password",false),start);
+    assert.equal(context.keyDown(start,"a",true),start);
+    assert.equal(context.keyUp(start,"a",false),start);
+    const down=context.keyDown(start,"a",false);
+    assert.deepEqual(plain(down),{seen:["a"],held:["a"],pointer:[]});
+    assert.equal(context.keyDown(down,"a",false),down);
+    assert.equal(context.keyUp(down,"a",true),down);
+    const up=context.keyUp(down,"a",false);
+    assert.deepEqual(plain(up),{seen:["a"],held:[],pointer:[]});
+    assert.deepEqual(plain(start),{seen:[],held:[],pointer:[]});
+    assert.deepEqual(plain(context.keyDown(up,"a",false).seen),["a"]);
+});
+test("focus loss clears pressed keys but retains observed results until explicit reset", () => {
+    let state=context.keyDown(context.keyDown(context.fresh(),"left",false),"shift",false);
+    state=context.observePointer(state,"right-click");
+    const released=context.releaseKeys(state);
+    assert.deepEqual(plain(released),{seen:["left","shift"],held:[],pointer:["right-click"]});
+    assert.equal(context.releaseKeys(released),released);
+    assert.equal(context.observePointer(released,"arbitrary"),released);
+    assert.equal(context.observePointer(released,"right-click"),released);
+    assert.deepEqual(plain(context.fresh()),{seen:[],held:[],pointer:[]});
+});
+test("wheel directions use angle or pixel deltas without counting a zero or invalid event", () => {
+    assert.deepEqual(plain(context.wheelDirections(0,120,0,30)),["wheel-up"]);
+    assert.deepEqual(plain(context.wheelDirections(0,0,0,-12)),["wheel-down"]);
+    assert.deepEqual(plain(context.wheelDirections(-120,120,0,0)),["wheel-up","wheel-right"]);
+    assert.deepEqual(plain(context.wheelDirections(0,0,5,0)),["wheel-left"]);
+    assert.deepEqual(plain(context.wheelDirections(0,0,0,0)),[]);
+    assert.deepEqual(plain(context.wheelDirections(NaN,120,0,0)),[]);
+});
+
+test("observations contain no sequence information; fixed target order is independent of input order", () => {
+    let state=context.keyDown(context.keyDown(context.fresh(),"space",false),"a",false);
+    state=context.observePointer(context.observePointer(state,"wheel-right"),"left-click");
+    assert.deepEqual(plain(state),{seen:["a","space"],held:["a","space"],pointer:["left-click","wheel-right"]});
+    assert.deepEqual(plain(context.releaseKeys(state)),{seen:["a","space"],held:[],pointer:["left-click","wheel-right"]});
+});
