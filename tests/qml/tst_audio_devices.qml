@@ -339,6 +339,47 @@ Item {
             compare(findChild(panel, "appVolume_60"), null);
         }
 
+        function test_reused_id_does_not_confirm_or_select_retired_device() {
+            live();
+            verify(state.select(true, root.hdmi));
+            const replacement = root.node({id: root.hdmi.id, description: "새 장치", audio: hdmiAudio});
+            Pipewire.nodes = {values: root.everything.map(node => node === root.hdmi ? replacement : node)};
+            Pipewire.defaultAudioSink = replacement;
+            compare(state.outputRequest, null);
+            verify(state.outputMessage.includes("분리"));
+            Pipewire.preferredDefaultAudioSink = null;
+            verify(!state.select(true, root.hdmi));
+            compare(Pipewire.preferredDefaultAudioSink, null);
+        }
+
+        function test_mic_gesture_does_not_move_to_a_new_default() {
+            live();
+            headsetAudio.volume = 0.5;
+            headsetAudio.muted = false;
+            const panel = createTemporaryObject(panelComponent, root);
+            const level = findChild(panel, "selectedMicrophoneLevel");
+            const mute = findChild(panel, "selectedMicrophoneMute");
+            mousePress(level, level.width - 10, level.height - 10);
+            Pipewire.defaultAudioSource = root.headset;
+            mouseRelease(level, level.width - 10, level.height - 10);
+            fuzzyCompare(headsetAudio.volume, 0.5, 0.001);
+            mousePress(mute);
+            Pipewire.defaultAudioSource = root.mic;
+            mouseRelease(mute);
+            verify(micAudio.muted, "a press on the headset must not unmute the USB mic");
+            verify(!headsetAudio.muted);
+            verify(panel.audio.select(false, root.headset));
+            verify(!level.enabled);
+            verify(!mute.enabled);
+            verify(!panel.audio.setNodeVolume(root.mic, 90));
+            Pipewire.defaultAudioSource = root.headset;
+            verify(level.enabled);
+            verify(mute.enabled);
+            level.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            fuzzyCompare(headsetAudio.volume, 0.55, 0.001);
+        }
+
         function test_portrait_and_landscape_widths() {
             live();
             for (const width of [300, 760]) {

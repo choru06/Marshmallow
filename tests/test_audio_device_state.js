@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceState.qml"), "utf8");
+const logicSource = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceLogic.js"), "utf8");
+const Logic = new Function(logicSource.replace(/^\.pragma library\s*$/m, "")
+    + "\nreturn {hardwareDevices, playbackStreams, deviceLabel};")();
+
+function node(id, fields = {}) {
+    return Object.assign({id, name: "node-" + id, ready: true, isStream: false, isSink: true,
+        properties: {}, audio: {volume: 0.5, muted: false}}, fields);
+}
+function fixture() {
+    const speaker = node(1), headset = node(2), mic = node(3, {isSink: false}),
+        otherMic = node(4, {isSink: false}), stream = node(5, {isSink: false, isStream: true}),
+        capture = node(6, {isSink: true, isStream: true});
+    const Pipewire = {ready: true, nodes: {values: [speaker, headset, mic, otherMic, stream, capture]},
+        defaultAudioSink: speaker, defaultAudioSource: mic,
+        preferredDefaultAudioSink: null, preferredDefaultAudioSource: null};
+    const state = {Pipewire, Logic, outputRequest: null, inputRequest: null, outputMessage: "", inputMessage: ""};
+    for (const name of ["outputVerify", "inputVerify"])
+        state[name] = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
+    Object.defineProperties(state, {
+        ready: {get: () => Pipewire.ready},
+        nodes: {get: () => Pipewire.ready ? Pipewire.nodes.values : []},
+        outputs: {get: () => Logic.hardwareDevices(state.nodes, true)},
+        inputs: {get: () => Logic.hardwareDevices(state.nodes, false)},
+        defaultSink: {get: () => Pipewire.defaultAudioSink},
+        defaultSource: {get: () => Pipewire.defaultAudioSource},
+        defaultSinkId: {get: () => Pipewire.defaultAudioSink?.id ?? null},
+        defaultSourceId: {get: () => Pipewire.defaultAudioSource?.id ?? null}
+    });
+    // Use the exact QML method bodies, including future helpers.
+    const functions = [...source.matchAll(/^    function (\w+)\([^\n]*\) \{[\s\S]*?(?:\n    \}|\}[^\S\n]*(?=\n))/gm)];
+    // Single-line helpers must not consume the following multi-line function.
+    const starts = [...source.matchAll(/^    function (\w+)\(/gm)];
+    const bodies = starts.map(match => {
+        const start = match.index, lineEnd = source.indexOf("\n", start);
+        const end = source.slice(start, lineEnd).trimEnd().endsWith("}") ? lineEnd : source.indexOf("\n    }", start) + 6;
+        return source.slice(start, end);
+    });
+    assert.ok(functions.length && starts.length);
+    Object.assign(state, new Function("state", "with (state) {\n" + bodies.join("\n")
+        + "\nreturn {" + starts.map(m => m[1]).join(",") + "}; }")(state));
+    return {state, Pipewire, speaker, headset, mic, otherMic, stream, capture};
+}
+
+test("a disconnected device cannot be selected even when its numeric ID is reused", () => {
+    const f = fixture(), replacement = node(f.headset.id);
+    f.Pipewire.nodes.values = [f.speaker, replacement, f.mic, f.otherMic, f.stream];
+    assert.equal(f.state.select(true, f.headset), false);
+    assert.equal(f.Pipewire.preferredDefaultAudioSink, null);
+    assert.equal(f.state.select(true, replacement), true);
+    assert.equal(f.Pipewire.preferredDefaultAudioSink, replacement);
+});
+test("a replacement with the same ID cannot confirm the removed device", () => {
+    const f = fixture(), replacement = node(f.headset.id);
+    assert.ok(f.state.select(true, f.headset));
+    assert.ok(f.state.select(false, f.otherMic));
+    f.Pipewire.nodes.values = [f.speaker, replacement, f.mic, f.otherMic];
+    f.Pipewire.defaultAudioSink = replacement;
+    f.state.check(true);
+    assert.equal(f.state.outputRequest, null);
+    assert.ok(f.state.outputMessage.includes("분리"));
+    assert.equal(f.state.inputRequest.id, f.otherMic.id);
+    f.Pipewire.defaultAudioSource = f.otherMic;
+    f.state.check(false);
+    assert.equal(f.state.inputRequest, null);
+    assert.equal(f.state.inputMessage, "");
+});
+test("selection of an actual replacement is not suppressed by the old default ID", () => {
+    const f = fixture(), replacement = node(f.speaker.id);
+    f.Pipewire.nodes.values = [replacement, f.mic];
+    assert.ok(f.state.select(true, replacement));
+    assert.equal(f.Pipewire.preferredDefaultAudioSink, replacement);
+    f.Pipewire.defaultAudioSink = replacement;
+    f.state.check(true);
+    assert.equal(f.state.outputRequest, null);
+    assert.equal(f.state.outputMessage, "");
+});
+test("mic changes cannot modify an old default, or either mic during input selection", () => {
+    const f = fixture();
+    assert.ok(f.state.select(false, f.otherMic));
+    assert.equal(f.state.setNodeVolume(f.mic, 95), false);
+    assert.equal(f.state.toggleNodeMute(f.otherMic), false);
+    assert.equal(f.mic.audio.volume, 0.5);
+    assert.equal(f.otherMic.audio.muted, false);
+    f.Pipewire.defaultAudioSource = f.otherMic;
+    f.state.check(false);
+    assert.equal(f.state.setNodeVolume(f.mic, 95), false);
+    assert.ok(f.state.setNodeVolume(f.otherMic, 35));
+    assert.ok(f.state.toggleNodeMute(f.otherMic));
+    assert.equal(f.otherMic.audio.volume, 0.35);
+    assert.equal(f.otherMic.audio.muted, true);
+});
+test("removed, capture and disconnected nodes reject all writes; a live playback stream still works", () => {
+    const f = fixture(), replacement = node(f.stream.id, {isSink: false, isStream: true});
+    f.Pipewire.nodes.values = [f.speaker, f.mic, replacement, f.capture];
+    assert.equal(f.state.setNodeVolume(f.stream, 100), false);
+    assert.equal(f.state.toggleNodeMute(f.capture), false);
+    assert.ok(f.state.setNodeVolume(replacement, 25));
+    assert.ok(f.state.toggleNodeMute(replacement));
+    assert.equal(replacement.audio.volume, 0.25);
+    assert.equal(replacement.audio.muted, true);
+    f.Pipewire.ready = false;
+    assert.equal(f.state.setNodeVolume(replacement, 100), false);
+    assert.equal(f.state.toggleNodeMute(f.mic), false);
+    assert.equal(f.stream.audio.volume, 0.5);
+    assert.equal(f.capture.audio.muted, false);
+});
+test("deadline uses the latest observed default rather than reporting an already completed change as failure", () => {
+    const f = fixture();
+    assert.ok(f.state.select(true, f.headset));
+    f.Pipewire.defaultAudioSink = f.headset;
+    f.state.expired(true);
+    assert.equal(f.state.outputRequest, null);
+    assert.equal(f.state.outputMessage, "");
+});

@@ -98,9 +98,9 @@ ColumnLayout {
         required property bool sink
         required property Repeater list
         readonly property string kind: Logic.deviceKind(modelData, sink)
-        readonly property bool current: modelData.id === (sink ? audio.defaultSinkId : audio.defaultSourceId)
+        readonly property bool current: modelData === (sink ? audio.defaultSink : audio.defaultSource)
         readonly property var pending: audio.pendingFor(sink)
-        readonly property bool waiting: !!pending && pending.id === modelData.id
+        readonly property bool waiting: !!pending && pending.node === modelData
         readonly property string status: current ? "사용 중" : waiting ? "바꾸는 중…" : ""
         objectName: (sink ? "audioDeviceOutput_" : "audioDeviceInput_") + modelData.id
         theme: panel.theme
@@ -171,6 +171,30 @@ ColumnLayout {
     component MuteButton: TouchButton {
         required property bool muted
         required property string target
+        required property var targetNode
+        property bool heldTarget: false
+        property var pressedNode: null
+        property bool invalidated: false
+        onTargetNodeChanged: if (heldTarget) invalidated = true
+        onEnabledChanged: if (!enabled && heldTarget) invalidated = true
+        function resetTarget() {
+            heldTarget = false;
+            pressedNode = null;
+            invalidated = false;
+        }
+        onPressed: {
+            heldTarget = true;
+            pressedNode = targetNode;
+            invalidated = !pressedNode;
+        }
+        onCanceled: resetTarget()
+        onClicked: {
+            // Keyboard/accessibility clicks can occur without a press.
+            const node = heldTarget ? pressedNode : targetNode;
+            const valid = !invalidated && node === targetNode;
+            resetTarget();
+            if (valid && enabled) audio.toggleNodeMute(node);
+        }
         theme: panel.theme
         plain: !muted
         accent: muted
@@ -209,7 +233,7 @@ ColumnLayout {
     }
     Note {
         objectName: "audioOutputOther"
-        visible: audio.ready && !!audio.defaultSink && !audio.outputs.some(node => node.id === audio.defaultSinkId)
+        visible: audio.ready && !!audio.defaultSink && !audio.outputs.includes(audio.defaultSink)
         text: visible ? "지금 기본 출력: " + Logic.deviceLabel(audio.defaultSink) + " (목록 밖의 가상 장치)" : ""
     }
     Note {
@@ -251,6 +275,8 @@ ColumnLayout {
             theme: panel.theme
             Layout.fillWidth: true
             adaptiveLabel: true
+            enabled: !audio.inputRequest
+            targetKey: enabled ? panel.micNode : null
             label: "선택한 마이크"
             symbol: "audio-input-microphone"
             level: Math.max(0, Math.min(100, panel.micPercent))
@@ -260,7 +286,8 @@ ColumnLayout {
             objectName: "selectedMicrophoneMute"
             muted: panel.micMuted
             target: "선택한 마이크"
-            onClicked: audio.toggleNodeMute(panel.micNode)
+            enabled: !audio.inputRequest
+            targetNode: enabled ? panel.micNode : null
         }
     }
 
@@ -315,6 +342,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 adaptiveLabel: true
                 enabled: stream.percent >= 0
+                targetKey: stream.modelData
                 label: stream.name
                 symbol: ""
                 level: Math.max(0, Math.min(100, stream.percent))
@@ -326,7 +354,7 @@ ColumnLayout {
                 enabled: stream.percent >= 0
                 muted: !!stream.modelData.audio && stream.modelData.audio.muted === true
                 target: stream.name
-                onClicked: audio.toggleNodeMute(stream.modelData)
+                targetNode: stream.modelData
             }
         }
         // A closed app takes its row with it; focus moves to a neighbour's slider.
