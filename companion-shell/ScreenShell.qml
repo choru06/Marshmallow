@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
 import "ListSync.js" as ListSync
+import "FavoriteFolderLogic.js" as Folders
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
 import "app-launch" as AppLaunch
@@ -230,11 +231,29 @@ Scope {
         return true;
     }
     property bool filePlacePending: false
+    property string filePlaceFavorite: ""
     property string filePlaceMessage: ""
     readonly property bool filePlaceBusy: filePlaceRequest.running
     function cancelFilePlace() {
         filePlacePending = false;
+        filePlaceFavorite = "";
         filePlaceMessage = "";
+    }
+    function hasFavoriteFolder(path) {
+        return theme.settingsLoaded === true && typeof path === "string" && !!path
+            && Folders.folderPath(path) === path && Array.isArray(theme.favoriteFolders)
+            && theme.favoriteFolders.includes(path);
+    }
+    function openFavoriteFolder(path) {
+        if (page !== "apps" || filePlaceBusy || !hasFavoriteFolder(path)) return false;
+        filePlacePending = true;
+        filePlaceFavorite = path;
+        filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
+        if (filePlaceRequest.start(["python3","-B",Quickshell.shellPath("favorite_folders.py"),"resolve",path])) return true;
+        filePlacePending = false;
+        filePlaceFavorite = "";
+        filePlaceMessage = qsTr("폴더를 열지 못했습니다. 다시 시도하세요.");
+        return false;
     }
     function openFilePlace(id) {
         if (page !== "apps" || filePlaceBusy || typeof id !== "string") return false;
@@ -243,6 +262,7 @@ Scope {
         if (folder !== null ? !folder || folder.length > 4096
                 : !["home","downloads","documents","pictures","desktop","music","videos"].includes(id)) return false;
         filePlacePending = true;
+        filePlaceFavorite = "";
         filePlaceMessage = qsTr("폴더를 확인하는 중입니다.");
         if (!filePlaceRequest.start(["python3","-B",Quickshell.shellPath("bridge.py"),
                 folder !== null ? "file-folder" : "file-place",folder !== null ? folder : id])) {
@@ -259,7 +279,13 @@ Scope {
         onFinished: result => {
             if (!scene.filePlacePending || scene.page !== "apps") return;
             scene.filePlacePending = false;
-            const url = result.ok && result.value && result.value.url;
+            const favorite = scene.filePlaceFavorite;
+            scene.filePlaceFavorite = "";
+            const url = result.ok && result.value && (favorite ? result.value.uri : result.value.url);
+            if (favorite && (!scene.hasFavoriteFolder(favorite) || !Folders.acceptedUri(url, favorite))) {
+                scene.filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+                return;
+            }
             if (typeof url !== "string" || !url.startsWith("file:///") || /[?#\x00-\x1f]/.test(url)) {
                 scene.filePlaceMessage = qsTr("이 폴더를 찾지 못했습니다. 파일 관리자에서 위치를 확인하세요.");
                 return;

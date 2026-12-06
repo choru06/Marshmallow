@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const load = require('./qml_js_loader.js');
-const { folderPath, normalizeFolders, addFolder, removeFolder, recentFolderCandidate } = load('FavoriteFolderLogic.js');
+const { folderPath, normalizeFolders, addFolder, removeFolder, recentFolderCandidate, favoriteQuery, favoriteMatches, acceptedUri } = load('FavoriteFolderLogic.js');
 const plain = value => JSON.parse(JSON.stringify(value));
 
 test('validates literal local paths without changing case, whitespace or Unicode', () => {
@@ -39,4 +39,29 @@ test('recent folder candidate is the exact visible record and literal folder, ne
     for (const folder of ['file:///tmp','/home/../etc','/home/a/','/home/a\u202e','//server/share'])
         assert.equal(recentFolderCandidate([{id,folder}],id,folder,[]),'');
     assert.deepEqual(folders,['/home/work']);
+});
+
+
+test('favorite namespace searches only saved literal paths, ranks names before parent paths', () => {
+    const paths = ['/home/Work/Blender/Assets','/mnt/Blender','/home/작업/Ａssets','/home/작업/Assets','/'];
+    for (const q of ['즐겨찾기','즐겨찾기:', '즐겨찾는 폴더','favorites:', 'favorite folders'])
+        assert.equal(favoriteQuery(q),'');
+    assert.equal(favoriteQuery('즐겨찾기： ＢＬＥＮＤＥＲ'),'blender');
+    assert.equal(favoriteQuery('favorites: 작업 assets'),'작업 assets');
+    for (const q of ['파일: blender','folder: /home','settings: favorites','blender'])
+        assert.equal(favoriteQuery(q),null);
+    assert.deepEqual(plain(favoriteMatches(paths,'blender')),['/mnt/Blender','/home/Work/Blender/Assets']);
+    assert.deepEqual(plain(favoriteMatches(paths,'작업 assets')),paths.slice(2,4));
+    assert.deepEqual(plain(favoriteMatches(paths,'')),paths);
+    assert.deepEqual(plain(favoriteMatches(paths,'not found')),[]);
+    assert.deepEqual(plain(favoriteMatches(['file:///tmp','/home/../etc','/home/Work','/home/work'],'work')),['/home/Work','/home/work']);
+    assert.deepEqual(plain(favoriteMatches(paths,null)),[]);
+    assert.equal(paths.length,5);
+});
+test('favorite URI must decode to exactly the selected path', () => {
+    assert.equal(acceptedUri('file:///home/작업%20%23%25','/home/작업 #%'),true);
+    assert.equal(acceptedUri('file:///','/'),true);
+    for (const uri of ['file:///home/other','file://remote/home/Work','file:///home/Work?x','file:///home/Work#x','file:///home/%ZZ','file:///home/work'])
+        assert.equal(acceptedUri(uri,'/home/Work'),false);
+    assert.equal(acceptedUri('file:///home/../etc','/home/../etc'),false);
 });
