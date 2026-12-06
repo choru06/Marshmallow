@@ -142,6 +142,25 @@ function splitBill(totalText, peopleText, unit) {
     };
 }
 
+// Split into at most two groups, whose amounts differ by one won.
+// Reuse the existing input limits and messages; never allocate one row per person.
+function exactBill(totalText, peopleText) {
+    var rounded = splitBill(totalText, peopleText, 1);
+    if (!rounded.ok) return rounded;
+    var low = divFloor(rounded.total, rounded.people);
+    var extra = rounded.total - low * rounded.people;
+    var groups = [];
+    if (extra) groups.push({people: extra, share: low + 1});
+    groups.push({people: rounded.people - extra, share: low});
+    var detail = groups.map(function (group) {
+        return group.people + "명 × " + formatWon(group.share);
+    }).join(" + ") + " = " + formatWon(rounded.total) + " · 남는 돈 없음";
+    return {ok: true, groups: groups, total: rounded.total, people: rounded.people,
+        text: groups.length === 1 ? "1인당 " + formatWon(low)
+            : formatWon(low + 1) + " / " + formatWon(low),
+        detail: detail, copyValue: detail};
+}
+
 function discountFromRate(priceText, rateText) {
     var price = parseWon(priceText);
     if (!price.ok) return failure("price", wonError(price.error, "정가"));
