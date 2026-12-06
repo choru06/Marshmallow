@@ -52,8 +52,10 @@ Item {
     readonly property var now: clock ? clock.date : null
     // Spoken countdown: changes only at the points countdownNotice() names.
     property string countdownNotice: ""
-    // The last capture run failed (not cancelled); offers a retry next to the error.
-    property bool captureFailed: false
+    // The shared failure survives closing/reopening this panel. Only the
+    // same settings and (for an explicit output) the same screen can retry.
+    readonly property bool canRetry: typeof captureState.canRetry === "function"
+        && captureState.canRetry(captureState.mode, requestedDelay, captureState.includePointer, requestingOutput)
     function startCapture() {
         return captureState.startForOutput(captureState.mode, requestedDelay, captureState.includePointer, requestingOutput);
     }
@@ -85,24 +87,12 @@ Item {
         }
         function onPhaseChanged() {
             if (panel.captureState.phase !== "waiting") panel.countdownNotice = "";
-            if (panel.captureState.phase !== "idle") panel.captureFailed = false;
-        }
-        function onErrorMessageChanged() {
-            if (panel.captureState.errorMessage === "") panel.captureFailed = false;
         }
         function onRecentCapturesChanged() {
             if (panel.captureState.recentCaptures.length === 0) {
                 panel.selectedPath = "";
                 panel.historyExpanded = false;
             }
-        }
-    }
-    Connections {
-        target: panel.captureState
-        // Preview stand-ins have no run results; only a real failure offers a retry.
-        ignoreUnknownSignals: true
-        function onCompleted(result) {
-            panel.captureFailed = !!result && result.ok !== true && result.cancelled !== true;
         }
     }
     function historyLabel(file) {
@@ -281,7 +271,11 @@ Item {
             Caption {
                 objectName: "captureOutputHint"
                 visible: panel.captureState.standaloneMode === true && panel.captureState.mode === "current"
-                text: panel.requestingOutput ? "캡처할 화면: " + panel.requestingOutput : "화면을 확인할 수 없습니다."
+                text: {
+                    const output = panel.captureState.busy && panel.captureState.captureOutput
+                        ? panel.captureState.captureOutput : panel.requestingOutput;
+                    return output ? "캡처할 화면: " + output : "화면을 확인할 수 없습니다.";
+                }
             }
             Caption {
                 objectName: "captureModeHint"
@@ -416,12 +410,13 @@ Item {
                 theme: panel.theme
                 Layout.fillWidth: true
                 baseHeight: 50
-                visible: panel.captureFailed && panel.captureState.errorMessage !== "" && !panel.captureState.busy
+                visible: panel.canRetry
                 enabled: startButton.enabled
                 symbol: "camera"
                 text: "다시 시도"
                 label: "같은 설정으로 다시 캡처"
-                onClicked: panel.startCapture()
+                onClicked: panel.captureState.retryFailed(panel.captureState.mode, panel.requestedDelay,
+                    panel.captureState.includePointer, panel.requestingOutput)
             }
             Caption {
                 objectName: "captureHistoryEmpty"
