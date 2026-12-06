@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Stage the actual standalone payload; smoke the installed QML with real Qt."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+import touch_session as session
+from apps.native.native_package import bundle_lock
+
+
+class InstalledNativeTests(unittest.TestCase):
+    def test_installed_runtime_without_checkout(self):
+        with tempfile.TemporaryDirectory(prefix="mallow-native-smoke-") as tmp:
+            root = Path(tmp)
+            layout = session.Layout(root / "data", root / "config", standalone=True)
+            daemon = root / "daemon-fixture"
+            daemon.write_text("#!/bin/sh\nexit 0\n")
+            daemon.chmod(0o755)
+            # No compositor or Rust daemon launch is needed to validate Qt.
+            with patch.object(session, "standalone_daemon", return_value=daemon):
+                payloads = session.sources(layout, {"task-manager"})
+            layout.bundle.parent.mkdir(parents=True)
+            session.copy_payload(payloads["bundle"], layout.bundle)
+            self.assertTrue((layout.bundle / "apps/native/qml/Processes.qml").is_file())
+            self.assertFalse((layout.bundle / "apps/native/tests").exists())
+            self.assertIn(str(layout.bundle).encode(), payloads["task-manager"])
+            before = session.recorded(session.signature(layout.bundle))
+            runtime = root / "runtime"
+            runtime.mkdir(mode=0o700)
+            env = {**os.environ, "HOME": str(root), "XDG_DATA_HOME": str(layout.data),
+                   "XDG_CONFIG_HOME": str(layout.config), "XDG_RUNTIME_DIR": str(runtime),
+                   "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
+            # Use the CI Qt interpreter, not assume system PySide6 is installed.
+            argv = [sys.executable, "-E", "-s", "-B", "-m", "apps.native", "processes", "--check-runtime"]
+            with bundle_lock(layout.base, exclusive=True):
+                denied = subprocess.run(argv, cwd=layout.bundle, env=env,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn("설치 변경 중", denied.stderr)
+            result = subprocess.run(argv, cwd=layout.bundle, env=env,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("runtime check: ok", result.stdout)
+            self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

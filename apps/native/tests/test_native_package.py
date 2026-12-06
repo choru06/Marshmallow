@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
 from pathlib import Path
 from apps.native.native_package import REQUIRED, native_sources, managed_entry, bundle_lock, installed_bundle_guard
 
@@ -75,3 +77,32 @@ class NativePackageTests(unittest.TestCase):
     def test_source_guard_has_no_side_effect(self):
         with installed_bundle_guard(self.root / 'checkout'):
             self.assertFalse((self.root / 'checkout').exists())
+
+    def test_missing_kit_component_rejected(self):
+        path = self.root / 'apps/native/qml/Marshmallow/Kit/MallowWindow.qml'
+        self.write(str(path.relative_to(self.root)))
+        path.unlink()
+        with self.assertRaises(ValueError):
+            native_sources(self.root)
+
+    def test_replaced_bundle_during_guard_rejected(self):
+        base = self.root / 'marshmallow-standalone'
+        base.mkdir()
+        bundle = base / '0.1.0'
+        bundle.mkdir()
+
+        @contextmanager
+        def replaced(*args, **kwargs):
+            bundle.rename(base / 'previous')
+            bundle.mkdir()
+            yield
+
+        with patch('apps.native.native_package.bundle_lock', replaced):
+            with self.assertRaises(BlockingIOError), installed_bundle_guard(bundle):
+                self.fail('replacement must not enter runtime')
+
+    def test_missing_installed_bundle_rejected(self):
+        base = self.root / 'marshmallow-standalone'
+        base.mkdir()
+        with self.assertRaises(FileNotFoundError), installed_bundle_guard(base / '0.1.0'):
+            self.fail('missing bundle must not enter runtime')

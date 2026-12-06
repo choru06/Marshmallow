@@ -1,12 +1,25 @@
 """Run a single independent QML application; no shell process required."""
 import argparse
 import sys
+from pathlib import Path
 
-from .core import FLAVOURS, ROOT, shell_preferences
+sys.dont_write_bytecode = True
 from .native_package import installed_bundle_guard
 
 
 def main(argv=None):
+    root = Path(__file__).resolve().parents[2]
+    try:
+        with installed_bundle_guard(root):
+            return _main_locked(argv)
+    except (BlockingIOError, FileNotFoundError) as error:
+        print("설치 변경 중이거나 필요한 파일이 없습니다: " + str(error), file=sys.stderr)
+        return 1
+
+
+def _main_locked(argv):
+    from .core import FLAVOURS
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes"))
     parser.add_argument("--flavour", choices=FLAVOURS)
@@ -16,20 +29,24 @@ def main(argv=None):
     parser.add_argument("--radius", type=int, choices=range(8, 41), metavar="8..40")
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
+    parser.add_argument("--check-runtime", action="store_true",
+                        help="load task manager QML, check warnings and exit")
     options = parser.parse_args(argv)
-    try:
-        with installed_bundle_guard(ROOT):
-            return _run(options)
-    except BlockingIOError:
-        print("설치 또는 업데이트 중입니다. 완료 후 다시 실행하세요.", file=sys.stderr)
-        return 1
+    if options.check_runtime and options.app != "processes":
+        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    return _run(options)
 
 
 def _run(options):
-    from PySide6.QtGui import QGuiApplication
-    from PySide6.QtCore import Qt
-    from PySide6.QtQuickControls2 import QQuickStyle
-    from .host import make_host, create_engine
+    try:
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtQuickControls2 import QQuickStyle
+        from .host import make_host, create_engine
+    except ImportError as error:
+        print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
+        return 1
+    from .core import shell_preferences
 
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication([sys.argv[0]])
@@ -48,18 +65,30 @@ def _run(options):
         overrides["reduced_motion"] = True
     preferences.update(overrides)
     host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
-    host.follow_shell(overrides=overrides)
-    engine, url = create_engine(options.app, host)
-    engine.load(url)
-    if not engine.rootObjects():
-        return 1
     try:
-        return app.exec()
+        host.follow_shell(overrides=overrides)
+        engine, url = create_engine(options.app, host)
+        warnings = []
+        if options.check_runtime:
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        if not engine.rootObjects():
+            return 1
+        if options.check_runtime:
+            QTimer.singleShot(100, app.quit)
+        result = app.exec()
+        if options.check_runtime:
+            if warnings:
+                print("\n".join(warnings), file=sys.stderr)
+                return 1
+            if result == 0:
+                print("runtime check: ok")
+        return result
     finally:
         if options.app == "notes":
             host.close_store()
         elif options.app == "processes":
-            host.closeMonitor()
+            host.wait_for_monitor()
 
 
 if __name__ == "__main__":

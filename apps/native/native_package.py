@@ -1,4 +1,5 @@
 """Select standalone native app runtime files without tests or build caches."""
+import errno
 import fcntl
 import os
 import stat
@@ -16,6 +17,11 @@ REQUIRED = frozenset({
     'apps/native/intents.py', 'apps/native/qml/Processes.qml', 'apps/native/qml/ResourceDialog.qml',
     'apps/native/qml/ResourceGraph.qml',
     'apps/native/qml/Marshmallow/Kit/qmldir', 'source/design.json',
+    *('apps/native/qml/Marshmallow/Kit/' + name for name in (
+        'MallowWindow.qml', 'MallowLabel.qml', 'MallowButton.qml', 'MallowCard.qml',
+        'MallowConfirmDialog.qml', 'MallowField.qml', 'MallowMaterialSurface.qml',
+        'MallowLocalBlur.qml', 'MallowPageMotion.qml', 'MallowPressMotion.qml', 'MallowKeys.js',
+    )),
 })
 
 
@@ -85,7 +91,13 @@ def bundle_lock(base, *, exclusive):
 def installed_bundle_guard(root):
     root = Path(root)
     if root.parent.name == 'marshmallow-standalone':
+        before = root.lstat()
+        if not stat.S_ISDIR(before.st_mode):
+            raise ValueError("installed bundle is not a directory")
         with bundle_lock(root.parent, exclusive=False):
+            after = root.lstat()
+            if not stat.S_ISDIR(after.st_mode) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                raise BlockingIOError(errno.EAGAIN, "installed bundle changed during startup")
             yield
     else:
         yield

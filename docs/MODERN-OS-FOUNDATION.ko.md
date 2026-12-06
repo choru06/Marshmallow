@@ -196,3 +196,10 @@ P0: 독립 제품 출시 차단(또는 호스트 기능에 대한 명확한 대�
 - 선택 --standalone --task-manager로 XDG applications의 기존 desktop ID를 별도 receipt unit으로 관리. 고정 /usr/bin/python3 및 설치 번들 Path, 관리 마커로 수동 등록과 구별. 기존 설치 트랜잭션·복구·drift 보존 경로 재사용. 수동/수정 파일 자동 덮어쓰기·삭제 없음. 기본 설치는 메뉴 변경 없음. 시스템 Qt 의존성은 배포판별 별도 준비(자동 pip/권한 상승 없음), 기존 ASCII path 제한. 이전 프로필 단축키 자동 이관 없음.
 - 설치 번들 밖 안정된 base directory의 비차단 flock으로 실행 중인 네이티브 앱(shared)과 설치 적용(exclusive)을 상호 배제. 일반 소스 실행은 영향 없음. 모든 프로세스의 강제 종료·외부 실행 경로의 임의 제어는 하지 않음. 협력 잠금이며 외부 수동 파일 변경까지 차단하지 않는다.
 - 검증: 로컬 일반 사용자 신규 7개 fixture 테스트 실행 통과(선택/누락/symlink/등록 문자열/잠금). 기존 설치 lifecycle에 기본 설치, opt-in, 업데이트, 삭제, drift 및 충돌, 앱 잠금, 누락 사전 거절 회귀 4건 추가; 전체 저장소 checkout/Qt 불가로 로컬 통합 실행 미완료. 실제 배포판 PySide6 설치·앱 보관함/Wayland 테스트 및 CI 확인이 release gate.
+
+## 17. OS-09 후속: 배포 안정성 및 설치된 Qt 런타임 검증
+
+- 작업 관리자 공통 Kit 필수 파일 명시, 누락 시 설치 전 거부. 설치 디렉터리 lstat의 유형 및 device/inode를 잠금 전후 대조, 없거나 교체된 경우 실행 실패. 모듈 진입 이후 core/Qt 로드는 공유 잠금 안에서 실행. 설치 프로세스와 완전한 초기 import 원자성을 보장하지는 않음.
+- 창 닫기에서 worker 취소 요청 후 앱 이벤트 루프 종료 시 남은 worker 완료를 기다려 bundle guard 수명 보존. 강제 종료/커널 I/O deadline 없음. QML load 실패 경로도 host 정리 수행.
+- --check-runtime(작업 관리자 전용)으로 실제 QML 로드 및 warning 확인 후 종료, Qt import 실패 진단. 실제 standalone sources/copy_payload로 구성한 임시 설치 번들에서 Qt CI interpreter로 subprocess 실행, exclusive lock 차단 및 내용/권한 불변 검증. 실제 설치 메뉴와 Wayland 검증은 별도.
+- 검증: 로컬 일반 사용자 신규 3개 실패 재현 후 10/10 PASS. Qt worker drain 및 설치된 번들 smoke는 신규 CI 테스트로 추가, 로컬 PySide6/전체 checkout 부재로 미실행. 기존 설치 통합 테스트/CI 결과는 아직 확인되지 않음.
