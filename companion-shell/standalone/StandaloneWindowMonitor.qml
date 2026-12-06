@@ -428,7 +428,7 @@ QtObject {
             const service = value.service;
             const slot = Object.prototype.hasOwnProperty.call(radioSlots, service) ? radioSlots[service] : null;
             if (slot && value.requestId === slot.id) {
-                const result = slot.verb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, slot.verb, slot.setting);
+                const result = slot.verb === "brightness" ? Logic.backlightResult(value) : Logic.radioResult(value, slot.verb, slot.setting);
                 if (!result) {
                     const message = "무선 제어 응답 형식이 올바르지 않습니다.";
                     deferRecovery(message);

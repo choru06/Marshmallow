@@ -812,3 +812,17 @@ test("app and state filters compose with workspace and output without reordering
     assert.deepEqual(Array.from(context.windowAppStateFilterRows(filtered,"blender","minimized"), row=>row.id),["a","d"]);
     assert.deepEqual(rows.map(row=>row.id),["a","b","c","d"]);
 });
+
+test("backlight replies require a valid observation, not exact percentage equality", () => {
+ const r={version:1,kind:"device-action",service:"backlight",ok:true,error:"",value:{brightness:67,brightnessControl:true}};
+ assert.equal(context.backlightResult(r).ok,true);
+ assert.equal(context.backlightResult(r).value.brightness,67);
+ for (const value of [null,{},[],{brightness:101,brightnessControl:true},{brightness:1.5,brightnessControl:true},
+                      {brightness:null,brightnessControl:true},{brightness:70,brightnessControl:false}])
+  assert.equal(context.backlightResult({...r,value}),null);
+ assert.equal(context.backlightResult({...r,error:"unconfirmed"}),null);
+ assert.equal(context.backlightResult({...r,service:"network"}),null);
+ assert.equal(context.backlightResult({...r,ok:false,error:"unavailable",value:null}).ok,false);
+ assert.equal(context.backlightResult({...r,ok:false,error:"rejected",value:{brightness:42,brightnessControl:true}}).value.brightness,42);
+ assert.deepEqual(Object.keys(context.backlightResult({...r,value:{...r.value,wifi:{enabled:false}}}).value).sort(),["brightness","brightnessControl"]);
+});

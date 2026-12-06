@@ -141,10 +141,22 @@ fn read_backlight(root: &Path) -> Option<Backlight> {
     candidates.sort_unstable();
     candidates.into_iter().next().map(|(_, name, max, current)| Backlight { name, max, current })
 }
-fn backlight_value(control: bool) -> Value {
-    let device = read_backlight(Path::new(BACKLIGHT_ROOT));
+fn backlight_value_at(root: &Path, control: bool) -> Value {
+    let device = read_backlight(root);
     json!({"brightness":device.as_ref().and_then(|d|brightness_percent(d.current,d.max)),
            "brightnessControl":control && device.is_some()})
+}
+fn backlight_value(control: bool) -> Value {
+    backlight_value_at(Path::new(BACKLIGHT_ROOT), control)
+}
+async fn probe_backlight(root: &Path, control: impl std::future::Future<Output = bool>) -> Value {
+    // On desktops without a usable backlight, do not touch the system bus.
+    if read_backlight(root).is_none() {
+        return json!({"brightness":null,"brightnessControl":false});
+    }
+    let control = control.await;
+    // A device or its brightness may have changed while awaiting logind.
+    backlight_value_at(root, control)
 }
 async fn backlight_action(conn: &Connection, req: &RadioRequest, invalidated: &std::cell::Cell<bool>) -> (Option<Value>, &'static str) {
     let result = tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires), async {
@@ -802,6 +814,8 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
         reads.request(service, || read_service(&conn,service));
     }
     let mut backlight_timer = tokio::time::interval(Duration::from_secs(2));
+    backlight_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut backlight_read = None;
     let mut diagnostic_timer = tokio::time::interval(Duration::from_secs(30));
     let mut diagnostic_read = None;
     // Independent from potentially slow D-Bus diagnostics. Skip missed ticks
@@ -821,9 +835,15 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 if dirty { reads.request(service, || read_service(&conn,service)); }
                 continue;
             }
-            _ = backlight_timer.tick(), if !actions.active(BACKLIGHT) => {
-                let control = matches!(tokio::time::timeout(DEADLINE, unique_owner(&conn, LOGIN)).await, Ok(Ok(Some(_))));
-                let v = record(BACKLIGHT, Some(backlight_value(control)));
+            _ = backlight_timer.tick(), if !actions.active(BACKLIGHT) && backlight_read.is_none() => {
+                backlight_read = Some(Box::pin(probe_backlight(Path::new(BACKLIGHT_ROOT), async {
+                    matches!(tokio::time::timeout(DEADLINE, unique_owner(conn, LOGIN)).await, Ok(Ok(Some(_))))
+                })));
+                continue;
+            }
+            value = async { backlight_read.as_mut().unwrap().await }, if backlight_read.is_some() => {
+                backlight_read = None;
+                let v = record(BACKLIGHT, Some(value));
                 if last.get(BACKLIGHT) != Some(&v) { publish(&v).ok()?; last.insert(BACKLIGHT,v); }
                 continue;
             }
@@ -860,7 +880,11 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                     continue;
                 }
                 match actions.submit(service, req, |req,invalidated| execute_action(conn,req,invalidated)) {
-                    Ok(()) => reads.cancel(service),
+                    Ok(()) => {
+                        reads.cancel(service);
+                        // Never publish a read started before a brightness write.
+                        if service == BACKLIGHT { backlight_read = None; }
+                    }
                     Err(req) => publish(&req.reply(false,"unavailable",None)).ok()?,
                 }
                 continue;
@@ -910,6 +934,8 @@ async fn run_once(publish: fn(&Value) -> io::Result<()>,requests:&mut mpsc::Rece
                 let m = m?.ok()?;
                 let Ok((name,_,_)) = m.body().deserialize::<(String,String,String)>() else {continue};
                 if name == LOGIN {
+                    backlight_read = None;
+                    backlight_timer.reset_immediately();
                     if actions.active(BACKLIGHT) {
                         if let Some(req) = actions.invalidate(BACKLIGHT) {
                             publish(&req.reply(false,"unavailable",None)).ok()?;
@@ -1077,6 +1103,47 @@ mod tests {
                 assert!(!relevant(NM, &message));
             }
         }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn backlight_probe_skips_logind_when_device_is_missing() {
+        let root = std::env::temp_dir().join(format!("marshmallow-backlight-absent-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let status = probe_backlight(&root, async {
+            panic!("no logind lookup without a usable backlight");
+        }).await;
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
+        fs::create_dir_all(root.join("device")).unwrap();
+        fs::write(root.join("device/max_brightness"), "0").unwrap();
+        fs::write(root.join("device/brightness"), "0").unwrap();
+        let status = probe_backlight(&root, async {
+            panic!("no logind lookup for an invalid backlight");
+        }).await;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    async fn backlight_probe_rechecks_device_after_logind_lookup() {
+        let root = std::env::temp_dir().join(format!("marshmallow-backlight-refresh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let device = root.join("device");
+        fs::create_dir_all(&device).unwrap();
+        fs::write(device.join("max_brightness"), "200").unwrap();
+        fs::write(device.join("brightness"), "50").unwrap();
+        let status = probe_backlight(&root, async {
+            fs::write(device.join("brightness"), "100").unwrap();
+            true
+        }).await;
+        assert_eq!(status, json!({"brightness":50,"brightnessControl":true}));
+        let status = probe_backlight(&root, async { false }).await;
+        assert_eq!(status, json!({"brightness":50,"brightnessControl":false}));
+        let status = probe_backlight(&root, async {
+            fs::remove_dir_all(&device).unwrap();
+            true
+        }).await;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(status, json!({"brightness":null,"brightnessControl":false}));
     }
 
     #[test]
