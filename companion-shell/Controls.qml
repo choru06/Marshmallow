@@ -1976,6 +1976,30 @@ Item {
                                     }
                                 }
                                 ActionButton {
+                                    readonly property string targetId: typeof entryRow.modelData.disconnectId === "string"
+                                        ? entryRow.modelData.disconnectId : ""
+                                    objectName: "wifiDisconnect_" + targetId
+                                    visible: radioDrawer.isWifi && controls.stateModel.standaloneMode === true
+                                        && controls.wifiState === "connected" && entryRow.modelData.active === true
+                                        && /^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}@[1-9][0-9]{0,19}$/.test(targetId)
+                                    enabled: visible && radioDrawer.expanded && controls.wifiConnecting === ""
+                                        && controls.nearbyJoining === "" && !nearbyScan.running
+                                        && controls.stateModel.deviceState?.mutationBusy !== true
+                                        && controls.stateModel.deviceState?.stale !== true
+                                    plain: true
+                                    text: controls.stateModel.wifiDisconnecting === targetId ? "해제 중…" : "연결 해제"
+                                    label: entryRow.modelData.name + " Wi-Fi 연결 해제"
+                                    curve: Math.min(controls.cardRadius, 12)
+                                    Layout.minimumWidth: implicitWidth
+                                    onClicked: {
+                                        if (!enabled || !radioDrawer.entries?.some(row => row.active === true
+                                                && row.disconnectId === targetId)) return;
+                                        // The active row can disappear as soon as the state is published.
+                                        controls.focusControl("wifiSettings");
+                                        controls.stateModel.runAction("wifi-disconnect", targetId);
+                                    }
+                                }
+                                ActionButton {
                                     objectName: "btForget_" + entryRow.modelData.address
                                     visible: controls.btPairingShown
                                     enabled: !controls.btSession

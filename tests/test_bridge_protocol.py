@@ -253,11 +253,53 @@ class BridgeProtocolTests(unittest.TestCase):
                 bridge.main(["session", "lock"])
             self.assertEqual(error.exception.code, "lock-unconfirmed")
 
+    def test_disconnect_wifi_validates_exact_activation_and_confirms_removal(self):
+        target = "11111111-1111-1111-1111-111111111111"
+        other = "22222222-2222-2222-2222-222222222222"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        token = target + "@7"
+        remaining = f"{other}:802-3-ethernet:{path}8\n"
+        active = f"{target}:802-11-wireless:{path}7\n" + remaining
+        rejoined = f"{target}:802-11-wireless:{path}9\n" + remaining
+        listing = ["nmcli", "-t", "-f", "UUID,TYPE,ACTIVE-PATH", "connection", "show", "--active"]
+        command = ["nmcli", "--wait", "8", "connection", "down", "apath", path + "7"]
+        radio = {"enabled": True, "state": "disconnected", "name": ""}
+        saved = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output", side_effect=[active, "", remaining]) as run, \
+                patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=saved):
+            self.assertEqual(bridge.main(["wifi-disconnect", token]), {"wifi": radio, "wifiList": saved})
+            self.assertEqual([call.args[0] for call in run.call_args_list], [listing, command, listing])
+
+        for observed in (remaining, rejoined, f"{target}:802-3-ethernet:{path}7\n",
+                         active + f"{target}:802-11-wireless:{path}9\n",
+                         active + f"{other}:802-11-wireless:{path}7\n", "invalid\n"):
+            with self.subTest(observed=observed), patch.object(bridge, "output", return_value=observed) as run:
+                with self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", token])
+                run.assert_called_once_with(listing)
+
+        for after in (active, rejoined, "invalid\n", OSError("read failed")):
+            with self.subTest(after=after), patch.object(bridge, "output", side_effect=[active, "", after]) as run:
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(["wifi-disconnect", token])
+                self.assertEqual(error.exception.code, "wifi-disconnect-unconfirmed")
+                self.assertEqual(run.call_count, 3)
+
+        with patch.object(bridge, "output", side_effect=[active, subprocess.TimeoutExpired(command, 10)]) as run:
+            with self.assertRaises(bridge.BridgeError):
+                bridge.main(["wifi-disconnect", token])
+            self.assertEqual(run.call_count, 2, "never retry a disconnect")
+
     def test_invalid_connection_targets_never_reach_a_device_tool(self):
         with patch.object(bridge, "output") as output:
             for name in ("", "a" * 257, "bad\0profile", "bad\nprofile", "bad\rprofile", None):
                 with self.subTest(name=name), self.assertRaisesRegex(bridge.BridgeError, "Wi-Fi"):
                     bridge.main(["wifi-connect", name])
+            uuid = "11111111-1111-1111-1111-111111111111"
+            for target in ("", "--help", "Home", uuid, uuid + "@0", uuid + "@07", uuid + "@٧", uuid + "@7\n", None):
+                with self.subTest(target=target), self.assertRaises(bridge.BridgeError):
+                    bridge.main(["wifi-disconnect", target])
             for address in ("", "01:23:45:67:89:0G", "01:23:45:67:89:AB\n", "--help", "001122334455", None):
                 for verb in ("bt-connect", "bt-disconnect"):
                     with self.subTest(verb=verb, address=address), self.assertRaisesRegex(bridge.BridgeError, "블루투스"):
