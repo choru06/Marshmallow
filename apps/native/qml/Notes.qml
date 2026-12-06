@@ -1064,11 +1064,13 @@ MallowWindow {
                                 onClicked: root.selectNote(modelData.id)
                                 contentItem: ColumnLayout {
                                     spacing: 2
+                                    transform: Translate { y: entry.paintedY }
                                     Text {
+                                        objectName: "noteTitle_" + entry.modelData.id
                                         textFormat: Text.PlainText
                                         text: (entry.pinned ? qsTr("[고정] ") : "") + entry.text
                                         font: entry.font
-                                        color: entry.primary ? root.theme.onAccent : root.theme.ink
+                                        color: entry.contentInk
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
@@ -1078,7 +1080,7 @@ MallowWindow {
                                         text: entry.updatedText + (entry.modelData.tags ? " · " + entry.modelData.tags : "")
                                         font.family: entry.font.family
                                         font.pixelSize: root.theme.caption
-                                        color: entry.primary ? root.theme.onAccent : root.theme.muted
+                                        color: entry.secondaryContentInk
                                         elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }

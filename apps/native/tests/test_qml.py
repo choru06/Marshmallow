@@ -1839,6 +1839,66 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.theme["releaseMs"], 0)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_disabled_controls_keep_opaque_semantic_contrast(self):
+        self.load("gallery", appearance_settings={"highContrast": True})
+        for dark in (False, True):
+            self.assertTrue(self.host.selectTheme("Mint", dark, 16, True))
+            QTest.qWait(30)
+            for name in ("paletteMint", "paletteStrawberry", "tabDialogs", "sampleSwitch"):
+                control = self.item(name)
+                control.setProperty("enabled", False)
+                QTest.qWait(20)
+                text = control.property("contentItem")
+                background = control.property("background")
+                self.assertEqual(text.property("opacity"), 1.0, name)
+                self.assertEqual(text.property("color").name().upper(),
+                                 self.host.theme["muted"].upper(), name)
+                self.assertGreaterEqual(contrast(text.property("color").name(),
+                                                 background.property("color").name()), 7, name)
+                control.setProperty("enabled", True)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_custom_row_tracks_pressed_and_selected_ink(self):
+        self.load("notes", appearance_settings={"highContrast": True,
+                  "pressColorMode": "custom", "customPressColor": "#0055FF"})
+        self.window.resize(840, 820)
+        QTest.qWait(50)
+        note = self.host.saveNote("", 0, "읽기 쉬운 제목", "body")["value"]
+        self.shortcut(Qt.Key.Key_F)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(50)
+        row = self.item("note_" + note["id"])
+        title = self.item("noteTitle_" + note["id"])
+        metadata = self.item("noteDate_" + note["id"])
+
+        def assert_ink(title_role, metadata_role):
+            theme = self.host.theme
+            background = row.property("background").property("color").name()
+            for label, role in ((title, title_role), (metadata, metadata_role)):
+                color = label.property("color").name()
+                self.assertEqual(color.upper(), theme[role].upper())
+                self.assertGreaterEqual(contrast(color, background), 7)
+
+        self.assertFalse(row.property("primary"))
+        assert_ink("ink", "muted")
+        for selected in (False, True):
+            self.assertEqual(row.property("primary"), selected)
+            point = row.mapToScene(row.boundingRect().center())
+            pos = QPoint(round(point.x()), round(point.y()))
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(30)
+            self.assertTrue(row.property("down"))
+            role = "onPressedStrong" if selected else "onPressed"
+            assert_ink(role, role)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                               Qt.KeyboardModifier.NoModifier, pos)
+            QTest.qWait(30)
+            self.assertTrue(row.property("primary"))
+            assert_ink("onAccent", "onAccent")
+        self.assertEqual(self.window.property("noteId"), note["id"])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
