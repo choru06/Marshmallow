@@ -9,6 +9,7 @@ from .host import AppHost
 from .files import scan_directory, filter_rows
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
+from .files_tabs import BrowserTabs, MAX_TABS
 
 
 class FilesHost(AppHost):
@@ -17,17 +18,15 @@ class FilesHost(AppHost):
     busyChanged = Signal()
     previewChanged = Signal()
     placesChanged = Signal()
+    tabsChanged = Signal()
+    activeTabChanged = Signal()
+    viewChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
-        self._snapshot = {'path': '', 'parent': '', 'rows': [], 'skipped': 0, 'limited': False}
+        self._tabs = BrowserTabs()
         self._rows = []
-        self._query = ''
-        self._hidden = False
-        self._error = ''
-        self._back = []
-        self._forward = []
         self._closed = False
         self._future = None
         self._action = ''
@@ -45,6 +44,74 @@ class FilesHost(AppHost):
         self._favorites = []
         self._places_error = ''
         self.reloadPlaces()
+
+    @property
+    def _tab(self):
+        return self._tabs.active
+
+    @Property('QVariantList', notify=tabsChanged)
+    def tabs(self):
+        return self._tabs.labels()
+
+    @Property(int, notify=tabsChanged)
+    def activeTab(self):
+        return self._tabs.index
+
+    @Property(int, constant=True)
+    def tabLimit(self):
+        return MAX_TABS
+
+    @Property(str, notify=snapshotChanged)
+    def searchQuery(self):
+        return self._tab.query
+
+    @Property(bool, notify=snapshotChanged)
+    def showHidden(self):
+        return self._tab.hidden
+
+    @Property(bool, notify=viewChanged)
+    def gridMode(self):
+        return self._tab.grid
+
+    @Slot(bool)
+    def setGridMode(self, grid):
+        if not self._closed and grid != self._tab.grid:
+            self._tab.grid = grid
+            self.viewChanged.emit()
+
+    def _can_change_tabs(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
+
+    def _activate_tab(self):
+        # Re-filter the cached snapshot; there is no new directory scan.
+        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden)
+        self.snapshotChanged.emit()
+        self.pathChanged.emit()
+        self.placesChanged.emit()
+        self.viewChanged.emit()
+        self.tabsChanged.emit()
+        self.activeTabChanged.emit()
+
+    @Slot(result=bool)
+    def newTab(self):
+        if not self._can_change_tabs() or not self._tabs.new():
+            return False
+        self._activate_tab()
+        return True
+
+    @Slot(int, result=bool)
+    def selectTab(self, index):
+        if not self._can_change_tabs() or not self._tabs.select(index):
+            return False
+        self._activate_tab()
+        return True
+
+    @Slot(result=bool)
+    def closeTab(self):
+        if not self._can_change_tabs() or not self._tabs.close_current():
+            return False
+        self._activate_tab()
+        return True
 
     @Property('QVariantList', notify=placesChanged)
     def favorites(self):
@@ -100,7 +167,7 @@ class FilesHost(AppHost):
 
     @Property(str, notify=pathChanged)
     def currentPath(self):
-        return self._snapshot['path']
+        return self._tab.snapshot['path']
 
     @Property('QVariantList', notify=snapshotChanged)
     def rows(self):
@@ -108,27 +175,27 @@ class FilesHost(AppHost):
 
     @Property(str, notify=snapshotChanged)
     def error(self):
-        return self._error
+        return self._tab.error
 
     @Property(bool, notify=snapshotChanged)
     def limited(self):
-        return self._snapshot['limited']
+        return self._tab.snapshot['limited']
 
     @Property(int, notify=snapshotChanged)
     def skipped(self):
-        return self._snapshot['skipped']
+        return self._tab.snapshot['skipped']
 
     @Property(bool, notify=snapshotChanged)
     def canBack(self):
-        return bool(self._back)
+        return bool(self._tab.back)
 
     @Property(bool, notify=snapshotChanged)
     def canForward(self):
-        return bool(self._forward)
+        return bool(self._tab.forward)
 
     @Property(bool, notify=snapshotChanged)
     def canUp(self):
-        return bool(self.currentPath and self.currentPath != self._snapshot['parent'])
+        return bool(self.currentPath and self.currentPath != self._tab.snapshot['parent'])
 
     @Property(bool, notify=busyChanged)
     def busy(self):
@@ -140,7 +207,7 @@ class FilesHost(AppHost):
         self.cancelPreview()
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
-        self._error = ''
+        self._tab.error = ''
         self.snapshotChanged.emit()
         self.busyChanged.emit()
         self._poll.start()
@@ -153,26 +220,14 @@ class FilesHost(AppHost):
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
-            self._error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
+            self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
-            previous = self.currentPath
-            if self._action == 'back':
-                self._back.pop()
-                self._forward.append(previous)
-            elif self._action == 'forward':
-                self._forward.pop()
-                self._back.append(previous)
-            elif previous and previous != result['path'] and self._action != 'refresh':
-                self._back.append(previous)
-                self._forward.clear()
-            # Keep history bounded without touching user data.
-            self._back = self._back[-100:]
-            self._forward = self._forward[-100:]
-            self._snapshot = result
-            self._rows = filter_rows(result['rows'], self._query, self._hidden)
-            if previous != self.currentPath:
+            changed = self._tab.commit(result, self._action)
+            self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden)
+            if changed:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
+                self.tabsChanged.emit()
         self.snapshotChanged.emit()
         self.busyChanged.emit()
 
@@ -187,17 +242,17 @@ class FilesHost(AppHost):
     @Slot()
     def goUp(self):
         if self.canUp:
-            self._start(self._snapshot['parent'])
+            self._start(self._tab.snapshot['parent'])
 
     @Slot()
     def goBack(self):
         if self.canBack:
-            self._start(self._back[-1], 'back')
+            self._start(self._tab.back[-1], 'back')
 
     @Slot()
     def goForward(self):
         if self.canForward:
-            self._start(self._forward[-1], 'forward')
+            self._start(self._tab.forward[-1], 'forward')
 
     @Slot()
     def refreshFiles(self):
@@ -206,9 +261,9 @@ class FilesHost(AppHost):
     @Slot(str, bool)
     def filterFiles(self, query, hidden):
         query = query[:256]
-        if (query, hidden) != (self._query, self._hidden):
-            self._query, self._hidden = query, hidden
-            self._rows = filter_rows(self._snapshot['rows'], query, hidden)
+        if (query, hidden) != (self._tab.query, self._tab.hidden):
+            self._tab.query, self._tab.hidden = query, hidden
+            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden)
             self.snapshotChanged.emit()
 
     @Slot(str)
@@ -241,7 +296,7 @@ class FilesHost(AppHost):
             return False
         row = next((row for row in self._rows
                     if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
-        expected = self._snapshot.get('identities', {}).get(path)
+        expected = self._tab.snapshot.get('identities', {}).get(path)
         if row is None or expected is None:
             return False
         self._preview_wanted = True

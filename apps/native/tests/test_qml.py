@@ -80,6 +80,81 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_tabs_preserve_navigation_and_filters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "작업"
+            folder.mkdir()
+            (folder / "scene.txt").write_text("text")
+            (folder / ".hidden").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.assertEqual(len(self.host.tabs), 1)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertTrue(self.host.canBack)
+            self.click("filesHidden")
+            self.click("filesViewMode")
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText("scene")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(self.host.searchQuery, "scene")
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.click("filesNewTab")
+            self.assertEqual(self.host.activeTab, 1)
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.host.showHidden)
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertEqual(self.item("filesSearch").property("text"), "")
+            self.click("filesUp")
+            settled()
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertTrue(self.host.canBack)
+            self.click("filesTab0")
+            self.assertEqual(self.host.activeTab, 0)
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertEqual(self.host.searchQuery, "scene")
+            self.assertEqual(self.item("filesSearch").property("text"), "scene")
+            self.assertTrue(self.item("filesHidden").property("checked"))
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertFalse(self.host.busy)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            self.assertFalse(self.item("filesNewTab").property("enabled"))
+            self.assertFalse(self.host.newTab())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            for _ in range(150):
+                if not self.host.previewBusy:
+                    break
+                QTest.qWait(20)
+            QTest.qWait(100)
+            self.assertFalse(self.host.previewBusy)
+            self.shortcut(Qt.Key.Key_Tab)
+            self.assertEqual(self.host.activeTab, 1)
+            self.assertEqual(self.host.currentPath, tmp)
+            self.click("filesCloseTab")
+            self.assertEqual(len(self.host.tabs), 1)
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertFalse(self.item("filesCloseTab").property("enabled"))
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            self.assertGreaterEqual(self.item("filesNewTab").width(), 48)
+            self.assertGreaterEqual(self.item("filesTab0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
