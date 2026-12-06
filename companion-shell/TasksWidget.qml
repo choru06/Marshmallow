@@ -99,6 +99,8 @@ ColumnLayout {
     }
     property var clearTarget: []
     property var pendingClear: []
+    property string bulkAction: "delete"
+    property string pendingBulkAction: "delete"
     readonly property string completedSignature: JSON.stringify(tasks.completedSnapshot())
     readonly property bool canClear: rowLimit === 0 && !searchOpen && tasks.writable && !submitting
         && editId === "" && !ordering && !pendingMove && pendingClear.length === 0 && tasks.completedCount > 0
@@ -113,26 +115,38 @@ ColumnLayout {
         if (clearBar && clearBar.confirming && (!canClear || !tasks.sameCompleted(clearTarget)))
             clearBar.cancelConfirmation();
     }
-    function askClear() {
-        if (!canClear) return;
+    function askClear(action) {
+        if (!canClear || !visible || clearBar.confirming) return;
+        bulkAction = action === "reopen" ? "reopen" : "delete";
         clearTarget = tasks.completedSnapshot();
-        clearBar.ask(clearButton);
+        clearBar.ask(bulkAction === "reopen" ? reopenButton : clearButton);
     }
     function acceptClear() {
         const snapshot = clearTarget;
+        const action = bulkAction;
+        const restoreFocus = clearButton.activeFocus || reopenButton.activeFocus;
         clearTarget = [];
-        if (!canClear || !tasks.clearCompleted(snapshot)) return;
+        bulkAction = "delete";
+        if (!visible || !canClear || !(action === "reopen" ? tasks.reopenCompleted(snapshot) : tasks.clearCompleted(snapshot))) return;
+        pendingBulkAction = action;
         pendingClear = snapshot;
         submissionMessage = "";
-        if (clearButton.activeFocus || !clearButton.visible) entry.forceActiveFocus(Qt.TabFocusReason);
+        if (restoreFocus || !clearButton.visible) {
+            if (action === "reopen") Qt.callLater(() => { if (widget.visible) widget.focusTask(snapshot[0].id); });
+            else entry.forceActiveFocus(Qt.TabFocusReason);
+        }
         Qt.callLater(widget.resolveClear);
     }
     function resolveClear() {
         if (!pendingClear.length || tasks.saving) return;
-        const removed = pendingClear.every(target => !tasks.savedItems.some(item => item.id === target.id));
+        const reopen = pendingBulkAction === "reopen";
+        const saved = reopen ? Logic.reopenConfirmed(tasks.savedItems, pendingClear)
+            : pendingClear.every(target => !tasks.savedItems.some(item => item.id === target.id));
         const count = pendingClear.length;
         pendingClear = [];
-        submissionMessage = removed ? "완료한 할 일 " + count + "개를 정리했습니다."
+        pendingBulkAction = "delete";
+        submissionMessage = saved ? (reopen ? "할 일 " + count + "개를 다시 진행 중으로 바꿨습니다."
+            : "완료한 할 일 " + count + "개를 정리했습니다.")
             : "완료한 할 일을 저장하지 못했습니다. 다시 시도하세요.";
     }
     // Recently deleted tasks (newest last, up to five), offered back for a few
@@ -586,10 +600,25 @@ ColumnLayout {
         objectName: "taskClearConfirmation"
         theme: widget.theme
         visible: widget.rowLimit === 0 && !widget.searchOpen && !widget.ordering && (tasks.completedCount > 0 || confirming)
-        message: "완료한 할 일 " + widget.clearTarget.length + "개를 삭제합니다. 진행 중인 할 일은 유지합니다. 되돌릴 수 없습니다."
-        confirmText: "삭제"
+        message: widget.bulkAction === "reopen"
+            ? "완료한 할 일 " + widget.clearTarget.length + "개를 다시 진행 중으로 바꿉니다. 내용과 순서는 유지합니다."
+            : "완료한 할 일 " + widget.clearTarget.length + "개를 삭제합니다. 진행 중인 할 일은 유지합니다. 되돌릴 수 없습니다."
+        confirmText: widget.bulkAction === "reopen" ? "다시 진행" : "삭제"
         onConfirmed: widget.acceptClear()
-        onCanceled: widget.clearTarget = []
+        onCanceled: { widget.clearTarget = []; widget.bulkAction = "delete"; }
+        TouchButton {
+            id: reopenButton
+            objectName: "taskReopenCompleted"
+            theme: widget.theme
+            Layout.fillWidth: true
+            Layout.preferredWidth: 1
+            baseHeight: 48
+            plain: true
+            text: "다시 진행"
+            label: "완료한 할 일 " + tasks.completedCount + "개 다시 진행"
+            enabled: widget.canClear
+            onClicked: widget.askClear("reopen")
+        }
         TouchButton {
             id: clearButton
             objectName: "taskClearCompleted"
@@ -597,9 +626,11 @@ ColumnLayout {
             Layout.fillWidth: true
             baseHeight: 48
             plain: true
-            text: "완료한 할 일 " + tasks.completedCount + "개 정리"
+            Layout.preferredWidth: 1
+            text: "완료 정리"
+            label: "완료한 할 일 " + tasks.completedCount + "개 정리"
             enabled: widget.canClear
-            onClicked: widget.askClear()
+            onClicked: widget.askClear("delete")
         }
     }
     Repeater {

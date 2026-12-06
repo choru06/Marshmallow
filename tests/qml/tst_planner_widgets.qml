@@ -934,6 +934,54 @@ Item {
             compare(tasks.submissionMessage, "완료한 할 일 1개를 정리했습니다.");
             verify(!action.visible);
         }
+        function test_reopen_completed_reuses_checklist_and_checks_confirmation() {
+            config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:false,
+                tasks:[{id:"a",text:"렌더",done:true},{id:"b",text:"진행",done:false},{id:"c",text:"검수",done:true}]}));
+            root.panel = "tasks";
+            entry.text = "입력 중인 할 일";
+            const action = findChild(tasks,"taskReopenCompleted");
+            const bar = findChild(tasks,"taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled && action.width>=48 && action.height>=48);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            verify(bar.cancelButton.activeFocus);
+            compare(bar.confirmText,"다시 진행");
+            keyClick(Qt.Key_Escape);
+            verify(!bar.confirming);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            keyClick(Qt.Key_Return);
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            bar.accept();
+            compare(tasks.state.items.filter(item=>item.done).length,3);
+            verify(secondScreen.toggle("b"));
+            finishWrites();
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(tasks.state.items.map(item=>item.id).join(","),"a,b,c");
+            compare(tasks.state.items.filter(item=>item.done).length,0);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            store.failSave();
+            tryCompare(tasks,"pendingClear",[]);
+            compare(config.tasks.filter(item=>item.done).length,2);
+            verify(tasks.submissionMessage.includes("저장하지 못했습니다"));
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            bar.confirmButton.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            finishWrites();
+            tryCompare(tasks,"pendingClear",[]);
+            compare(config.tasks.map(item=>item.id).join(","),"a,b,c");
+            compare(config.tasks.map(item=>item.text).join(","),"렌더,진행,검수");
+            compare(config.tasks.filter(item=>item.done).length,0);
+            compare(entry.text,"입력 중인 할 일");
+            verify(!action.visible);
+            verify(tasks.submissionMessage.includes("2개"));
+            verify(findChild(tasks,"taskToggle_a").visible);
+        }
         function test_clear_completed_not_available_on_desktop_card_or_read_only() {
             config.applyOptions(config.normalized({animationsEnabled:false,
                 tasks:[{id:"a", text:"완료", done:true}]}));
