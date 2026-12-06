@@ -49,6 +49,8 @@ use wayland_protocols::{
         },
     },
     xdg::shell::client::{
+        xdg_popup::{self, XdgPopup},
+        xdg_positioner::XdgPositioner,
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
@@ -181,6 +183,7 @@ struct Client {
     layer_configure: Option<(u32, u32, u32)>,
     lock_configure: Option<(u32, u32, u32)>,
     locked: bool,
+    popup_done: bool,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -273,6 +276,16 @@ impl Dispatch<XdgWmBase, ()> for Client {
         }
     }
 }
+
+impl Dispatch<XdgPopup, ()> for Client {
+    fn event(state: &mut Self, _: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_popup::Event::PopupDone = event {
+            state.popup_done = true;
+        }
+    }
+}
+
+delegate_noop!(Client: ignore XdgPositioner);
 
 impl Dispatch<XdgSurface, ()> for Client {
     fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -632,6 +645,22 @@ fn session_lock_moves_focus_to_lock_surface_and_back() {
     wait_until(&mut queue, &mut client, "lock surface focus", |c| {
         c.keyboard_focus.as_ref() == Some(&lock_surface)
     });
+
+    // A background application must not install a popup grab while locked.
+    let wm_base = Client::global(&client.wm_base, "xdg_wm_base");
+    let positioner = wm_base.create_positioner(&qh, ());
+    positioner.set_size(100, 100);
+    positioner.set_anchor_rect(0, 0, 10, 10);
+    let popup_surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let popup_xdg = wm_base.get_xdg_surface(&popup_surface, &qh, ());
+    let popup = popup_xdg.get_popup(Some(&window.xdg_surface), &positioner, &qh, ());
+    popup.grab(&Client::global(&client.seat, "wl_seat"), 0);
+    wait_until(&mut queue, &mut client, "locked popup dismissal", |c| c.popup_done);
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&lock_surface));
+    popup.destroy();
+    popup_xdg.destroy();
+    popup_surface.destroy();
+    positioner.destroy();
 
     lock.unlock_and_destroy();
     wait_until(&mut queue, &mut client, "focus back on window", |c| {

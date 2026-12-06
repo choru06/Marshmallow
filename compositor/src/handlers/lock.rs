@@ -7,6 +7,7 @@
 
 use smithay::{
     delegate_session_lock,
+    utils::SERIAL_COUNTER,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -27,16 +28,20 @@ impl SessionLockHandler for State {
         self.clear_drag_snap();
         self.lock = LockState::Pending(confirmation);
         self.lock_surface = None;
+        self.cancel_session_input();
         self.needs_redraw = true;
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 
     fn unlock(&mut self) {
         info!("session unlocked");
+        self.cancel_session_input();
         self.lock = LockState::Unlocked;
         self.lock_surface = None;
         self.needs_redraw = true;
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 
     fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
@@ -44,11 +49,39 @@ impl SessionLockHandler for State {
         self.configure_lock_surface(&surface);
         self.lock_surface = Some(surface);
         self.update_focus();
+        self.refresh_workspace_pointer();
     }
 }
 delegate_session_lock!(State);
 
 impl State {
+    /// Revoke input routes crossing the session-lock boundary. A popup, drag
+    /// or touch sequence can otherwise keep delivering input to its old client.
+    fn cancel_session_input(&mut self) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+        if let Some(pointer) = self.seat.get_pointer() {
+            if pointer.is_grabbed() {
+                pointer.unset_grab(self, serial, time);
+            }
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            if keyboard.is_grabbed() {
+                keyboard.unset_grab(self);
+            }
+            // The cached WM focus need not match an xdg popup's actual focus.
+            keyboard.set_focus(self, None, serial);
+        }
+        if let Some(touch) = self.seat.get_touch() {
+            touch.cancel(self);
+            if touch.is_grabbed() {
+                touch.unset_grab(self);
+                touch.cancel(self);
+            }
+        }
+        self.dnd_icon = None;
+    }
+
     pub fn configure_lock_surface(&self, surface: &LockSurface) {
         let size = self.output_geometry().size;
         surface.with_pending_state(|state| {

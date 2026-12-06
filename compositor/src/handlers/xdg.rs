@@ -75,6 +75,10 @@ impl XdgShellHandler for State {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        if self.lock.is_locked() {
+            surface.send_popup_done();
+            return;
+        }
         let Some(seat) = Seat::<State>::from_resource(&seat) else {
             return;
         };
