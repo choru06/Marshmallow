@@ -88,8 +88,9 @@ Item {
             theme.travel = 0;
             card.pickerOpen = false;
             Mpris.players.values = [];
-            media.preferredPlayer = "";
-            media.recentPlayer = "";
+            media.preferredInstance = null;
+            media.recentInstance = null;
+            media.playingAtChoice = [];
             media.lastShown = "";
             media.trackProgress = false;
             for (const player of [first, second, third, replacement]) {
@@ -339,7 +340,7 @@ Item {
             verify(!media.raisePlayer());
             compare(first.raiseCalls, 1);
             first.playbackState = MprisPlaybackState.Paused;
-            media.preferredPlayer = first.dbusName;
+            verify(media.selectPlayerInstance(first));
             Mpris.players.values = [first, second];
             compare(media.player, first);
             verify(media.paused);
@@ -505,7 +506,7 @@ Item {
         }
         function test_shared_card_pause_selection_and_narrow_controls() {
             Mpris.players.values = [first, second];
-            media.preferredPlayer = first.dbusName;
+            verify(media.selectPlayerInstance(first));
             card.width = 232;
             wait(30);
             mouseClick(findChild(card, "mediaCardToggle"));
