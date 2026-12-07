@@ -80,5 +80,83 @@ class SearchCacheTests(unittest.TestCase):
             self.assertEqual(sum(call.args[0] in bodies for call in normalize.call_args_list), 7)
 
 
+    def test_refinement_reads_only_previous_matches_beyond_body_cache_budget(self):
+        hit = self.store.save("", 0, "작업", "렌더링 CAFÉ")
+        partial = self.store.save("", 0, "작업", "렌더")
+        for i in range(12):
+            self.store.save("", 0, "기록", f"다른 메모 {i}")
+        reads = []
+        self.store.db.set_trace_callback(lambda sql: reads.append(sql)
+                                         if sql.startswith("SELECT body FROM notes") else None)
+        self.addCleanup(self.store.db.set_trace_callback, None)
+        with patch.object(notes_store, "SEARCH_CACHE_BYTES", 0):
+            self.assertEqual({r["id"] for r in self.store.list("렌더")},
+                             {hit["id"], partial["id"]})
+            self.assertEqual(len(reads), 14)
+            reads.clear()
+            self.assertEqual([r["id"] for r in self.store.list("렌더링 cafe\u0301")], [hit["id"]])
+            self.assertEqual(len(reads), 2)
+            reads.clear()
+            self.assertEqual(self.store.list("렌더링 CAFÉ 없는말"), [])
+            self.assertEqual(len(reads), 1)
+            reads.clear()
+            self.assertEqual(self.store.list("렌더링 CAFÉ 없는말 추가"), [])
+            self.assertEqual(len(reads), 0)
+            self.assertEqual({r["id"] for r in self.store.list("렌더")},
+                             {hit["id"], partial["id"]})
+
+    def test_refinement_falls_back_for_composition_and_filter_changes(self):
+        hit = self.store.save("", 0, "가나다", "프로젝트 Café")
+        other = self.store.save("", 0, "기록", "프로젝트 Café")
+        trash = self.store.save("", 0, "기록", "프로젝트 Café")
+        self.store.set_tags(hit["id"], 1, "Work")
+        self.store.set_tags(other["id"], 1, "Personal")
+        self.store.set_trashed(trash["id"], 1, True)
+        self.assertEqual(self.store.list("ㄱ"), [])
+        self.assertEqual([r["id"] for r in self.store.list("가")], [hit["id"]])
+        self.assertEqual([r["id"] for r in self.store.list("프로젝트", tag="work")], [hit["id"]])
+        self.assertEqual([r["id"] for r in self.store.list("프로젝트 Café", tag="personal")], [other["id"]])
+        self.assertEqual([r["id"] for r in self.store.list("프로젝트 Café", True)], [trash["id"]])
+        self.assertEqual({r["id"] for r in self.store.list("프로젝트 Café")}, {hit["id"], other["id"]})
+
+    def test_refinement_invalidated_by_local_and_external_commits(self):
+        note = self.store.save("", 0, "title", "unrelated")
+        self.assertEqual(self.store.list("needle"), [])
+        with closing(sqlite3.connect(self.store.path)) as other:
+            other.execute("UPDATE notes SET body=? WHERE id=?", ("needlework", note["id"]))
+            other.commit()
+        self.assertEqual([r["id"] for r in self.store.list("needlework")], [note["id"]])
+        self.assertEqual(self.store.list("project"), [])
+        self.store.db.execute("UPDATE notes SET body=? WHERE id=?", ("projectname", note["id"]))
+        self.assertEqual([r["id"] for r in self.store.list("projectname")], [note["id"]])
+
+    def test_refinement_does_not_reuse_outer_transaction_results(self):
+        note = self.store.save("", 0, "title", "projectname")
+        self.store.db.execute("BEGIN IMMEDIATE")
+        self.store.db.execute("UPDATE notes SET body=? WHERE id=?", ("temporary", note["id"]))
+        self.assertEqual(self.store.list("project"), [])
+        self.store.db.execute("ROLLBACK")
+        self.assertEqual([r["id"] for r in self.store.list("projectname")], [note["id"]])
+
+    def test_refinement_invalidation_after_concurrent_wal_commit(self):
+        note = self.store.save("", 0, "title", "unrelated")
+        self.store.db.execute("PRAGMA journal_mode=WAL")
+        self.assertEqual(self.store.list("needle"), [])
+        with closing(sqlite3.connect(self.store.path)) as other:
+            changed = []
+            def update_after_metadata(sql):
+                if sql == "PRAGMA data_version" and not changed:
+                    other.execute("UPDATE notes SET body=? WHERE id=?", ("needlework", note["id"]))
+                    other.commit()
+                    changed.append(True)
+            self.store.db.set_trace_callback(update_after_metadata)
+            try:
+                self.assertEqual(self.store.list("needlew"), [])
+            finally:
+                self.store.db.set_trace_callback(None)
+        self.assertEqual(changed, [True])
+        self.assertEqual([r["id"] for r in self.store.list("needlework")], [note["id"]])
+
+
 if __name__ == "__main__":
     unittest.main()
