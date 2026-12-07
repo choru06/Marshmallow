@@ -2343,7 +2343,11 @@ Item {
                                         duplicateName ? modelData.address : ""].filter(Boolean).join(" · ")
                                     label: radioDrawer.isWifi ? text : (current ? qsTr("%1 연결 해제") : qsTr("%1 연결"))
                                         .arg(text) + (duplicateName ? " · " + modelData.address : "")
-                                    enabled: radioDrawer.isWifi || controls.btRowsEditable
+                                    enabled: radioDrawer.isWifi
+                                        ? !savedWifiNameFilter.inputMethodComposing
+                                            && controls.stateModel.deviceState?.mutationBusy !== true
+                                            && controls.stateModel.deviceState?.stale !== true
+                                        : controls.btRowsEditable
                                     property var pressedBtTarget: null
                                     property var pressedWifiTarget: null
                                     onPressed: {
