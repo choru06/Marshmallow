@@ -1240,26 +1240,86 @@ class StorageFairnessTests(unittest.TestCase):
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
     def test_storage_breakdown_revalidates_queued_ancestors(self):
+        from contextlib import contextmanager
         self.make('work/assets/deep/model.blend')
         outside_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(outside_tmp.cleanup)
         outside = Path(outside_tmp.name)
         (outside / 'secret.blend').write_bytes(b'x' * 65536)
-        original_open = os.open
-        opens = 0
-        def replace(path, flags, *args, **kwargs):
-            nonlocal opens
-            if path == 'assets':
-                opens += 1
-                if opens == 2:
-                    (self.home / 'work/assets').rename(self.home / 'work/old-assets')
-                    (self.home / 'work/assets').symlink_to(outside, target_is_directory=True)
-            return original_open(path, flags, *args, **kwargs)
-        with patch.object(self.bridge.os, 'open', side_effect=replace):
+        assets = self.home / 'work/assets'
+        ino = assets.stat().st_ino
+        replaced = []
+
+        @contextmanager
+        def replace(fd):
+            with self.scan(fd) as stream:
+                yield stream
+            if os.fstat(fd).st_ino == ino and not replaced:
+                assets.rename(assets.with_name('old-assets'))
+                assets.symlink_to(outside, target_is_directory=True)
+                replaced.append(True)
+
+        with patch.object(self.bridge.os, 'scandir', replace):
             value = self.bridge.home_storage_breakdown(self.home)
-        self.assertEqual(opens, 2)
+        self.assertEqual(replaced, [True])
         self.assertTrue(value['partial'])
         self.assertEqual(value['rows'], [])
+
+    def test_storage_breakdown_reuses_verified_ancestor_descriptors(self):
+        for group in range(2):
+            for branch in range(4):
+                self.make(f'work-{group}/{branch}/' + 'deep/' * 12 + 'model.blend')
+        expected = self.bridge.home_storage_breakdown(self.home)
+        with patch.object(self.bridge.os, 'open', wraps=os.open) as opened:
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(value, expected)
+        self.assertFalse(value['partial'])
+        # A full root-to-leaf reopen on each of the 106 directories needs
+        # hundreds of opens. A bounded pinned prefix avoids that work.
+        self.assertLess(opened.call_count, 200)
+
+    def test_storage_breakdown_cached_prefix_rejects_replaced_directory(self):
+        from contextlib import contextmanager
+        self.make('work/assets/deep/model.blend')
+        assets = self.home / 'work/assets'
+        ino = assets.stat().st_ino
+        replaced = []
+
+        @contextmanager
+        def replace(fd):
+            with self.scan(fd) as stream:
+                yield stream
+            if os.fstat(fd).st_ino == ino and not replaced:
+                assets.rename(assets.with_name('old-assets'))
+                self.make('work/assets/deep/unrelated.blend', 65536)
+                replaced.append(True)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(self.bridge.os, 'scandir', replace):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(replaced, [True])
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_prefix_cache_respects_low_fd_limit(self):
+        import resource
+
+        for group in range(2):
+            for branch in range(3):
+                self.make(f'work-{group}/{branch}/' + 'deep/' * 22 + 'model.blend')
+        expected = self.bridge.home_storage_breakdown(self.home)
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 48:
+            self.skipTest('requires a descriptor limit of at least 48')
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (48, hard))
+            for _ in range(3):
+                self.assertEqual(self.bridge.home_storage_breakdown(self.home), expected)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
     def test_storage_breakdown_preserves_hardlink_symlink_and_direct_contract(self):
         first = self.make('work/asset', 8192)
