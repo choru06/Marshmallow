@@ -15,18 +15,6 @@ Item {
     readonly property bool timedQuietAvailable: !!center && typeof center.startTemporaryQuiet === "function"
         && typeof center.stopTemporaryQuiet === "function"
     readonly property bool timedQuietActive: timedQuietAvailable && center.temporaryQuietRemaining > 0
-    readonly property bool timedQuietSelectable: timedQuietAvailable && !timedQuietActive && center.quiet !== true
-    onTimedQuietSelectableChanged: {
-        if (timedQuietSelectable || !quietDuration || !quietDuration.popup) return;
-        const hadFocus = quietDuration.activeFocus || quietDuration.popup.visible;
-        quietDuration.popup.close();
-        if (hadFocus) Qt.callLater(() => {
-            if (page.timedQuietSelectable || !page.visible) return;
-            if (timedQuietButton.visible && timedQuietButton.enabled)
-                timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
-            else searchButton.forceActiveFocus(Qt.TabFocusReason);
-        });
-    }
     property string selectedApp: ""
     property bool searchOpen: false
     property bool unreadOnly: false
@@ -124,10 +112,7 @@ Item {
         searchButton.forceActiveFocus(Qt.TabFocusReason);
     }
     function handleEscape(event) {
-        if (quietDuration.popup.visible) {
-            quietDuration.popup.close();
-            quietDuration.forceActiveFocus(Qt.TabFocusReason);
-        } else if (clearButton.armed) clearButton.resetConfirmation();
+        if (clearButton.armed) clearButton.resetConfirmation();
         else if (searchOpen) {
             // Leave composition to the input method; do not close the sheet.
             if (!searchField.inputMethodComposing) {
@@ -203,7 +188,7 @@ Item {
     }
     readonly property real muteFilterSpace: muteButton.visible ? muteButton.implicitHeight + 12 : 0
     readonly property real unreadFilterSpace: unreadToggle.visible ? unreadToggle.implicitHeight + 12 : 0
-    readonly property real timedQuietSpace: timedQuietRow.visible ? timedQuietRow.implicitHeight + 12 : 0
+    readonly property real timedQuietSpace: timedQuietPanel.visible ? timedQuietPanel.implicitHeight + 12 : 0
     implicitHeight: Math.max((searchOpen ? 260 : 190) + unreadFilterSpace + muteFilterSpace + timedQuietSpace,
         Math.min(520, list.contentHeight + 60
         + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
@@ -256,45 +241,91 @@ Item {
                 }
             }
         }
-        GridLayout {
-            id: timedQuietRow
+        ColumnLayout {
+            id: timedQuietPanel
             Layout.fillWidth: true
+            spacing: 4
             visible: page.timedQuietAvailable
-            columns: quietDuration.visible && page.width >= quietDuration.implicitWidth
-                + timedQuietButton.implicitWidth + columnSpacing ? 2 : 1
-            columnSpacing: 8
-            rowSpacing: 8
-            ToolChoice {
-                id: quietDuration
-                objectName: "notificationQuietDuration"
-                theme: page.theme
-                visible: page.timedQuietSelectable
-                enabled: visible
-                Layout.minimumWidth: 48
-                implicitWidth: Math.max(108, page.theme.typeScale.control * 4 + 48)
-                label: "방해 금지 시간"
-                model: Policy.temporaryQuietDurations.map(minutes => ({
-                    id: minutes, label: minutes < 60 ? minutes + "분" : minutes / 60 + "시간"
-                }))
-                currentIndex: Policy.temporaryQuietDurations.indexOf(60)
-            }
-            TouchButton {
-                id: timedQuietButton
-                objectName: "notificationTimedQuiet"
-                theme: page.theme
+            readonly property bool choosingDuration: page.timedQuietAvailable
+                && !page.timedQuietActive && page.center.quiet !== true
+            Text {
                 Layout.fillWidth: true
-                baseHeight: 48
-                enabled: page.timedQuietAvailable && (page.timedQuietActive || page.timedQuietSelectable)
-                symbol: "moon"
-                accent: page.timedQuietActive
-                text: page.timedQuietActive ? "임시 해제 · " + page.center.temporaryQuietRemaining + "분"
-                    : page.center && page.center.quiet === true ? "방해 금지 켜짐" : "방해 금지"
-                label: page.timedQuietActive ? "임시 방해 금지 해제, " + page.center.temporaryQuietRemaining + "분 남음"
-                    : page.timedQuietSelectable ? "방해 금지 시작 · " + quietDuration.displayText : text
-                disabledReason: "제어 센터에서 방해 금지를 끌 수 있습니다."
-                onClicked: {
-                    if (page.timedQuietActive) page.center.stopTemporaryQuiet();
-                    else if (page.timedQuietSelectable) page.center.startTemporaryQuiet(quietDuration.currentValue);
+                visible: timedQuietPanel.choosingDuration
+                text: "임시 방해 금지"
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.pixelSize: page.theme.typeScale.caption
+                Accessible.role: Accessible.StaticText
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: timedQuietPanel.choosingDuration ? (width >= 210 ? 4 : 2) : 1
+                columnSpacing: 6
+                rowSpacing: 6
+                TouchButton {
+                    objectName: "notificationQuiet15"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "15분"
+                    label: "15분 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(15);
+                    }
+                }
+                TouchButton {
+                    objectName: "notificationQuiet30"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "30분"
+                    label: "30분 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(30);
+                    }
+                }
+                TouchButton {
+                    id: timedQuietButton
+                    objectName: "notificationTimedQuiet"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    enabled: page.timedQuietAvailable && (page.timedQuietActive || page.center.quiet !== true)
+                    symbol: timedQuietPanel.choosingDuration ? "" : "moon"
+                    accent: page.timedQuietActive
+                    text: page.timedQuietActive ? "임시 해제 · " + page.center.temporaryQuietRemaining + "분"
+                        : page.center && page.center.quiet === true ? "방해 금지 켜짐" : "1시간"
+                    label: page.timedQuietActive ? "임시 방해 금지 해제, " + page.center.temporaryQuietRemaining + "분 남음"
+                        : timedQuietPanel.choosingDuration ? "1시간 방해 금지" : text
+                    disabledReason: "제어 센터에서 방해 금지를 끌 수 있습니다."
+                    onClicked: {
+                        if (page.timedQuietActive) page.center.stopTemporaryQuiet();
+                        else if (timedQuietPanel.choosingDuration) page.center.startTemporaryQuiet(60);
+                    }
+                }
+                TouchButton {
+                    objectName: "notificationQuiet120"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "2시간"
+                    label: "2시간 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(120);
+                    }
                 }
             }
         }

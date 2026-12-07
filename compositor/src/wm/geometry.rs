@@ -117,7 +117,51 @@ impl SizeLimits {
     }
 }
 
-/// Half- or quarter-screen placements within the current usable area.
+/// An arbitrary rectangle expressed in ten-thousandths of the usable area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapZone {
+    // Endpoints instead of widths make adjacent zones share the exact same
+    // rounded pixel boundary, even for odd output sizes.
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+}
+
+impl SnapZone {
+    /// Coordinates are [left, top, right, bottom] in 0..=10_000.
+    pub fn new(bounds: [u16; 4]) -> Option<Self> {
+        let [x1, y1, x2, y2] = bounds;
+        (x1 < x2 && y1 < y2 && x2 <= 10_000 && y2 <= 10_000)
+            .then_some(Self { x1, y1, x2, y2 })
+    }
+
+    fn rect(self, usable: Rectangle<i32, Logical>, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
+        // i64 avoids intermediate overflow for large logical dimensions.
+        let scale = |length: i32, edge: u16| (i64::from(length) * i64::from(edge) / 10_000) as i32;
+        let left = scale(usable.size.w, self.x1);
+        let right = scale(usable.size.w, self.x2);
+        let top = scale(usable.size.h, self.y1);
+        let bottom = scale(usable.size.h, self.y2);
+        let width = right - left;
+        let height = bottom - top;
+        if width < 1 || height < 1 {
+            return None;
+        }
+        let size = limits.clamp(width, height);
+        if size.w != width || size.h != height {
+            return None;
+        }
+        let x = usable.loc.x.checked_add(left)?;
+        let y = usable.loc.y.checked_add(top)?;
+        // Reject rectangles whose far edge cannot be represented either.
+        x.checked_add(width)?;
+        y.checked_add(height)?;
+        Some(Rectangle::new((x, y).into(), size))
+    }
+}
+
+/// Half-, quarter-screen or user-defined placements within the usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
     Left,
@@ -128,12 +172,13 @@ pub enum SnapSide {
     TopRight,
     BottomLeft,
     BottomRight,
+    Zone(SnapZone),
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom => None,
+            Self::Top | Self::Bottom | Self::Zone(_) => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -141,7 +186,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right => None,
+            Self::Left | Self::Right | Self::Zone(_) => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -186,6 +231,9 @@ pub fn snap_rect(
 ) -> Option<Rectangle<i32, Logical>> {
     if usable.size.w < 1 || usable.size.h < 1 {
         return None;
+    }
+    if let SnapSide::Zone(zone) = side {
+        return zone.rect(usable, limits);
     }
     let left = usable.size.w / 2;
     let (x, width) = match side.horizontal_half() {
@@ -341,6 +389,50 @@ pub fn nearest_corner(rect: Rectangle<i32, Logical>, point: Point<f64, Logical>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_zones_share_rounded_boundaries_and_respect_usable_offset() {
+        let area = rect(-30, 40, 1001, 701);
+        let main = SnapSide::Zone(SnapZone::new([0, 0, 7000, 10000]).unwrap());
+        let tools = SnapSide::Zone(SnapZone::new([7000, 0, 10000, 5000]).unwrap());
+        let reference = SnapSide::Zone(SnapZone::new([7000, 5000, 10000, 10000]).unwrap());
+        assert_eq!(snap_rect(area, main, SizeLimits::default()), Some(rect(-30, 40, 700, 701)));
+        assert_eq!(snap_rect(area, tools, SizeLimits::default()), Some(rect(670, 40, 301, 350)));
+        assert_eq!(snap_rect(area, reference, SizeLimits::default()), Some(rect(670, 390, 301, 351)));
+        let resized = rect(10, 20, 2000, 900);
+        assert_eq!(snap_rect(resized, tools, SizeLimits::default()), Some(rect(1410, 20, 600, 450)));
+    }
+
+    #[test]
+    fn custom_zone_rejects_invalid_bounds_empty_pixels_and_size_hints() {
+        for bounds in [[0, 0, 0, 10000], [9000, 0, 8000, 10000],
+                       [0, 0, 10001, 10000], [0, 9000, 10000, 9000],
+                       [0, 0, 10000, 10001]] {
+            assert!(SnapZone::new(bounds).is_none());
+        }
+        let tiny = SnapSide::Zone(SnapZone::new([0, 0, 1, 10000]).unwrap());
+        assert_eq!(snap_rect(rect(0, 0, 100, 500), tiny, SizeLimits::default()), None);
+        let zone = SnapSide::Zone(SnapZone::new([5000, 0, 10000, 10000]).unwrap());
+        let min = SizeLimits { min: (501, 1).into(), max: (0, 0).into() };
+        let max = SizeLimits { min: (0, 0).into(), max: (499, 0).into() };
+        assert_eq!(snap_rect(rect(0, 0, 1000, 500), zone, min), None);
+        assert_eq!(snap_rect(rect(0, 0, 1000, 500), zone, max), None);
+        assert_eq!(snap_rect(rect(0, 0, 0, 500), zone, SizeLimits::default()), None);
+        assert_eq!(snap_rect(rect(i32::MAX - 5, 0, 20, 20), zone, SizeLimits::default()), None);
+    }
+
+    #[test]
+    fn custom_zones_preserve_original_floating_geometry_across_fixed_placements() {
+        let original = rect(20, 80, 400, 300);
+        let mut memory = PlacementMemory::default();
+        let zone = SnapSide::Zone(SnapZone::new([1000, 2000, 9000, 8000]).unwrap());
+        memory.enter(Some(original), Some(zone));
+        assert_eq!(memory.side(), Some(zone));
+        memory.enter(snap_rect(rect(0, 0, 1000, 600), zone, SizeLimits::default()), Some(SnapSide::Right));
+        memory.enter(Some(rect(500, 0, 500, 600)), Some(zone));
+        assert_eq!(memory.restore(), Some(original));
+        assert_eq!(memory.side(), None);
+    }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())

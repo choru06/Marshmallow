@@ -346,6 +346,19 @@ test('temporary quiet uses a bounded absolute deadline and rounds remaining minu
     ]) assert.equal(policy.temporaryQuietMinutes(until, now), expected);
 });
 
+test('bulk read indexes deliveries once and preserves stale-target protection', () => {
+    let reads = 0;
+    const notes = Array.from({length: 200}, (_, id) => ({get id() { reads++; return id; }, summary: 'note'}));
+    const order = Object.fromEntries(notes.map((note, i) => [note.id, i + 1]));
+    const targets = notes.map((note, i) => ({key: String(i), app: 'App', note, revision: i + 1, summary: note.summary}));
+    targets[0].revision = 0;
+    reads = 0;
+    const result = policy.markRead(notes, order, {}, targets);
+    assert.equal(Object.keys(result).length, 199);
+    assert.equal(result[0], undefined);
+    assert.ok(reads <= notes.length * 12, `ID reads: ${reads}`);
+});
+
 test('temporary quiet choices bound the selected period and reject invalid durations', () => {
     const now = 123456789;
     for (const minutes of [15, 30, 60, 120]) {

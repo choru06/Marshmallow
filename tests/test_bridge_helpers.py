@@ -1027,6 +1027,51 @@ esac"""
         self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
         self.assertTrue(result["nativeSuspend"])
 
+    def test_capabilities_overlaps_independent_startup_reads(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_startup", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(4)
+        permissions_ready = threading.Event()
+        caller = threading.get_ident()
+
+        def together(value, fallback):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return fallback
+            return value
+
+        def capture():
+            # The portal's synchronous Gio connection stays on the caller.
+            self.assertEqual(threading.get_ident(), caller)
+            return together(True, False) and permissions_ready.wait(timeout=2)
+
+        def permissions(observed, *, include_suspend):
+            if observed == context and include_suspend:
+                permissions_ready.set()
+                return ["suspend", "poweroff"]
+            return []
+
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(bridge, "managed_session_request", side_effect=lambda command: together(command == "probe", False)) as managed, \
+                patch.object(bridge, "local_session", side_effect=lambda: together(context, None)) as session, \
+                patch.object(bridge, "pairing_available", side_effect=lambda: together(None, False)) as pairing, \
+                patch.object(bridge, "standalone_locker", side_effect=lambda *, session_probe: ("kwin", ":1.77") if session_probe() == context else None), \
+                patch.object(bridge, "capability_power_actions", side_effect=permissions), \
+                patch.object(bridge, "capture_available", side_effect=capture):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+        self.assertTrue(result["capture"])
+        self.assertEqual(result["pending"], ["pairing"])
+        self.assertFalse(result["nativeSuspend"])
+        managed.assert_called_once_with("probe")
+        session.assert_called_once_with()
+        pairing.assert_called_once_with()
+
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):
             return f"""case "$*" in

@@ -22,7 +22,9 @@ Scope {
         temporaryQuietRemaining = minutes;
         if (!minutes) temporaryQuietUntil = 0;
     }
-    function startTemporaryQuiet(duration = 60) {
+    function startTemporaryQuiet(minutes) {
+        // Preserve the original no-argument one-hour action.
+        const duration = minutes === undefined ? 60 : minutes;
         if (!Policy.temporaryQuietDurations.includes(duration)) return false;
         const now = Date.now();
         refreshTemporaryQuiet(now);

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "CalculatorFormat.js" as CalculatorFormat
 
 // Session-local history; the host owns the records and resolves stable IDs.
 Dialog {
@@ -116,7 +117,8 @@ Dialog {
                                 theme: history.theme
                                 heading: true
                                 Layout.fillWidth: true
-                                text: "= " + entry.modelData.answer
+                                objectName: "historyResult" + entry.index
+                                text: "= " + CalculatorFormat.displayAnswer(entry.modelData.answer)
                                 wrapMode: Text.WrapAnywhere
                             }
                             RowLayout {

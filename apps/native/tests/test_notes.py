@@ -120,7 +120,7 @@ class NotesTests(unittest.TestCase):
             changed = []
 
             def update_before_body(sql):
-                if sql.startswith("SELECT body FROM notes") and not changed:
+                if sql.startswith("SELECT id,body FROM notes") and not changed:
                     changed.append(other.save(note["id"], 1, "new", "gone"))
 
             self.store.db.set_trace_callback(update_before_body)
