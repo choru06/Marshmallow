@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "FileTypes.js" as FileTypes
+import "../../../companion-shell/Format.js" as Format
 
 MallowWindow {
     id: root
@@ -979,13 +981,14 @@ MallowWindow {
                             primary: root.host.copySelectionMode ? copySelected : GridView.isCurrentItem
                             Accessible.name: modelData.name
                             Accessible.description: metadata
+                            readonly property string typeMarker: FileTypes.typeMarker(modelData.name, modelData.kind)
                             Accessible.checkable: root.host.copySelectionMode
                             Accessible.checked: copySelected
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
                                 : modelData.kind === "file" ? (root.host.order === "modified"
                                     ? qsTr("수정 · %1").arg(Qt.formatDateTime(new Date(modelData.modifiedMs), "yyyy-MM-dd hh:mm"))
-                                    : qsTr("파일 · %1 B").arg(modelData.size))
+                                    : qsTr("파일 · %1").arg(Format.storageBytes(modelData.size) || qsTr("크기 표시 범위 초과")))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
                             onClicked: {
@@ -1030,14 +1033,29 @@ MallowWindow {
                                             radius: 3; color: entry.ink
                                         }
                                         Rectangle {
-                                            x: entry.modelData.kind === "directory" ? 1 : 7
+                                            x: entry.modelData.kind === "directory" ? 1 : entry.typeMarker ? 2 : 7
                                             y: entry.modelData.kind === "directory" ? 7 : 1
-                                            width: entry.modelData.kind === "directory" ? 34 : 22
+                                            width: entry.modelData.kind === "directory" ? 34 : entry.typeMarker ? 32 : 22
                                             height: entry.modelData.kind === "directory" ? 22 : 29
                                             radius: 4
                                             color: "transparent"
                                             border.width: 2
                                             border.color: entry.ink
+                                            Text {
+                                                anchors.centerIn: parent
+                                                width: parent.width - 6
+                                                visible: entry.typeMarker.length > 0
+                                                text: entry.typeMarker
+                                                textFormat: Text.PlainText
+                                                font.family: entry.font.family
+                                                font.bold: true
+                                                font.pixelSize: root.theme.caption
+                                                minimumPixelSize: 8
+                                                fontSizeMode: Text.Fit
+                                                horizontalAlignment: Text.AlignHCenter
+                                                color: entry.ink
+                                                Accessible.ignored: true
+                                            }
                                         }
                                     }
                                 }
