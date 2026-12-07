@@ -50,11 +50,17 @@ impl ViewportSwipe {
         let dt = time.wrapping_sub(self.last_time);
         if (1..=100).contains(&dt) {
             let sample = (dx / f64::from(dt)).clamp(-4.0, 4.0);
-            self.velocity = self.velocity * 0.35 + sample * 0.65;
+            // A direction change invalidates the old momentum immediately.
+            self.velocity = if sample == 0.0 || self.velocity.signum() != sample.signum() {
+                sample * 0.65
+            } else {
+                self.velocity * 0.35 + sample * 0.65
+            };
         } else if dt != 0 { self.velocity = 0.0; }
         self.last_time = time;
 
-        if self.axis == AxisLock::Pending && self.dx.abs().max(self.dy.abs()) >= 12.0 {
+        let deadzone = 12.0_f64.min(self.width * 0.25);
+        if self.axis == AxisLock::Pending && self.dx.abs().max(self.dy.abs()) >= deadzone {
             if self.dx.abs() >= self.dy.abs() * 1.25 {
                 self.axis = AxisLock::Horizontal;
                 self.dx = self.dx.clamp(min, max);
@@ -98,6 +104,22 @@ impl ViewportSwipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversing_or_stopping_discards_momentum_and_small_outputs_remain_navigable() {
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, 1, 4, 0).unwrap();
+        swipe.update(-1400.0, 0.0, 20);
+        assert_eq!(swipe.target(false, 20), Some(2));
+        swipe.update(1.0, 0.0, 21);
+        assert_eq!(swipe.target(false, 21), Some(1));
+        swipe.update(-1.0, 0.0, 22);
+        swipe.update(0.0, 0.0, 23);
+        assert_eq!(swipe.target(false, 23), Some(1));
+        let mut tiny = ViewportSwipe::new("test".into(), 3, 0, 1, 0).unwrap();
+        tiny.update(-3.0, 0.0, 200);
+        assert_eq!(tiny.offset(), -3);
+        assert_eq!(tiny.target(false, 200), Some(1));
+    }
 
     #[test]
     fn multipage_swipe_selects_nearest_page_and_clamps_momentum() {
