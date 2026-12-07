@@ -673,3 +673,33 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
+
+test('window search ranks exact title and app identity before incidental matches, preserving ties', () => {
+    const rows = [
+        {id:'notes', title:'Notes about Blender', appId:'kate'},
+        {id:'prefix', title:'Blender tutorial', appId:'firefox'},
+        {id:'scene', title:'Scene.blend', appId:'org.blender.Blender.desktop'},
+        {id:'other', title:'Other.blend', appId:'blender'},
+        {id:'exact', title:'Blender', appId:'other'},
+        {id:'icon', title:'Untitled', appId:'other', icon:'blender'},
+        {id:'scene', title:'duplicate', appId:'blender'},
+        {id:'invalid', title:'Unrelated', appId:'other'}, null
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'  BLENDER  ')),
+        ['exact','scene','other','prefix','notes','icon']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'  ')),
+        ['notes','prefix','scene','other','exact','icon','invalid']);
+    assert.equal(logic.windowMatches(rows,'blender')[1], rows[2]);
+    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','scene','invalid']);
+});
+
+test('window search ranks literal Hangul title matches before keyboard-layout recovery', () => {
+    const rows = [
+        {id:'keyboard',title:'Firefox',appId:'firefox'},
+        {id:'exact',title:'략ㄷ랱',appId:'notes'},
+        {id:'prefix',title:'략ㄷ랱 문서',appId:'editor'},
+        {id:'settings',title:'시스템 설정',appId:'settings'}
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'략ㄷ랱')), ['exact','prefix','keyboard']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'ㅅㅅㅌ ㅅㅈ')), ['settings']);
+});

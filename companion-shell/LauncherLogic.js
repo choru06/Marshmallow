@@ -636,14 +636,32 @@ function windowQuery(text) {
     const match = /^(?:창|window|windows)\s*:\s*(.*)$/.exec(normalized(text));
     return match ? match[1].trim().slice(0, 120) : null;
 }
+// Exact window titles and app identities beat incidental mentions. Keep the
+// monitor's order inside each tier (and for an empty query).
+function windowMatchTier(row, query, terms) {
+    if (!query) return 0;
+    const title = normalized(row.title);
+    const appId = normalized(row.appId).replace(/\.desktop$/, "");
+    if (title === query) return 0;
+    if (appId === query || appId.split(".").pop() === query) return 1;
+    if (title.startsWith(query)) return 2;
+    if (terms.every(term => title.includes(term))) return 3;
+    const fields = normalized(title + " " + (row.appId || "") + " " + (row.icon || ""));
+    if (terms.every(term => fields.includes(term))) return 4;
+    return 5; // Existing Hangul initials, spacing and keyboard-layout recovery.
+}
 function windowMatches(rows, query) {
     if (!Array.isArray(rows) || typeof query !== "string") return [];
+    const wanted = normalized(query);
+    const terms = wanted.split(/\s+/);
     const seen = new Set();
-    return rows.filter(row => {
-        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) return false;
+    const tiers = [[], [], [], [], [], []];
+    for (const row of rows) {
+        if (!row || typeof row.id !== "string" || !row.id || seen.has(row.id)) continue;
         seen.add(row.id);
-        return matchesWindow(row, query);
-    });
+        if (matchesWindow(row, wanted)) tiers[windowMatchTier(row, wanted, terms)].push(row);
+    }
+    return [].concat.apply([], tiers);
 }
 // A title or app change invalidates a captured result. Moving the same window
 // to another screen does not invalidate it.

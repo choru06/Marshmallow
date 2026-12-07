@@ -242,6 +242,29 @@ Item {
             compare(model.page, "");
             compare(Quickshell.testLastLaunch, "");
         }
+        function test_window_search_enter_prefers_exact_app_identity() {
+            launcher.searchScope = "";
+            model.standaloneMode = true;
+            model.standaloneMonitor = true;
+            model.taskMonitor = standalone;
+            standalone.windows = [
+                {id:"notes", appId:"kate", title:"Notes about Blender"},
+                {id:"tutorial", appId:"firefox", title:"Blender tutorial"},
+                {id:"scene", appId:"org.blender.Blender", title:"Scene.blend"},
+                {id:"other", appId:"blender", title:"Other.blend"}];
+            chooseScope("windows");
+            compare(launcher.actions[0].label, "Notes about Blender");
+            search.text = "blender";
+            tryCompare(launcher, "enterTarget", "action");
+            compare(launcher.actions.length, 4);
+            compare(launcher.actions[0].label, "Scene.blend");
+            compare(launcher.actions[1].label, "Other.blend");
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(standalone.requests, [["activate", "scene"]]);
+            compare(model.page, "");
+            compare(Quickshell.testLastLaunch, "");
+        }
         function test_window_search_rejects_stale_busy_and_unsupported_results() {
             launcher.searchScope = "";
             model.standaloneMode = true;
