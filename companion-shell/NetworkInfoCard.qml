@@ -34,6 +34,7 @@ ColumnLayout {
         for (const row of value.interfaces) {
             if (!row || typeof row.name !== "string" || !row.name.length || row.name.length > 128
                     || names.has(row.name) || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name)
+                    || !["up", "down", "pending", "unknown"].includes(row.linkState)
                     || !Array.isArray(row.addresses) || row.addresses.length > 32) return null;
             names.add(row.name);
             count += row.addresses.length;
@@ -48,6 +49,15 @@ ColumnLayout {
             }
         }
         return value.interfaces;
+    }
+
+    function linkStateLabel(state) {
+        switch (state) {
+        case "up": return qsTr("링크 연결됨");
+        case "down": return qsTr("링크 연결 안 됨");
+        case "pending": return qsTr("링크 준비 중");
+        default: return qsTr("링크 상태 알 수 없음");
+        }
     }
 
     function refresh() {
@@ -97,7 +107,7 @@ ColumnLayout {
     }
     ToolLabel {
         theme: card.theme
-        text: qsTr("활성화된 네트워크 장치의 IP 주소입니다. 인터넷 연결 여부와는 다를 수 있습니다.")
+        text: qsTr("활성화된 네트워크 장치의 링크 상태와 IP 주소입니다. 링크 연결은 인터넷 연결을 보장하지 않습니다.")
     }
     TouchButton {
         objectName: "networkInfoRefresh"
@@ -127,6 +137,11 @@ ColumnLayout {
                 wrapMode: Text.WrapAnywhere
                 text: deviceRow.modelData.name
                 Layout.minimumWidth: 0
+            }
+            ToolLabel {
+                theme: card.theme
+                objectName: "networkLinkState_" + deviceRow.modelData.name
+                text: card.linkStateLabel(deviceRow.modelData.linkState)
             }
             ToolLabel {
                 theme: card.theme
