@@ -13,6 +13,7 @@ use std::{
 };
 
 use crate::drm_lease::LeaseSession;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use smithay::{
     backend::{
@@ -472,39 +473,334 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
 
 }
 
+
+/// Unit-capacity max flow: connector -> CRTC in -> CRTC out -> plane.
+/// The split CRTC vertex prevents two connectors from sharing one CRTC,
+/// even if they could use different planes. Residual paths can reassign
+/// both flexible connectors and planes; independent greedy matching cannot.
+fn assign_output_paths(
+    connector_crtcs: &[Vec<usize>], crtc_planes: &[Vec<usize>], plane_count: usize,
+) -> Option<Vec<(usize, usize)>> {
+    let nc = connector_crtcs.len();
+    let nr = crtc_planes.len();
+    if nc == 0 || nc > 8 || nr > 64 || plane_count > 64 { return None; }
+    let source = 0;
+    let connectors = 1;
+    let cin = connectors + nc;
+    let cout = cin + nr;
+    let planes = cout + nr;
+    let sink = planes + plane_count;
+    let n = sink + 1;
+    let mut residual = vec![vec![0u8; n]; n];
+    for (i, choices) in connector_crtcs.iter().enumerate() {
+        residual[source][connectors+i] = 1;
+        for &r in choices {
+            if r < nr { residual[connectors+i][cin+r] = 1; }
+        }
+    }
+    for (r, choices) in crtc_planes.iter().enumerate() {
+        residual[cin+r][cout+r] = 1;
+        for &p in choices {
+            if p < plane_count { residual[cout+r][planes+p] = 1; }
+        }
+    }
+    for p in 0..plane_count { residual[planes+p][sink] = 1; }
+    for _ in 0..nc {
+        let mut previous = vec![None; n];
+        previous[source] = Some(source);
+        let mut queue = VecDeque::from([source]);
+        while let Some(u) = queue.pop_front() {
+            if u == sink { break; }
+            for v in 0..n {
+                if residual[u][v] != 0 && previous[v].is_none() {
+                    previous[v] = Some(u);
+                    queue.push_back(v);
+                }
+            }
+        }
+        previous[sink]?;
+        let mut v = sink;
+        while v != source {
+            let u = previous[v]?;
+            residual[u][v] -= 1;
+            residual[v][u] += 1;
+            v = u;
+        }
+    }
+    (0..nc).map(|i| {
+        let r = (0..nr).find(|&r| residual[cin+r][connectors+i] != 0)?;
+        let p = (0..plane_count).find(|&p| residual[planes+p][cout+r] != 0)?;
+        Some((r,p))
+    }).collect()
+}
+
+fn plan_multi(device: &ProbeDevice, names: &[String]) -> io::Result<Vec<OutputPlan>> {
+    if !(2..=8).contains(&names.len()) || names.iter().any(|name| name.is_empty())
+        || names.iter().collect::<HashSet<_>>().len() != names.len() {
+        return Err(invalid("provide 2 to 8 distinct connector names"));
+    }
+    let resources = device.resource_handles()?;
+    if resources.crtcs().len() > 64 { return Err(invalid("too many CRTCs")); }
+    // Diagnostic only: avoid touching resources of an existing desktop.
+    for &handle in resources.crtcs() {
+        let info = device.get_crtc(handle)?;
+        if info.mode().is_some() || info.framebuffer().is_some() {
+            return Err(invalid("multi-output test requires an idle DRM device"));
+        }
+    }
+    let mut primary = Vec::new();
+    let mut crtc_planes = vec![Vec::new(); resources.crtcs().len()];
+    for handle in device.plane_handles()? {
+        let info = device.get_plane(handle)?;
+        if info.crtc().is_some() || info.framebuffer().is_some() {
+            return Err(invalid("multi-output test requires idle planes"));
+        }
+        if !is_primary(device, handle)? || !info.formats().contains(&(DrmFourcc::Xrgb8888 as u32)) { continue; }
+        if primary.len() == 64 { return Err(invalid("too many primary planes")); }
+        let compatible = resources.filter_crtcs(info.possible_crtcs());
+        for (index, crtc) in resources.crtcs().iter().enumerate() {
+            if compatible.contains(crtc) { crtc_planes[index].push(primary.len()); }
+        }
+        primary.push(handle);
+    }
+    let mut connectors = HashMap::new();
+    for &handle in resources.connectors() {
+        let info = device.get_connector(handle, false)?;
+        if let Some(encoder) = info.current_encoder() {
+            if device.get_encoder(encoder)?.crtc().is_some() {
+                return Err(invalid("multi-output test requires unattached connectors"));
+            }
+        }
+        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+        if names.contains(&name) {
+            if connectors.insert(name, info).is_some() { return Err(invalid("ambiguous connector name")); }
+        }
+    }
+    let mut modes = Vec::new();
+    let mut connector_crtcs = Vec::new();
+    let mut pixels = 0u64;
+    for name in names {
+        let info = connectors.remove(name).ok_or_else(|| invalid(format!("unknown connector {name}")))?;
+        if info.state() != connector::State::Connected { return Err(invalid(format!("{name} disconnected"))); }
+        let valid: Vec<_> = info.modes().iter().filter_map(|mode| ModeCandidate::from_drm(mode).map(|c| (*mode,c))).collect();
+        let candidates: Vec<_> = valid.iter().map(|(_,c)| *c).collect();
+        let index = choose_mode(&candidates).ok_or_else(|| invalid(format!("{name}: no valid mode")))?;
+        let (mode, candidate) = valid[index];
+        if i32::try_from(candidate.refresh).is_err() { return Err(invalid("invalid mode refresh")); }
+        pixels += u64::from(candidate.width) * u64::from(candidate.height);
+        if pixels > 32 * 1024 * 1024 { return Err(invalid("multi-output total exceeds 32 megapixels")); }
+        let mut possible = Vec::new();
+        for &encoder in info.encoders() {
+            let compatible = resources.filter_crtcs(device.get_encoder(encoder)?.possible_crtcs());
+            for (i, crtc) in resources.crtcs().iter().enumerate() {
+                if compatible.contains(crtc) { possible.push(i); }
+            }
+        }
+        possible.sort_unstable();
+        possible.dedup();
+        connector_crtcs.push(possible);
+        modes.push((info.handle(), mode, candidate));
+    }
+    let paths = assign_output_paths(&connector_crtcs, &crtc_planes, primary.len())
+        .ok_or_else(|| invalid("no disjoint connector/CRTC/primary plane assignment"))?;
+    Ok(modes.into_iter().zip(paths).map(|((connector,mode,candidate),(r,p))|
+        OutputPlan { connector, crtc: resources.crtcs()[r], plane: primary[p], mode, candidate }).collect())
+}
+
+/// Simultaneous TEST_ONLY for the complete set, including shared driver
+/// constraints such as encoder routing and display bandwidth. Never applies
+/// the request, and never explicitly takes DRM master.
+pub fn test_multi_atomic(path: &Path, names: &[String]) -> io::Result<()> {
+    check_multi_atomic(path, names, false)
+}
+
+/// Real combined modeset and independent page flips only on an idle VKMS
+/// device. No physical display is ever modified by this diagnostic.
+pub fn verify_multi_vkms(path: &Path, names: &[String]) -> io::Result<()> {
+    check_multi_atomic(path, names, true)
+}
+
+fn check_multi_atomic(path: &Path, names: &[String], verify: bool) -> io::Result<()> {
+    let device = ProbeDevice(File::options().read(true).write(true)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32).open(path)?);
+    if verify && !is_virtual_test_driver(device.get_driver()?.name()) {
+        return Err(invalid("real multi-output flips are restricted to vkms"));
+    }
+    device.set_client_capability(ClientCapability::Atomic, true)?;
+    let plans = plan_multi(&device, names)?;
+    let mut buffers = Vec::new();
+    let mut blobs = Vec::new();
+    let mut front = Vec::new();
+    let mut back = Vec::new();
+    let mut active = false;
+    let mut disable = AtomicModeReq::new();
+    let result: io::Result<()> = (|| {
+        let mut request = AtomicModeReq::new();
+        for plan in &plans {
+            let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
+            let buffer = ScanoutBuffer::allocate(&device, size)?;
+            let fb = buffer.fb;
+            front.push(fb);
+            buffers.push(buffer);
+            let blob = device.create_property_blob(&plan.mode)?;
+            blobs.push(blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?);
+            append_modeset(&device, &mut request, plan.connector, plan.crtc, plan.plane, size, fb, blob)?;
+            if verify {
+                let mut buffer = ScanoutBuffer::allocate(&device, size)?;
+                back.push(buffer.fb);
+                // Keep allocated storage owned by the cleanup path even if
+                // mapping fails. Distinct pixels on the second framebuffer.
+                let filled = match &mut buffer.buffer {
+                    ScanoutStorage::Dumb(dumb) => device.map_dumb_buffer(dumb).map(|mut map| map.as_mut().fill(0x80)),
+                    #[cfg(feature = "native-session")]
+                    ScanoutStorage::Gbm(_) => Err(invalid("unexpected GBM diagnostic buffer")),
+                };
+                buffers.push(buffer);
+                filled?;
+                append_disable(&device, &mut disable, plan.connector, plan.crtc, plan.plane)?;
+            }
+        }
+        device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request.clone())?;
+        if verify {
+            device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
+            active = true;
+            let mut previous = HashMap::new();
+            for targets in [&back, &front, &back] {
+                let mut pending = HashMap::new();
+                // Submit independent nonblocking flips before waiting for
+                // any output. Each CRTC has its own completion and sequence.
+                for (plan, &fb) in plans.iter().zip(targets) {
+                    let mut request = AtomicModeReq::new();
+                    add_property(&device, &mut request, plan.plane, "FB_ID", property::Value::Framebuffer(Some(fb)))?;
+                    device.atomic_commit(AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT, request)?;
+                    pending.insert(plan.crtc, (plan.plane, fb));
+                }
+                wait_multi_flips(&device, &mut pending, &mut previous)?;
+            }
+        }
+        for (name, plan) in names.iter().zip(&plans) {
+            let c = plan.candidate;
+            println!("{name}: {}x{} @ {}.{:03} Hz, {:?}, {:?}", c.width, c.height, c.refresh/1000, c.refresh%1000, plan.crtc, plan.plane);
+        }
+        Ok(())
+    })();
+    if active {
+        if let Err(err) = device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, disable) {
+            // Do not explicitly destroy buffers which may still be scanned
+            // out. Close this DRM file and report the cleanup failure.
+            eprintln!("multi-output VKMS disable failed: {err}");
+            return result.and(Err(err));
+        }
+    }
+    let mut cleanup = Ok(());
+    for blob in blobs {
+        cleanup = cleanup.and(device.destroy_property_blob(blob));
+    }
+    for buffer in buffers { buffer.destroy(&device); }
+    result.and(cleanup)?;
+    if verify {
+        println!("Combined VKMS modeset, independent page flips and disable passed: {} outputs", plans.len());
+    } else {
+        println!("Combined atomic TEST_ONLY passed: {} outputs (not applied)", plans.len());
+    }
+    Ok(())
+}
+
+fn wait_multi_flips(
+    device: &ProbeDevice,
+    pending: &mut HashMap<crtc::Handle, (plane::Handle, framebuffer::Handle)>,
+    previous: &mut HashMap<crtc::Handle, (u32, Duration)>,
+) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !pending.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err(io::Error::new(io::ErrorKind::TimedOut, "missing output completion")); }
+        let timeout = Timespec { tv_sec: remaining.as_secs() as _, tv_nsec: remaining.subsec_nanos() as _ };
+        let mut fds = [PollFd::new(device, PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::TimedOut, "multi-output page flip timed out")),
+            Ok(_) => {}
+            Err(err) if err == smithay::reexports::rustix::io::Errno::INTR => continue,
+            Err(err) => return Err(err.into()),
+        }
+        if fds[0].revents().intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+            return Err(io::Error::other("multi-output DRM event source lost"));
+        }
+        if !fds[0].revents().contains(PollFlags::IN) { continue; }
+        let mut bytes = [0u8; 1024];
+        let count = match (&device.0).read(&mut bytes) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DRM event stream closed")),
+            Ok(count) => count,
+            Err(err) if matches!(err.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => continue,
+            Err(err) => return Err(err),
+        };
+        for event in drm::control::Events::with_event_buf(bytes, count) {
+            let Event::PageFlip(event) = event else { continue; };
+            let Some(&(plane, fb)) = pending.get(&event.crtc) else { continue; };
+            if let Some(&(last, timestamp)) = previous.get(&event.crtc) {
+                if !sequence_advanced(last, event.frame) || event.duration <= timestamp {
+                    return Err(io::Error::other("non-advancing output completion"));
+                }
+            }
+            if device.get_plane(plane)?.framebuffer() != Some(fb) {
+                return Err(io::Error::other("multi-output framebuffer mismatch"));
+            }
+            previous.insert(event.crtc, (event.frame, event.duration));
+            pending.remove(&event.crtc);
+            println!("VKMS {:?}: sequence={} timestamp={:?}", event.crtc, event.frame, event.duration);
+        }
+    }
+    Ok(())
+}
+
 fn modeset_request(
     device: &ProbeDevice, connector: connector::Handle, crtc: crtc::Handle,
     plane: plane::Handle, size: (u32, u32), framebuffer: framebuffer::Handle,
     blob: property::Value<'_>,
 ) -> io::Result<AtomicModeReq> {
     let mut request = AtomicModeReq::new();
-    add_property(device, &mut request, connector, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
-    add_property(device, &mut request, crtc, "MODE_ID", blob)?;
-    add_property(device, &mut request, crtc, "ACTIVE", property::Value::Boolean(true))?;
-    add_property(device, &mut request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
-    add_property(device, &mut request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+    append_modeset(device, &mut request, connector, crtc, plane, size, framebuffer, blob)?;
+    Ok(request)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_modeset(
+    device: &ProbeDevice, request: &mut AtomicModeReq, connector: connector::Handle, crtc: crtc::Handle,
+    plane: plane::Handle, size: (u32, u32), framebuffer: framebuffer::Handle,
+    blob: property::Value<'_>,
+) -> io::Result<()> {
+    add_property(device, request, connector, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
+    add_property(device, request, crtc, "MODE_ID", blob)?;
+    add_property(device, request, crtc, "ACTIVE", property::Value::Boolean(true))?;
+    add_property(device, request, plane, "FB_ID", property::Value::Framebuffer(Some(framebuffer)))?;
+    add_property(device, request, plane, "CRTC_ID", property::Value::CRTC(Some(crtc)))?;
     for (name, value) in [
         ("SRC_X", 0), ("SRC_Y", 0),
         ("SRC_W", u64::from(size.0) << 16), ("SRC_H", u64::from(size.1) << 16),
         ("CRTC_W", u64::from(size.0)), ("CRTC_H", u64::from(size.1)),
     ] {
-        add_property(device, &mut request, plane, name, property::Value::UnsignedRange(value))?;
+        add_property(device, request, plane, name, property::Value::UnsignedRange(value))?;
     }
     for name in ["CRTC_X", "CRTC_Y"] {
-        add_property(device, &mut request, plane, name, property::Value::SignedRange(0))?;
+        add_property(device, request, plane, name, property::Value::SignedRange(0))?;
     }
-    Ok(request)
+    Ok(())
 }
 
 fn disable_request(device: &ProbeDevice, connector: connector::Handle, crtc: crtc::Handle, plane: plane::Handle) -> io::Result<AtomicModeReq> {
     let mut disable = AtomicModeReq::new();
-    add_property(device, &mut disable, plane, "FB_ID", property::Value::Framebuffer(None))?;
-    add_property(device, &mut disable, plane, "CRTC_ID", property::Value::CRTC(None))?;
-    add_property(device, &mut disable, connector, "CRTC_ID", property::Value::CRTC(None))?;
-    add_property(device, &mut disable, crtc, "ACTIVE", property::Value::Boolean(false))?;
-    add_property(device, &mut disable, crtc, "MODE_ID", property::Value::Blob(0))?;
-
+    append_disable(device, &mut disable, connector, crtc, plane)?;
     Ok(disable)
+}
+
+fn append_disable(device: &ProbeDevice, disable: &mut AtomicModeReq, connector: connector::Handle, crtc: crtc::Handle, plane: plane::Handle) -> io::Result<()> {
+    add_property(device, disable, plane, "FB_ID", property::Value::Framebuffer(None))?;
+    add_property(device, disable, plane, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, disable, connector, "CRTC_ID", property::Value::CRTC(None))?;
+    add_property(device, disable, crtc, "ACTIVE", property::Value::Boolean(false))?;
+    add_property(device, disable, crtc, "MODE_ID", property::Value::Blob(0))?;
+
+    Ok(())
 }
 
 #[cfg(feature = "native-session")]
@@ -1111,6 +1407,29 @@ mod tests {
         assert_eq!(choose_mode(&[invalid, high_refresh]), Some(1));
         assert_eq!(choose_mode(&[invalid]), None);
         assert_eq!(choose_mode(&[ModeCandidate { preferred: false, ..native }, high_refresh]), Some(1));
+    }
+
+    #[test]
+    fn multi_output_reassigns_crtc_and_plane_paths() {
+        let paths = assign_output_paths(&[vec![0,1], vec![0]], &[vec![0,1], vec![0]], 2).unwrap();
+        assert_eq!(paths, vec![(1,0),(0,1)]);
+    }
+
+    #[test]
+    fn multi_output_rejects_shared_crtc_or_plane() {
+        assert!(assign_output_paths(&[vec![0],vec![0]], &[vec![0,1]], 2).is_none());
+        assert!(assign_output_paths(&[vec![0],vec![1]], &[vec![0],vec![0]], 1).is_none());
+        assert!(assign_output_paths(&[vec![4]], &[vec![0]], 1).is_none());
+        assert!(assign_output_paths(&[vec![0]], &[vec![4]], 1).is_none());
+    }
+
+    #[test]
+    fn multi_output_matches_independent_paths_and_rejects_empty_topology() {
+        let paths = assign_output_paths(&[vec![0,1,2],vec![1,2],vec![2]], &[vec![0,1],vec![0,2],vec![2]], 3).unwrap();
+        assert_eq!(paths.iter().map(|p| p.0).collect::<HashSet<_>>().len(), 3);
+        assert_eq!(paths.iter().map(|p| p.1).collect::<HashSet<_>>().len(), 3);
+        assert!(assign_output_paths(&[], &[], 0).is_none());
+        assert!(assign_output_paths(&vec![vec![0];9], &[vec![0]], 1).is_none());
     }
 
     #[test]

@@ -179,3 +179,23 @@ Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 �
 ### 복귀 시 DRM 이벤트 경계 보강
 
 libseat가 이전 kernel open file description을 재사용할 수 있으므로 새로운 fd 번호만으로 event queue가 비어 있다고 가정하지 않습니다. blocking 초기 modeset 뒤, DRM source 등록 및 첫 새 flip 이전에 남은 event bytes를 nonblocking drain합니다. EOF/권한 오류 또는 64회 내 idle 도달 실패는 안전 종료합니다. 일반 page flip event stream의 EOF도 오류로 처리합니다. EGL cache cleanup은 비활성 pause가 아닌 활성 resume 시점으로 이동합니다. 이 보강은 stale event queue를 제거하지만 실제 libseat/DRM 드라이버별 이벤트 순서는 여전히 실기기 시험이 필요합니다.
+
+## 멀티 출력 KMS 토폴로지 및 동시 출력 검증
+
+아직 Wayland compositor는 하나의 wl_output만 관리합니다. 이 진단은 멀티 모니터 실행 엔진을 구현하기 전 공유 DRM 리소스를 검증하는 단계입니다.
+
+```sh
+marshmallow-compositor --test-drm-multi /dev/dri/card1 DP-1,HDMI-A-1
+```
+
+최대 8개 연결된 connector에 대해 encoder의 possible CRTC와 XRGB8888 primary plane의 possible CRTC를 한 그래프로 구성합니다. CRTC를 분할한 단위 용량 max-flow로 CRTC/plane 중복 없는 할당을 구하고, 각 connector의 추천 모드 및 dumb framebuffer를 하나의 Atomic TEST_ONLY 요청으로 제출합니다. 개별 TEST_ONLY 성공만으로는 공유 encoder, 대역폭, PLL 등의 동시 제약을 확인할 수 없으므로 반드시 커널의 전체 구성 검증을 거칩니다. 최적 모드 조합 또는 모든 가능한 물리 할당을 탐색하지 않으며, 첫 번째 계획이 거부될 경우 다른 계획이 성공할 가능성은 남습니다.
+
+전용 미사용 VKMS 장치에 실제 연결된 virtual connector가 두 개 이상 존재할 때만 다음 시험을 실행하십시오. 장치 및 connector 이름은 예시입니다.
+
+```sh
+marshmallow-compositor --verify-vkms-multi /dev/dri/card1 Virtual-1,Virtual-2
+```
+
+전체 Atomic TEST_ONLY 성공 후에만 초기 blocking modeset을 적용합니다. 각 CRTC에 두 framebuffer를 교대해 독립 nonblocking page flip을 제출하고, 한 DRM event stream에서 각 CRTC의 완료, sequence/timestamp 진행, plane framebuffer 일치를 확인합니다. 세 차례 반복 뒤 전체 출력을 disable합니다. 오류 시에도 disable을 시도하고 disable 실패 시 명시적으로 활성 framebuffer를 파괴하지 않고 fd를 닫습니다. 물리 GPU에서 실제 modeset하는 기능은 허용하지 않습니다. 기존 활성 CRTC, plane 또는 connector가 있으면 두 진단 모두 거부합니다. 합계 32 megapixel 및 최대 8 출력 제한이 있습니다.
+
+기본 CI는 topology matching과 CLI 검사만 수행합니다. 멀티 connector VKMS 환경에서 실제 동시 modeset 및 독립 flip을 검증해야 합니다. 이 진단은 Wayland output layout, 독립적인 화면별 frame scheduling, 서로 다른 주사율의 장기 pacing, GPU buffer per output, multi-output lock 및 hotplug를 구현하지 않습니다.

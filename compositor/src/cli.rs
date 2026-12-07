@@ -28,6 +28,8 @@ usage: marshmallow-compositor [options]
   --screenshot-after SECONDS when to take the screenshot (default 3)
   --probe-drm PATH           inspect a DRM primary node without modesetting, then exit
   --test-drm PATH CONNECTOR  test atomic KMS configuration without applying it
+  --test-drm-multi PATH A,B[,C]  combined atomic TEST_ONLY for 2-8 idle outputs
+  --verify-vkms-multi PATH A,B[,C]  real independent flips on idle VKMS only
   --verify-vkms PATH CONNECTOR  perform real page flips on an unused VKMS device only
   -h, --help                 show this help
   -V, --version              show the version
@@ -93,6 +95,8 @@ pub enum Command {
     Run(Options),
     ProbeDrm(PathBuf),
     TestDrm(PathBuf, String),
+    TestDrmMulti(PathBuf, Vec<String>),
+    VerifyVkmsMulti(PathBuf, Vec<String>),
     VerifyVkms(PathBuf, String),
     Help,
     Version,
@@ -130,6 +134,16 @@ fn socket_name(value: &str) -> Result<String, String> {
     }
 }
 
+fn connectors(value: &str) -> Result<Vec<String>, String> {
+    let names: Vec<_> = value.split(',').map(str::to_owned).collect();
+    if !(2..=8).contains(&names.len()) || names.iter().any(|name| name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len()
+    {
+        return Err("expected 2-8 distinct comma-separated connector names".into());
+    }
+    Ok(names)
+}
+
 pub fn parse<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = OsString>,
@@ -151,6 +165,12 @@ where
             "-V" | "--version" => return Ok(Command::Version),
             "--probe-drm" => return Ok(Command::ProbeDrm(PathBuf::from(value(&arg)?))),
             "--test-drm" => return Ok(Command::TestDrm(PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--test-drm-multi" | "--verify-vkms-multi" => {
+                let path = PathBuf::from(value(&arg)?);
+                let names = connectors(&value(&arg)?)?;
+                if args.next().is_some() { return Err("unexpected arguments after multi-output diagnostic".into()); }
+                return Ok(if arg == "--test-drm-multi" { Command::TestDrmMulti(path, names) } else { Command::VerifyVkmsMulti(path, names) });
+            }
             "--verify-vkms" => return Ok(Command::VerifyVkms(PathBuf::from(value(&arg)?), value(&arg)?)),
             "--backend" => {
                 options.backend = match value(&arg)?.as_str() {
@@ -237,6 +257,18 @@ mod tests {
             Command::Run(options) => Ok(options),
             other => Err(format!("unexpected {other:?}")),
         }
+    }
+
+    #[test]
+    fn multi_output_diagnostics_require_distinct_connector_list() {
+        let parse_args = |args: &[&str]| parse(args.iter().map(OsString::from));
+        assert_eq!(parse_args(&["--test-drm-multi", "/dev/dri/card1", "DP-1,HDMI-A-1"]),
+            Ok(Command::TestDrmMulti(PathBuf::from("/dev/dri/card1"), vec!["DP-1".into(), "HDMI-A-1".into()])));
+        assert!(matches!(parse_args(&["--verify-vkms-multi", "/dev/dri/card1", "Virtual-1,Virtual-2"]), Ok(Command::VerifyVkmsMulti(_, _))));
+        for invalid in ["DP-1", "DP-1,DP-1", "DP-1,", "DP-1, HDMI-A-1", "a,b,c,d,e,f,g,h,i"] {
+            assert!(parse_args(&["--test-drm-multi", "/dev/dri/card1", invalid]).is_err());
+        }
+        assert!(parse_args(&["--verify-vkms-multi", "/dev/dri/card1", "Virtual-1,Virtual-2", "--spawn"]).is_err());
     }
 
     #[test]

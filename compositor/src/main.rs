@@ -53,6 +53,24 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Ok(Command::TestDrmMulti(path, connectors)) => {
+            return match drm_probe::test_multi_atomic(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("multi-output DRM TEST_ONLY {}: {err}", path.display());
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Command::VerifyVkmsMulti(path, connectors)) => {
+            return match drm_probe::verify_multi_vkms(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("multi-output VKMS verification {}: {err}", path.display());
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Ok(Command::TestDrm(path, connector)) => {
             return match drm_probe::test_atomic(&path, &connector) {
                 Ok(()) => ExitCode::SUCCESS,
