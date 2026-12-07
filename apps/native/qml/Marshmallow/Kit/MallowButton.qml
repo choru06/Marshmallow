@@ -7,7 +7,7 @@ Button {
     id: control
     required property var theme
     property bool primary: false
-    readonly property color restingInk: !enabled ? theme.muted : primary ? theme.onAccent : theme.ink
+    readonly property color restingInk: !enabled ? theme.muted : primary ? theme.onAccent : checked ? theme.accent : theme.ink
     readonly property color pressedInk: primary ? (theme.onPressedStrong || theme.onAccent) : (theme.onPressed || theme.ink)
     // Custom contentItem delegates must use the same semantic state colors.
     readonly property color contentInk: down && enabled ? pressedInk : restingInk
@@ -59,8 +59,12 @@ Button {
               ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
               : control.primary && control.enabled ? control.theme.accent
               : control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
-        border.width: control.visualFocus ? 2 : 0
-        border.color: control.down && control.enabled ? control.pressedInk
+        // A checked button stays distinguishable from a transient hover.
+        // Strong actions use an inset outline for hover without changing fill.
+        border.width: control.visualFocus ? 2
+            : control.checked || (control.enabled && control.primary && control.hovered && !control.down) ? 1 : 0
+        border.color: !control.enabled ? control.theme.muted
+            : control.down ? control.pressedInk
             : control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.
         transform: [

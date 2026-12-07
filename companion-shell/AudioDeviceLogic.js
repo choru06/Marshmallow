@@ -174,11 +174,15 @@ function streamIconKeys(node) {
     return keys;
 }
 
-// 0-100 for a bound node, -1 while its volume cannot be read yet.
+// Nonnegative percent (including amplification), -1 for unknown volume.
+// Do not coerce null, booleans or strings into a real level. The result
+// must also fit the QML int properties that consume it.
 function percent(node) {
     if (!node || node.ready !== true || !node.audio) return -1;
-    const volume = Number(node.audio.volume);
-    return Number.isFinite(volume) && volume >= 0 ? Math.round(volume * 100) : -1;
+    const volume = node.audio.volume;
+    if (!Number.isFinite(volume) || volume < 0) return -1;
+    const level = Math.round(volume * 100);
+    return Number.isSafeInteger(level) && level <= 2147483647 ? level : -1;
 }
 
 // A numeric PipeWire id can be reused after hot-unplug. Keep the actual object.

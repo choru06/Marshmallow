@@ -11,6 +11,7 @@ const iface = service + ".Report1";
 const maximizeFull = 3;
 const watched = [];
 let timer = null;
+let pending = false;
 let last = "";
 
 function currentDesktop(output) {
@@ -63,6 +64,7 @@ function snapshot() {
 function report(force) {
     if (timer)
         timer.stop();
+    pending = false;
     const text = JSON.stringify(snapshot());
     if (!force && text === last)
         return;
@@ -71,13 +73,17 @@ function report(force) {
 }
 
 // Several signals arrive for one user action (maximize, then geometry, then output).
-// One report after they settle keeps the shell from showing in-between states.
+// Coalesce within a fixed window from the first event. Restarting the timer
+// for every signal could indefinitely delay reports during continuous changes.
 function schedule() {
+    if (pending)
+        return;
     if (!timer) {
         timer = new QTimer();
         timer.interval = 40;
         timer.timeout.connect(function () { report(false); });
     }
+    pending = true;
     timer.start();
 }
 

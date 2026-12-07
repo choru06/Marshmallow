@@ -19,6 +19,7 @@ ToolPage {
         ? MathTools.fitSize(sourceWidth.text, sourceHeight.text, maxWidth.text, maxHeight.text, allowUpscale)
         : scaling ? MathTools.scaleSize(sourceWidth.text, sourceHeight.text, scaleAmount.text)
         : MathTools.resize(sourceWidth.text, sourceHeight.text, targetSize.text, axis)
+    readonly property var pixels: MathTools.pixelSummary(sourceWidth.text, sourceHeight.text, result)
     readonly property var percentage: MathTools.percent(percentBase.text, percentAmount.text, percentMode.currentValue || "part")
 
     ToolLabel { theme: tool.theme; text: "원래 크기 (가로 × 세로)" }
@@ -184,7 +185,8 @@ ToolPage {
             : tool.result.ratio + " · " + tool.result.scale + "%"
             + (tool.fitting ? " · " + (tool.result.limitingAxis === "original" ? "원본 유지"
                 : tool.result.limitingAxis === "width" ? "가로 기준" : "세로 기준") : "")
-            + (tool.result.rounded ? " · " + tool.result.exact + " px에서 반올림" : "")) : ""
+            + (tool.result.rounded ? " · " + tool.result.exact + " px에서 반올림" : ""))
+            + (tool.pixels ? "\n전체 픽셀: " + tool.pixels.text : "") : ""
         onCopyRequested: text => tool.copyRequested(text)
     }
     TouchButton {
