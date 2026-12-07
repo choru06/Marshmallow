@@ -324,6 +324,39 @@ class QmlTests(unittest.TestCase):
             self.assertIn("새로고침", self.host.openMessage)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_compat_dialog_is_explicit_and_read_only(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            exe = path / "app.exe"
+            exe.write_bytes(b"MZ")
+            (path / "notes.txt").write_text("hello")
+            self.load("files", files_home=path)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            with patch("apps.compat.core.subprocess.run") as run:
+                self.click("fileEntry0")
+                self.assertFalse(self.item("filesOpen").property("enabled"))
+                self.click("filesCompat")
+                settled()
+                self.assertEqual(self.host.compatInfo["auto_engine"], "wine")
+                self.assertIn("wine", {c["engine"] for c in self.host.compatInfo["candidates"]})
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.compatInfo, {})
+                self.click("fileEntry1")
+                self.assertFalse(self.item("filesCompat").property("enabled"))
+                self.host.filterFiles("notes", False)
+                self.assertFalse(self.host.requestCompat(str(exe)))
+                run.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):
         from threading import Event
         from unittest.mock import patch

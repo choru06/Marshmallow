@@ -22,12 +22,17 @@ class NativePackageTests(unittest.TestCase):
 
     def test_runtime_only(self):
         self.write('apps/native/tests/test_secret.py')
+        self.write('apps/compat/tests/test_secret.py')
+        self.write('apps/compat/__pycache__/core.pyc')
         self.write('apps/native/__pycache__/core.pyc')
         self.write('apps/native/qml/extra.qml')
         self.write('apps/native/qml/private.txt')
         self.write('apps/native/README.ko.md')
         files = native_sources(self.root)
         self.assertIn('source/design.json', files)
+        self.assertIn('apps/compat/core.py', files)
+        self.assertIn('apps/native/files_compat.py', files)
+        self.assertIn('apps/native/qml/FilesCompatDialog.qml', files)
         self.assertIn('apps/native/qml/extra.qml', files)
         self.assertIn('apps/native/README.ko.md', files)
         self.assertFalse(any('/tests/' in p or '__pycache__' in p or p.endswith('private.txt') for p in files))
