@@ -44,6 +44,8 @@ MallowWindow {
     }
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
+    property string refreshSelection: ""
+    property real refreshScrollY: 0
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
@@ -164,6 +166,18 @@ MallowWindow {
         }
         function onSnapshotChanged() {
             listing.currentIndex = -1
+        }
+        function onAutoRefreshAboutToPublish() {
+            root.refreshSelection = root.host.retainsAutoSelection(root.selectedPath) ? root.selectedPath : ""
+            root.refreshScrollY = listing.contentY
+        }
+        function onAutoRefreshPublished() {
+            listing.forceLayout()
+            listing.currentIndex = root.refreshSelection
+                ? root.host.rows.findIndex(row => row.path === root.refreshSelection) : -1
+            listing.contentY = Math.max(listing.originY, Math.min(root.refreshScrollY,
+                listing.originY + Math.max(0, listing.contentHeight - listing.height)))
+            root.refreshSelection = ""
         }
         function onActiveTabChanged() {
             root.restoringTab = true

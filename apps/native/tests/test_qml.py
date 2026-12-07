@@ -155,6 +155,48 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_external_changes_refresh_without_losing_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            selected = path / "z 한글.txt"
+            selected.write_text("old")
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+
+            def until(condition):
+                for _ in range(250):
+                    if condition():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(condition(), "directory refresh did not settle")
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            (path / "a.txt").write_text("new")
+            until(lambda: [row["name"] for row in self.host.rows] == ["a.txt", selected.name])
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.host.busy)
+            self.click("filesPreview")
+            until(lambda: self.host.preview.get("kind") == "text")
+            (path / "b.txt").write_text("during preview")
+            QTest.qWait(650)
+            self.assertNotIn("b.txt", [row["name"] for row in self.host.rows])
+            self.assertEqual(self.host.preview.get("text"), "old")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            until(lambda: "b.txt" in [row["name"] for row in self.host.rows])
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            replacement = path / "replacement.txt"
+            replacement.write_text("replacement")
+            replacement.replace(selected)
+            until(lambda: any(row["path"] == str(selected) and row["size"] == 11
+                              for row in self.host.rows))
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:

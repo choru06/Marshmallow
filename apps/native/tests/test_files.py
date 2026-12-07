@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from apps.native.files import scan_directory, filter_rows
+from apps.native.files_tabs import retains_selection
 
 
 class FilesTests(unittest.TestCase):
@@ -84,3 +85,23 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(snapshot['parent'], str(path))
             self.assertEqual(snapshot['rows'][0]['path'], str(path / ' a ' / '한글'))
             self.assertEqual(scan_directory('/', limit=1)['parent'], '/')
+
+    def test_selection_identity_does_not_broaden_open_permission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / 'scene.txt'
+            source.write_text('original')
+            folder = path / 'folder'
+            folder.mkdir()
+            blocked = path / 'app.desktop'
+            blocked.touch()
+            before = scan_directory(tmp)
+            self.assertNotIn(str(blocked), before['identities'])
+            self.assertIn(str(blocked), before['selectionIdentities'])
+            replacement = path / 'new.txt'
+            replacement.write_text('replacement')
+            replacement.replace(source)
+            after = scan_directory(tmp)
+            self.assertFalse(retains_selection(before, after, str(source)))
+            self.assertTrue(retains_selection(before, after, str(folder)))
+            self.assertTrue(retains_selection(before, after, str(blocked)))

@@ -32,7 +32,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     if not _utf8(directory):
         raise ValueError('invalid resolved path')
     rows, skipped, limited = [], 0, False
-    identities = {}
+    identities, selection_identities = {}, {}
     with os.scandir(directory) as entries:
         for index, entry in enumerate(entries):
             if index >= limit:
@@ -51,8 +51,11 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             preview = preview_kind(entry.path) if kind == 'file' else ''
             can_open = open_candidate(entry.path, mode)
+            identity = file_identity(info)
+            # Selection retention is not permission to open/preview an entry.
+            selection_identities[entry.path] = identity
             if preview or can_open:
-                identities[entry.path] = file_identity(info)
+                identities[entry.path] = identity
             rows.append({'name': entry.name, 'path': entry.path, 'kind': kind,
                          'previewKind': preview, 'canOpen': can_open,
                          'hidden': entry.name.startswith('.'),
@@ -60,7 +63,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
     rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
-            'skipped': skipped, 'limited': limited, 'identities': identities}
+            'skipped': skipped, 'limited': limited, 'identities': identities,
+            'selectionIdentities': selection_identities}
 
 
 def filter_rows(rows, query, show_hidden, order='name'):

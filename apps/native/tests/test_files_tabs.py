@@ -1,6 +1,6 @@
 import unittest
 
-from apps.native.files_tabs import BrowserTabs, MAX_HISTORY, MAX_TABS
+from apps.native.files_tabs import BrowserTabs, MAX_HISTORY, MAX_TABS, RefreshQueue, retains_selection
 
 
 def snapshot(path):
@@ -73,3 +73,38 @@ class BrowserTabsTests(unittest.TestCase):
         tabs = BrowserTabs()
         self.assertFalse(tabs.new())
         self.assertEqual(len(tabs.tabs), 1)
+
+
+class RefreshTests(unittest.TestCase):
+    def test_events_coalesce_and_stale_tokens_are_rejected(self):
+        queue = RefreshQueue()
+        queue.reset('/a')
+        self.assertFalse(queue.request('/b'))
+        self.assertIsNone(queue.take())
+        for _ in range(100):
+            self.assertTrue(queue.request('/a'))
+        token = queue.take()
+        self.assertTrue(queue.current(token))
+        self.assertIsNone(queue.take())
+        queue.request('/a')
+        self.assertTrue(queue.pending)
+        queue.reset('/a', catch_up=True)
+        self.assertFalse(queue.current(token), 'a different tab at the same path invalidates the old token')
+        next_token = queue.take()
+        queue.invalidate(requeue=True)
+        self.assertFalse(queue.current(next_token))
+        self.assertTrue(queue.pending)
+        queue.reset('/b')
+        self.assertFalse(queue.request('/a'))
+        self.assertIsNone(queue.take())
+        queue.reset('', catch_up=True)
+        self.assertFalse(queue.pending)
+
+    def test_selection_requires_same_exact_entry(self):
+        before = {'path': '/a', 'selectionIdentities': {'/a/é.txt': (1, 2, 3), '/a/folder': (1, 4, 5)}}
+        after = {'path': '/a', 'selectionIdentities': {'/a/é.txt': (1, 2, 3), '/a/folder': (1, 9, 5)}}
+        self.assertTrue(retains_selection(before, after, '/a/é.txt'))
+        self.assertFalse(retains_selection(before, after, '/a/folder'))
+        self.assertFalse(retains_selection(before, after, '/a/e\u0301.txt'))
+        self.assertFalse(retains_selection(before, after, '/a/missing'))
+        self.assertFalse(retains_selection(before, dict(after, path='/b'), '/a/é.txt'))

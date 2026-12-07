@@ -76,3 +76,42 @@ class BrowserTabs:
         self.tabs.pop(self.index)
         self.index = min(self.index, len(self.tabs) - 1)
         return True
+
+
+class RefreshQueue:
+    """One coalesced dirty bit and a generation for the active tab."""
+    def __init__(self):
+        self.path = ''
+        self.generation = 0
+        self.pending = False
+
+    def reset(self, path, *, catch_up=False):
+        self.generation += 1
+        self.path = path
+        self.pending = bool(path and catch_up)
+
+    def invalidate(self, *, requeue=False):
+        self.generation += 1
+        self.pending = bool(self.path and (self.pending or requeue))
+
+    def request(self, path):
+        if not path or path != self.path:
+            return False
+        self.pending = True
+        return True
+
+    def take(self):
+        if not self.pending:
+            return None
+        self.pending = False
+        return (self.generation, self.path)
+
+    def current(self, token):
+        return bool(self.path and token == (self.generation, self.path))
+
+
+def retains_selection(before, after, path):
+    if not path or before['path'] != after['path']:
+        return False
+    identity = before.get('selectionIdentities', {}).get(path)
+    return identity is not None and identity == after.get('selectionIdentities', {}).get(path)

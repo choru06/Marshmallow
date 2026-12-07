@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import QFileSystemWatcher, Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
@@ -10,7 +10,10 @@ from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS
+from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection
+
+
+_AUTO_ERROR = '폴더 변경을 확인하지 못했습니다. 경로를 확인하거나 새로고침하세요.'
 
 
 class FilesHost(AppHost):
@@ -23,6 +26,8 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    autoRefreshAboutToPublish = Signal()
+    autoRefreshPublished = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -49,6 +54,22 @@ class FilesHost(AppHost):
         self._preview_poll = QTimer(self)
         self._preview_poll.setInterval(30)
         self._preview_poll.timeout.connect(self._finish_preview)
+        # Watch exactly the active directory. A passive scan must not disable
+        # input or occupy either the navigation or preview worker.
+        self._auto_queue = RefreshQueue()
+        self._auto_future = None
+        self._auto_token = None
+        self._auto_result = None
+        self._auto_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-refresh')
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._directory_changed)
+        self._auto_delay = QTimer(self)
+        self._auto_delay.setSingleShot(True)
+        self._auto_delay.setInterval(350)
+        self._auto_delay.timeout.connect(self._start_auto_refresh)
+        self._auto_poll = QTimer(self)
+        self._auto_poll.setInterval(30)
+        self._auto_poll.timeout.connect(self._finish_auto_refresh)
         self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
         self._favorites = []
         self._places_error = ''
@@ -92,7 +113,8 @@ class FilesHost(AppHost):
         return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
 
     def _activate_tab(self):
-        # Re-filter the cached snapshot; there is no new directory scan.
+        # Display the cached snapshot immediately; catch up asynchronously.
+        self._watch_active_directory(force=True)
         self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, self._order)
         self.snapshotChanged.emit()
         self.pathChanged.emit()
@@ -214,9 +236,94 @@ class FilesHost(AppHost):
     def busy(self):
         return self._future is not None
 
+    def _watch_active_directory(self, *, force=False):
+        path = self.currentPath
+        watched = self._watcher.directories()
+        if force or path != self._auto_queue.path or (path and path not in watched):
+            self._auto_delay.stop()
+            self._auto_queue.reset(path, catch_up=True)
+        obsolete = [value for value in watched if value != path]
+        if obsolete:
+            self._watcher.removePaths(obsolete)
+        if path and path not in watched:
+            # Registration can fail on some filesystems. Manual refresh
+            # remains available; never fall back to continuous polling.
+            self._watcher.addPath(path)
+        self._schedule_auto_refresh()
+
+    @Slot(str)
+    def _directory_changed(self, path):
+        if not self._closed and self._auto_queue.request(path):
+            self._schedule_auto_refresh()
+
+    def _auto_available(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted
+                    or self._auto_future is not None)
+
+    def _schedule_auto_refresh(self):
+        if self._auto_queue.pending and self._auto_available() and not self._auto_delay.isActive():
+            self._auto_delay.start()
+
+    def _start_auto_refresh(self):
+        if not self._auto_available():
+            return
+        token = self._auto_queue.take()
+        if token is None:
+            return
+        self._auto_token = token
+        self._auto_future = self._auto_pool.submit(scan_directory, token[1])
+        self._auto_poll.start()
+
+    @Slot(str, result=bool)
+    def retainsAutoSelection(self, path):
+        return self._auto_result is not None and retains_selection(
+            self._tab.snapshot, self._auto_result, path)
+
+    def _finish_auto_refresh(self):
+        if self._auto_future is None or not self._auto_future.done():
+            return
+        future, self._auto_future = self._auto_future, None
+        token, self._auto_token = self._auto_token, None
+        self._auto_poll.stop()
+        if self._closed:
+            return
+        if self._auto_queue.current(token):
+            if not self._auto_available():
+                # Do not replace the snapshot while an explicit action or
+                # a preview is using its identities.
+                self._auto_queue.request(token[1])
+            else:
+                try:
+                    result = future.result()
+                    if result['path'] != self.currentPath:
+                        raise ValueError('directory changed')
+                except (OSError, ValueError, RuntimeError):
+                    if not self._tab.error:
+                        self._tab.error = _AUTO_ERROR
+                        self.snapshotChanged.emit()
+                else:
+                    self._publish_auto_refresh(result)
+        self._schedule_auto_refresh()
+
+    def _publish_auto_refresh(self, result):
+        if result == self._tab.snapshot and self._tab.error != _AUTO_ERROR:
+            return
+        self._auto_result = result
+        self.autoRefreshAboutToPublish.emit()
+        # No history mutation, focus change, or clearing of a manual error.
+        self._tab.snapshot = result
+        if self._tab.error == _AUTO_ERROR:
+            self._tab.error = ''
+        self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden, self._order)
+        self._auto_result = None
+        self.snapshotChanged.emit()
+        self.autoRefreshPublished.emit()
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
+        self._auto_delay.stop()
+        self._auto_queue.invalidate(requeue=self._auto_future is not None)
         self.cancelPreview()
         self._set_open_message('')
         self._action = action
@@ -234,6 +341,7 @@ class FilesHost(AppHost):
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
+            self._schedule_auto_refresh()
             return
         try:
             result = future.result()
@@ -246,8 +354,10 @@ class FilesHost(AppHost):
                 self.pathChanged.emit()
                 self.placesChanged.emit()
                 self.tabsChanged.emit()
+            self._watch_active_directory(force=changed)
         self.snapshotChanged.emit()
         self.busyChanged.emit()
+        self._schedule_auto_refresh()
 
     @Slot(str)
     def openDirectory(self, path):
@@ -394,6 +504,7 @@ class FilesHost(AppHost):
                 self._preview = {'kind': 'error', 'name': name,
                                  'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
         self.previewChanged.emit()
+        self._schedule_auto_refresh()
 
     @Slot()
     def cancelPreview(self):
@@ -402,6 +513,7 @@ class FilesHost(AppHost):
             self._preview = {}
             self.previewChanged.emit()
         # Keep the in-flight future until it finishes; no unbounded queue.
+        self._schedule_auto_refresh()
 
     @Slot()
     def closeBrowser(self):
@@ -409,11 +521,19 @@ class FilesHost(AppHost):
             self._closed = True
             self._poll.stop()
             self._preview_poll.stop()
+            self._auto_delay.stop()
+            self._auto_poll.stop()
+            watched = self._watcher.directories()
+            if watched:
+                self._watcher.removePaths(watched)
+            self._auto_queue.reset('')
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
+            self._auto_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
         self._preview_pool.shutdown(wait=True)
+        self._auto_pool.shutdown(wait=True)
