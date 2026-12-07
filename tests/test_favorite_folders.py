@@ -388,6 +388,33 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(result['failedRoots'], 0)
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
+    def test_search_keeps_first_root_hit_when_later_root_open_is_slow(self):
+        import os
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        fast = self.make_file('fast/model.blend')
+        slow = self.make_file('slow/model.blend')
+        roots = [str(fast.parent), str(slow.parent)]
+        scope = favorites.scope_fd
+        now = [0.0]
+
+        @contextmanager
+        def delayed(root):
+            if root == roots[1]:
+                now[0] += 1.25
+            with scope(root) as opened:
+                yield opened
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(favorites, 'scope_fd', delayed), \
+                patch('time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(favorites, 'SEARCH_SECONDS', 1.0):
+            result = favorites.search_all(roots, 'ext:blend')
+        self.assertEqual(result, {
+            'rows': [{'path': str(fast), 'kind': 'file', 'root': roots[0]}],
+            'limited': True, 'skipped': 0, 'failedRoots': 0})
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_all_search_rejects_invalid_root_lists_before_scanning(self):
         for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
             with self.subTest(roots=roots), self.assertRaises(favorites.FolderError):

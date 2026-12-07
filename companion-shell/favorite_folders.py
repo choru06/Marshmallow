@@ -274,6 +274,18 @@ def search_all(values, query):
                     limited = True
                     continue
                 scans[root] = scan
+                # Spend the first round as roots are admitted. A slow later
+                # root must not discard useful work from an earlier one.
+                if scan.pending and budget and time.monotonic() < deadline:
+                    spent += 1
+                    budget -= 1
+                    try:
+                        scan.advance()
+                    except FolderError:
+                        failed += 1
+                        limited = True
+                        del scans[root]
+                        continue
                 if scan.pending:
                     active.append(root)
             for _ in range(budget):
