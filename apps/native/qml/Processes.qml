@@ -73,6 +73,25 @@ MallowWindow {
         onClosed: root.host.cancelStop()
     }
 
+    // Window shortcuts must not bypass modal focus, pending termination or IME.
+    readonly property bool navigationShortcutsAllowed: !resourceDialog.visible && !stopDialog.visible
+        && !root.host.stopPending && !search.inputMethodComposing
+    Shortcut {
+        sequence: "Ctrl+F"
+        autoRepeat: false
+        enabled: root.navigationShortcutsAllowed
+        onActivated: {
+            search.forceActiveFocus(Qt.ShortcutFocusReason)
+            search.selectAll()
+        }
+    }
+    Shortcut {
+        sequence: "F5"
+        autoRepeat: false
+        enabled: root.navigationShortcutsAllowed && !root.host.busy
+        onActivated: root.host.refreshProcesses()
+    }
+
     function cpuText(value) {
         return typeof value === "number" && isFinite(value)
             ? value.toFixed(1) + "%" : qsTr("미확인")
@@ -131,7 +150,14 @@ MallowWindow {
             Accessible.description: qsTr("여러 단어를 입력하거나 pid:42처럼 정확한 PID를 검색하세요.")
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
-            Keys.onEscapePressed: clear()
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length) {
+                    event.accepted = false
+                    return
+                }
+                clear()
+                event.accepted = true
+            }
             Keys.onDownPressed: event => {
                 // Do not take the Korean IME candidate navigation away from the field.
                 if (inputMethodComposing || processes.count === 0
@@ -241,6 +267,15 @@ MallowWindow {
                     root.host.selectProcess(currentItem.modelData.pid, currentItem.modelData.selectionToken)
             }
             Keys.onPressed: event => selectCurrent(event)
+            Keys.onEscapePressed: event => {
+                if (!root.navigationShortcutsAllowed
+                        || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                    event.accepted = false
+                    return
+                }
+                search.forceActiveFocus(Qt.TabFocusReason)
+                event.accepted = true
+            }
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: item

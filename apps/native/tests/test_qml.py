@@ -715,6 +715,64 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_search_and_refresh_shortcuts_respect_modal(self):
+        calls = []
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 0.0, "parentPid": 1, "threads": 4},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            calls.append(True)
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        settled()
+        field = self.item("processSearch")
+        listing = self.item("processList")
+        field.setProperty("text", "Blender")
+        self.item("sortMemory").forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("selectedText"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertTrue(listing.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("text"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(len(self.host.rows), 2)
+        count = len(calls)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        settled()
+        self.assertEqual(len(calls), count + 1)
+        field.setProperty("text", "Blender")
+        self.click("openResources")
+        count = len(calls)
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(field.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.assertEqual(len(calls), count)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(field.property("text"), "Blender")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
