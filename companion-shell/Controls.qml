@@ -114,7 +114,7 @@ Item {
     readonly property var volumeTarget: sinkSelectionBusy ? null
         : liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : activeSinkId ?? null
-    readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
+    readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0) || sinkSelectionMessage !== ""
     readonly property var wifi: (device && device.wifi) || null
     // "off" is the radio switched off in software; "blocked" is rfkill (airplane
     // mode or a hardware switch). Native radio events carry only enabled/name.
@@ -2841,6 +2841,12 @@ Item {
                         }
                     }
                 }
+                DrawerMessage {
+                    objectName: "audioOutputSelectionStatus"
+                    visible: controls.sinkSelectionMessage !== ""
+                    text: controls.sinkSelectionMessage
+                    Accessible.role: Accessible.StaticText
+                }
                 Reveal {
                     id: audioOutputDrawer
                     objectName: "audioOutputDrawer"
@@ -2852,16 +2858,10 @@ Item {
                         DrawerMessage {
                             visible: controls.outputs.length === 0
                             text: {
-                                if (controls.device && controls.device.sinks !== undefined) return "소리 출력 장치가 없습니다";
+                                if (controls.nativeOutputSelection || (controls.device && controls.device.sinks !== undefined)) return "소리 출력 장치가 없습니다";
                                 return controls.stateModel.actionMessage ? "소리 출력 장치를 불러오지 못했습니다"
                                                                          : "소리 출력 장치를 불러오는 중";
                             }
-                        }
-                        DrawerMessage {
-                            objectName: "audioOutputSelectionStatus"
-                            visible: controls.sinkSelectionMessage !== ""
-                            text: controls.sinkSelectionMessage
-                            Accessible.role: Accessible.StaticText
                         }
                         Repeater {
                             model: audioOutputDrawer.expanded || audioOutputDrawer.rowsBuilt ? controls.outputs : []
@@ -2874,13 +2874,15 @@ Item {
                                     ? !!controls.outputChoiceNode(modelData) && controls.outputChoiceNode(modelData) === controls.liveVolume.sink
                                     : modelData.id === controls.activeSinkId
                                 enabled: !controls.sinkSelectionBusy
-                                    && (!controls.nativeOutputSelection || !!controls.outputChoiceNode(modelData))
+                                    && (controls.nativeOutputSelection || modelData.revision !== undefined
+                                        ? !!controls.outputChoiceNode(modelData) : true)
                                 status: current ? "사용 중" : ""
                                 onClicked: {
                                     if (controls.sinkSelectionBusy) return;
                                     const id = modelData.id;
                                     if (activeFocus) outputPicker.forceActiveFocus(focusReason);
-                                    if (controls.nativeOutputSelection) {
+                                    // A vanished native provider must not turn a stale row into a CLI write.
+                                    if (controls.nativeOutputSelection || modelData.revision !== undefined) {
                                         const node = controls.outputChoiceNode(modelData);
                                         if (node) controls.liveVolume.selectOutputNode(node);
                                         return;
