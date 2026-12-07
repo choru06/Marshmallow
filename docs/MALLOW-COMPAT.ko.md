@@ -152,6 +152,10 @@ upstream: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html) · [
 
 MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설치 프로그램일 수 있다. 설치/실행은 사용자 권한으로 파일을 수정할 수 있으며 sandbox가 아니다. supervisor는 설치 번들 협력 잠금을 유지하고 관리 Wine prefix guard를 기존과 동일하게 적용한다. 파일 관리자는 supervisor 종료를 비차단 조회하고 호출 결과만 표시하며 한 창에서 동시에 하나의 supervisor만 시작한다. 파일 관리자 종료는 승인한 앱을 종료하지 않는다. 표준 입출력은 폐기하며 터미널·interactive CLI 지원, 실제 앱 readiness, 자식 전체 수명 추적, 런타임 설치 마법사는 별도 단계이다.
 
+## 통합 호환 앱 센터 (Phase 0.11)
+
+`python3 -B -m apps.native compat`에서 기존 카탈로그 앱 목록을 확인하고 등록·검색·실행 계획 확인·등록 해제를 수행한다. CLI와 동일한 저장소 및 schema, 파일/prefix identity, Wine 레시피를 재사용한다. 파일 경로는 절대 경로, 환경 selector와 앱 ID는 기존 검증을 따르며 설치 작업을 등록하지 않는다. 승인 시 별도 supervisor가 카탈로그를 다시 조회하고 전체 계획 snapshot을 비교하며, 변경/삭제된 등록이나 엔진/파일은 거절한다. no-shell/root 금지, Wine guard, 설치 번들 잠금을 유지한다. 실행 중 UI는 비차단이며 창 종료가 앱 종료를 의미하지 않는다. 한 창에서 하나의 실행 호출을 추적한다. 카탈로그 조회/변경은 worker에서 수행한다. 자동 설치·앱 스캔·MIME 연결·실제 준비 상태 확인 및 셸 런처 등록은 아직 미구현이다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

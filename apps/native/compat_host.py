@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: MIT
+"""Qt host for the independent compatibility app center."""
+from concurrent.futures import ThreadPoolExecutor
+
+from PySide6.QtCore import Property, QTimer, Signal, Slot
+
+from apps.compat.catalog import Catalog
+from apps.compat.core import CompatError
+from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
+from .host import AppHost
+
+
+class CompatHost(AppHost):
+    changed = Signal()
+
+    def __init__(self, *args, compat_store=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._store = Catalog() if compat_store is None else compat_store
+        self._apps = []
+        self._invalid = 0
+        self._status = ""
+        self._plan = None
+        self._plan_id = ""
+        self._future = None
+        self._action = ""
+        self._closed = False
+        self._process = None
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-compat")
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._finish)
+        self._process_timer = QTimer(self)
+        self._process_timer.setInterval(250)
+        self._process_timer.timeout.connect(self._finish_process)
+
+    @Property("QVariantList", notify=changed)
+    def apps(self):
+        return self._apps
+
+    @Property("QVariantList", constant=True)
+    def engines(self):
+        return engine_options()
+
+    @Property(int, notify=changed)
+    def invalidCount(self):
+        return self._invalid
+
+    @Property(str, notify=changed)
+    def status(self):
+        return self._status
+
+    @Property(bool, notify=changed)
+    def busy(self):
+        return self._future is not None
+
+    @Property(bool, notify=changed)
+    def running(self):
+        return self._process is not None
+
+    @Property("QVariantMap", notify=changed)
+    def plan(self):
+        return self._plan.public() if self._plan is not None else {}
+
+    def _known(self, app_id):
+        return any(row["id"] == app_id for row in self._apps)
+
+    def _submit(self, action, func, *args):
+        if self._closed or self.busy or self._plan is not None:
+            return False
+        self._status = ""
+        self._action = action
+        self._future = self._pool.submit(func, *args)
+        self._timer.start()
+        self.changed.emit()
+        return True
+
+    @Slot(result=bool)
+    def refresh(self):
+        return self._submit("refresh", self._store.list)
+
+    def _register(self, name, engine, target, prefix):
+        add_app(self._store, name, engine, target, prefix)
+        return self._store.list()
+
+    @Slot(str, str, str, str, result=bool)
+    def registerApp(self, name, engine, target, prefix):
+        return self._submit("register", self._register, name, engine, target, prefix)
+
+    def _unregister(self, app_id):
+        self._store.remove(app_id)
+        return self._store.list()
+
+    @Slot(str, result=bool)
+    def unregisterApp(self, app_id):
+        if not self._known(app_id):
+            return False
+        return self._submit("remove", self._unregister, app_id)
+
+    @Slot(str, result=bool)
+    def prepareLaunch(self, app_id):
+        if self.running or not self._known(app_id):
+            return False
+        if not self._submit("plan", prepare_app, self._store, app_id):
+            return False
+        self._plan_id = app_id
+        return True
+
+    def _finish(self):
+        if self._future is None or not self._future.done():
+            return
+        future, self._future = self._future, None
+        self._timer.stop()
+        if self._closed:
+            return
+        try:
+            result = future.result()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
+            self._plan_id = ""
+        else:
+            if self._action == "plan":
+                self._plan = result
+                self._status = "실행 계획을 확인해 주세요."
+            else:
+                self._apps = result["apps"]
+                self._invalid = result["invalid_count"]
+                self._status = {"refresh": "", "register": "앱 등록을 완료했습니다.",
+                                "remove": "등록만 해제했습니다. 원본 앱과 데이터는 유지됩니다."}[self._action]
+        self.changed.emit()
+
+    @Slot()
+    def discardPlan(self):
+        if self.busy:
+            return
+        self._plan = None
+        self._plan_id = ""
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def confirmLaunch(self):
+        if self._closed or self.busy or self.running or self._plan is None:
+            return False
+        plan, app_id = self._plan, self._plan_id
+        self._plan, self._plan_id = None, ""
+        try:
+            self._process = start_catalog_approved(app_id, plan)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._status = str(exc) if isinstance(exc, CompatError) else "실행 요청을 시작하지 못했습니다."
+            self.changed.emit()
+            return False
+        self._status = "실행 요청을 전달했습니다. 실제 앱 준비 상태는 확인하지 않았습니다."
+        self._process_timer.start()
+        self.changed.emit()
+        return True
+
+    def _finish_process(self):
+        if self._process is None:
+            self._process_timer.stop()
+            return
+        code = self._process.poll()
+        if code is None:
+            return
+        self._process = None
+        self._process_timer.stop()
+        self._status = ("실행 호출이 종료되었습니다. 앱 정상 동작을 보장하지 않습니다." if code == 0
+                        else f"실행 호출이 실패하거나 종료되었습니다 (코드 {code}).")
+        self.changed.emit()
+
+    @Slot()
+    def closeCenter(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._timer.stop()
+        self._process_timer.stop()
+        self._plan = None
+        if self._process is not None:
+            self._process.poll()
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def wait_for_scan(self):
+        self.closeCenter()
+        self._pool.shutdown(wait=True)
