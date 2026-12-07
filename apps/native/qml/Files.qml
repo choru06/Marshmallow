@@ -44,6 +44,7 @@ MallowWindow {
     }
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
+    property string refreshSelectionPath: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
@@ -164,6 +165,18 @@ MallowWindow {
         }
         function onSnapshotChanged() {
             listing.currentIndex = -1
+        }
+        function onAutoRefreshApplying() {
+            const path = root.selectedPath
+            root.refreshSelectionPath = root.host.retainsRefreshSelection(path) ? path : ""
+        }
+        function onAutoRefreshApplied() {
+            listing.forceLayout()
+            const path = root.refreshSelectionPath
+            const index = path ? root.host.rows.findIndex(row => row.path === path) : -1
+            listing.currentIndex = index
+            if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+            root.refreshSelectionPath = ""
         }
         function onActiveTabChanged() {
             root.restoringTab = true

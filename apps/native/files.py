@@ -33,6 +33,7 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
         raise ValueError('invalid resolved path')
     rows, skipped, limited = [], 0, False
     identities = {}
+    selection_identities = {}
     with os.scandir(directory) as entries:
         for index, entry in enumerate(entries):
             if index >= limit:
@@ -47,6 +48,9 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                 skipped += 1
                 continue
             mode = info.st_mode
+            # A refreshed row may keep its selection only when the exact
+            # entry is unchanged; do not trust a recycled index or inode.
+            selection_identities[entry.path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
             kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             preview = preview_kind(entry.path) if kind == 'file' else ''
@@ -60,7 +64,8 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
     rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
     return {'path': directory, 'parent': os.path.dirname(directory), 'rows': rows,
-            'skipped': skipped, 'limited': limited, 'identities': identities}
+            'skipped': skipped, 'limited': limited, 'identities': identities,
+            'selectionIdentities': selection_identities}
 
 
 def filter_rows(rows, query, show_hidden, order='name'):

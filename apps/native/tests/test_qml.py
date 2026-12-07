@@ -155,6 +155,47 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_live_refresh_preserves_exact_selection_and_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            chosen = path / "b.txt"
+            chosen.write_text("original")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def wait_until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            wait_until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("fileEntry0")
+            self.assertEqual(self.window.property("selectedPath"), str(chosen))
+            (path / "a.txt").write_text("new")
+            wait_until(lambda: len(self.host.rows) == 2)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 1)
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host.canBack)
+
+            self.click("filesPreview")
+            (path / "c.txt").write_text("while preview is open")
+            QTest.qWait(700)
+            self.assertEqual(len(self.host.rows), 2)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            wait_until(lambda: len(self.host.rows) == 3)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+
+            replacement = path / "replacement.tmp"
+            replacement.write_text("replacement")
+            replacement.replace(chosen)
+            wait_until(lambda: next(row["size"] for row in self.host.rows if row["name"] == "b.txt") == 11)
+            wait_until(lambda: self.item("filesListing").property("currentIndex") == -1)
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
