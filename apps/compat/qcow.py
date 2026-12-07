@@ -75,7 +75,10 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
             raise CompatError("실제 정규 폴더를 선택해 주세요.")
         parent = os.open(path.parent, DIR_FLAGS)
         directory_identity = optional_fingerprint(path.parent, directory=True)
-        if directory_identity is None:
+        parent_info = os.fstat(parent)
+        if (directory_identity is None or directory_identity !=
+                (str(path.parent), parent_info.st_dev, parent_info.st_ino,
+                 parent_info.st_uid, parent_info.st_mode)):
             raise CompatError("출력 폴더를 확인할 수 없습니다.")
         try:
             os.stat(path.name, dir_fd=parent, follow_symlinks=False)
@@ -115,6 +118,8 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
         if ((str(path.parent), info.st_dev, info.st_ino, info.st_uid, info.st_mode) != directory_identity
                 or optional_fingerprint(path.parent, directory=True) != directory_identity):
             raise CompatError("출력 폴더가 변경되었습니다.")
+        if verify_source is not None:
+            verify_source()
         os.link("image", path.name, src_dir_fd=staging, dst_dir_fd=parent, follow_symlinks=False)
         os.unlink("image", dir_fd=staging)
         os.fsync(parent)

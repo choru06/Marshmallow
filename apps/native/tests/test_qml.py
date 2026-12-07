@@ -182,6 +182,39 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_disk_copy_requires_offline_confirmation(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+            settled()
+            source, target = str(root / "old.qcow2"), str(root / "new.qcow2")
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "qemu_img": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.copy_disk", return_value={"path": target}) as copy:
+                self.click("compatVM")
+                settled()
+                self.assertFalse(self.host.copyVMDisk(source, target, False))
+                copy.assert_not_called()
+                self.assertTrue(self.host.copyVMDisk(source, target, True))
+                settled()
+                copy.assert_called_once_with(source, target)
+                self.assertIn(target, self.host.status)
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_saved_vm_reopens_and_never_launches_without_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,7 +20,7 @@ def image(path, **fields):
     # Minimal v3 header fixture; this is NOT a bootable image.
     data = bytearray(4 * 65536)
     struct.pack_into(">4sIQIIQIIQQIIQQQQII", data, 0, b"QFI\xfb", 3,
-                     0, 0, 16, 1024**3, 0, 1, 3 * 65536,
+                     0, 0, 16, 1024**3, 0, 2, 3 * 65536,
                      65536, 1, 0, 0, 0, 0, 0, 4, 104)
     for offset, value in fields.items():
         data[int(offset):int(offset)+len(value)] = value
@@ -97,6 +99,35 @@ class QcowTests(unittest.TestCase):
             self.assertIn("convert", calls[1])
             self.assertIn("qcow2", calls[1])
             self.assertFalse(any(arg == "-U" for arg in calls[1]))
+
+    def test_mutated_source_prevents_publication(self):
+        target = self.root / "copy.qcow2"
+        def mutate(argv, **kwargs):
+            image(Path(kwargs["cwd"]) / "image")
+            with self.disk.open("ab") as stream:
+                stream.write(bytes(65536))
+            return type("Result", (), {"returncode": 0})()
+        with patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                "apps.compat.qcow.command", return_value=str(self.binary)), patch(
+                "apps.compat.qcow.subprocess.run", side_effect=mutate):
+            with self.assertRaises(ValueError):
+                copy_disk(str(self.disk), str(target))
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.root.glob(".mallow-image-*")))
+
+    @unittest.skipUnless(shutil.which("qemu-img"), "qemu-img not installed")
+    def test_real_qemu_img_create_and_convert(self):
+        source = self.root / "real.qcow2"
+        target = self.root / "real-copy.qcow2"
+        with patch("apps.compat.vm.os.geteuid", return_value=1000):
+            create_disk(str(source), 1)
+            copy_disk(str(source), str(target))
+        for path in (source, target):
+            with path.open("rb") as stream:
+                self.assertEqual(qcow_size(stream.fileno()), 1024**3)
+            info = subprocess.run(["qemu-img", "check", "-f", "qcow2", str(path)],
+                                  capture_output=True, timeout=30)
+            self.assertEqual(info.returncode, 0, info.stderr)
 
     def test_busy_source_and_failed_copy_never_publish(self):
         target = self.root / "backup.qcow2"
