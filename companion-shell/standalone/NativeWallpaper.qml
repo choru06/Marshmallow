@@ -294,7 +294,10 @@ Item {
     // submitted at a transient zero-sized layout.
     readonly property size targetDecodeSize: Qt.size(Math.max(1, Math.min(3840, Math.ceil(width * (preview ? 2 : 1)))),
                                                      Math.max(1, Math.min(3840, Math.ceil(height * (preview ? 2 : 1)))))
-    readonly property bool decodeEnabled: effectiveMode === "media" && !!media.source && width > 0 && height > 0
+    // Only the settings preview may drop a hidden image. The desktop
+    // must retain its last frame underneath fullscreen/maximized windows.
+    readonly property bool decodeEnabled: effectiveMode === "media" && !!media.source
+        && width > 0 && height > 0 && (!preview || active)
     property size decodeSize: Qt.size(0, 0)
     readonly property bool decodeReady: decodeEnabled && decodeSize.width > 0 && decodeSize.height > 0
     function commitDecodeSize() {

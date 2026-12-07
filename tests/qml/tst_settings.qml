@@ -763,6 +763,49 @@ TestCase {
         decodeSizeSpy.target = null;
     }
 
+    function test_hidden_wallpaper_preview_releases_media_but_desktop_keeps_it() {
+        const path = Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString();
+        const preview = createTemporaryObject(nativeWallpaper, test, {
+            preview: true, presentationActive: false, mode: "media", mediaPath: path
+        });
+        const desktop = createTemporaryObject(nativeWallpaper, test, {
+            preview: false, presentationActive: false, mode: "media", mediaPath: path
+        });
+        verify(preview !== null && desktop !== null);
+        const image = findChild(preview, "nativeWallpaperImage");
+        const gif = findChild(preview, "nativeWallpaperGif");
+        const timer = findChild(preview, "nativeWallpaperDecodeTimer");
+        verify(!preview.decodeEnabled && !preview.decodeReady);
+        compare(String(image.source), "");
+        compare(String(gif.source), "");
+        tryCompare(desktop, "mediaReady", true);
+        const desktopImage = findChild(desktop, "nativeWallpaperImage");
+        verify(String(desktopImage.source) !== "");
+        preview.presentationActive = true;
+        tryCompare(preview, "mediaReady", true);
+        compare(preview.decodeSize, Qt.size(320, 320));
+        preview.width = 180;
+        verify(timer.running);
+        preview.presentationActive = false;
+        verify(!timer.running);
+        compare(String(image.source), "");
+        compare(String(gif.source), "");
+        tryCompare(image, "status", Image.Null);
+        preview.width = 200;
+        preview.height = 180;
+        wait(160);
+        verify(!preview.decodeReady);
+        compare(preview.decodeSize, Qt.size(320, 320));
+        preview.presentationActive = true;
+        tryCompare(preview, "decodeSize", Qt.size(400, 360));
+        tryCompare(preview, "mediaReady", true);
+        preview.visible = false;
+        compare(String(image.source), "");
+        tryCompare(image, "status", Image.Null);
+        tryCompare(desktop, "mediaReady", true);
+        verify(String(desktopImage.source) !== "");
+    }
+
     function test_native_wallpaper_waits_for_nonzero_geometry() {
         const wallpaper = createTemporaryObject(nativeWallpaper, test, {
             mode: "media", mediaPath: Qt.resolvedUrl("../../companion-shell/icons/play.svg").toString(),

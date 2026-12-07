@@ -40,6 +40,28 @@ def summarize_samples(samples, expected):
             "p95": ordered[math.ceil(len(ordered) * 0.95) - 1] if ordered else None}
 
 
+def read_process_memory(pid, proc_root=Path("/proc")):
+    """Linux shell-process RSS in KiB, not child processes or GPU memory."""
+    fields = {}
+    for line in (proc_root / str(pid) / "status").read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition(":")
+        if name in ("VmRSS", "VmHWM"):
+            parts = value.split()
+            if len(parts) == 2 and parts[1] == "kB" and parts[0].isdigit():
+                fields[name] = int(parts[0])
+    if set(fields) != {"VmRSS", "VmHWM"} or fields["VmRSS"] <= 0 or fields["VmHWM"] <= 0:
+        raise ValueError("missing process RSS/HWM: " + str(pid))
+    return {"rssKiB": fields["VmRSS"], "peakRssKiB": fields["VmHWM"]}
+
+
+def summarize_memory(samples, expected):
+    """Compare closed-page checkpoints; do not call RSS growth a memory leak."""
+    complete = len(samples) == expected
+    return {"complete": complete, "expected": expected, "samples": samples,
+            "closedGrowthKiB": samples[-1]["rssKiB"] - samples[0]["rssKiB"] if complete else None,
+            "observedPeakRssKiB": max((s["peakRssKiB"] for s in samples), default=None)}
+
+
 def main(argv=None):
     # A skip must never look like coverage: CI asks for the runtime explicitly.
     parser = argparse.ArgumentParser(description=__doc__)
@@ -54,7 +76,15 @@ def main(argv=None):
                         help="measure only common routes with the legacy pageState endpoint")
     parser.add_argument("--shell-root", type=Path, default=ROOT,
                         help="checkout containing companion-shell/shell.qml")
+    parser.add_argument("--memory-cycles", type=int, default=0,
+                        help="after latency checks, repeat four common page opens/closes (0–200 cycles)")
+    parser.add_argument("--memory-settle-ms", type=int, default=500,
+                        help="closed checkpoint settle time (100–5000 ms)")
     args = parser.parse_args(argv)
+    if not 0 <= args.memory_cycles <= 200 or not 100 <= args.memory_settle_ms <= 5000:
+        parser.error("memory-cycles 0–200, memory-settle-ms 100–5000")
+    if args.memory_cycles and not args.latency_report:
+        parser.error("--memory-cycles requires --latency-report")
     if args.latency_common and not args.latency_report:
         parser.error("--latency-common requires --latency-report")
     shell = args.shell_root.resolve() / "companion-shell/shell.qml"
@@ -72,8 +102,14 @@ def main(argv=None):
                "sessionMode": "plasma-compat", "commonRoutes": args.latency_common,
                "startupIpcMs": None,
                "firstPageMs": {}, "repeatPageMs": {}}
+    memory_samples = []
+    if args.memory_cycles:
+        latency["memory"] = {"scope": "shell-process-only", "unit": "KiB",
+                             "cycles": args.memory_cycles, "settleMs": args.memory_settle_ms}
 
     def emit_latency(failures, skipped=False):
+        if args.memory_cycles:
+            latency["memory"].update(summarize_memory(memory_samples, args.memory_cycles + 1))
         if args.latency_report:
             print("MM-LATENCY " + json.dumps({"complete": not failures and not skipped,
                   "skipped": skipped, "failures": failures, **latency}, separators=(",", ":")))
@@ -106,7 +142,10 @@ def main(argv=None):
     procs = []
 
     def start(args, log):
-        procs.append(subprocess.Popen(args, env=env, cwd=work, stdout=open(work / log, "wb"), stderr=subprocess.STDOUT))
+        with (work / log).open("wb") as output:
+            proc = subprocess.Popen(args, env=env, cwd=work, stdout=output, stderr=subprocess.STDOUT)
+        procs.append(proc)
+        return proc
 
     def wait(test, seconds):
         end = time.monotonic() + seconds
@@ -171,7 +210,7 @@ def main(argv=None):
         env["WAYLAND_DISPLAY"] = "mm-smoke"
         time.sleep(1.5)
         startup_at = time.monotonic()
-        start([executables["qs"], "--path", str(shell)], "qs.log")
+        shell_process = start([executables["qs"], "--path", str(shell)], "qs.log")
         target = ""
 
         def found():
@@ -219,6 +258,28 @@ def main(argv=None):
                 latency["repeatPageMs"][page] = summarize_samples(samples, args.latency_repeats)
                 if failures:
                     break
+        if not failures and args.memory_cycles:
+            # Separate from timed opens: the RSS reads and settle delays do
+            # not enter the latency samples. Each checkpoint is fully closed.
+            def checkpoint(cycle):
+                ipc("call", target, "closePage")
+                if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                    raise ValueError("memory checkpoint close " + str(cycle))
+                time.sleep(args.memory_settle_ms / 1000)
+                if shell_process.poll() is not None:
+                    raise ValueError("shell process exited during memory measurement")
+                memory_samples.append({"cycle": cycle, **read_process_memory(shell_process.pid)})
+
+            checkpoint(0)
+            for cycle in range(1, args.memory_cycles + 1):
+                for call, page in COMMON_PAGES:
+                    ipc("call", target, call)
+                    if not wait(lambda: ipc("call", target, endpoint) == page + ":ready", 5):
+                        raise ValueError("memory open " + page + " cycle " + str(cycle))
+                    ipc("call", target, "closePage")
+                    if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                        raise ValueError("memory close " + page + " cycle " + str(cycle))
+                checkpoint(cycle)
         if not failures and not args.latency_common:
             # Global toggles reach the output in use and close what they opened.
             ipc("call", target, "closePage")
@@ -273,7 +334,7 @@ def main(argv=None):
         for line in errors[-10:]:
             print(line)
         failures.extend(errors[:1])
-    except (SystemExit, OSError, subprocess.SubprocessError) as exc:
+    except (SystemExit, OSError, ValueError, subprocess.SubprocessError) as exc:
         # Report startup/IPC failures too, instead of exiting without JSON.
         failures.append(str(exc))
         print("실패:", exc)

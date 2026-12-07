@@ -577,3 +577,31 @@ V8에서 검증했다. Node 상태 함수와 실제 Qt 입력 fixture 회귀 검
 node --test tests/test_switcher_motion.js
 python3 -B tests/shell_components.py --require-runtime --suite native_switcher
 ```
+
+## 23차: 숨겨진 배경 미리보기 이미지 해제 및 메모리 반복 측정
+
+NativeWallpaper의 설정 미리보기는 visible/presentationActive가 꺼진
+동안 Image/AnimatedImage source를 비우고 예약된 resize decode를 취소한다.
+실제 데스크톱 배경은 창에 가려져도 기존 마지막 프레임을 보존한다.
+다시 표시할 때 현재 경로와 크기로 재요청한다. 숨겨진 미리보기의
+디코딩/이미지 참조만 줄이며 GIF 재진입 시 프레임 재시작 및 재디코딩
+비용이 발생할 수 있다. Qt/GPU 내부 메모리의 즉시 반환은 보장하지 않는다.
+
+기존 latency smoke에 선택적 --memory-cycles를 추가했다. 초기 latency
+측정이 끝난 후 공통 페이지 4개를 반복 열고 닫으며 매 cycle 마지막
+닫힘 확인 및 지정한 settle 시간 뒤 /proc/<pid>/status의 VmRSS/VmHWM을
+KiB로 읽는다. 이 추가 측정은 기존 latency 샘플에 포함하지 않는다.
+초기/마지막 닫힘 RSS 차이, 관측된 최고 RSS와 raw checkpoints를 저장하고
+불완전하면 증가량을 출력하지 않는다. 셸 직접 프로세스만 측정하며
+보조 프로세스·GPU VRAM·전체 세션 메모리 또는 실제 메모리 누수를
+판정하지 않는다. RSS에는 공유 페이지와 정상적인 allocator cache도
+포함된다. 비교는 동일 환경/옵션과 동일한 사용 패턴으로 수행한다.
+
+```sh
+python3 -B tests/shell_smoke.py --require-runtime --latency-report --latency-repeats 2 --memory-cycles 100 --memory-settle-ms 500
+python3 -B tests/test_shell_latency.py
+python3 -B tests/shell_components.py --require-runtime --suite settings
+```
+
+실제 qs/KWin/Qt 실행 환경은 현재 없으므로 실측과 전체 100배 목표는
+미검증이다.

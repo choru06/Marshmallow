@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import shell_smoke
@@ -34,6 +36,42 @@ class ShellLatencyTests(unittest.TestCase):
                 self.assertEqual(report["pollIntervalMs"], 20)
                 self.assertIsNone(report["startupIpcMs"])
                 self.assertEqual(report["failures"], ["missing runtime: qs"])
+
+
+class MemoryTests(unittest.TestCase):
+    def test_proc_status_and_checkpoint_growth(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            status = root / "123" / "status"
+            status.parent.mkdir()
+            status.write_text("Name:\tquickshell\nVmRSS:\t1000 kB\nVmHWM:\t1500 kB\n")
+            first = shell_smoke.read_process_memory(123, root)
+            self.assertEqual(first, {"rssKiB": 1000, "peakRssKiB": 1500})
+            status.write_text("VmRSS: 1100 kB\nVmHWM: 1900 kB\n")
+            second = shell_smoke.read_process_memory(123, root)
+            summary = shell_smoke.summarize_memory([first, second], 2)
+            self.assertTrue(summary["complete"])
+            self.assertEqual(summary["closedGrowthKiB"], 100)
+            self.assertEqual(summary["observedPeakRssKiB"], 1900)
+            self.assertIsNone(shell_smoke.summarize_memory([first], 2)["closedGrowthKiB"])
+            status.write_text("VmRSS: 1000 kB\nVmHWM: invalid kB\n")
+            with self.assertRaises(ValueError):
+                shell_smoke.read_process_memory(123, root)
+            with self.assertRaises(OSError):
+                shell_smoke.read_process_memory(456, root)
+
+    def test_missing_runtime_keeps_memory_incomplete(self):
+        output = io.StringIO()
+        with patch("shell_smoke.shutil.which", return_value=None), contextlib.redirect_stdout(output):
+            code = shell_smoke.main(["--require-runtime", "--latency-report", "--memory-cycles", "2"])
+        report = json.loads(next(line[11:] for line in output.getvalue().splitlines()
+                                 if line.startswith("MM-LATENCY ")))
+        self.assertEqual(code, 1)
+        self.assertFalse(report["complete"])
+        self.assertFalse(report["memory"]["complete"])
+        self.assertEqual(report["memory"]["expected"], 3)
+        self.assertEqual(report["memory"]["samples"], [])
+        self.assertIsNone(report["memory"]["closedGrowthKiB"])
 
 
 class ComparisonTests(unittest.TestCase):
