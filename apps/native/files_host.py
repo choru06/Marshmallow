@@ -8,7 +8,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
-from .files_image_preview import load_preview
+from .files_image_preview import load_preview, load_preview_channel
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 
@@ -38,6 +38,7 @@ class FilesHost(AppHost):
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
+        self._preview_channel_mode = None
         self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
@@ -375,8 +376,27 @@ class FilesHost(AppHost):
         if row is None or expected is None:
             return False
         self._preview_wanted = True
+        self._preview_channel_mode = None
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_future = self._preview_pool.submit(load_preview, path, expected)
+        self._preview_poll.start()
+        self.previewChanged.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def requestPreviewChannel(self, mode):
+        if (self._closed or self.busy or self.previewBusy or not self._preview_wanted
+                or self._preview.get('kind') != 'image' or not self._preview.get('source')
+                or self._preview.get('blendVersion') or mode not in ('rgba', 'r', 'g', 'b', 'a')):
+            return False
+        if mode == 'rgba':
+            self._preview.pop('channelSource', None)
+            self._preview.pop('channelError', None)
+            self._preview['channelMode'] = 'rgba'
+            self.previewChanged.emit()
+            return True
+        self._preview_channel_mode = mode
+        self._preview_future = self._preview_pool.submit(load_preview_channel, self._preview['source'], mode)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -386,6 +406,19 @@ class FilesHost(AppHost):
             return
         future, self._preview_future = self._preview_future, None
         self._preview_poll.stop()
+        channel, self._preview_channel_mode = self._preview_channel_mode, None
+        if channel is not None:
+            if self._preview_wanted and not self._closed:
+                try:
+                    source = future.result()
+                except (OSError, ValueError, RuntimeError):
+                    self._preview['channelError'] = '채널을 표시할 수 없습니다.'
+                else:
+                    self._preview['channelMode'] = channel
+                    self._preview['channelSource'] = source
+                    self._preview.pop('channelError', None)
+            self.previewChanged.emit()
+            return
         if self._preview_wanted and not self._closed:
             name = self._preview['name']
             try:
