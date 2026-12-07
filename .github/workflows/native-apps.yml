@@ -89,6 +89,16 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+      - name: Prepare optional reference image runtime
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check Pillow==12.3.0
+      - name: Reference board core and runtime
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_board_core.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native reference --check-runtime
       - name: Installed standalone task manager smoke
         env:
           QT_QPA_PLATFORM: offscreen
