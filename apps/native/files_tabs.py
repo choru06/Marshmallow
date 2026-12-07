@@ -163,3 +163,10 @@ def retains_selection(before, after, path):
         return False
     identity = before.get('selectionIdentities', {}).get(path)
     return identity is not None and identity == after.get('selectionIdentities', {}).get(path)
+
+
+def watch_needs_reset(before, after, watched):
+    """A pathname can still be listed by the watcher for a retired inode."""
+    path = after['path']
+    return bool(path and (path not in watched or before['path'] != path
+                         or before.get('directoryIdentity') != after.get('directoryIdentity')))
