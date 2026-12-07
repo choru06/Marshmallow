@@ -12,20 +12,23 @@ Scope {
     // Independent of the saved manual/focus setting: expiring a temporary
     // period must never turn off a manual or focus-owned quiet mode.
     property double temporaryQuietUntil: 0
+    property int temporaryQuietDuration: 60
     property int temporaryQuietRemaining: 0
     readonly property bool effectiveQuiet: quiet || temporaryQuietRemaining > 0
     function refreshTemporaryQuiet(at) {
         if (!temporaryQuietUntil) return;
         const minutes = Policy.temporaryQuietMinutes(temporaryQuietUntil,
-            at === undefined ? Date.now() : at);
+            at === undefined ? Date.now() : at, temporaryQuietDuration);
         temporaryQuietRemaining = minutes;
         if (!minutes) temporaryQuietUntil = 0;
     }
-    function startTemporaryQuiet() {
+    function startTemporaryQuiet(duration = 60) {
+        if (!Policy.temporaryQuietDurations.includes(duration)) return false;
         const now = Date.now();
         refreshTemporaryQuiet(now);
         if (quiet || temporaryQuietUntil) return false;
-        temporaryQuietUntil = now + 60 * 60000;
+        temporaryQuietDuration = duration;
+        temporaryQuietUntil = now + duration * 60000;
         refreshTemporaryQuiet(now);
         return true;
     }
