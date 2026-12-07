@@ -63,15 +63,24 @@ MallowWindow {
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
-    function changeOrder(order) {
-        // A row index can refer to a different file after reordering.
-        const path = selectedPath
-        if (!host.sortFiles(order)) return
-        listing.forceLayout()
+    // Preserve the exact entry path instead of a row index while refreshing.
+    // A different file can occupy the same index after an external change.
+    property string refreshSelectionPath: ""
+    function restoreSelection(path) {
         const index = path ? host.rows.findIndex(row => row.path === path) : -1
         listing.currentIndex = index
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
-        else listing.positionViewAtBeginning()
+    }
+    function refreshFilesPreservingSelection() {
+        if (host.busy || previewDialog.visible) return
+        refreshSelectionPath = selectedPath
+        host.refreshFiles()
+    }
+    function changeOrder(order) {
+        const path = selectedPath
+        if (!host.sortFiles(order)) return
+        listing.forceLayout()
+        restoreSelection(path)
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -156,6 +165,7 @@ MallowWindow {
     Connections {
         target: root.host
         function onPathChanged() {
+            root.refreshSelectionPath = ""
             pathField.text = root.host.currentPath
             listing.currentIndex = -1
             listing.positionViewAtBeginning()
@@ -163,9 +173,17 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
-            listing.currentIndex = -1
+            if (root.refreshSelectionPath && !root.host.busy) {
+                const path = root.refreshSelectionPath
+                root.refreshSelectionPath = ""
+                listing.forceLayout()
+                root.restoreSelection(path)
+            } else if (!root.host.busy) {
+                listing.currentIndex = -1
+            }
         }
         function onActiveTabChanged() {
+            root.refreshSelectionPath = ""
             root.restoringTab = true
             searchField.text = root.host.searchQuery
             hiddenSwitch.checked = root.host.showHidden
@@ -189,7 +207,7 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.refreshFilesPreservingSelection() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -227,7 +245,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
-                onClicked: root.host.refreshFiles()
+                onClicked: root.refreshFilesPreservingSelection()
             }
         }
         RowLayout {
