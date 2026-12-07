@@ -36,7 +36,7 @@ python -m apps.native files
 
 비압축 BLEND 파일은 Blender를 실행하거나 장면을 읽지 않고 파일에 저장된 TEST 썸네일만 미리 본다. 기존 32/64비트 및 양쪽 엔디언 헤더와 Blender 5.0 이후 17바이트 형식(01)을 지원한다. 앞 16 MiB 주소 범위에서 최대 256개 블록과 1,024px 이하 RGBA 썸네일만 검사하고 PNG로 변환한다. 파일 전체 크기는 제한하지 않으며 REND 블록은 건너뛴다. 압축 BLEND(GZIP/Zstandard), 저장된 썸네일 없는 파일, 알 수 없는 헤더·잘린 데이터는 거절한다. 실제 3D 장면 렌더링은 하지 않는다. 형식 근거: [Blender 헤더](https://github.com/blender/blender/blob/main/source/blender/blenloader_core/BLO_core_blend_header.hh), [블록 헤더](https://github.com/blender/blender/blob/main/source/blender/blenloader_core/BLO_core_bhead.hh), [썸네일 추출](https://github.com/blender/blender/blob/main/source/blender/blendthumb/src/blendthumb_extract.cc).
 
-이미지 및 BLEND 빠른 미리보기에는 창 단위 메모리 LRU 캐시(최대 12개, 인코딩된 PNG data URL 합계 8 MiB)를 사용한다. 캐시 적중 시 파일을 다시 열어 기존 동일성 및 읽기 접근 권한을 검증하며 변경된 파일의 캐시를 재사용하지 않는다. 텍스트는 저장하지 않고 디스크 캐시도 만들지 않는다. 이는 빠른 미리보기 모달의 재열기 최적화이며 목록의 자동 썸네일은 후속 단계다.
+이미지 및 BLEND 빠른 미리보기에는 창 단위 메모리 LRU 캐시(최대 12개, 인코딩된 PNG data URL 합계 8 MiB)를 사용한다. 캐시 적중 시 파일을 다시 열어 기존 동일성 및 읽기 접근 권한을 검증하며 변경된 파일의 캐시를 재사용하지 않는다. 텍스트는 저장하지 않고 디스크 캐시도 만들지 않는다. 빠른 미리보기 모달 캐시와 별도로 격자 보기에서 PNG/JPEG/비압축 BLEND의 자동 썸네일을 제공한다. 현재 뷰포트에서 처음 최대 48개 셀만 80ms 간격으로 요청하며, 썸네일은 최대 128px로 축소한다. 작업 스레드 하나와 실행 중 작업 하나만 허용하여 대기열을 쌓지 않는다. 스크롤 이동 중에는 겹치는 셀의 썸네일을 유지하면서 새 디코딩을 중단하고, 목록 보기·모달·폴더 조회 중에는 표시 결과와 새 요청을 모두 정리하며 탭/검색/정렬/새로고침 변경 시 이전 결과를 폐기한다. 실패한 파일은 기본 아이콘을 유지하며 같은 뷰포트에서 반복 요청하지 않는다. 별도 LRU(96개, 인코딩된 데이터 합계 8 MiB)는 재사용 전 파일 동일성과 읽기 권한을 확인한다. 화면 표시 데이터는 셀당 최대 96 KiB, 최대 48개로 제한하며 디스크에 쓰지 않는다. 이미 표시 중인 파일의 외부 변경은 F5로 갱신한다. 빠른 미리보기 및 탐색은 썸네일 worker와 독립적이다. 블로킹 I/O는 즉시 취소할 수 없고 창 종료 시 지연될 수 있다.
 
 ## 검증
 ```sh

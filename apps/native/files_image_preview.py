@@ -9,11 +9,11 @@ MAX_PIXELS = 16_000_000
 MAX_EDGE = 1024
 
 
-def load_preview(path, expected):
+def load_preview(path, expected, *, max_edge=MAX_EDGE):
     result = read_preview(path, expected)
     if result['kind'] == 'text':
         return result
-    if 'blendVersion' in result:
+    if 'blendVersion' in result and max_edge == MAX_EDGE:
         return {'kind': 'image', 'width': result['width'], 'height': result['height'],
                 'blendVersion': result['blendVersion'],
                 'source': 'data:image/png;base64,' + base64.b64encode(result['data']).decode('ascii')}
@@ -27,11 +27,11 @@ def load_preview(path, expected):
     size = reader.size()
     if not size.isValid() or size.width() < 1 or size.height() < 1 or size.width() * size.height() > MAX_PIXELS:
         raise ValueError('image dimensions')
-    if max(size.width(), size.height()) > MAX_EDGE:
-        scaled = size.scaled(QSize(MAX_EDGE, MAX_EDGE), Qt.AspectRatioMode.KeepAspectRatio)
+    if max(size.width(), size.height()) > max_edge:
+        scaled = size.scaled(QSize(max_edge, max_edge), Qt.AspectRatioMode.KeepAspectRatio)
         reader.setScaledSize(QSize(max(1, scaled.width()), max(1, scaled.height())))
     picture = reader.read()
-    if picture.isNull() or max(picture.width(), picture.height()) > MAX_EDGE:
+    if picture.isNull() or max(picture.width(), picture.height()) > max_edge:
         raise ValueError('image decode')
     encoded = QByteArray()
     output = QBuffer(encoded)
@@ -39,3 +39,11 @@ def load_preview(path, expected):
         raise ValueError('image encoding')
     return {'kind': 'image', 'width': size.width(), 'height': size.height(),
             'source': 'data:image/png;base64,' + bytes(encoded.toBase64()).decode('ascii')}
+
+
+def load_thumbnail(path, expected):
+    """Use a separate small raster, never a full preview in each grid cell."""
+    result = load_preview(path, expected, max_edge=128)
+    if result.get('kind') != 'image':
+        raise ValueError('not a thumbnail')
+    return result

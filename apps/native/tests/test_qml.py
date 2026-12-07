@@ -80,6 +80,39 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_grid_thumbnails_only_visible_and_reset(self):
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(120):
+                (path / f"{index:03}.blend").write_bytes(fixture())
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(200):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate())
+
+            until(lambda: not self.host.busy)
+            first = str(path / "000.blend")
+            last = str(path / "119.blend")
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            until(lambda: bool(self.host.thumbnailSource(first)))
+            until(lambda: bool(self.item("fileThumbnail0").property("visible")))
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            listing = self.item("filesListing")
+            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            until(lambda: bool(self.host.thumbnailSource(last)))
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_blend_preview_cached_and_changed(self):
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
