@@ -250,6 +250,24 @@ class QmlTests(unittest.TestCase):
             self.host.filterFiles("", False)
             QTest.qWait(50)
             self.assertEqual(self.window.property("selectedPath"), "")
+
+            # Clearing the filter before the scan completes must not revive
+            # a selection that was already excluded by the intermediate filter.
+            self.click("fileEntry1")
+            gate.clear()
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.host.filterFiles("", False)
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 2)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_places_responsive_persistent_and_missing(self):
