@@ -112,3 +112,61 @@ class NotesPublishTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"keep")
         self.assertEqual((moved / path.name).read_bytes(), b"complete backup")
         self.assertEqual(list(moved.iterdir()), [moved / path.name])
+
+    def test_real_document_and_backup_exports_preserve_database_on_parent_replacement(self):
+        from apps.native.notes_backup import export_notes, import_notes
+        from apps.native.notes_documents import export_document
+        from apps.native.notes_store import NotesStore
+
+        store = NotesStore(self.root / "notes.sqlite3")
+        self.addCleanup(store.close)
+        note = store.save("", 0, "한글", "본문\n😀")
+        note = store.set_pinned(note["id"], note["revision"], True)
+        trash = store.save("", 0, "휴지통", "keep")
+        trash = store.set_trashed(trash["id"], trash["revision"], True)
+        sync = os.fsync
+        before = len(os.listdir("/proc/self/fd"))
+        for suffix in ("txt", "md", "json"):
+            for after in (False, True):
+                with self.subTest(suffix=suffix, after=after):
+                    parent = self.root / f"{suffix}-{after}"
+                    moved = self.root / f"{suffix}-{after}-moved"
+                    parent.mkdir()
+                    path = parent / f"memo.{suffix}"
+
+                    def replace_on_sync(fd):
+                        sync(fd)
+                        if stat.S_ISDIR(os.fstat(fd).st_mode) == after:
+                            parent.rename(moved)
+                            parent.mkdir()
+                            path.write_bytes(b"keep")
+
+                    with patch("apps.native.notes_files.os.fsync", side_effect=replace_on_sync):
+                        error = NotesError if after else OSError
+                        with self.assertRaises(error) as caught:
+                            if suffix == "json":
+                                export_notes(store, path)
+                            else:
+                                export_document(store, path, note["id"], note["revision"])
+                    self.assertEqual(path.read_bytes(), b"keep")
+                    self.assertEqual(store.get(note["id"]), note)
+                    self.assertEqual(store.get(trash["id"]), trash)
+                    self.assertFalse(store.db.in_transaction)
+                    self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+                    if after:
+                        self.assertEqual(caught.exception.code, "export-sync-failed")
+                        saved = moved / path.name
+                        self.assertEqual(list(moved.iterdir()), [saved])
+                        if suffix == "json":
+                            restored = NotesStore(self.root / "restored.sqlite3")
+                            try:
+                                self.assertEqual(import_notes(restored, saved), {"added": 2, "skipped": 0})
+                                self.assertEqual(restored.get(note["id"]), note)
+                                self.assertEqual(restored.get(trash["id"]), trash)
+                            finally:
+                                restored.close()
+                        else:
+                            prefix = "# " if suffix == "md" else ""
+                            self.assertEqual(saved.read_text(encoding="utf-8"), prefix + "한글\n\n본문\n😀")
+                    else:
+                        self.assertEqual(list(moved.iterdir()), [])
