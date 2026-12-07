@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_plan, viewport_translation, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_translation, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -40,6 +40,8 @@ struct WindowExtra {
     placement: PlacementMemory,
     /// Last committed size hints considered by automatic layout.
     auto_layout_limits: Option<SizeLimits>,
+    /// Per-window relative width preference, retained across workspace moves.
+    viewport_weight: Option<u8>,
     /// Where the window was when minimized or hidden on another workspace.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -472,6 +474,34 @@ impl State {
             self.activate_window(&target);
             // Complete page relocation before re-hit-testing the pointer.
             self.refresh_auto_layout();
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    fn viewport_width_target(&self, change: ViewportWidthChange) -> Option<(Window, u8, Vec<Window>, Vec<SnapSide>)> {
+        if !self.can_toggle_auto_layout() || self.viewport_slide.is_some() || self.viewport_swipe.is_some() {
+            return None;
+        }
+        let (windows, sides, source) = self.viewport_focus_plan()?;
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
+        let (weight, plan) = viewport_width_change(self.usable_area(), &limits, &weights, &sides, source, change)?;
+        Some((windows[source].clone(), weight, windows, plan))
+    }
+
+    pub fn can_adjust_viewport_width(&self, change: ViewportWidthChange) -> bool {
+        self.viewport_width_target(change).is_some()
+    }
+
+    pub fn adjust_viewport_width(&mut self, change: ViewportWidthChange) {
+        let Some((focused, weight, windows, plan)) = self.viewport_width_target(change) else { return; };
+        with_extra(&focused, |extra| extra.viewport_weight = Some(weight));
+        let mut changed = false;
+        for (window, side) in windows.into_iter().zip(plan) {
+            changed |= self.apply_snap(&window, side, None, false);
+        }
+        if changed {
+            self.sync_space();
             self.refresh_workspace_pointer();
         }
     }
@@ -961,7 +991,8 @@ impl State {
         }).collect();
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
-            viewport_plan(self.usable_area(), &limits, focus, self.stack.viewport_columns())
+            let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
+            viewport_weighted_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns())
         } else {
             auto_tile_plan(self.usable_area(), &limits)
         };

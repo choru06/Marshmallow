@@ -171,6 +171,9 @@ impl State {
             if let Action::FocusPage { next } = &binding.action {
                 if state.page_focus_target(*next).is_none() { return FilterResult::Forward; }
             }
+            if let Action::AdjustViewportWidth(change) = &binding.action {
+                if !state.can_adjust_viewport_width(*change) { return FilterResult::Forward; }
+            }
             if binding.action == Action::CycleViewportColumns && !state.can_cycle_viewport_columns() {
                 return FilterResult::Forward;
             }
@@ -264,6 +267,7 @@ impl State {
             Action::ToggleViewport => self.toggle_viewport(),
             Action::FocusPage { next } => self.focus_page(next),
             Action::CycleViewportColumns => self.cycle_viewport_columns(),
+            Action::AdjustViewportWidth(change) => self.adjust_viewport_width(change),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::AdjacentWorkspace { next, move_window } => {
