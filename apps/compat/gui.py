@@ -23,6 +23,7 @@ class CompatHost(AppHost):
     completed = Signal(object)
     registered = Signal()
     prefixCreated = Signal()
+    prefixBound = Signal()
 
     def __init__(self, *args, model=None, starter=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -241,6 +242,7 @@ class CompatHost(AppHost):
                                     % (operation["returncode"], operation["state"]))
                 else:
                     self._status = "Wine 엔진 연결 완료. 실제 ABI 및 버전 일치 미확인."
+                    self.prefixBound.emit()
                 if snapshot is None:
                     self._status += " 목록 갱신 실패. 작업을 반복하지 말고 새로고침해 주세요."
             else:

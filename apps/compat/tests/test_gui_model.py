@@ -118,6 +118,15 @@ class GuiModelTests(unittest.TestCase):
             self.model.run_prefix(candidate)
         self.prefixes.bind.assert_not_called()
 
+    def test_bind_consumed_exact_snapshot(self):
+        plan = ("/prefix", (1,), "/canonical-bin", (("/canonical-bin/wine", False, (2,)),))
+        self.prefixes.plan_bind.return_value = plan
+        candidate = self.model.prepare_prefix("test", "bind", "/input-bin")
+        self.model.install(candidate)
+        self.model.run_prefix(self.model.consume(candidate.token))
+        self.prefixes.bind.assert_called_once_with("test", "/canonical-bin", expected_plan=plan)
+        self.prefixes.initialize.assert_not_called()
+
     def test_approval_types_not_interchangeable(self):
         self.prefixes.plan_init.return_value = self.plan
         prefix = self.model.prepare_prefix("test", "init")

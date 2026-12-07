@@ -144,6 +144,17 @@ class GuiHostTests(unittest.TestCase):
         self.executor.assert_not_called()
         self.starter.assert_not_called()
 
+    def test_prefix_create_committed_even_if_refresh_fails(self):
+        self.refresh()
+        self.store.list.side_effect = OSError("unavailable")
+        self.prefixes.create.return_value = {"name": "new", "state": "empty"}
+        self.host.createPrefix("new")
+        self.until(lambda: not self.host.busy)
+        self.prefixes.create.assert_called_once_with("new")
+        self.assertIn("생성 완료", self.host.status)
+        self.assertIn("목록 갱신 실패", self.host.status)
+        self.prefixes.initialize.assert_not_called()
+
     def test_prefix_approval_wrong_slot_and_cancel(self):
         self.prefixes.list.return_value = {"prefixes": [{"name": "work", "state": "empty"}], "invalid_count": 0}
         self.prefixes.plan_init.return_value = Plan("wine", "initialize-prefix", ("/wineboot", "--init"))
