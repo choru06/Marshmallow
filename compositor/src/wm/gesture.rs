@@ -134,9 +134,71 @@ impl ViewportSwipe {
     }
 }
 
+/// Drag-edge scrolling uses wall-clock time, not the number of motion
+/// events. Keep the fractional origin until the next frame.
+#[derive(Debug)]
+pub struct StripEdgeScroll {
+    original: i32,
+    maximum: i32,
+    scroll: f64,
+}
+
+impl StripEdgeScroll {
+    pub fn new(before: i32, after: i32) -> Option<Self> {
+        if before < 0 || after < 0 { return None; }
+        Some(Self { original: before, maximum: before.checked_add(after)?, scroll: f64::from(before) })
+    }
+
+    pub fn origin(&self) -> i32 { self.scroll.round() as i32 }
+    pub fn offset(&self) -> i32 { self.original - self.origin() }
+
+    pub fn advance(&mut self, x: f64, width: i32, elapsed: std::time::Duration) -> bool {
+        if !x.is_finite() || width <= 0 { return false; }
+        let width = f64::from(width);
+        let zone = 48.0_f64.min(width / 4.0);
+        let left = ((zone - x) / zone).clamp(0.0, 1.0);
+        let right = ((x - (width - zone)) / zone).clamp(0.0, 1.0);
+        let velocity = (right * right - left * left) * 900.0;
+        let old = self.origin();
+        self.scroll = (self.scroll + velocity * elapsed.as_secs_f64().min(0.05))
+            .clamp(0.0, f64::from(self.maximum));
+        self.origin() != old
+    }
+
+    pub fn moving(&self, x: f64, width: i32) -> bool {
+        if !x.is_finite() || width <= 0 { return false; }
+        let width = f64::from(width);
+        let zone = 48.0_f64.min(width / 4.0);
+        (x < zone && self.scroll > 0.0) || (x > width - zone && self.scroll < f64::from(self.maximum))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_scroll_uses_elapsed_time_and_exact_bounds() {
+        use std::time::Duration;
+        let mut scroll = StripEdgeScroll::new(100, 1000).unwrap();
+        assert_eq!(scroll.offset(), 0);
+        assert!(!scroll.moving(500.0, 1000));
+        assert!(scroll.advance(1000.0, 1000, Duration::from_millis(20)));
+        assert_eq!(scroll.origin(), 118);
+        assert_eq!(scroll.offset(), -18);
+        assert!(!scroll.advance(500.0, 1000, Duration::from_millis(20)));
+        for _ in 0..100 { scroll.advance(1000.0, 1000, Duration::from_secs(1)); }
+        assert_eq!(scroll.origin(), 1100);
+        assert!(!scroll.moving(1000.0, 1000));
+        assert!(scroll.moving(0.0, 1000));
+        scroll.advance(0.0, 1000, Duration::from_secs(1));
+        assert_eq!(scroll.origin(), 1055);
+        for _ in 0..100 { scroll.advance(0.0, 1000, Duration::from_millis(50)); }
+        assert_eq!(scroll.origin(), 0);
+        assert_eq!(scroll.offset(), 100);
+        assert!(!scroll.moving(0.0, 1000));
+        assert!(StripEdgeScroll::new(i32::MAX, 1).is_none());
+    }
 
     #[test]
     fn strip_swipe_has_exact_pixel_bounds_and_velocity_projection() {

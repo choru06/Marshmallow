@@ -163,6 +163,20 @@ impl<T: Clone + PartialEq> Stack<T> {
         true
     }
 
+    /// Rotate only visible layout slots; minimized windows and other
+    /// workspaces retain their exact order keys, focus and z-order.
+    pub fn move_layout_item(&mut self, item: &T, target: usize) -> bool {
+        let Some(windows) = self.layout_candidates() else { return false; };
+        let Some(source) = windows.iter().position(|window| window == item) else { return false; };
+        if source == target || target >= windows.len() { return false; }
+        let Some(indices) = windows.iter().map(|window| self.position(window)).collect::<Option<Vec<_>>>() else { return false; };
+        let mut keys: Vec<_> = indices.iter().map(|&index| self.entries[index].layout_order).collect();
+        if source < target { keys[source..=target].rotate_right(1); }
+        else { keys[target..=source].rotate_left(1); }
+        for (index, key) in indices.into_iter().zip(keys) { self.entries[index].layout_order = key; }
+        true
+    }
+
     /// Ordered navigation is independent of Alt+Tab and stops at boundaries.
     pub fn layout_neighbor(&self, item: &T, next: bool) -> Option<T> {
         let windows = self.layout_candidates()?;
@@ -434,6 +448,25 @@ mod tests {
         assert!(stack.viewport_enabled());
         stack.set_auto_layout(false);
         assert!(!stack.auto_layout_enabled() && !stack.viewport_enabled());
+    }
+
+    #[test]
+    fn moving_layout_item_rotates_only_visible_slots() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        stack.minimize(&2);
+        stack.move_visible_to_workspace(&5, 2);
+        stack.raise(&1);
+        let z = visible(&stack);
+        assert!(stack.move_layout_item(&1, 2));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 4, 1]));
+        assert_eq!(visible(&stack), z);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(!stack.move_layout_item(&2, 0));
+        assert!(!stack.move_layout_item(&5, 0));
+        assert!(!stack.move_layout_item(&1, 3));
+        assert!(stack.move_layout_item(&1, 0));
+        assert!(stack.restore(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3, 4]));
     }
 
     #[test]

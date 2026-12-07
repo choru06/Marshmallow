@@ -1043,6 +1043,43 @@ pub fn strip_resize_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], w
     (plan.width_at(lo) < plan.width_at(hi)).then_some((edge, plan))
 }
 
+/// Move one item to a final index without permuting the other items.
+pub fn move_strip_item<T>(items: &mut [T], source: usize, target: usize) -> bool {
+    if source >= items.len() || target >= items.len() || source == target { return false; }
+    if source < target { items[source..=target].rotate_left(1); }
+    else { items[target..=source].rotate_right(1); }
+    true
+}
+
+/// Insertion index from the dragged center in the original strip coordinate
+/// system. The other tile centers are stable throughout the preview.
+pub fn strip_drop_target(sides: &[SnapSide], width: i32, source: usize, center: f64) -> Option<usize> {
+    strip_scroll_bounds(sides, width)?;
+    if source >= sides.len() || !center.is_finite() { return None; }
+    let mut target = 0;
+    for (index, side) in sides.iter().enumerate() {
+        if index == source { continue; }
+        let SnapSide::Viewport(cell) = side else { return None; };
+        let strip = cell.strip?;
+        let midpoint = f64::from(strip.x) + f64::from(strip.width) / 2.0;
+        if midpoint < center || (midpoint == center && index < source) { target += 1; }
+    }
+    Some(target)
+}
+
+pub fn strip_insert_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, target: usize, columns: u8, scroll: i32) -> Option<Vec<SnapSide>> {
+    let old_scroll = strip_scroll_origin(sides.first().copied());
+    if viewport_strip_plan(area, limits, weights, source, columns, old_scroll)?.as_slice() != sides
+        || target >= sides.len() { return None; }
+    let mut limits = limits.to_vec();
+    let mut weights = weights.to_vec();
+    if source != target {
+        move_strip_item(&mut limits, source, target);
+        move_strip_item(&mut weights, source, target);
+    }
+    viewport_strip_plan(area, &limits, &weights, target, columns, scroll)
+}
+
 /// Reorder adjacent strip windows while carrying each client's own width
 /// preference and constraints. The focused client remains the focus.
 pub fn strip_swap_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, columns: u8, direction: FocusDirection) -> Option<(usize, Vec<SnapSide>)> {
@@ -1562,6 +1599,32 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn strip_insertion_preserves_other_order_and_widths() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 5];
+        let weights = [4, 6, 2, 8, 3].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        let sides = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        assert_eq!(strip_drop_target(&sides, 1000, 0, 250.0), Some(0));
+        assert_eq!(strip_drop_target(&sides, 1000, 0, 875.0), Some(0));
+        assert_eq!(strip_drop_target(&sides, 1000, 0, 876.0), Some(1));
+        assert_eq!(strip_drop_target(&sides, 1000, 0, 10000.0), Some(4));
+        assert_eq!(strip_drop_target(&sides, 1000, 0, f64::NAN), None);
+        let plan = strip_insert_plan(area, &limits, &weights, &sides, 0, 4, 2, 1000).unwrap();
+        let mut order = [0, 1, 2, 3, 4];
+        assert!(move_strip_item(&mut order, 0, 4));
+        assert_eq!(order, [1, 2, 3, 4, 0]);
+        for (new, old) in order.into_iter().enumerate() {
+            assert_eq!(snap_rect(area, plan[new], limits[old]).unwrap().size,
+                snap_rect(area, sides[old], limits[old]).unwrap().size);
+        }
+        let focus = snap_rect(area, plan[4], limits[0]).unwrap();
+        assert!(focus.loc.x >= area.loc.x && focus.loc.x + focus.size.w <= area.loc.x + area.size.w);
+        assert!(move_strip_item(&mut order, 4, 0));
+        assert_eq!(order, [0, 1, 2, 3, 4]);
+        assert!(!move_strip_item(&mut order, 0, 5));
     }
 
     #[test]
