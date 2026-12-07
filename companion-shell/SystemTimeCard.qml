@@ -36,7 +36,7 @@ Group {
             if (!snapshot) return false;
             const current = kind === "zone" ? snapshot.zone : snapshot.ntp ? "on" : "off";
             if (kind === "zone") {
-                if (!zoneSelectionReady || !visibleZones.includes(target) || target === current) return false;
+                if (!zoneSelectionReady || target !== chosen || !visibleZones.includes(target) || target === current) return false;
             } else if (kind !== "ntp" || !snapshot.canNtp || !["on","off"].includes(target) || target === current) {
                 return false;
             }
@@ -157,9 +157,18 @@ Group {
             theme: card.theme
             Layout.fillWidth: true
             text: qsTr("시간대 적용")
+            property var pressedSelection: null
             enabled: card.zoneSelectionReady && !!card.snapshot && card.chosen !== card.snapshot.zone
                 && card.visibleZones.includes(card.chosen)
-            onClicked: card.start("zone", card.chosen)
+            onPressed: pressedSelection = {zone:card.chosen, snapshot:card.snapshot, generation:card.generation}
+            onCanceled: pressedSelection = null
+            onClicked: {
+                const expected = pressedSelection;
+                pressedSelection = null;
+                if (!enabled || (expected && (expected.zone !== card.chosen
+                        || expected.snapshot !== card.snapshot || expected.generation !== card.generation))) return;
+                card.start("zone", card.chosen);
+            }
         }
         ToolLabel {
             theme: card.theme

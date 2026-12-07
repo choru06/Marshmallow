@@ -2085,6 +2085,9 @@ Item {
             compare(card.chosen,"America/New_York");
             verify(findChild(controls,"systemTimeZoneSelected").text.includes("America/New_York"));
             verify(!request.running,"search and selection never apply");
+            field.text = "";
+            card.chosen = "Asia/Tokyo";
+            verify(!card.start("zone","America/New_York"),"a visible but unselected target cannot be applied");
             field.text = "서울";
             compare(card.chosen,"");
             verify(!button("systemTimeApply").enabled);
