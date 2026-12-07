@@ -2425,19 +2425,17 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
     def test_button_checked_hover_and_keyboard_focus_are_distinct(self):
+        from PySide6.QtQml import QQmlProperty
+
         self.load("gallery", appearance_settings={"highContrast": True})
         button = self.item("sampleNormalButton")
         primary = self.item("samplePrimaryButton")
         button.setProperty("checkable", True)
-        def border(control):
-            return control.property("background").property("border")
-
         def verify_border(control, width, role):
             face = control.property("background")
-            outline = border(control)
-            self.assertEqual(outline.property("width"), width)
+            self.assertEqual(QQmlProperty.read(face, "border.width"), width)
             if width:
-                color = outline.property("color").name()
+                color = QQmlProperty.read(face, "border.color").name()
                 self.assertEqual(color.upper(), self.host.theme[role].upper())
                 self.assertGreaterEqual(contrast(color, face.property("color").name()), 7)
 
