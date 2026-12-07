@@ -484,7 +484,7 @@ class FilesHost(AppHost):
                 self._preview = dict(future.result(), name=name)
             except (OSError, ValueError, RuntimeError):
                 self._preview = {'kind': 'error', 'name': name,
-                                 'message': ('압축되었거나 저장된 썸네일이 없거나 파일이 변경된 BLEND는 미리 볼 수 없습니다.'
+                                 'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
                                              if Path(name).suffix.casefold() == '.blend' else
                                              '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
         self.previewChanged.emit()

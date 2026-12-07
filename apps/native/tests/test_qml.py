@@ -81,11 +81,14 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(30)
 
     def test_files_grid_thumbnails_only_visible_and_reset(self):
+        import gzip
+        from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             for index in range(120):
-                (path / f"{index:03}.blend").write_bytes(fixture())
+                data = fixture()
+                (path / f"{index:03}.blend").write_bytes(gzip.compress(data) if index % 2 == 0 else zstd(data))
             self.load("files", files_home=path)
             self.window.resize(640, 760)
 
@@ -114,10 +117,11 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_blend_preview_cached_and_changed(self):
+        from test_files_blend_compressed import zstd
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "scene.blend"
-            path.write_bytes(fixture())
+            path.write_bytes(zstd(fixture()))
             self.load("files", files_home=Path(tmp))
             self.window.resize(640, 760)
 
@@ -136,6 +140,8 @@ class QmlTests(unittest.TestCase):
                 self.click("filesPreview")
                 settled()
                 self.assertEqual(self.host.preview["blendVersion"], "5.0")
+                self.assertEqual(self.host.preview["blendCompression"], "zstd")
+                self.assertIn("ZSTD", self.item("filesPreviewStatus").property("text"))
                 self.assertIn("저장된 썸네일", self.item("filesPreviewStatus").property("text"))
                 for _ in range(100):
                     if self.item("filesPreviewImage").property("previewReady"):

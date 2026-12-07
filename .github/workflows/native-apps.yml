@@ -53,6 +53,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_files_open.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_preview.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_blend_preview.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_blend_compressed.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_preview_cache.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_thumbnail_window.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_places.py -v

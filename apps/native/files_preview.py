@@ -5,7 +5,7 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from .files_blend_preview import extract_thumbnail
+from .files_blend_compressed import read_blend_thumbnail
 
 TEXT_LIMIT = 64 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
@@ -57,7 +57,7 @@ def read_preview(path, expected):
         raise ValueError('unsupported preview')
     with verified_file(path, expected) as (fd, before):
         if kind == 'blend':
-            return extract_thumbnail(lambda offset, count: os.pread(fd, count, offset), before.st_size)
+            return read_blend_thumbnail(lambda offset, count: os.pread(fd, count, offset), before.st_size)
         if kind == 'image' and before.st_size > IMAGE_LIMIT:
             raise ValueError('image too large')
         limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT

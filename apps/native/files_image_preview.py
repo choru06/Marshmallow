@@ -15,7 +15,7 @@ def load_preview(path, expected, *, max_edge=MAX_EDGE):
         return result
     if 'blendVersion' in result and max_edge == MAX_EDGE:
         return {'kind': 'image', 'width': result['width'], 'height': result['height'],
-                'blendVersion': result['blendVersion'],
+                'blendVersion': result['blendVersion'], 'blendCompression': result.get('blendCompression', ''),
                 'source': 'data:image/png;base64,' + base64.b64encode(result['data']).decode('ascii')}
     raw = QByteArray(result['data'])
     buffer = QBuffer(raw)
