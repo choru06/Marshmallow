@@ -67,6 +67,53 @@ class ComparisonTests(unittest.TestCase):
             benchmark.compare([self.report(100)], [self.report(50)] * 2, 2)
 
 
+    def test_refuses_equal_but_unsupported_profiles(self):
+        for key, value in (("schemaVersion", 3), ("backend", "hardware"),
+                           ("compositor", "other"), ("outputSize", [1920, 1080]),
+                           ("outputSize", [1280.0, 800]), ("sessionMode", "standalone"),
+                           ("pollIntervalMs", 0), ("pollIntervalMs", True),
+                           ("repeats", 2.0), ("commonRoutes", 1)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                report = dict(self.report(100), **{key: value})
+                benchmark.compare([report] * 2, [report] * 2, 2)
+
+    def test_invalid_series_and_unrepresentable_speedup(self):
+        for key, value in (("firstPageMs", []), ("repeatPageMs", None),
+                           ("startupIpcMs", 10**400)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                report = dict(self.report(100), **{key: value})
+                benchmark.compare([report] * 2, [self.report(1)] * 2, 2)
+        report = self.report(100)
+        report["repeatPageMs"]["apps"] = []
+        with self.assertRaises(ValueError):
+            benchmark.compare([report] * 2, [self.report(1)] * 2, 2)
+        for before, after in ((1e300, 1e-300), (1e-300, 1e300)):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                benchmark.compare([self.report(before)] * 2, [self.report(after)] * 2, 2)
+
+    def test_parse_report_rejects_nonfinite_and_duplicate_json(self):
+        for raw in ('{"failures":[],"x":NaN}', '{"failures":[],"x":Infinity}',
+                    '{"failures":[],"x":-Infinity}', '{"failures":[],"x":1e999}',
+                    '{"failures":[],"x":{"key":1,"key":2}}',
+                    '{"failures":[],"failures":[]}', '[]', '{"failures":null}'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                benchmark.parse_report(raw)
+        self.assertEqual(benchmark.parse_report('{"failures":[],"x":1.5}'),
+                         {"failures": [], "x": 1.5})
+
+    def test_cli_rejects_report_settings_different_from_request(self):
+        argv = ["--baseline", "/baseline", "--candidate", "/candidate",
+                "--runs", "2", "--repeats", "2", "--poll-ms", "10", "--target-speedup", "100"]
+        output = io.StringIO()
+        with patch.object(benchmark, "revision", side_effect=lambda root: root.name), \
+                patch.object(benchmark, "launch", return_value=self.report(100)), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(benchmark.main(argv), 1)
+        result = json.loads(output.getvalue().split("MM-COMPARISON ", 1)[1])
+        self.assertFalse(result["complete"])
+        self.assertNotIn("goal", result)
+        self.assertIn("requested settings", result["error"])
+
     def test_target_requires_every_metric_and_both_percentiles(self):
         comparison = benchmark.compare([self.report(100)] * 2, [self.report(1)] * 2, 2)
         metrics = comparison["metrics"]

@@ -16,32 +16,61 @@ METADATA = ("schemaVersion", "backend", "compositor", "outputSize", "pollInterva
 
 
 def valid_ms(value):
-    return type(value) in (int, float) and math.isfinite(value) and value > 0
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def speedup(old, new):
+    if not valid_ms(old) or not valid_ms(new):
+        raise ValueError("nonpositive or invalid timing")
+    ratio = old / new
+    if not valid_ms(ratio):
+        raise ValueError("unrepresentable speedup")
+    return ratio
+
+
+def report_metadata(report):
+    if not isinstance(report, dict):
+        raise ValueError("invalid launch report")
+    metadata = {key: report.get(key) for key in METADATA}
+    expected = {"schemaVersion": 2, "backend": "software", "compositor": "virtual-kwin",
+                "outputSize": [1280, 800], "readinessEndpoint": "pageState",
+                "sessionMode": "plasma-compat", "commonRoutes": True}
+    if (any(type(metadata[key]) is not type(value) or metadata[key] != value
+            for key, value in expected.items())
+            or any(type(v) is not int for v in metadata["outputSize"])
+            or type(metadata["repeats"]) is not int or not 2 <= metadata["repeats"] <= 100
+            or type(metadata["pollIntervalMs"]) is not int or not 10 <= metadata["pollIntervalMs"] <= 1000):
+        raise ValueError("invalid comparison metadata")
+    return metadata
 
 
 def aggregate(reports, runs):
     if len(reports) != runs or not reports:
         raise ValueError("missing launch samples")
-    metadata = {key: reports[0].get(key) for key in METADATA}
-    if (any(value is None for value in metadata.values())
-            or metadata["readinessEndpoint"] != "pageState"
-            or metadata["commonRoutes"] is not True
-            or type(metadata["repeats"]) is not int or not 2 <= metadata["repeats"] <= 100):
-        raise ValueError("invalid comparison metadata")
+    metadata = report_metadata(reports[0])
     raw = {"startupIpc": []}
     for call, page in COMMON_PAGES:
         raw["first." + page] = []
         raw["repeat." + page] = []
     for report in reports:
-        if (report.get("complete") is not True or report.get("skipped") is not False
-                or report.get("failures") != [] or any(report.get(k) != v for k, v in metadata.items())):
+        if (report_metadata(report) != metadata or report.get("complete") is not True
+                or report.get("skipped") is not False or report.get("failures") != []):
             raise ValueError("incomplete or incompatible launch")
+        first, repeat = report.get("firstPageMs"), report.get("repeatPageMs")
+        if not isinstance(first, dict) or not isinstance(repeat, dict):
+            raise ValueError("invalid page series")
         raw["startupIpc"].append(report.get("startupIpcMs"))
         for call, page in COMMON_PAGES:
-            raw["first." + page].append(report.get("firstPageMs", {}).get(call))
-            series = report.get("repeatPageMs", {}).get(page, {})
+            raw["first." + page].append(first.get(call))
+            series = repeat.get(page)
+            if not isinstance(series, dict):
+                raise ValueError("invalid repeat series: " + page)
             samples = series.get("samples")
-            if (series.get("complete") is not True or series.get("expected") != metadata["repeats"]
+            if (series.get("complete") is not True or type(series.get("expected")) is not int
+                    or series.get("expected") != metadata["repeats"]
                     or not isinstance(samples, list) or len(samples) != metadata["repeats"]):
                 raise ValueError("incomplete repeat series: " + page)
             raw["repeat." + page].extend(samples)
@@ -59,8 +88,8 @@ def compare(baseline, candidate, runs):
     for key, old in before.items():
         new = after[key]
         metrics[key] = {"baseline": old, "candidate": new,
-                        "p50Speedup": round(old["p50"] / new["p50"], 3),
-                        "p95Speedup": round(old["p95"] / new["p95"], 3)}
+                        "p50Speedup": round(speedup(old["p50"], new["p50"]), 3),
+                        "p95Speedup": round(speedup(old["p95"], new["p95"]), 3)}
     return {"metadata": left, "metrics": metrics}
 
 
@@ -81,9 +110,7 @@ def assess_target(metrics, target):
     for key, metric in metrics.items():
         for percentile in ("p50", "p95"):
             old, new = metric["baseline"][percentile], metric["candidate"][percentile]
-            if not valid_ms(old) or not valid_ms(new):
-                raise ValueError("invalid target timing")
-            ratio = old / new
+            ratio = speedup(old, new)
             checks.append({"metric": key, "percentile": percentile,
                            "speedup": ratio, "met": ratio >= target})
     failed = [check for check in checks if not check["met"]]
@@ -101,6 +128,33 @@ def revision(root):
     return sha
 
 
+def parse_report(line):
+    # Reject ambiguous keys and nonfinite values before retaining the report;
+    # otherwise even an incomplete comparison may fail JSON serialization.
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate latency report key: " + key)
+            result[key] = value
+        return result
+
+    def finite_float(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("nonfinite latency report number")
+        return result
+
+    def invalid_constant(value):
+        raise ValueError("nonfinite latency report number: " + value)
+
+    report = json.loads(line, object_pairs_hook=unique, parse_float=finite_float,
+                        parse_constant=invalid_constant)
+    if not isinstance(report, dict) or not isinstance(report.get("failures"), list):
+        raise ValueError("invalid latency report")
+    return report
+
+
 def launch(root, repeats, poll):
     result = subprocess.run([sys.executable, "-B", str(HARNESS), "--require-runtime",
                              "--latency-report", "--latency-common", "--shell-root", str(root),
@@ -109,7 +163,7 @@ def launch(root, repeats, poll):
     lines = [line[11:] for line in result.stdout.splitlines() if line.startswith("MM-LATENCY ")]
     if len(lines) != 1:
         raise ValueError("missing or duplicate latency report: " + (result.stdout + result.stderr)[-2000:])
-    report = json.loads(lines[0])
+    report = parse_report(lines[0])
     if result.returncode:
         report["complete"] = False
         report["failures"] = list(report.get("failures", [])) + ["exit " + str(result.returncode)]
@@ -145,6 +199,9 @@ def main(argv=None):
                 reports[key].append(report)
                 if report.get("complete") is not True:
                     raise ValueError("incomplete launch: " + key)
+                metadata = report_metadata(report)
+                if metadata["repeats"] != args.repeats or metadata["pollIntervalMs"] != args.poll_ms:
+                    raise ValueError("launch settings differ from requested settings: " + key)
         # Verify no tracked revision changed during the comparison.
         if any(revision(root) != result["revisions"][key] for key, root in roots.items()):
             raise ValueError("checkout changed during measurement")
