@@ -187,5 +187,55 @@ class SessionDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("private-setting", str(value))
 
 
+class ManagedOverlapTests(unittest.TestCase):
+    def test_managed_probe_overlaps_service_reads_on_caller_thread(self):
+        started = threading.Event()
+        supervisor_started = threading.Event()
+        caller = threading.get_ident()
+        deadlines = []
+
+        def owner(name):
+            deadlines.append(diagnostics.QUERY_DEADLINE.get())
+            started.set()
+            return False if supervisor_started.wait(timeout=1) else None
+
+        def managed():
+            self.assertEqual(threading.get_ident(), caller)
+            self.assertTrue(started.wait(timeout=1))
+            self.assertIsNotNone(diagnostics.QUERY_DEADLINE.get())
+            supervisor_started.set()
+            return 'stalled'
+
+        with patch.object(diagnostics, 'get_owner', side_effect=owner), \
+             patch.object(diagnostics, 'managed_state', side_effect=managed) as probe:
+            report = diagnostics.diagnose()
+        probe.assert_called_once_with()
+        self.assertEqual(set(report['services'].values()), {'not-running'})
+        self.assertEqual(report['managedSession'], 'stalled')
+        self.assertEqual(len(deadlines), len(diagnostics.NAMES))
+        self.assertTrue(all(deadline is not None and deadline == deadlines[0] for deadline in deadlines))
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
+    def test_managed_failure_joins_workers_and_resets_deadline(self):
+        completed = []
+        release = threading.Event()
+
+        def owner(name):
+            if release.wait(timeout=1):
+                completed.append(name)
+            return False
+
+        def managed():
+            release.set()
+            raise OSError('supervisor unavailable')
+
+        with patch.object(diagnostics, 'get_owner', side_effect=owner), \
+             patch.object(diagnostics, 'managed_state', side_effect=managed):
+            with self.assertRaisesRegex(OSError, 'supervisor unavailable'):
+                diagnostics.diagnose()
+        self.assertCountEqual(completed, diagnostics.NAMES.values())
+        self.assertIsNone(diagnostics.QUERY_DEADLINE.get())
+
+
 if __name__ == "__main__":
     unittest.main()

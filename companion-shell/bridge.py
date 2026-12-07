@@ -118,9 +118,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -2090,13 +2096,25 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
-        # Share only this read-only observation. Execution paths resolve and
-        # validate the current session again when the user confirms an action.
-        context = local_session()
-        locker = standalone_locker(session_probe=lambda: context)
-        allowed = capability_power_actions(context, include_suspend=managed)
+        # Independent read-only probes can overlap. Keep the portal's Gio
+        # connection on the caller thread, and retain the session dependency
+        # chain (one context, managed permission before suspend checks).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            managed_read = pool.submit(managed_session_request, "probe")
+
+            def read_session():
+                context = local_session()
+                managed = managed_read.result()
+                locker = standalone_locker(session_probe=lambda: context)
+                allowed = capability_power_actions(context, include_suspend=managed)
+                return managed, locker, allowed
+
+            session_read = pool.submit(read_session)
+            pairing_read = pool.submit(pairing_available) if kwin else None
+            capture = capture_available()
+            managed, locker, allowed = session_read.result()
+            pairing = pairing_read.result() if pairing_read is not None else False
+        # Actual actions still resolve and validate the session at confirmation.
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
@@ -2106,7 +2124,7 @@ def capabilities():
             session.append("suspend")
         session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
-                "capture": capture_available(),
+                "capture": capture,
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.

@@ -379,6 +379,49 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), original)
         self.assertEqual(len(list(self.folder.iterdir())), 4)
 
+    def test_preview_and_edit_strip_metadata_without_changing_transparency(self):
+        import io
+        try:
+            from PIL import Image, PngImagePlugin
+        except ImportError:
+            self.skipTest("optional Pillow is not installed")
+        self.folder.mkdir(parents=True)
+        target = self.folder / "marshmallow-20261206-123456-source.png"
+        for mode in ("P", "RGB", "RGBA"):
+            with self.subTest(mode=mode):
+                source = Image.new(mode, (5, 3))
+                options = {}
+                if mode == "P":
+                    source.putpalette([255, 0, 0, 0, 255, 0] + [0] * 762)
+                    source.putpixel((0, 0), 1)
+                    options["transparency"] = 0
+                elif mode == "RGB":
+                    source.putpixel((0, 0), (255, 0, 0))
+                    options["transparency"] = (0, 0, 0)
+                else:
+                    source.putpixel((0, 0), (255, 0, 0, 73))
+                metadata = PngImagePlugin.PngInfo()
+                metadata.add_text("Comment", "private")
+                exif = Image.Exif()
+                exif[0x010e] = "private description"
+                source.save(target, pnginfo=metadata, icc_profile=b"private profile",
+                            exif=exif, dpi=(96, 96), **options)
+                original = target.read_bytes()
+                with Image.open(target) as image:
+                    expected = image.convert("RGBA")
+                preview = capture.edit_copy(str(target), "mark-preview")
+                result = capture.edit_copy(str(target), "rotate-right")
+                for output, pixels in (
+                        (io.BytesIO(base64.b64decode(preview["png"])), expected),
+                        (result["path"], expected.transpose(Image.Transpose.ROTATE_270))):
+                    with Image.open(output) as image:
+                        self.assertEqual(image.mode, "RGBA")
+                        self.assertEqual(image.size, pixels.size)
+                        self.assertEqual(image.tobytes(), pixels.tobytes())
+                        for key in ("Comment", "icc_profile", "exif", "dpi", "transparency"):
+                            self.assertNotIn(key, image.info)
+                self.assertEqual(target.read_bytes(), original)
+
     def test_edit_copy_rejects_invalid_and_oversize_sources(self):
         try:
             from PIL import Image

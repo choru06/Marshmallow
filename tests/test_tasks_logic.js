@@ -1,10 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TasksLogic.js"), "utf8").replace(/^\.pragma library\s*$/m, "");
-const logic = vm.runInNewContext(source + "\n({keys, keypadModifier, progress, progressLabel, emptyMessage, rowKeyAction, focusIndex, searchTerms, searchTasks, moveTask, moveConfirmed, reopenCompleted, reopenConfirmed, restoreIndex})");
+const logic = require("./qml_js_loader.js")("TasksLogic.js");
 
 test("progress counts only tasks marked done and tolerates bad input", () => {
     const items = [{done: true}, {done: false}, {done: true}, {done: "yes"}, null, {done: false}, {}];
@@ -145,4 +141,22 @@ test("undo uses surviving neighbours rather than an obsolete numeric position", 
     assert.equal(logic.restoreIndex(items("x"),{index:9,beforeId:"a",afterId:"c"}),1);
     assert.equal(logic.restoreIndex(items("x"),{index:-1}),0);
     assert.equal(logic.restoreIndex(items("x"),{}),1);
+});
+
+test("task search accepts Hangul initials alongside literal search terms", () => {
+    const items = [{id:"a",text:"Blender 캐릭터 리깅",done:false},
+        {id:"b",text:"Blender 캐릭터 렌더링",done:true},
+        {id:"c",text:"캐릭터 텍스처",done:false},
+        {id:"d",text:"모델링 ㅋ",done:false}];
+    const ids = query => Array.from(logic.searchTasks(items,query), item => item.id);
+    assert.deepEqual(ids("ㅋㄹㅌ"),["a","b","c"]);
+    assert.deepEqual(ids("ᄏᄅᄐ"),["a","b","c"]);
+    assert.deepEqual(ids("ㄹㄱ blender"),["a"]);
+    assert.deepEqual(ids("ㅋㄹㅌ ㅌㅅㅊ"),["c"]);
+    assert.deepEqual(ids("ㅋ"),["d"]);
+    assert.deepEqual(ids("ㅋㄹㅌ 없는 단어"),[]);
+    assert.deepEqual(ids("Blender"),["a","b"]);
+    assert.equal(logic.searchTasks(items,"ㄹㄱ")[0],items[0]);
+    assert.deepEqual(Array.from(logic.searchTasks(items.filter(x=>!x.done),"ㅋㄹㅌ"),x=>x.id),["a","c"]);
+    assert.equal(items[0].text,"Blender 캐릭터 리깅");
 });
