@@ -8,6 +8,8 @@ from .files_preview import (read_preview, channel_png, image_preview_info,
                             MAX_PREVIEW_EDGE, MAX_FULL_PIXELS, MAX_JPEG_EDGE,
                             preview_dimensions_allowed, jpeg_single_scan_dimensions)
 
+from .files_png_preview import png_dimensions, stream_png_preview
+
 MAX_EDGE = MAX_PREVIEW_EDGE
 
 
@@ -18,6 +20,17 @@ def load_preview(path, expected):
     data, image_format = result['data'], result['format']
     file_bytes = len(data)
     del result
+    if image_format == 'png':
+        original_width, original_height = png_dimensions(data)
+        if original_width * original_height > MAX_FULL_PIXELS:
+            encoded, width, height, alpha = stream_png_preview(data)
+            del data
+            info = image_preview_info(original_width, original_height, width, height,
+                                      file_bytes, image_format, alpha, streamed_png=True)
+            info['sampling'] = 'nearest'
+            return {'kind': 'image', 'width': original_width, 'height': original_height,
+                    'imageInfo': info,
+                    'source': 'data:image/png;base64,' + base64.b64encode(encoded).decode('ascii')}
     raw = QByteArray(data)
     buffer = QBuffer(raw)
     if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
