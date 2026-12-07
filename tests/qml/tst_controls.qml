@@ -202,6 +202,59 @@ Item {
             fresh.visible = false;
             verify(card.rows === null);
         }
+        function test_network_routing_is_independent_and_copies_current_values() {
+            scene.standaloneMode = true;
+            scene.device = null;
+            const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
+            verify(fresh !== null);
+            const card = findChild(fresh, "networkInfoCard");
+            const routing = findChild(card, "networkRoutingCard");
+            const addressRequest = findChild(card, "networkInfoRequest");
+            const routeRequest = findChild(routing, "networkRoutingRequest");
+            verify(!routeRequest.running);
+            fresh.networkInfoExpanded = true;
+            tryVerify(() => routeRequest.running && addressRequest.running);
+            const routeWorker = findChild(routeRequest, "bridgeWorker");
+            compare(routeWorker.command.slice(-1), ["network-routing"]);
+            function reply(worker, value) {
+                worker.stdout.text = JSON.stringify(value);
+                worker.stdout.streamFinished();
+                worker.running = false;
+                worker.exited(value.ok ? 0 : 1, 0);
+            }
+            reply(findChild(addressRequest, "bridgeWorker"), {ok: false, error: "network-unconfirmed"});
+            const snapshot = {ipv4: [{device: "eth0", gateway: "192.0.2.1", metric: 100},
+                {device: "wg0", gateway: null, metric: null}], ipv6: null, dns: ["127.0.0.53"]};
+            reply(routeWorker, {ok: true, value: snapshot});
+            tryVerify(() => routing.snapshot !== null && !routeRequest.running && !addressRequest.running);
+            verify(card.rows === null);
+            compare(routing.snapshot.ipv4.length, 2);
+            verify(routing.snapshot.ipv6 === null);
+            tryVerify(() => findChild(routing, "networkDnsCopy_0") !== null);
+            const copy = findChild(routing, "networkDnsCopy_0");
+            tryVerify(() => copy.visible && copy.enabled);
+            verify(copy.width >= 48 && copy.height >= 48);
+            Quickshell.clipboardText = "기존";
+            verify(fresh.focusControl(copy.objectName));
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText, "127.0.0.53");
+            verify(!routing.copyValue("dns", "8.8.8.8", ""));
+            verify(routing.copyValue("ipv4", "192.0.2.1", "eth0"));
+            compare(Quickshell.clipboardText, "192.0.2.1");
+            verify(routing.refresh());
+            fresh.networkInfoExpanded = false;
+            verify(routing.snapshot === null);
+            fresh.networkInfoExpanded = true;
+            reply(routeWorker, {ok: true, value: snapshot});
+            tryVerify(() => routeRequest.running && routing.acceptReply);
+            verify(routing.snapshot === null);
+            reply(routeWorker, {ok: true, value: {ipv4: [], ipv6: [], dns: []}});
+            tryVerify(() => routing.snapshot !== null);
+            compare(routing.snapshot.dns.length, 0);
+            verify(!routing.copyValue("dns", "127.0.0.53", ""));
+            fresh.visible = false;
+            verify(routing.snapshot === null);
+        }
         function test_recent_folder_favorite_uses_existing_writer_and_keeps_list_open() {
             tryCompare(config,"settingsLoaded",true);
             const store = findChild(config,"settingsStore");
