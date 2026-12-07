@@ -31,6 +31,11 @@ pub enum Action {
     ToggleFullscreen,
     CycleWindows { reverse: bool },
     ToggleDesktop,
+    ToggleOverview,
+    // Internal modal commands; only ToggleOverview is a configurable action.
+    OverviewStep { reverse: bool, page: bool },
+    OverviewConfirm,
+    OverviewCancel,
     Snap(SnapSide),
     RestoreFloating,
     SwitchWorkspace(u8),
@@ -220,6 +225,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "cycle-windows" => Action::CycleWindows { reverse: false },
         "cycle-windows-reverse" => Action::CycleWindows { reverse: true },
         "toggle-desktop" => Action::ToggleDesktop,
+        "toggle-overview" => Action::ToggleOverview,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -304,7 +310,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 19] = [
+    let table: [(&str, Action); 20] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -315,6 +321,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Alt+Tab", Action::CycleWindows { reverse: false }),
         ("Alt+Shift+Tab", Action::CycleWindows { reverse: true }),
         ("Super+D", Action::ToggleDesktop),
+        ("Super+Tab", Action::ToggleOverview),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -585,6 +592,14 @@ mod tests {
             config.ok().and_then(|c| action_for(&c, "Super+Return")),
             Some(Action::Spawn(vec!["foot".into()]))
         );
+    }
+
+    #[test]
+    fn overview_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Tab"), Some(Action::ToggleOverview));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-overview\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleOverview));
+        assert_eq!(action_for(&custom, "Super+Tab"), None);
     }
 
     #[test]

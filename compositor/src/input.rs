@@ -33,6 +33,7 @@ const BTN_RIGHT: u32 = 0x111;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.validate_overview();
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
@@ -50,11 +51,27 @@ impl State {
             InputEvent::TouchDown { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                self.on_touch_down(event.slot(), location, event.time_msec());
+                let slot = event.slot();
+                if self.overview.is_some() || !self.overview_touches.is_empty() {
+                    if self.overview_touches.is_empty() {
+                        self.overview_touch_press = Some((slot, self.overview_hit(location)));
+                    } else {
+                        self.overview_touch_press = None; // multi-touch is not a click
+                    }
+                    if !self.overview_touches.contains(&slot) { self.overview_touches.push(slot); }
+                    return;
+                }
+                self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
+                if self.overview_touches.contains(&event.slot()) {
+                    if self.overview_touch_press.is_some_and(|(slot, hit)| slot == event.slot() && self.overview_hit(location) != hit) {
+                        self.overview_touch_press = None;
+                    }
+                    return;
+                }
                 if let Some(touch) = self.seat.get_touch() {
                     let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
                     touch.motion(
@@ -69,6 +86,13 @@ impl State {
                 }
             }
             InputEvent::TouchUp { event } => {
+                if self.overview_touches.contains(&event.slot()) {
+                    self.overview_touches.retain(|slot| *slot != event.slot());
+                    if let Some((_, hit)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
+                        self.apply_overview_hit(hit);
+                    }
+                    return;
+                }
                 if let Some(touch) = self.seat.get_touch() {
                     touch.up(
                         self,
@@ -86,6 +110,8 @@ impl State {
                 }
             }
             InputEvent::TouchCancel { .. } => {
+                self.overview_touches.clear();
+                self.overview_touch_press = None;
                 if let Some(touch) = self.seat.get_touch() {
                     touch.cancel(self);
                 }
@@ -116,7 +142,29 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
-            let Some(binding) = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms) else {
+            let binding = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms);
+            if state.overview.is_some() && !state.lock.is_locked() && !state.seat.keyboard_shortcuts_inhibited() {
+                use smithay::input::keyboard::xkb;
+                let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
+                let action = if binding.is_some_and(|b| b.action == Action::Quit || b.action == Action::ToggleOverview) {
+                    binding.map(|b| b.action.clone())
+                } else if has("Escape") {
+                    Some(Action::OverviewCancel)
+                } else if has("Return") || has("KP_Enter") {
+                    Some(Action::OverviewConfirm)
+                } else if has("Tab") || has("ISO_Left_Tab") || has("Right") || has("Down") || has("Left") || has("Up") {
+                    Some(Action::OverviewStep { reverse: modifiers.shift || has("Left") || has("Up"), page: false })
+                } else if has("Page_Up") || has("Page_Down") {
+                    Some(Action::OverviewStep { reverse: has("Page_Up"), page: true })
+                } else if ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name)) {
+                    return FilterResult::Forward;
+                } else {
+                    None // Consume ordinary typing while the overview is visible.
+                };
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(action);
+            }
+            let Some(binding) = binding else {
                 return FilterResult::Forward;
             };
             // Quit always works so a broken client can never trap the user.
@@ -128,6 +176,9 @@ impl State {
             // A layer surface or an empty desktop must not consume the window
             // cycle shortcut or let it change the hidden stacking order.
             if matches!(&binding.action, Action::CycleWindows { .. }) && state.focused_window().is_none() {
+                return FilterResult::Forward;
+            }
+            if binding.action == Action::ToggleOverview && !state.can_open_overview() {
                 return FilterResult::Forward;
             }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
@@ -188,6 +239,10 @@ impl State {
             }
             Action::CycleWindows { reverse } => self.cycle_windows(reverse),
             Action::ToggleDesktop => self.toggle_desktop(),
+            Action::ToggleOverview => self.toggle_overview(),
+            Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
+            Action::OverviewConfirm => self.confirm_overview(),
+            Action::OverviewCancel => self.close_overview(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::Snap(side) => {
@@ -228,7 +283,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
+        let under = if self.overview.is_some() { None } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
         pointer.motion(
             self,
             under,
@@ -248,6 +303,26 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if button_state == ButtonState::Released && self.overview_buttons.contains(&button) {
+            self.overview_buttons.retain(|b| *b != button);
+            if let Some((_, hit)) = self.overview_pointer_press.take().filter(|(b, _)| *b == button) {
+                if self.overview.is_some() && self.overview_hit(pointer.current_location()) == hit {
+                    self.apply_overview_hit(hit);
+                }
+            }
+            return;
+        }
+        if self.overview.is_some() || !self.overview_buttons.is_empty() {
+            if button_state == ButtonState::Pressed {
+                if self.overview_buttons.is_empty() && button == BTN_LEFT {
+                    self.overview_pointer_press = Some((button, self.overview_hit(pointer.current_location())));
+                } else {
+                    self.overview_pointer_press = None;
+                }
+                if !self.overview_buttons.contains(&button) { self.overview_buttons.push(button); }
+            }
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location = pointer.current_location();
@@ -296,6 +371,7 @@ impl State {
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        if self.overview.is_some() { return; }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

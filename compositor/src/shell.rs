@@ -400,6 +400,7 @@ impl State {
         }
         debug!(?target, "keyboard focus");
         self.focus = target.clone();
+        self.close_overview();
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
         }

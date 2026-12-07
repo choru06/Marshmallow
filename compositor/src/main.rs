@@ -8,6 +8,7 @@ mod config;
 mod grabs;
 mod handlers;
 mod input;
+mod overview;
 mod render;
 mod shell;
 mod spawn;

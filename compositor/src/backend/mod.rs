@@ -75,6 +75,7 @@ macro_rules! scene {
             cursor: $cursor,
             dnd_icon: None,
             snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
+            overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
         }
     };
 }
@@ -97,6 +98,7 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
+        self.validate_overview();
         self.needs_redraw = false;
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
@@ -158,6 +160,7 @@ impl State {
 
     /// Writes the composited output to `path` as PNG.
     pub fn take_screenshot(&mut self, path: &Path) {
+        self.validate_overview();
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let scene = scene!(

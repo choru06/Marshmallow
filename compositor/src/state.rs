@@ -147,6 +147,12 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    pub overview: Option<crate::overview::Overview<Window>>,
+    pub overview_paint: crate::render::OverviewPaint,
+    pub overview_buttons: Vec<u32>,
+    pub overview_pointer_press: Option<(u32, crate::overview::Hit)>,
+    pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
+    pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Hit)>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -335,6 +341,12 @@ impl State {
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            overview: None,
+            overview_paint: crate::render::OverviewPaint::default(),
+            overview_buttons: Vec::new(),
+            overview_pointer_press: None,
+            overview_touches: Vec::new(),
+            overview_touch_press: None,
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -358,6 +370,7 @@ impl State {
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
+        self.validate_overview();
         self.popups.cleanup();
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();

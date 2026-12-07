@@ -16,6 +16,7 @@ use smithay::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
                 render_elements, AsRenderElements, Id, Kind, RenderElementStates,
+                utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
         },
@@ -57,6 +58,7 @@ pub struct Scene<'a> {
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
+    pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
 }
 
 impl Scene<'_> {
@@ -73,6 +75,7 @@ render_elements! {
     pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Preview=SolidColorRenderElement,
+    Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
@@ -217,6 +220,99 @@ where
     )
 }
 
+/// Stable IDs for the solid gallery furniture. The two border IDs per card
+/// ensure color-only selection changes damage both old and new borders.
+pub struct OverviewPaint {
+    ids: [Id; 48],
+}
+
+impl Default for OverviewPaint {
+    fn default() -> Self { Self { ids: std::array::from_fn(|_| Id::new()) } }
+}
+
+fn gallery_solid<R: Renderer + ImportAll>(
+    elements: &mut Vec<SceneElement<R>>, id: &Id, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, color: Color32F,
+) where R::TextureId: 'static {
+    let rect = preview_physical_rect(rect, scale);
+    if rect.size.w > 0 && rect.size.h > 0 {
+        elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color, Kind::Unspecified).into());
+    }
+}
+
+fn overview_elements<R>(
+    renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
+    paint: &OverviewPaint, scale: Scale<f64>,
+) -> Option<Vec<SceneElement<R>>>
+where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
+    let area = scene.space.output_geometry(scene.output)?;
+    let layout = view.layout(area)?;
+    let mut elements = Vec::new();
+    let selected = Color32F::new(0.96, 0.70, 0.83, 1.0);
+    let muted = Color32F::new(0.32, 0.27, 0.36, 1.0);
+    let card_bg = Color32F::new(0.15, 0.12, 0.18, 1.0);
+    let backdrop = Color32F::new(0.09, 0.07, 0.11, 1.0);
+
+    for (slot, (index, card)) in layout.cards.iter().enumerate() {
+        let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
+        let inner = Rectangle::new(
+            card.loc + Point::from((inset, inset)),
+            (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
+        );
+        let window = &view.windows[*index];
+        if let Some(source) = scene.space.element_geometry(window) {
+            let source = preview_physical_rect(source, scale);
+            let target = preview_physical_rect(inner, scale);
+            if source.size.w > 0 && source.size.h > 0 && target.size.w > 0 && target.size.h > 0 {
+                // Fit without stretching or enlarging. Relocate the complete
+                // window tree around the source geometry, then crop to its card.
+                let factor = (f64::from(target.size.w) / f64::from(source.size.w))
+                    .min(f64::from(target.size.h) / f64::from(source.size.h)).min(1.0);
+                let width = (f64::from(source.size.w) * factor).round() as i32;
+                let height = (f64::from(source.size.h) * factor).round() as i32;
+                let offset = target.loc + Point::from(((target.size.w - width) / 2, (target.size.h - height) / 2)) - source.loc;
+                for element in window_elements(renderer, scene.space, window, scale) {
+                    let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
+                    let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
+                    if let Some(cropped) = CropRenderElement::from_element(moved, scale, target) {
+                        elements.push(SceneElement::Thumbnail(cropped));
+                    }
+                }
+            }
+        }
+        gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, card_bg);
+        let active = *index == view.selected;
+        gallery_solid(&mut elements, &paint.ids[slot * 3 + usize::from(active)], *card, scale, if active { selected } else { muted });
+    }
+
+    for (index, rect, left, enabled) in [
+        (0, layout.previous, true, view.page() > 0),
+        (1, layout.next, false, view.page() + 1 < view.pages()),
+    ] {
+        if let Some(rect) = rect {
+            let unit = (rect.size.h / 7).clamp(2, 5);
+            let cx = rect.loc.x + rect.size.w / 2;
+            let cy = rect.loc.y + rect.size.h / 2;
+            let color = if enabled { selected } else { muted };
+            let base = 18 + index * 11;
+            for (i, dy) in (-2i32..=2).enumerate() {
+                let dx = if left { dy.abs() - 1 } else { 1 - dy.abs() };
+                let part = Rectangle::new((cx + dx * unit - unit / 2, cy + dy * unit - unit / 2).into(), (unit, unit).into());
+                gallery_solid(&mut elements, &paint.ids[base + i + if enabled { 5 } else { 0 }], part, scale, color);
+            }
+            gallery_solid(&mut elements, &paint.ids[base + 10], rect, scale, card_bg);
+        }
+    }
+    if let Some(track) = layout.progress {
+        let width = ((track.size.w as u128 * (view.page() + 1) as u128) / view.pages() as u128).max(1) as i32;
+        let fill = Rectangle::new(track.loc, (width, track.size.h).into());
+        gallery_solid(&mut elements, &paint.ids[40], fill, scale, selected);
+        gallery_solid(&mut elements, &paint.ids[41], track, scale, muted);
+    }
+    gallery_solid(&mut elements, &paint.ids[42], area, scale, backdrop);
+    Some(elements)
+}
+
 /// Render elements for the whole output, front (topmost) first.
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
 where
@@ -246,6 +342,12 @@ where
         return elements;
     }
 
+    if let Some((view, paint)) = scene.overview {
+        if let Some(gallery) = overview_elements(renderer, scene, view, paint, scale) {
+            elements.extend(gallery);
+            return elements;
+        }
+    }
     let output = scene.output;
     elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
     if let Some(window) = scene.fullscreen {
