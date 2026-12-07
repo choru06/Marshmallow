@@ -12,6 +12,8 @@ ColumnLayout {
     property int passiveStatus: 0
     property int attentionStatus: 2
     property bool showPassive: false
+    // Session-local key, never a reusable application ID.
+    property string detailsKey: ""
     // Count and show the same unique live objects, not provider duplicates.
     readonly property var uniqueEntries: distinctEntries(entries)
     readonly property int passiveCount: uniqueEntries.filter(item => item.status === passiveStatus).length
@@ -65,11 +67,12 @@ ColumnLayout {
         // Only return focus to search if the focused row is being removed.
         for (let index = 0; index < rowRepeater.count; ++index) {
             const row = rowRepeater.itemAt(index);
-            if (row && !keys.includes(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus)) {
+            if (row && !keys.includes(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus || row.detailsFocused)) {
                 search.forceActiveFocus(Qt.TabFocusReason);
                 break;
             }
         }
+        if (detailsKey && !keys.includes(detailsKey)) detailsKey = "";
         // Publish the lookup before inserting delegates; rows which stay keep
         // their key and therefore their controls, focus and pressed state.
         if (next.length !== rowRecords.length || next.some((record, index) => record !== rowRecords[index]))
@@ -123,6 +126,38 @@ ColumnLayout {
         // Keep the visual budget without splitting a UTF-16 surrogate pair.
         const end = title.charCodeAt(78);
         return title.slice(0, end >= 0xd800 && end <= 0xdbff ? 78 : 79) + "…";
+    }
+    function canSecondary(item) {
+        return !!item && !item.onlyMenu && typeof item.secondaryActivate === "function";
+    }
+    function canScroll(item) {
+        return !!item && typeof item.scroll === "function";
+    }
+    function canDetails(item) {
+        return canSecondary(item) || canScroll(item);
+    }
+    function liveDetailsItem(key) {
+        if (!key || key !== detailsKey) return null;
+        const item = itemFor(key);
+        return item && shown.includes(item) && canDetails(item) ? item : null;
+    }
+    function toggleDetails(key) {
+        const item = itemFor(key);
+        if (!item || !shown.includes(item) || !canDetails(item)) return false;
+        detailsKey = detailsKey === key ? "" : key;
+        return true;
+    }
+    function secondary(key) {
+        const item = liveDetailsItem(key);
+        if (!canSecondary(item)) return false;
+        item.secondaryActivate();
+        return true;
+    }
+    function scrollStep(key, delta, horizontal) {
+        const item = liveDetailsItem(key);
+        if (!canScroll(item) || (delta !== 120 && delta !== -120) || typeof horizontal !== "boolean") return false;
+        item.scroll(delta, horizontal);
+        return true;
     }
     function menuFor(item, anchor) {
         if (!panelWindow || !item || !shown.includes(item) || !item.hasMenu || !anchor) return;
@@ -195,15 +230,22 @@ ColumnLayout {
     Repeater {
         id: rowRepeater
         model: rowModel
-        RowLayout {
+        ColumnLayout {
             id: entry
             required property string entryKey
             readonly property var trayItem: collection.itemFor(entryKey)
             readonly property alias actionControl: activateButton
             readonly property alias menuControl: menuButton
+            readonly property bool detailsFocused: detailsButton.activeFocus || secondaryButton.activeFocus
+                || verticalUp.activeFocus || verticalDown.activeFocus || horizontalLeft.activeFocus || horizontalRight.activeFocus
             Layout.fillWidth: true
             spacing: 6
             readonly property bool attention: !!trayItem && trayItem.status === collection.attentionStatus
+            readonly property bool detailsOpen: collection.detailsKey === entryKey && collection.canDetails(trayItem)
+            onDetailsOpenChanged: if (!detailsOpen && detailsFocused && detailsButton.visible) detailsButton.forceActiveFocus(Qt.TabFocusReason)
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
             Image {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
@@ -258,6 +300,90 @@ ColumnLayout {
                     event.accepted = true;
                 }
                 onClicked: collection.menuFor(entry.trayItem, menuButton)
+            }
+            TouchButton {
+                id: detailsButton
+                objectName: "trayDetails-" + (entry.trayItem ? (entry.trayItem.id || entry.trayItem.objectName || "") : "")
+                theme: collection.theme
+                Layout.preferredWidth: 48
+                Layout.maximumWidth: 48
+                plain: true
+                text: "⋯"
+                label: collection.fullTitleFor(entry.trayItem) + (entry.detailsOpen ? " 추가 동작 닫기" : " 추가 동작")
+                visible: collection.canDetails(entry.trayItem)
+                Accessible.checkable: true
+                Accessible.checked: entry.detailsOpen
+                onClicked: collection.toggleDetails(entry.entryKey)
+            }
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: entry.detailsOpen
+                spacing: 4
+                Text {
+                    Layout.fillWidth: true
+                    text: collection.fullTitleFor(entry.trayItem) + " · 앱이 지원하는 경우에만 반응합니다."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: collection.theme.fontFamily
+                    font.pixelSize: collection.theme.typeScale.caption
+                    color: collection.theme.secondary
+                }
+                TouchButton {
+                    id: secondaryButton
+                    objectName: "traySecondary-" + (entry.trayItem ? (entry.trayItem.id || entry.trayItem.objectName || "") : "")
+                    theme: collection.theme
+                    Layout.fillWidth: true
+                    visible: collection.canSecondary(entry.trayItem)
+                    text: "보조 동작"
+                    label: collection.fullTitleFor(entry.trayItem) + " 보조 동작 (가운데 클릭)"
+                    plain: true
+                    onClicked: collection.secondary(entry.entryKey)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: collection.canScroll(entry.trayItem)
+                    TouchButton {
+                        id: verticalDown
+                        objectName: "trayScrollDown"
+                        theme: collection.theme
+                        Layout.fillWidth: true
+                        text: "↓"
+                        label: collection.fullTitleFor(entry.trayItem) + " 세로 스크롤 아래"
+                        plain: true
+                        onClicked: collection.scrollStep(entry.entryKey,-120,false)
+                    }
+                    TouchButton {
+                        id: verticalUp
+                        objectName: "trayScrollUp"
+                        theme: collection.theme
+                        Layout.fillWidth: true
+                        text: "↑"
+                        label: collection.fullTitleFor(entry.trayItem) + " 세로 스크롤 위"
+                        plain: true
+                        onClicked: collection.scrollStep(entry.entryKey,120,false)
+                    }
+                    TouchButton {
+                        id: horizontalLeft
+                        objectName: "trayScrollLeft"
+                        theme: collection.theme
+                        Layout.fillWidth: true
+                        text: "←"
+                        label: collection.fullTitleFor(entry.trayItem) + " 가로 스크롤 왼쪽"
+                        plain: true
+                        onClicked: collection.scrollStep(entry.entryKey,-120,true)
+                    }
+                    TouchButton {
+                        id: horizontalRight
+                        objectName: "trayScrollRight"
+                        theme: collection.theme
+                        Layout.fillWidth: true
+                        text: "→"
+                        label: collection.fullTitleFor(entry.trayItem) + " 가로 스크롤 오른쪽"
+                        plain: true
+                        onClicked: collection.scrollStep(entry.entryKey,120,true)
+                    }
+                }
             }
         }
     }
