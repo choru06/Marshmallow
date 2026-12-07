@@ -963,6 +963,14 @@ fn nested_overview_search_and_workspace_move() {
     queue.roundtrip(&mut client).expect("cancel armed close");
     assert!(client.close_requests.is_empty());
     xdo(&["key", "ctrl+q"]);
+    thread::sleep(Duration::from_millis(4300));
+    // A stale arm must not close the window on the next command, even
+    // after an idle interval with no client commits or pointer activity.
+    xdo(&["key", "ctrl+q"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("expired close must rearm");
+    assert!(client.close_requests.is_empty());
+    assert!(client.keyboard_focus.is_none());
     xdo(&["key", "ctrl+q"]);
     wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
     assert_eq!(client.close_requests, vec![first.toplevel.clone()]);

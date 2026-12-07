@@ -651,14 +651,14 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let thumbnail = thumbnail_rect(*card);
         let entry = view.entry(*index)?;
         let dragging = view.drag.is_some_and(|drag| drag.index == *index);
-        let armed = view.armed_close == Some(*index);
+        let armed = view.armed_close() == Some(*index);
         if let Some(controls) = crate::overview::card_controls(*card) {
             append_card_controls(renderer, &mut decorations, paint, slot, controls, entry.minimized, armed, scale, opacity);
         }
         if inner.size.h >= 48 {
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
-                let label = if armed { format!("Close? X again / Esc: {label}") } else { label };
+                let label = if armed { format!("Close? Repeat within 4s / Esc: {label}") } else { label };
                 append_label(renderer, &mut decorations, paint, slot, &label, label_rect, scale, opacity);
             }
         }

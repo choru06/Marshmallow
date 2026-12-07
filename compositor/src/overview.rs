@@ -111,6 +111,7 @@ pub fn card_controls(card: Rectangle<i32, Logical>) -> Option<CardControls> {
 // Movement is measured in logical pixels, independently of output scale.
 const DRAG_THRESHOLD: f64 = 12.0;
 const REVEAL_DURATION: Duration = Duration::from_millis(180);
+const CLOSE_CONFIRMATION_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Release {
@@ -244,7 +245,7 @@ pub struct Overview<T> {
     pub search: Option<String>,
     pub selected: usize,
     pub drag: Option<DragVisual>,
-    pub armed_close: Option<usize>,
+    armed_close: Option<(usize, Instant)>,
     reveal_started: Option<Instant>,
     pub entering: bool,
     pub reveal: f64,
@@ -317,17 +318,31 @@ impl<T> Overview<T> {
 
     /// Two distinct presses of the same control are required. Any change
     /// in the result mapping invalidates this index before it can be reused.
-    pub fn request_close(&mut self, index: usize) -> Option<CloseDecision> {
+    /// An old confirmation must never authorize a later accidental click.
+    /// Use a monotonic clock and check again at the actual release/command,
+    /// not just when drawing or on the idle heartbeat.
+    pub fn request_close(&mut self, index: usize, now: Instant) -> Option<CloseDecision> {
         if self.entry(index).is_none() {
             self.disarm_close();
             return None;
         }
+        self.expire_close(now);
         self.selected = index;
-        if self.armed_close.take() == Some(index) {
+        if self.armed_close.take().is_some_and(|(old, _)| old == index) {
             Some(CloseDecision::Send)
         } else {
-            self.armed_close = Some(index);
+            self.armed_close = Some((index, now));
             Some(CloseDecision::Arm)
+        }
+    }
+
+    pub fn armed_close(&self) -> Option<usize> { self.armed_close.map(|(index, _)| index) }
+
+    pub fn expire_close(&mut self, now: Instant) -> bool {
+        if self.armed_close.is_some_and(|(_, started)| now.saturating_duration_since(started) >= CLOSE_CONFIRMATION_TTL) {
+            self.disarm_close()
+        } else {
+            false
         }
     }
 
@@ -737,6 +752,11 @@ impl State {
     }
 
     pub fn validate_overview(&mut self) {
+        // Also runs on the existing 250ms event-loop heartbeat, so a
+        // confirmation expires visually even with no pointer/client activity.
+        if self.overview.as_mut().is_some_and(|view| view.expire_close(Instant::now())) {
+            self.needs_redraw = true;
+        }
         if self.overview_exit.as_ref().is_some_and(|exit| {
             !self.overview_allowed()
                 || !exit.matches(self.output_geometry(), self.stack.active_workspace(), self.stack.visible_bottom_to_top())
@@ -855,7 +875,7 @@ impl State {
         self.validate_overview();
         let hit = self.overview_hit(point);
         if !matches!(hit, Hit::Manage(index, Manage::Close)
-            if self.overview.as_ref().is_some_and(|view| view.armed_close == Some(index))) {
+            if self.overview.as_ref().is_some_and(|view| view.armed_close() == Some(index))) {
             self.disarm_overview_close();
         }
         Press::new(hit, point)
@@ -1075,7 +1095,7 @@ impl State {
             let area = self.output_geometry();
             if !self.overview.as_ref().and_then(|view| view.layout(area))
                 .is_some_and(|layout| layout.cards.iter().any(|(i, card)| *i == index && card_controls(*card).is_some())) { return; }
-            let decision = self.overview.as_mut().and_then(|view| view.request_close(index));
+            let decision = self.overview.as_mut().and_then(|view| view.request_close(index, Instant::now()));
             self.needs_redraw = true;
             if decision == Some(CloseDecision::Send) {
                 // A graceful xdg request only: never kill a client or close
@@ -1183,24 +1203,48 @@ mod tests {
 
     #[test]
     fn close_requires_same_target_twice_and_navigation_disarms() {
+        let now = Instant::now();
         let mut view = Overview::new(entries([1, 2, 3], 1), 1).unwrap();
-        assert_eq!(view.request_close(1), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(1, now), Some(CloseDecision::Arm));
         assert_eq!(view.selected, 1);
-        assert_eq!(view.request_close(2), Some(CloseDecision::Arm));
-        assert_eq!(view.request_close(2), Some(CloseDecision::Send));
-        assert_eq!(view.armed_close, None);
-        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
-        assert_eq!(view.request_close(99), None);
-        assert_eq!(view.armed_close, None);
-        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(2, now), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(2, now), Some(CloseDecision::Send));
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(99, now), None);
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
         view.step(false);
-        assert_eq!(view.armed_close, None);
-        assert_eq!(view.request_close(1), Some(CloseDecision::Arm));
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.request_close(1, now), Some(CloseDecision::Arm));
         view.toggle_search();
-        assert_eq!(view.armed_close, None);
-        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
+        assert_eq!(view.armed_close(), None);
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
         assert!(view.refresh_metadata(&1, "changed", ""));
-        assert_eq!(view.armed_close, None);
+        assert_eq!(view.armed_close(), None);
+    }
+
+    #[test]
+    fn close_confirmation_expires_and_requires_a_new_independent_confirmation() {
+        let mut view = Overview::new(entries([1, 2], 1), 1).unwrap();
+        let now = Instant::now();
+        let expiry = now + CLOSE_CONFIRMATION_TTL;
+        assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
+        assert!(!view.expire_close(expiry - Duration::from_millis(1)));
+        assert_eq!(view.armed_close(), Some(0));
+        // Simulate a delayed event-loop heartbeat: the command itself must
+        // revalidate the time rather than relying on a prior redraw.
+        assert_eq!(view.request_close(0, expiry), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(0, expiry + Duration::from_millis(1)), Some(CloseDecision::Send));
+        assert_eq!(view.armed_close(), None);
+
+        assert_eq!(view.request_close(1, expiry), Some(CloseDecision::Arm));
+        assert!(view.expire_close(expiry + CLOSE_CONFIRMATION_TTL));
+        assert_eq!(view.armed_close(), None);
+        assert!(!view.expire_close(expiry + CLOSE_CONFIRMATION_TTL));
+        assert_eq!(view.request_close(1, expiry + CLOSE_CONFIRMATION_TTL), Some(CloseDecision::Arm));
+        assert_eq!(view.selected, 1);
+        assert_eq!(view.active_workspace, 1);
     }
 
     #[test]

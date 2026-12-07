@@ -15,7 +15,7 @@ autostart = [
 # Super+Tab window/workspace overview; 1..9 browse, Shift+1..9 move selected window.
 # Drag a card onto another numbered workspace tab with mouse or touch.
 # Ctrl+F or /: search all window titles/app IDs; Ctrl+Shift+1..9 moves a search result.
-# Ctrl+M: minimize/restore selected window; Ctrl+Q twice: request graceful close; Esc cancels confirmation.
+# Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
