@@ -120,7 +120,7 @@ FocusScope {
     readonly property bool swipeReady: swipe.active && swipe.releaseCandidate !== 0
     readonly property string swipeFeedback: !swipe.active ? swipeAction
         : swipeReady ? "놓아 " + swipeAction
-        : swipe.awaitingHold ? "잠시 유지" : "계속 밀기"
+        : swipe.awaitingHold ? "잠시 유지" : "밀어 " + swipeAction
     property real restingOffset: 0
     property real layoutY: 0
     property real stackOffsetY: 0

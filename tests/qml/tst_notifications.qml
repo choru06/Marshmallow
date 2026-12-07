@@ -788,6 +788,7 @@ Item {
             const initial = Qt.point(visual.x, visual.y);
             const seq = touchEvent(card);
             seq.press(0, card, 80, 34).commit();
+            let released = false;
             try {
                 seq.move(0, card, 120, 34).commit();
                 wait(30);
@@ -803,11 +804,12 @@ Item {
                 seq.move(0, card, 100, 34).commit();
                 wait(180);
                 tryCompare(card, "swipeReady", false);
-                compare(label.text, "계속 밀기");
+                compare(label.text, "밀어 " + data.action);
                 compare(swiped.count, 0);
                 seq.release(0, card, 100, 34).commit();
+                released = true;
             } finally {
-                if (gesture.pressed) seq.release(0, card, 100, 34).commit();
+                if (!released) seq.release(0, card, 100, 34).commit();
             }
             tryCompare(feedback, "visible", false);
             compare(swiped.count, 0);

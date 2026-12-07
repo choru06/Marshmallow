@@ -586,8 +586,11 @@ Item {
             island.level = 80;
             compare(island.compactSymbol, "check", "volume cannot displace completion");
             island.expand();
+            tryVerify(() => {
+                const progress = findChild(island, "islandTimerProgress");
+                return progress !== null && progress.visible;
+            });
             const progress = findChild(island, "islandTimerProgress");
-            tryVerify(() => progress !== null && progress.visible);
             compare(progress.progress, 1, "finished overrides a stale progress sample");
             const repeat = findChild(island, "islandTimerRepeat");
             tryVerify(() => repeat !== null && repeat.visible);
