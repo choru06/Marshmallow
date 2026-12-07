@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "clipboard"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -32,8 +32,8 @@ def _main_locked(argv):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load task manager QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "clipboard"):
+        parser.error("--check-runtime은 작업 관리자 및 클립보드 앱 전용입니다.")
     return _run(options)
 
 
@@ -91,6 +91,8 @@ def _run(options):
             host.wait_for_monitor()
         elif options.app == "files":
             host.wait_for_scan()
+        elif options.app == "clipboard":
+            host.close_clipboard()
 
 
 if __name__ == "__main__":

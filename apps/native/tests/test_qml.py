@@ -51,6 +51,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_clipboard"):
+            self.host.close_clipboard()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -1389,6 +1391,45 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("noteTrashed"))
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_clipboard_session_controls(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QGuiApplication, QImage
+        self.load("clipboard")
+        self.window.resize(940, 720)
+        self.host.setClipboardActive(True)
+        clipboard = QGuiApplication.clipboard()
+        # Only the offscreen CI clipboard, not a real desktop.
+        clipboard.setText("fixture <b>plain</b>")
+        QTest.qWait(60)
+        self.assertEqual(self.item("clipboardList").property("count"), 0)
+        self.assertTrue(self.host.captureClipboard())
+        QTest.qWait(60)
+        self.click("clipboardEntry0")
+        self.assertEqual(self.item("clipboardPreviewText").property("text"), "fixture <b>plain</b>")
+        self.click("clipboardPin0")
+        mime = QMimeData()
+        mime.setText("private fixture")
+        mime.setData("application/x-kde-passwordManagerHint", b"secret")
+        clipboard.setMimeData(mime)
+        self.assertFalse(self.host.captureClipboard())
+        image = QImage(16, 16, QImage.Format.Format_RGB32)
+        image.fill(0xffcc7799)
+        clipboard.setImage(image)
+        self.assertTrue(self.host.captureClipboard())
+        QTest.qWait(60)
+        self.click("clipboardKind_image")
+        self.assertEqual(self.item("clipboardList").property("count"), 1)
+        self.click("clipboardEntry0")
+        self.assertTrue(self.host.clipboardPreview(self.window.property("selectedId"))["source"].startswith("data:image/png;base64,"))
+        self.window.resize(320, 700)
+        QTest.qWait(60)
+        self.click("clipboardClear")
+        self.click("confirmButton")
+        self.assertEqual(self.item("clipboardList").property("count"), 0)
+        self.assertTrue(clipboard.mimeData().hasImage())
+        self.assertFalse(self.warnings, self.warnings)
+        clipboard.clear()
 
     def test_notes(self):
         self.load("notes")
