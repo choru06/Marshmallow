@@ -1300,75 +1300,79 @@ mod tests {
     }
 
     #[test]
-    fn boundary_drag_only_changes_adjacent_tiles_and_clamps_to_client_limits() {
+    fn precision_drag_reaches_each_valid_pixel_and_preserves_other_tiles() {
         let area = rect(-40, 20, 1201, 701);
         let normal = SizeLimits::default();
         let limits = [normal, SizeLimits { min: (300, 0).into(), max: (0, 0).into() }, normal, normal];
-        let weights = [4; 4];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
         let sides = viewport_weighted_plan(area, &limits, &weights, 0, 3).unwrap();
         let x = snap_rect(area, sides[1], limits[1]).unwrap().loc.x;
-        let boundary = viewport_boundary(area, &sides, 0, (f64::from(x) - 1.0, 30.0).into()).unwrap();
-        assert_eq!((boundary.left, boundary.right, boundary.x), (0, 1, x));
-        let choices = viewport_boundary_choices(area, &limits, &weights, &sides, boundary).unwrap();
-        for choice in &choices {
-            assert_eq!(choice.weights[0] + choice.weights[1], 8);
+        let boundary = viewport_boundary(area, &sides, 0, (f64::from(x)-1.0, 30.0).into()).unwrap();
+        let drag = viewport_boundary_plan(area, &limits, &weights, &sides, boundary).unwrap();
+        let lo = drag.x_at(drag.low);
+        let hi = drag.x_at(drag.high);
+        assert_eq!(hi, 460);
+        for wanted in lo..=hi {
+            let choice = drag.choice(f64::from(wanted), x).unwrap();
+            assert_eq!(choice.x, wanted);
+            assert_eq!(choice.weights[0] + choice.weights[1], 8 * VIEWPORT_WEIGHT_STEP);
+            assert_eq!(snap_rect(area, choice.sides[1], limits[1]).unwrap().loc.x, wanted);
             for index in [2, 3] {
                 assert_eq!(snap_rect(area, choice.sides[index], limits[index]), snap_rect(area, sides[index], limits[index]));
             }
-            assert!(snap_rect(area, choice.sides[1], limits[1]).unwrap().size.w >= 300);
         }
-        let far = nearest_viewport_boundary_choice(&choices, 10000.0, x).unwrap();
-        assert_eq!(far.weights, [5, 3]);
-        let original = nearest_viewport_boundary_choice(&choices, f64::from(x), far.x).unwrap();
-        assert_eq!(original.weights, [4, 4]);
-        assert!(nearest_viewport_boundary_choice(&choices, f64::NAN, x).is_none());
+        assert_eq!(drag.choice(10000.0, x).unwrap().x, hi);
+        assert_eq!(drag.choice(f64::from(x), hi).unwrap().weights, [DEFAULT_VIEWPORT_WEIGHT; 2]);
+        assert!(drag.choice(f64::NAN, x).is_none());
         assert!(viewport_boundary(area, &sides, 0, (-39.0, 30.0).into()).is_none());
         assert!(viewport_boundary(area, &sides, 0, (f64::from(x)-25.0, 30.0).into()).is_none());
         assert!(viewport_boundary(area, &sides, 3, (f64::from(x), 30.0).into()).is_none());
-        assert!(viewport_boundary(area, &sides, 0, (f64::from(x)-1.0, 19.0).into()).is_none());
     }
 
     #[test]
-    fn boundary_drag_can_resize_second_divider_without_changing_first_tile() {
+    fn precision_drag_second_divider_retains_ratio_on_output_resize() {
         let area = rect(-13, 30, 997, 700);
-        let normal = SizeLimits::default();
-        let limits = [normal; 6];
-        let weights = [2, 5, 3, 8, 4, 2];
+        let limits = [SizeLimits::default(); 6];
+        let weights = [2, 5, 3, 8, 4, 2].map(|w| w * VIEWPORT_WEIGHT_STEP);
         let sides = viewport_weighted_plan(area, &limits, &weights, 1, 3).unwrap();
-        let first = snap_rect(area, sides[0], normal).unwrap();
-        let x = snap_rect(area, sides[2], normal).unwrap().loc.x;
+        let x = snap_rect(area, sides[2], limits[2]).unwrap().loc.x;
         let boundary = viewport_boundary(area, &sides, 2, (f64::from(x), 100.0).into()).unwrap();
-        assert_eq!((boundary.left, boundary.right), (1, 2));
-        let choices = viewport_boundary_choices(area, &limits, &weights, &sides, boundary).unwrap();
-        for choice in &choices {
-            assert_eq!(snap_rect(area, choice.sides[0], normal), Some(first));
-            assert_eq!(&choice.sides[3..], &sides[3..]);
-            let left = snap_rect(area, choice.sides[1], normal).unwrap();
-            let right = snap_rect(area, choice.sides[2], normal).unwrap();
-            assert_eq!(left.loc.x + left.size.w, right.loc.x);
-            assert_eq!(right.loc.x + right.size.w, area.loc.x + area.size.w);
-            assert_eq!(choice.weights[0] + choice.weights[1], 8);
-        }
+        let drag = viewport_boundary_plan(area, &limits, &weights, &sides, boundary).unwrap();
+        let choice = drag.choice(f64::from(x + 7), x).unwrap();
+        assert_eq!(choice.x, x + 7);
+        assert_eq!(snap_rect(area, choice.sides[0], limits[0]), snap_rect(area, sides[0], limits[0]));
+        assert_eq!(&choice.sides[3..], &sides[3..]);
+        let mut proposed = weights;
+        proposed[1] = choice.weights[0];
+        proposed[2] = choice.weights[1];
+        let resized = rect(-13, 30, 1994, 700);
+        let plan = viewport_weighted_plan(resized, &limits, &proposed, 1, 3).unwrap();
+        let boundary2 = snap_rect(resized, plan[2], limits[2]).unwrap().loc.x;
+        assert!((boundary2 + 13 - 2 * (choice.x + 13)).abs() <= 1);
+        assert_eq!(plan, choice.sides);
     }
 
     #[test]
-    fn boundary_drag_refuses_fixed_pairs_and_keeps_current_at_equal_distance() {
+    fn precision_drag_fixed_pairs_and_half_pixel_ties() {
         let area = rect(0, 0, 1000, 600);
-        let normal = SizeLimits::default();
-        let sides = viewport_weighted_plan(area, &[normal; 2], &[8, 8], 0, 2).unwrap();
+        let limits = [SizeLimits::default(); 2];
+        let fixed = [MAX_VIEWPORT_WEIGHT; 2];
+        let sides = viewport_weighted_plan(area, &limits, &fixed, 0, 2).unwrap();
         let boundary = viewport_boundary(area, &sides, 1, (500.0, 100.0).into()).unwrap();
-        assert!(viewport_boundary_choices(area, &[normal; 2], &[8, 8], &sides, boundary).is_none());
-        let sides = viewport_weighted_plan(area, &[normal; 2], &[4, 4], 0, 2).unwrap();
-        let choices = viewport_boundary_choices(area, &[normal; 2], &[4, 4], &sides, boundary).unwrap();
-        assert_eq!(nearest_viewport_boundary_choice(&choices, 437.5, 500).unwrap().x, 500);
-        assert_eq!(nearest_viewport_boundary_choice(&choices, 437.5, 375).unwrap().x, 375);
+        assert!(viewport_boundary_plan(area, &limits, &fixed, &sides, boundary).is_none());
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 2];
+        let sides = viewport_weighted_plan(area, &limits, &weights, 0, 2).unwrap();
+        let drag = viewport_boundary_plan(area, &limits, &weights, &sides, boundary).unwrap();
+        assert_eq!(drag.choice(499.5, 500).unwrap().x, 500);
+        assert_eq!(drag.choice(499.5, 499).unwrap().x, 499);
+        assert_eq!(drag.choice(501.0, 500).unwrap().x, 501);
     }
 
     #[test]
     fn weighted_viewport_cells_partition_odd_width_and_preserve_page_translation() {
         let area = rect(-40, 20, 1001, 701);
         let limits = [SizeLimits::default(); 5];
-        let weights = [8, 4, 2, 4, 4];
+        let weights = [8, 4, 2, 4, 4].map(|w| w * VIEWPORT_WEIGHT_STEP);
         let first = viewport_weighted_plan(area, &limits, &weights, 0, 3).unwrap();
         let mut cursor = area.loc.x;
         for (index, side) in first[..3].iter().enumerate() {
@@ -1400,13 +1404,13 @@ mod tests {
         let normal = SizeLimits::default();
         let minimum = SizeLimits { min: (490, 0).into(), max: (0, 0).into() };
         let limits = [normal, minimum, normal, normal];
-        let weights = [5, 4, 8, 4];
+        let weights = [5, 4, 8, 4].map(|w| w * VIEWPORT_WEIGHT_STEP);
         let plan = viewport_weighted_plan(area, &limits, &weights, 2, 2).unwrap();
         assert_eq!(snap_rect(area, plan[0], normal).unwrap().size.w, 500);
         assert_eq!(snap_rect(area, plan[1], minimum).unwrap().size.w, 500);
         assert_eq!(snap_rect(area, plan[2], normal).unwrap().size.w, 666);
         let (weight, adjusted) = viewport_width_change(area, &limits, &weights, &plan, 2, ViewportWidthChange::Shrink).unwrap();
-        assert_eq!(weight, 7);
+        assert_eq!(weight, 7 * VIEWPORT_WEIGHT_STEP);
         assert_eq!(&adjusted[..2], &plan[..2]);
         assert_eq!(snap_rect(area, adjusted[2], normal).unwrap().size.w, 636);
         let relaxed = viewport_weighted_plan(area, &[normal; 4], &weights, 2, 2).unwrap();
@@ -1419,21 +1423,21 @@ mod tests {
         let area = rect(0, 0, 1000, 600);
         let normal = SizeLimits::default();
         let limits = [normal; 3];
-        let weights = [4; 3];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 3];
         let sides = viewport_weighted_plan(area, &limits, &weights, 0, 2).unwrap();
         let (weight, grown) = viewport_width_change(area, &limits, &weights, &sides, 0, ViewportWidthChange::Grow).unwrap();
-        assert_eq!(weight, 5);
+        assert_eq!(weight, 5 * VIEWPORT_WEIGHT_STEP);
         assert_eq!(snap_rect(area, grown[0], normal).unwrap().size.w, 555);
         assert_eq!(snap_rect(area, grown[1], normal).unwrap().size.w, 445);
-        let (_, reset) = viewport_width_change(area, &limits, &[5, 4, 4], &grown, 0, ViewportWidthChange::Reset).unwrap();
+        let (_, reset) = viewport_width_change(area, &limits, &[5, 4, 4].map(|w| w * VIEWPORT_WEIGHT_STEP), &grown, 0, ViewportWidthChange::Reset).unwrap();
         assert_eq!(reset, sides);
         let minimum = SizeLimits { min: (490, 0).into(), max: (0, 0).into() };
         let constrained = [normal, minimum, normal];
-        assert_eq!(viewport_weighted_plan(area, &constrained, &[5, 4, 4], 0, 2), Some(sides.clone()));
+        assert_eq!(viewport_weighted_plan(area, &constrained, &[5, 4, 4].map(|w| w * VIEWPORT_WEIGHT_STEP), 0, 2), Some(sides.clone()));
         assert!(viewport_width_change(area, &constrained, &weights, &sides, 0, ViewportWidthChange::Grow).is_none());
         let solo = viewport_weighted_plan(area, &limits, &weights, 2, 2).unwrap();
         assert!(viewport_width_change(area, &limits, &weights, &solo, 2, ViewportWidthChange::Shrink).is_none());
-        assert!(viewport_weighted_plan(area, &limits, &[0, 4, 4], 0, 2).is_none());
+        assert!(viewport_weighted_plan(area, &limits, &[0, DEFAULT_VIEWPORT_WEIGHT, DEFAULT_VIEWPORT_WEIGHT], 0, 2).is_none());
     }
 
     #[test]
