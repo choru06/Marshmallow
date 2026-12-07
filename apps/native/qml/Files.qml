@@ -176,8 +176,13 @@ MallowWindow {
             if (root.refreshSelectionPath && !root.host.busy) {
                 const path = root.refreshSelectionPath
                 root.refreshSelectionPath = ""
-                listing.forceLayout()
-                root.restoreSelection(path)
+                // Defer until GridView has consumed the new model; restoring
+                // during the notification can be overwritten by its reset.
+                Qt.callLater(() => {
+                    if (root.host.busy || root.host.currentPath.length === 0) return
+                    listing.forceLayout()
+                    root.restoreSelection(path)
+                })
             } else if (!root.host.busy) {
                 listing.currentIndex = -1
             }
