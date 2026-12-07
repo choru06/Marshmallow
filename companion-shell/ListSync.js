@@ -7,7 +7,7 @@
 // Steps that turn the rows of a keyed list model into `next`, keeping every
 // row whose key stays so views keep its delegate, scroll position and timers.
 function keyedPatch(current, next) {
-    const rows = Array.from(current);
+    let rows = Array.from(current);
     const wanted = Array.from(new Set(next));
     const wantedKeys = new Set(wanted);
     const steps = [];
@@ -58,8 +58,16 @@ function keyedPatch(current, next) {
         if (stationary.has(key)) continue;
         const anchor = index + 1 === wanted.length ? rows.length : rows.indexOf(wanted[index + 1]);
         if (!positions.has(key)) {
-            steps.push({op: "insert", index: anchor, key: key});
-            rows.splice(anchor, 0, key);
+            // A run of new keys is placed at the same anchor in reverse
+            // order. Preserve the single-row step contract, but find the
+            // anchor and rebuild the simulated array only once per run.
+            let first = index;
+            while (first > 0 && !positions.has(wanted[first - 1])) --first;
+            for (let at = index; at >= first; --at)
+                steps.push({op: "insert", index: anchor, key: wanted[at]});
+            if (first === index) rows.splice(anchor, 0, key);
+            else rows = rows.slice(0, anchor).concat(wanted.slice(first, index + 1), rows.slice(anchor));
+            index = first;
         } else {
             const from = rows.indexOf(key);
             const to = anchor - (from < anchor ? 1 : 0);
@@ -93,9 +101,21 @@ function syncKeyed(model, role, keys, values) {
         }
         else if (step.op === "move") model.move(step.from, step.to, 1);
         else {
-            const row = Object.assign({}, values ? values[step.key] : {});
-            row[role] = step.key;
-            model.insert(step.index, row);
+            // Reverse-ordered inserts at one index are one contiguous
+            // range in the final model. Qt accepts an array of row objects
+            // in insert(), issuing one rowsInserted notification.
+            let last = at;
+            while (last + 1 < steps.length && steps[last + 1].op === "insert"
+                    && steps[last + 1].index === step.index) ++last;
+            const inserted = [];
+            for (let i = last; i >= at; --i) {
+                const key = steps[i].key;
+                const row = Object.assign({}, values ? values[key] : {});
+                row[role] = key;
+                inserted.push(row);
+            }
+            model.insert(step.index, inserted.length === 1 ? inserted[0] : inserted);
+            at = last;
         }
     }
     if (!values) return;
