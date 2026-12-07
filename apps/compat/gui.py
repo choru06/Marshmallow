@@ -14,7 +14,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from apps.native.host import AppHost
 from apps.native.core import shell_preferences
 from .core import CompatError
-from .gui_model import ManagerModel, APPROVAL_SECONDS
+from .gui_model import ManagerModel, Approval, PrefixApproval, APPROVAL_SECONDS
 from .gui_launch import ROOT
 
 
@@ -22,6 +22,7 @@ class CompatHost(AppHost):
     changed = Signal()
     completed = Signal(object)
     registered = Signal()
+    prefixCreated = Signal()
 
     def __init__(self, *args, model=None, starter=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -121,6 +122,8 @@ class CompatHost(AppHost):
             return
         try:
             approved = self.model.consume(token)
+            if not isinstance(approved, Approval):
+                raise CompatError("앱 실행 승인이 아닙니다.")
         except CompatError as exc:
             self._clear_approval()
             self._status = str(exc)
@@ -145,6 +148,51 @@ class CompatHost(AppHost):
         self._clear_approval()
         self._start("register", self._register_and_refresh, name, engine, target, prefix)
 
+    def _prefix_and_refresh(self, function, *args):
+        result = function(*args)
+        try:
+            snapshot = self.model.snapshot()
+        except Exception:
+            snapshot = None
+        return result, snapshot
+
+    @Slot(str)
+    def createPrefix(self, name):
+        if self._closed or self.busy or not self._active:
+            return
+        self._clear_approval()
+        self._start("prefix-create", self._prefix_and_refresh, self.model.create_prefix, name)
+
+    @Slot(str, str, str)
+    def preparePrefix(self, name, kind, bin_dir):
+        if self._closed or self.busy or not self._active:
+            return
+        self._clear_approval()
+        row = next((row for row in self._snapshot["prefixes"] if row["name"] == name), None)
+        if row is None or row["state"] != "empty" or kind not in ("bind", "init"):
+            self._status = "새 빈 Wine 환경을 선택하고 목록을 갱신해 주세요."
+            self.changed.emit()
+            return
+        self._prepared_epoch = self._epoch
+        self._start("prepare-prefix", self.model.prepare_prefix, name, kind, bin_dir)
+
+    @Slot(str)
+    def approvePrefix(self, token):
+        if self._closed or self.busy or not self._active:
+            self.cancelApproval()
+            return
+        try:
+            approved = self.model.consume(token)
+            if not isinstance(approved, PrefixApproval):
+                raise CompatError("Wine 환경 작업 승인이 아닙니다.")
+        except CompatError as exc:
+            self._clear_approval()
+            self._status = str(exc)
+            self.changed.emit()
+            return
+        self._clear_approval()
+        self._start("prefix-action", self._prefix_and_refresh, self.model.run_prefix, approved)
+
     @Slot(object)
     def _finish(self, future):
         if self._closed or future is not self._future:
@@ -164,12 +212,12 @@ class CompatHost(AppHost):
                 self._status = ("등록 앱 %d개 · Wine 환경 %d개 · 미확인 기록 %d개"
                                 % (len(result["apps"]), len(result["prefixes"]),
                                    result["invalid_apps"] + result["invalid_prefixes"]))
-            elif kind == "prepare":
+            elif kind in ("prepare", "prepare-prefix"):
                 if self._active and self._prepared_epoch == self._epoch and self.model.clock() < result.deadline:
                     self.model.install(result)
                     self._approval = result.public()
                     self._expiry.start()
-                    self._status = "계획을 확인하고 60초 안에 실행을 승인해 주세요."
+                    self._status = "계획을 확인하고 60초 안에 작업을 승인해 주세요."
                 else:
                     self._status = "실행 계획 승인이 취소되었습니다."
             elif kind == "register":
@@ -181,6 +229,20 @@ class CompatHost(AppHost):
                 else:
                     self._status = "앱 등록 완료. 목록 조회에 실패했습니다. 새로고침해 주세요."
                 self.registered.emit()
+            elif kind in ("prefix-create", "prefix-action"):
+                operation, snapshot = result
+                if snapshot is not None:
+                    self._snapshot = snapshot
+                if kind == "prefix-create":
+                    self._status = "빈 Wine 환경 생성 완료."
+                    self.prefixCreated.emit()
+                elif "returncode" in operation:
+                    self._status = ("초기화 호출 반환 코드 %d · 구조 상태 %s · 실제 앱 동작 미확인"
+                                    % (operation["returncode"], operation["state"]))
+                else:
+                    self._status = "Wine 엔진 연결 완료. 실제 ABI 및 버전 일치 미확인."
+                if snapshot is None:
+                    self._status += " 목록 갱신 실패. 작업을 반복하지 말고 새로고침해 주세요."
             else:
                 # The worker returned only a checked request. Never keep
                 # the GUI busy until the actual application exits.
@@ -205,7 +267,7 @@ class CompatHost(AppHost):
     @Slot(result=bool)
     def requestClose(self):
         if self.busy:
-            self._status = "실행 계획 확인 또는 조회가 진행 중입니다. 완료 후 창을 닫아 주세요."
+            self._status = "진행 중인 호출을 강제로 종료하지 않습니다. 반환 후 창을 닫아 주세요."
             self.changed.emit()
             return False
         self.cancelApproval()
@@ -214,7 +276,7 @@ class CompatHost(AppHost):
     def shutdown(self):
         self._closed = True
         self._clear_approval()
-        # A pending request may finish validation; no detached app is killed.
+        # Do not interrupt a pending prefix operation; detached apps are not killed.
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 
