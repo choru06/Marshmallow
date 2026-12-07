@@ -48,6 +48,10 @@ use wayland_protocols::{
             ext_session_lock_v1::{self, ExtSessionLockV1},
         },
     },
+    wp::keyboard_shortcuts_inhibit::zv1::client::{
+        zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+    },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
         xdg_toplevel::{self, XdgToplevel},
@@ -69,6 +73,9 @@ mod membership_protocol {
 }
 use membership_protocol::marshmallow_window_workspace_manager_v1 as membership;
 
+#[path = "headless/shift_drag.rs"]
+mod shift_drag;
+
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -83,6 +90,10 @@ struct Compositor {
 
 impl Compositor {
     fn start(extra_args: &[&str]) -> Self {
+        Self::start_with(extra_args, |_, _| {})
+    }
+
+    fn start_with(extra_args: &[&str], setup: impl FnOnce(&Path, &mut Command)) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let runtime_dir =
             std::env::temp_dir().join(format!("mm-compositor-test-{}-{id}", std::process::id()));
@@ -90,28 +101,34 @@ impl Compositor {
         fs::create_dir_all(&runtime_dir).expect("create runtime dir");
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
         let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
-        let child = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        let binary = std::env::var_os("MARSHMALLOW_TEST_COMPOSITOR")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_marshmallow-compositor").into());
+        let mut command = Command::new(binary);
+        command
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
             .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
             .args(["--exit-after", "60"])
             .args(extra_args)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
             .env("RUST_LOG", "warn")
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("start compositor");
-        let socket = runtime_dir.join("wayland-test");
+            .stdin(Stdio::null());
+        setup(&runtime_dir, &mut command);
+        let mut compositor = Self {
+            child: command.spawn().expect("start compositor"),
+            socket: runtime_dir.join("wayland-test"),
+            runtime_dir,
+        };
         let deadline = Instant::now() + TIMEOUT;
-        while !socket.exists() {
+        while !compositor.socket.exists() {
+            if let Some(status) = compositor.child.try_wait().expect("check compositor startup") {
+                panic!("compositor exited before opening Wayland socket: {status}");
+            }
             assert!(Instant::now() < deadline, "compositor socket did not appear");
             thread::sleep(Duration::from_millis(20));
         }
-        Self {
-            child,
-            runtime_dir,
-            socket,
-        }
+        compositor
     }
 
     fn connect(&self) -> (Connection, EventQueue<Client>, Client) {
@@ -158,6 +175,7 @@ struct Client {
     shm: Option<WlShm>,
     seat: Option<WlSeat>,
     keyboard: Option<WlKeyboard>,
+    shortcuts_inhibit_manager: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     wm_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
@@ -186,6 +204,9 @@ struct Client {
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
+
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitManagerV1);
+delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitorV1);
 
 impl Client {
     fn global<T: Clone>(value: &Option<T>, name: &str) -> T {
@@ -234,6 +255,9 @@ impl Dispatch<WlRegistry, ()> for Client {
         };
         match interface.as_str() {
             "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                state.shortcuts_inhibit_manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
@@ -471,15 +495,17 @@ fn create_toplevel(client: &Client, qh: &QueueHandle<Client>, title: &str) -> To
 
 /// Initial commit, ack of the first configure, then a buffer: the window maps.
 fn map_toplevel(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), argb: u32) {
-    let qh = queue.handle();
     client.xdg_configure = None;
     window.surface.commit();
     wait_until(queue, client, "initial xdg configure", |c| c.xdg_configure.is_some());
-    if let Some((xdg_surface, serial)) = client.xdg_configure.take() {
-        assert_eq!(xdg_surface, window.xdg_surface);
-        xdg_surface.ack_configure(serial);
-    }
-    let buffer = client.buffer(&qh, size.0, size.1, argb);
+    commit_toplevel_buffer(client, &queue.handle(), window, size, argb);
+}
+
+fn commit_toplevel_buffer(client: &mut Client, qh: &QueueHandle<Client>, window: &Toplevel, size: (i32, i32), argb: u32) {
+    let (xdg_surface, serial) = client.xdg_configure.take().expect("xdg configure");
+    assert_eq!(xdg_surface, window.xdg_surface);
+    xdg_surface.ack_configure(serial);
+    let buffer = client.buffer(qh, size.0, size.1, argb);
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.damage_buffer(0, 0, size.0, size.1);
     window.surface.commit();

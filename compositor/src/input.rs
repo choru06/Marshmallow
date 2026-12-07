@@ -100,6 +100,12 @@ impl State {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        let old_shift_mode = if self.drag_snap.is_some() && self.config.drag_snap_zones {
+            let mods = keyboard.modifier_state();
+            Some(mods.shift && !mods.ctrl && !mods.alt && !mods.logo)
+        } else {
+            None
+        };
         let serial = SERIAL_COUNTER.next_serial();
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
@@ -147,6 +153,16 @@ impl State {
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
+        // Modifier-only changes must repaint the stationary pointer's preview.
+        // Read after keyboard.input so the preview and button release use
+        // the same live seat state; do not intercept the modifier itself.
+        if let Some(before) = old_shift_mode {
+            let mods = keyboard.modifier_state();
+            let after = mods.shift && !mods.ctrl && !mods.alt && !mods.logo;
+            if before != after {
+                self.needs_redraw = true;
+            }
+        }
         if let Some(Some(action)) = action {
             self.run_action(action);
         }
