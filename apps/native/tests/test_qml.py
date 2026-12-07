@@ -2072,6 +2072,49 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(stored(first), "외부")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_follow_shell_reuses_identical_initial_snapshot_but_not_changed_settings(self):
+        from unittest.mock import patch
+        from apps.native.core import shell_preferences
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text(json.dumps(dict(schemaVersion=5, flavour="Mint",
+                appearanceMode="light", fontChoice="system", graphicsOnBattery=False)), encoding="utf-8")
+            initial = shell_preferences(path, strict=True)
+            initial["radius"] = 28
+            host = make_host("gallery", **initial)
+            before = host.theme
+            with patch.object(host, "_snapshot", wraps=host._snapshot) as snapshot:
+                host.follow_shell(path, overrides={"radius": 28}, initial_preferences=initial)
+                self.assertEqual(snapshot.call_count, 0)
+                self.assertEqual(host.theme, before)
+                path.write_text(json.dumps(dict(schemaVersion=5, flavour="Cream",
+                    appearanceMode="dark", fontChoice="system")), encoding="utf-8")
+                host.reload_shell()
+                self.assertEqual(snapshot.call_count, 1)
+                self.assertEqual(host.theme["flavour"], "Cream")
+                self.assertEqual(host.theme["radius"], 28)
+                self.assertTrue(host.theme["dark"])
+            # A settings change between construction and watcher registration
+            # must never be skipped.
+            other = make_host("gallery", **initial)
+            with patch.object(other, "_snapshot", wraps=other._snapshot) as snapshot:
+                other.follow_shell(path, overrides={"radius": 28}, initial_preferences=initial)
+                self.assertEqual(snapshot.call_count, 1)
+                self.assertEqual(other.theme["flavour"], "Cream")
+                self.assertTrue(other.theme["dark"])
+
+    def test_battery_probe_is_only_needed_for_opt_in_graphics_policy(self):
+        from unittest.mock import patch
+        with patch("apps.native.host.on_battery", return_value=True) as battery:
+            host = make_host("gallery", appearance_settings={"fontChoice": "system",
+                "graphicsQuality": "detail", "graphicsOnBattery": False})
+            battery.assert_not_called()
+            self.assertEqual(host.theme["effectiveGraphicsQuality"], "detail")
+            host._appearance_settings["graphicsOnBattery"] = True
+            self.assertTrue(host.selectTheme("Mint", False, 16, False))
+            battery.assert_called_once()
+            self.assertEqual(host.theme["effectiveGraphicsQuality"], "simple")
+
     def test_live_shell_theme_atomic_replace_preserves_input_and_overrides(self):
         self.load("gallery", reduced_motion=False)
         field = self.item("sampleField")

@@ -574,3 +574,24 @@ Loader를 활성화하고, 최초 실행 이후에는 전송 객체를 유지한
 node --test tests/test_profile_launch_queue.js tests/test_app_lab_transport.js
 python3 -B tests/shell_components.py --require-runtime --suite app_lab --suite shared_profile_launcher --suite lab_integration
 ```
+
+
+## 네이티브 앱 시작 — 중복 테마 계산 제거
+
+계산기·갤러리·메모·작업 관리자·파일 관리자의 CLI는 초기 shell_preferences로
+호스트를 생성한 뒤 감시기를 연결하면서 설정을 다시 읽는다. 두 번째 엄격한 읽기는
+유지하여 설정의 원자적 교체를 놓치지 않되, 동일한 설정 및 CLI override인 경우
+이미 계산된 스냅샷(색상·대비·모션·글꼴·재질)을 그대로 사용한다. 이후 감시기 및
+주기적 갱신은 기존처럼 스냅샷을 계산한다. 배터리 절전 그래픽 정책이 명시적으로
+켜진 경우에만 sysfs 전원 조회를 수행한다. 색상 대비 복구에서는 스냅샷당 최대
+512개 색의 휘도를 재사용하며 기존 반올림, 대비 임계값 및 첫 유효 단계는 그대로다.
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_follow_shell_reuses_identical_initial_snapshot_but_not_changed_settings apps.native.tests.test_qml.QmlTests.test_battery_probe_is_only_needed_for_opt_in_graphics_policy -v
+```
+
+로컬 Python 합성 검사: 임의 색 1,024개 팔레트(라이트/다크 × 4.5/7 대비)에서
+기존과 동일한 복구 결과를 확인했다. 5회 교차 실행 중앙값 1.866→1.550초(약 1.20배).
+이는 대비 복구 함수의 CPU 시간뿐이며 네이티브 앱 시작/첫 페인트의 실측은 아니다.
+Qt 런타임이 없는 환경에서는 위 QML 회귀와 전체 로딩 100배 목표를 검증하지 못했다.

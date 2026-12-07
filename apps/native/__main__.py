@@ -66,7 +66,7 @@ def _run(options):
     preferences.update(overrides)
     host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
     try:
-        host.follow_shell(overrides=overrides)
+        host.follow_shell(overrides=overrides, initial_preferences=preferences)
         engine, url = create_engine(options.app, host)
         warnings = []
         if options.check_runtime:

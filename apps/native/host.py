@@ -121,7 +121,9 @@ class AppHost(QObject):
         if quality not in ("simple", "balanced", "detail"):
             quality = "balanced"
         accessibility = theme["highContrast"] or options.get("reduceTransparency") is True
-        effective = effective_graphics_quality(quality, options.get("graphicsOnBattery"), on_battery())
+        # The power reading cannot affect the policy unless explicitly enabled.
+        simplify = options.get("graphicsOnBattery")
+        effective = effective_graphics_quality(quality, simplify, on_battery() if simplify is True else False)
         theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
                      reduceTransparency=options.get("reduceTransparency") is True,
                      materialEffectsAllowed=not accessibility and effective != "simple",
@@ -138,7 +140,7 @@ class AppHost(QObject):
                              ("controlSurface", "controlFxOpacity")):
             theme[key] = material_opacity(theme[surface], (theme["ink"], theme["muted"]))
 
-    def follow_shell(self, path=None, overrides=None):
+    def follow_shell(self, path=None, overrides=None, *, initial_preferences=None):
         """Observe atomic writes without modifying the shell's settings."""
         if self._shell_overrides is not None:
             raise RuntimeError("Already following shell preferences")
@@ -156,13 +158,19 @@ class AppHost(QObject):
         self._shell_clock.timeout.connect(self.reload_shell)
         self._shell_clock.start()
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._schedule_shell_reload)
-        self.reload_shell()
+        # The CLI already constructed this host from initial_preferences. Still
+        # attach watches and re-read strictly to catch atomic replacement during
+        # startup; only skip the duplicate snapshot when the reads match.
+        self._reload_shell(initial_preferences)
 
     def _schedule_shell_reload(self, *_):
         self._shell_debounce.start()
 
     @Slot()
     def reload_shell(self):
+        self._reload_shell()
+
+    def _reload_shell(self, initial_preferences=None):
         if self._shell_overrides is None:
             return
         for path in (self._shell_path.parent, self._shell_path):
@@ -174,6 +182,8 @@ class AppHost(QObject):
         if prefs is None:
             return  # Keep last good snapshot on missing, partial or newer schema.
         prefs.update(self._shell_overrides)
+        if initial_preferences is not None and prefs == initial_preferences:
+            return
         old_motion, old_appearance = self._motion_settings, self._appearance_settings
         self._motion_settings = dict(prefs.get("motion_settings", {}))
         self._appearance_settings = dict(prefs.get("appearance_settings", {}))
