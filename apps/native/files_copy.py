@@ -20,7 +20,7 @@ def check_cancel(cancel):
 
 
 def copy_file(source, expected, destination, destination_id, cancel, progress=None):
-    """Copy bytes only; return whether temporary staging was cleaned up."""
+    """Copy bytes only; return whether staging cleanup and directory sync succeeded."""
     if not os.path.isabs(source) or not os.path.isabs(destination):
         raise ValueError('absolute paths required')
     name = os.path.basename(source)
@@ -111,4 +111,11 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             # cleanup failed; the caller can show an explicit warning.
             if not cleaned and not published:
                 raise OSError('copy staging cleanup failed')
+        # The file data is synced before publication, but the new directory
+        # entry and staging removal need their own durability barrier.
+        # Once published, report a warning rather than undoing the copy.
+        try:
+            os.fsync(dst)
+        except OSError:
+            return False
         return cleaned
