@@ -34,6 +34,7 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
     start = clock()
     visited, dirs = set(), set()
     files, children = [], []
+    logical_files, logical_children = [], []
     counters = dict(entries=0, errors=0, links=0, mounts=0, duplicates=0, special=0, depth=0)
     reason = ''
     root = os.fstat(fd)
@@ -52,10 +53,10 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
             reason = 'time-limit'
         return bool(reason)
 
-    def keep(heap, row):
+    def keep(heap, row, metric):
         nonlocal sequence
         sequence += 1
-        value = (row['allocated'], sequence, row)
+        value = (row[metric], sequence, row)
         if len(heap) < MAX_ROWS:
             heapq.heappush(heap, value)
         elif value[:2] > heap[0][:2]:
@@ -108,14 +109,18 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
                                     continue
                                 visited.add(ident)
                             a, l = info.st_blocks * 512, info.st_size
-                            keep(files, dict(path=str(target), name=name, allocated=a, logical=l, directory=False))
+                            row = dict(path=str(target), name=name, allocated=a, logical=l, directory=False)
+                            keep(files, row, 'allocated')
+                            keep(logical_files, row, 'logical')
                         else:
                             counters['special'] += 1
                             continue
                         allocated += a
                         logical += l
                         if depth == 0:
-                            keep(children, dict(path=str(target), name=name, allocated=a, logical=l, directory=is_dir))
+                            row = dict(path=str(target), name=name, allocated=a, logical=l, directory=is_dir)
+                            keep(children, row, 'allocated')
+                            keep(logical_children, row, 'logical')
                     except OSError:
                         counters['errors'] += 1
         except OSError:
@@ -123,11 +128,15 @@ def scan(path, cancelled=lambda: False, clock=time.monotonic):
         return allocated, logical
 
     try:
-        allocated, logical = walk(fd, path, 0)
+        allocated, logical = (0, 0) if stop() else walk(fd, path, 0)
     finally:
         os.close(fd)
     rows = [r for _, _, r in sorted(children, reverse=True)]
+    logical_rows = [r for _, _, r in sorted(logical_children, reverse=True)]
     return dict(path=str(path), allocated=allocated, logical=logical, children=rows,
                 other=max(0, allocated-sum(r['allocated'] for r in rows)),
-                files=[r for _, _, r in sorted(files, reverse=True)], counters=counters,
+                files=[r for _, _, r in sorted(files, reverse=True)],
+                logicalChildren=logical_rows,
+                logicalFiles=[r for _, _, r in sorted(logical_files, reverse=True)],
+                logicalOther=max(0, logical-sum(r['logical'] for r in logical_rows)), counters=counters,
                 reason=reason, complete=not reason and not counters['errors'] and not counters['depth'])

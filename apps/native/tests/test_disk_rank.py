@@ -1,0 +1,58 @@
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from apps.native.disk_scan import scan
+
+
+class DiskRankTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_independent_top_lists_and_remainders(self):
+        dense = self.root / 'dense'
+        dense.write_bytes(b'x' * 8192)
+        sparse = self.root / 'sparse'
+        with sparse.open('wb') as stream:
+            stream.truncate(8 * 1024 * 1024)
+        if dense.stat().st_blocks <= sparse.stat().st_blocks:
+            self.skipTest('filesystem does not distinguish sparse allocation')
+        with patch('apps.native.disk_scan.MAX_ROWS', 1):
+            result = scan(self.root)
+        self.assertEqual(result['children'][0]['name'], 'dense')
+        self.assertEqual(result['files'][0]['name'], 'dense')
+        self.assertEqual(result['logicalChildren'][0]['name'], 'sparse')
+        self.assertEqual(result['logicalFiles'][0]['name'], 'sparse')
+        self.assertEqual(result['logicalOther'], 8192)
+        self.assertEqual(result['other'], sparse.stat().st_blocks * 512)
+
+    def test_nested_logical_order_and_duplicate_counts(self):
+        a = self.root / 'a'
+        b = self.root / 'b'
+        a.mkdir()
+        b.mkdir()
+        (a / 'small').write_bytes(b'x' * 100)
+        (b / 'large').write_bytes(b'x' * 200)
+        os.link(b / 'large', b / 'duplicate')
+        result = scan(self.root)
+        self.assertEqual(result['logical'], 300)
+        self.assertEqual([r['name'] for r in result['logicalChildren']], ['b', 'a'])
+        self.assertEqual([r['logical'] for r in result['logicalFiles']], [200, 100])
+        self.assertEqual(result['logicalOther'], 0)
+
+    def test_empty_cancel_and_partial_rankings(self):
+        result = scan(self.root, lambda: True)
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['reason'], 'cancelled')
+        self.assertEqual(result['logicalChildren'], [])
+        for i in range(4):
+            (self.root / str(i)).write_bytes(b'x' * 100)
+        with patch('apps.native.disk_scan.MAX_ENTRIES', 2):
+            result = scan(self.root)
+        self.assertFalse(result['complete'])
+        self.assertEqual(result['reason'], 'entry-limit')
+        self.assertEqual(sum(r['logical'] for r in result['logicalChildren']) + result['logicalOther'], result['logical'])
+        self.assertEqual(len(result['logicalFiles']), 2)

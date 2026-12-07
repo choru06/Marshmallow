@@ -63,7 +63,11 @@ class DiskHost(AppHost):
 
     @Slot(int, result=bool)
     def drillDisk(self, index):
-        rows = self._result.get('children', [])
+        return self.drillDiskRank(index, False)
+
+    @Slot(int, bool, result=bool)
+    def drillDiskRank(self, index, logical):
+        rows = self._result.get('logicalChildren' if logical else 'children', [])
         if not 0 <= index < len(rows) or not rows[index]['directory']:
             return False
         return self._start(rows[index]['path'])
@@ -97,6 +101,7 @@ class DiskHost(AppHost):
                 return [dict(r, path=display(r['path']), name=display(r['name'])) for r in result[key]]
             self._result = result
             self._view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
+                              logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
                               hasParent=Path(result['path']).parent != Path(result['path']))
             self.diskChanged.emit()
             self._message('')

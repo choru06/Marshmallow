@@ -13,7 +13,11 @@ MallowWindow {
     readonly property var result: host.diskResult
     readonly property bool hasResult: !!result.path
     property bool largest: false
-    readonly property var rows: hasResult ? (largest ? result.files : result.children) : []
+    property bool logicalMode: false
+    readonly property string metric: logicalMode ? "logical" : "allocated"
+    readonly property real total: hasResult ? Number(result[metric]) : 0
+    readonly property var childRows: hasResult ? (logicalMode ? result.logicalChildren : result.children) : []
+    readonly property var rows: hasResult ? (largest ? (logicalMode ? result.logicalFiles : result.files) : childRows) : []
     readonly property var reasons: ({
         "cancelled": qsTr("사용자 중단"), "entry-limit": qsTr("항목 한도"),
         "time-limit": qsTr("시간 한도")
@@ -136,8 +140,9 @@ MallowWindow {
                     id: breakdown
                     theme: root.theme
                     Layout.fillWidth: true
-                    rows: root.result.children || []
-                    total: root.result.allocated || 0
+                    rows: root.childRows
+                    metric: root.metric
+                    total: root.total
                     formatBytes: root.bytes
                 }
                 MallowLabel {
@@ -145,7 +150,29 @@ MallowWindow {
                     Layout.fillWidth: true
                     font.pixelSize: root.theme.caption
                     text: root.detail()
+                    maximumLineCount: root.width >= 640 ? 2 : 1
+                    elide: Text.ElideRight
+                    Accessible.name: root.detail()
                 }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "diskAllocatedMode"
+                text: qsTr("할당량")
+                primary: !root.logicalMode
+                Layout.fillWidth: true
+                onClicked: { root.logicalMode = false; list.positionViewAtBeginning() }
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "diskLogicalMode"
+                text: qsTr("논리 크기")
+                primary: root.logicalMode
+                Layout.fillWidth: true
+                onClicked: { root.logicalMode = true; list.positionViewAtBeginning() }
             }
         }
         RowLayout {
@@ -171,7 +198,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             visible: root.hasResult
-            text: qsTr("할당량 기준 상위 %1개 · %2").arg(root.rows.length)
+            text: qsTr("%1 기준 상위 %2개 · %3").arg(root.logicalMode ? qsTr("논리 크기") : qsTr("할당량")).arg(root.rows.length)
                 .arg(root.largest ? qsTr("전체 하위 파일") : qsTr("직접 하위 항목"))
             font.pixelSize: root.theme.caption
         }
@@ -196,7 +223,7 @@ MallowWindow {
                 height: Math.max(66, implicitHeight)
                 text: root.largest ? modelData.path : modelData.name
                 Accessible.name: (modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일: ")) + text
-                    + " · " + root.bytes(modelData.allocated)
+                    + " · " + root.bytes(modelData[root.metric])
                 enabled: !root.host.diskBusy && modelData.directory && !root.largest
                 contentItem: ColumnLayout {
                     spacing: 3
@@ -211,7 +238,7 @@ MallowWindow {
                     Text {
                         Layout.fillWidth: true
                         text: qsTr("%1 할당 · %2 논리 · %3%").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
-                            .arg((root.result.allocated > 0 ? entry.modelData.allocated / root.result.allocated * 100 : 0).toFixed(1))
+                            .arg((root.total > 0 ? entry.modelData[root.metric] / root.total * 100 : 0).toFixed(1))
                         textFormat: Text.PlainText
                         color: root.theme.muted
                         font.pixelSize: root.theme.caption
@@ -224,14 +251,14 @@ MallowWindow {
                         radius: 2
                         Rectangle {
                             height: parent.height
-                            width: parent.width * (root.result.allocated > 0 ? Math.min(1, entry.modelData.allocated / root.result.allocated) : 0)
+                            width: parent.width * (root.total > 0 ? Math.min(1, entry.modelData[root.metric] / root.total) : 0)
                             color: !root.largest && entry.index < 8 ? breakdown.shades[entry.index % breakdown.shades.length] : root.theme.accent
                             opacity: !root.largest && entry.index >= 4 && entry.index < 8 ? 0.65 : 1
                             radius: 2
                         }
                     }
                 }
-                onClicked: root.host.drillDisk(index)
+                onClicked: root.host.drillDiskRank(index, root.logicalMode)
             }
         }
         MallowLabel {

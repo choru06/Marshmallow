@@ -2,63 +2,107 @@ import QtQuick
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
 
-ColumnLayout {
+RowLayout {
     id: panel
     required property var theme
     required property var rows
     required property real total
+    required property string metric
     required property var formatBytes
     readonly property var segments: rows.slice(0, 8)
-    readonly property real remaining: Math.max(0, total-segments.reduce((s, r) => s+r.allocated, 0))
+    readonly property real remaining: Math.max(0, total-segments.reduce((s, r) => s+Number(r[metric]), 0))
     readonly property var shades: [theme.accent, theme.ink, theme.muted, theme.tint]
-    spacing: 4
-    MallowLabel {
-        theme: panel.theme
-        text: qsTr("할당량 비중 · 상위 8개와 기타")
-        Layout.fillWidth: true
-    }
-    Rectangle {
-        id: bar
-        Layout.fillWidth: true
-        Layout.preferredHeight: 28
-        color: panel.theme.view
-        radius: 6
-        clip: true
+    spacing: 8
+
+    onSegmentsChanged: ring.requestPaint()
+    onTotalChanged: ring.requestPaint()
+    onMetricChanged: ring.requestPaint()
+    onShadesChanged: ring.requestPaint()
+    onRemainingChanged: ring.requestPaint()
+
+    Canvas {
+        id: ring
+        objectName: "diskRing"
+        Layout.preferredWidth: 104
+        Layout.preferredHeight: 104
         Accessible.role: Accessible.StaticText
-        Accessible.name: qsTr("상위 항목과 기타의 할당량 비중: %1").arg(panel.segments.map(r => r.name + " " + (panel.total > 0 ? r.allocated / panel.total * 100 : 0).toFixed(1) + "%").join(", "))
-        Row {
-            anchors.fill: parent
-            Repeater {
-                model: panel.total > 0 ? panel.segments : []
-                Rectangle {
-                    required property var modelData
-                    required property int index
-                    width: bar.width * modelData.allocated / panel.total
-                    height: bar.height
-                    color: panel.shades[index % panel.shades.length]
-                    opacity: index >= 4 ? 0.65 : 1
-                    Text {
-                        anchors.centerIn: parent
-                        visible: parent.width >= 24
-                        text: String(parent.index + 1)
-                        color: parent.index % panel.shades.length === 0 ? panel.theme.onAccent : parent.index % panel.shades.length === 1 ? panel.theme.window : panel.theme.ink
-                        font.pixelSize: panel.theme.caption
-                        font.bold: true
-                    }
+        Accessible.name: qsTr("용량 비중: %1 · 기타 %2").arg(panel.segments.map(r => r.name + " " + (panel.total > 0 ? r[panel.metric] / panel.total * 100 : 0).toFixed(1) + "%").join(", ")).arg(panel.formatBytes(panel.remaining))
+        onAvailableChanged: if (available) requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            if (!ctx) return
+            ctx.clearRect(0, 0, width, height)
+            const cx = width/2, cy = height/2
+            const thick = 16
+            const radius = Math.min(width,height)/2-thick/2-2
+            if (radius <= 0) return
+            ctx.lineWidth = thick
+            ctx.lineCap = "butt"
+            ctx.globalAlpha = 1
+            ctx.strokeStyle = panel.theme.tint
+            ctx.beginPath()
+            ctx.arc(cx,cy,radius,0,2*Math.PI)
+            ctx.stroke()
+            if (panel.total <= 0) return
+            let angle = -Math.PI/2
+            const last = angle+2*Math.PI
+            for (let i=0; i<panel.segments.length; i++) {
+                const fraction = Math.max(0,Number(panel.segments[i][panel.metric])/panel.total)
+                const end = Math.min(last,angle+fraction*2*Math.PI)
+                if (end <= angle) continue
+                ctx.strokeStyle = panel.shades[i % panel.shades.length]
+                ctx.globalAlpha = i >= 4 ? 0.65 : 1
+                ctx.beginPath()
+                ctx.arc(cx,cy,radius,angle,end)
+                ctx.stroke()
+                ctx.globalAlpha = 1
+                if (end-angle >= 0.43) {
+                    const middle = (angle+end)/2
+                    ctx.font = "bold 11px sans-serif"
+                    ctx.textAlign = "center"
+                    ctx.textBaseline = "middle"
+                    ctx.fillStyle = i % panel.shades.length === 0 ? panel.theme.onAccent
+                        : i % panel.shades.length === 1 ? panel.theme.window : panel.theme.ink
+                    ctx.fillText(String(i+1),cx+radius*Math.cos(middle),cy+radius*Math.sin(middle))
                 }
-            }
-            Rectangle {
-                width: panel.total > 0 ? bar.width * panel.remaining / panel.total : 0
-                height: bar.height
-                color: panel.theme.card
-                border.color: panel.theme.tint
+                angle = end
             }
         }
+        Text {
+            anchors.centerIn: parent
+            width: 66
+            horizontalAlignment: Text.AlignHCenter
+            text: panel.total > 0 ? panel.formatBytes(panel.total) : "—"
+            textFormat: Text.PlainText
+            font.pixelSize: panel.theme.caption
+            font.bold: true
+            color: panel.theme.ink
+            elide: Text.ElideRight
+        }
     }
-    MallowLabel {
-        theme: panel.theme
+
+    ColumnLayout {
         Layout.fillWidth: true
-        text: panel.total > 0 ? qsTr("기타 %1 · %2%").arg(panel.formatBytes(panel.remaining)).arg((panel.remaining/panel.total*100).toFixed(1))
-            : qsTr("할당량이 0이거나 아직 결과가 없습니다.")
+        Layout.minimumWidth: 0
+        spacing: 4
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: panel.metric === "logical" ? qsTr("논리 크기 비중") : qsTr("할당량 비중")
+            heading: true
+        }
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: qsTr("상위 8개 · 번호는 하위 항목 목록과 대응")
+        }
+        MallowLabel {
+            theme: panel.theme
+            Layout.fillWidth: true
+            text: panel.total > 0 ? qsTr("기타 %1 · %2%").arg(panel.formatBytes(panel.remaining)).arg((panel.remaining/panel.total*100).toFixed(1))
+                : qsTr("크기가 0이거나 아직 결과가 없습니다.")
+        }
     }
 }
