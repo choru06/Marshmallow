@@ -58,3 +58,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Overview text
+
+The compositor embeds Marshmallow's existing `data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf` (NAVER / NAVER Cultural Foundation). Its original copyright and SIL Open Font License text are in the adjacent `LICENSE-NanumSquareRound.txt`; include that notice when redistributing the compositor binary containing this font. `fontdue` (MIT OR Apache-2.0) and `ttf-parser` (MIT OR Apache-2.0) are separately licensed Cargo dependencies, pinned in Cargo.lock. No new font file is introduced.

@@ -414,7 +414,7 @@ fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize,
         workspaces.push((n + 1, rect((w - strip_width) / 2 + i64::from(n) * (tab_width + tab_gap), margin, tab_width, tab_height)?));
     }
     let header_y = margin + tab_height + gap;
-    let search = if h >= 240 {
+    let search = if h >= 240 && w >= 240 {
         Some(rect(margin, header_y, w - 2 * margin, 28)?)
     } else if searching { return None; } else { None };
     let grid_top = header_y + if search.is_some() { 28 + gap } else { 0 };
@@ -774,7 +774,7 @@ mod tests {
     #[test]
     fn non_card_drag_and_invalid_coordinates_cannot_commit() {
         let p = (100.0, 100.0).into();
-        for origin in [Hit::Workspace(2), Hit::Next, Hit::Previous, Hit::Dismiss, Hit::EnterWorkspace] {
+        for origin in [Hit::Workspace(2), Hit::Next, Hit::Previous, Hit::Dismiss, Hit::EnterWorkspace, Hit::Search] {
             let mut press = Press::new(origin, p);
             assert_eq!(press.release(1), Some(Release::Activate(origin)));
             press.advance((101.0, 100.0).into(), Hit::Window(1));

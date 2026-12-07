@@ -707,6 +707,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pixman_renders_cached_title_pixels_and_damages_changed_text() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (320, 100).into();
+        let rect = Rectangle::new((20, 12).into(), (180, 22).into());
+        let scale = Scale::from(1.25);
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.25, Transform::Normal);
+        let mut first = Vec::new();
+        append_label(&mut renderer, &mut first, &paint, 0, "Blender 캐릭터", rect, scale);
+        assert_eq!(first.len(), 1);
+        let mut cached = Vec::new();
+        append_label(&mut renderer, &mut cached, &paint, 0, "Blender 캐릭터", rect, scale);
+        assert_eq!(first[0].id(), cached[0].id());
+        let geo = first[0].geometry(scale);
+        {
+            let mut fb = renderer.bind(&mut target).unwrap();
+            let clear = Color32F::new(0.0, 0.0, 0.0, 1.0);
+            let initial = tracker.render_output(&mut renderer, &mut fb, 0, &first, clear).unwrap();
+            assert!(initial.damage.is_some());
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+            let pixels = renderer.map_texture(&mapping).unwrap();
+            let mut visible = 0;
+            for y in 0..size.h {
+                for x in 0..size.w {
+                    let p = ((y * size.w + x) * 4) as usize;
+                    if pixels[p..p+3].iter().any(|&c| c != 0) {
+                        assert!(x >= geo.loc.x && x < geo.loc.x + geo.size.w);
+                        assert!(y >= geo.loc.y && y < geo.loc.y + geo.size.h);
+                        visible += 1;
+                    }
+                }
+            }
+            assert!(visible > 0);
+        }
+        let mut changed = Vec::new();
+        append_label(&mut renderer, &mut changed, &paint, 0, "Krita", rect, scale);
+        assert_eq!(changed.len(), 1);
+        assert_ne!(first[0].id(), changed[0].id());
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let result = tracker.render_output(&mut renderer, &mut fb, 1, &changed,
+            Color32F::new(0.0, 0.0, 0.0, 1.0)).unwrap();
+        assert!(result.damage.is_some());
+    }
+
+    #[test]
     fn thumbnail_reveal_scales_large_and_small_windows_without_moving_center() {
         let target = Rectangle::new((-17, 31).into(), (301, 177).into());
         for (w, h) in [(100, 60), (1200, 800)] {

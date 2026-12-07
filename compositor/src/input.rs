@@ -160,7 +160,7 @@ impl State {
                     Some(Action::OverviewSearchEdit(if modifiers.ctrl { crate::overview::SearchEdit::Clear } else { crate::overview::SearchEdit::Backspace }))
                 } else if !searching && has("slash") && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
                     Some(Action::OverviewSearch)
-                } else if let Some(workspace) = (!searching).then(|| ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key))).flatten() {
+                } else if let Some(workspace) = (!searching || (modifiers.ctrl && modifiers.shift)).then(|| ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key))).flatten() {
                     Some(if modifiers.shift { Action::OverviewMove(workspace as u8 + 1) }
                         else { Action::OverviewWorkspace(workspace as u8 + 1) })
                 } else if has("Return") || has("KP_Enter") {
