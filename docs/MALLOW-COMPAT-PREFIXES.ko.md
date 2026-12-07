@@ -9,6 +9,7 @@
     python3 -B -m apps.compat prefix detail graphics
     python3 -B -m apps.compat prefix plan-init graphics
     python3 -B -m apps.compat prefix init graphics
+    python3 -B -m apps.compat prefix wait graphics --seconds 4
 
 create는 빈 0700 디렉터리만 만들며 Wine이 없어도 가능하다. detail의 path를 기존 plan/run 및 catalog add의 --prefix에 전달한다. plan-init은 읽기 전용으로 wineboot --init과 WINEPREFIX를 보여 준다. init만 사용자 권한으로 실제 초기화를 요청한다. 기존 앱 등록과 외부 Wine prefix를 변경하거나 이전하지 않는다.
 
@@ -21,6 +22,12 @@ Wine의 시스템 기본 ABI를 사용하며 초기화할 때 상속된 WINEARCH
 - empty, layout-present, partial-or-unknown의 세 가지 구조 상태만 표시. drive_c 및 두 registry 파일 존재/형식/소유자 확인은 가벼운 힌트다. running, idle, ready 판단이 아니다. 내부 전체 트리 순회, 백그라운드 scan, daemon 및 timer 없음.
 - 초기화는 빈 관리 환경에서만 가능하며 cooperating Mallow Compat 호출의 디렉터리 exclusive flock으로 동시 초기화를 거부한다. 기존 core.execute의 관리 환경 Wine 호출은 shared flock을 획득하고 layout-present 확인 후 실행한다. 빈/부분 관리 환경은 일반 실행으로 묵시 초기화하지 않으며 관리 환경의 하위 폴더도 별도 prefix로 실행하지 않는다. 외부 prefix의 기존 실행 경로는 유지. 잠금은 호출한 프로세스가 반환할 때까지이며 분리된 모든 Wine 프로세스나 외부 도구와의 완전한 상호 배제는 아님. 시작 실패, 취소, 부분 생성 이후 자동 재실행/정리/강제 종료하지 않는다. 부분 데이터는 보존하고 새 이름의 환경 또는 별도 사용자 검토를 안내한다.
 - Wine prefix는 앱 설정 분리이지 보안 sandbox가 아니다. Wine의 호스트 파일 접근 및 기존 Z: 매핑 제한을 보장하지 않는다. 자동 초기화, 자동 업데이트, 강제 wineserver 종료, 시스템 전원 설정 변경 없음.
+
+## 자연 종료 대기 (Phase 0.5)
+
+prefix wait는 초기화/일반 실행과 같은 exclusive flock을 잡아 협력 호출이 진행 중이면 managed-invocation-active로 즉시 반환한다. 구조가 확인된 관리 환경에서만 시스템 wineserver --wait를 WINEPREFIX로 지정하여 1~30초 명시적 대기한다. timeout 시 생성한 대기 helper만 종료하며 기존 wineserver나 앱을 kill하지 않는다. 파일/엔진 identity 재검증. 반환 0은 upstream 대기 명령 반환 사실만 의미하고 safe_to_backup은 항상 false. 다른 Wine 버전/loader, 외부 실행 및 새로운 writer를 배제하지 않는다. 시스템 기본 Wine으로 만든 관리 환경을 대상으로 하며 실제 다른 버전의 서버와 호환 확인은 남아 있다. 서버 경로/락 파일에 대한 upstream 자체 접근이 있을 수 있다. 자동 대기나 종료를 하지 않는다.
+
+참조: https://man.archlinux.org/man/wineserver.1.en
 
 ## 후속 검증 및 개발
 

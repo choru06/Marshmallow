@@ -10,9 +10,11 @@ import stat
 import subprocess
 
 from .core import CompatError, command, guarded_plan, validate_plan_identity
+from .inventory import bounded_query
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MAX_ENTRIES = 4096
+MAX_WAIT_SECONDS = 30
 MARKERS = {"drive_c": "directory", "system.reg": "file", "user.reg": "file"}
 
 
@@ -51,6 +53,14 @@ def prefix_state(fd):
                 or (kind == "file" and not stat.S_ISREG(info.st_mode)):
             return "partial-or-unknown"
     return "layout-present"
+
+
+def wine_environment(path):
+    env = os.environ.copy()
+    for key in ("WINEARCH", "WINELOADER", "WINESERVER", "WINEDLLPATH", "WINEDLLOVERRIDES"):
+        env.pop(key, None)
+    env["WINEPREFIX"] = path
+    return env
 
 
 class PrefixManager:
@@ -195,12 +205,7 @@ class PrefixManager:
                 validate_plan_identity(plan)
                 if prefix_state(fd) != "empty" or self.checked_path(root_fd, fd, name) != dict(plan.environment)["WINEPREFIX"]:
                     raise CompatError("초기화 대상을 다시 확인해 주세요.")
-                env = os.environ.copy()
-                # Let the installed Wine choose its supported default ABI.
-                # Avoid inherited architecture/loader/server/prefix overrides.
-                for key in ("WINEARCH", "WINELOADER", "WINESERVER", "WINEDLLPATH", "WINEDLLOVERRIDES"):
-                    env.pop(key, None)
-                env.update(dict(plan.environment))
+                env = wine_environment(dict(plan.environment)["WINEPREFIX"])
                 try:
                     result = subprocess.run(plan.argv, env=env, shell=False, check=False)
                 except OSError as exc:
@@ -209,6 +214,44 @@ class PrefixManager:
                 return {"name": name, "returncode": result.returncode, "state": state,
                         "verification": "invocation-returned",
                         "warning": "초기화 명령 결과와 파일 구조만 확인했습니다. 앱 실행 가능 상태는 미검증입니다."}
+
+
+    def wait(self, name, seconds=4, runner=bounded_query):
+        """Wait for the selected system wineserver, with no kill/stop command.
+
+        A zero exit is a momentary upstream observation, not proof that an
+        external writer cannot start or that a prefix is safe to back up.
+        """
+        valid_name(name)
+        if type(seconds) is not int or not 1 <= seconds <= MAX_WAIT_SECONDS:
+            raise CompatError("대기 시간은 1~30초 정수여야 합니다.")
+        if os.geteuid() == 0:
+            raise CompatError("관리자(root) 계정에서는 Wine 환경을 조회하지 않습니다.")
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return {"name": name, "status": "managed-invocation-active",
+                            "verification": "cooperative-lock-only"}
+                if prefix_state(fd) != "layout-present":
+                    return {"name": name, "status": "layout-not-confirmed",
+                            "verification": "not-queried"}
+                path = self.checked_path(root_fd, fd, name)
+                binary = command("wineserver", self.lookup)
+                plan = guarded_plan("wine", "wait-server", (binary, "--wait"),
+                                    (("WINEPREFIX", path),), prefix=path)
+                validate_plan_identity(plan)
+                status, _ = runner(plan.argv, timeout=seconds, env=wine_environment(path))
+                validate_plan_identity(plan)
+                if self.checked_path(root_fd, fd, name) != path or prefix_state(fd) != "layout-present":
+                    raise CompatError("대기 중 Wine 환경이 바뀌었습니다.")
+                return {"name": name, "status": "wait-returned" if status == "ok" else status,
+                        "verification": "system-wineserver-invocation-only",
+                        "safe_to_backup": False,
+                        "warning": "시스템 wineserver 대기 결과입니다. 외부 실행·다른 엔진·새로운 쓰기를 배제하지 않습니다."}
 
 
 @contextmanager
