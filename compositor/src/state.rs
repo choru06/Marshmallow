@@ -159,6 +159,7 @@ pub struct State {
     /// True only during a synchronous Overview stack edit or activation.
     pub overview_editing: bool,
     pub overview_paint: crate::render::OverviewPaint,
+    pub overview_scroll: crate::overview::OverviewScroll,
     pub overview_buttons: Vec<u32>,
     pub overview_pointer_press: Option<(u32, crate::overview::Press)>,
     pub overview_touches: Vec<smithay::backend::input::TouchSlot>,
@@ -358,6 +359,7 @@ impl State {
             overview_exit: None,
             overview_editing: false,
             overview_paint: crate::render::OverviewPaint::default(),
+            overview_scroll: crate::overview::OverviewScroll::default(),
             overview_buttons: Vec::new(),
             overview_pointer_press: None,
             overview_touches: Vec::new(),

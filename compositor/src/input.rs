@@ -279,6 +279,7 @@ impl State {
             FilterResult::Intercept(Some(binding.action.clone()))
         });
         if let Some(Some(action)) = action {
+            self.overview_scroll.reset();
             self.run_action(action);
         }
     }
@@ -467,7 +468,20 @@ impl State {
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
-        if self.overview.is_some() { return; }
+        if self.overview.is_some() {
+            let vertical = event.amount_v120(Axis::Vertical);
+            let horizontal = event.amount_v120(Axis::Horizontal);
+            let discrete = vertical.is_some() || horizontal.is_some();
+            let step = |axis, wheel: Option<f64>| {
+                if discrete { wheel.unwrap_or(0.0) / 120.0 }
+                else { event.amount(axis).unwrap_or(0.0) / 48.0 }
+            };
+            self.scroll_overview(step(Axis::Vertical, vertical), step(Axis::Horizontal, horizontal),
+                discrete, event.time_msec());
+            return;
+        }
+        // A consumed drag may have closed the modal but still own contacts.
+        if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() { return; }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

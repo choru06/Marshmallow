@@ -28,6 +28,50 @@ pub enum Hit {
     Manage(usize, Manage),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollTarget { Workspace, Page, Selection }
+
+/// Fractional wheel/touchpad deltas are accumulated in units of one step.
+/// Keep state local to a gesture, discard stale/opposing deltas, and bound
+/// any one event so a faulty device cannot spin through thousands of cards.
+#[derive(Default)]
+pub struct OverviewScroll {
+    gesture: Option<(ScrollTarget, bool, u32)>,
+    remainder: f64,
+}
+
+impl OverviewScroll {
+    pub fn reset(&mut self) { *self = Self::default(); }
+
+    pub fn advance(&mut self, target: ScrollTarget, discrete: bool, delta: f64, time: u32) -> i32 {
+        if !delta.is_finite() || delta == 0.0 {
+            self.reset();
+            return 0;
+        }
+        if !self.gesture.is_some_and(|(old, wheel, last)|
+            old == target && wheel == discrete && time.wrapping_sub(last) <= 350)
+            || (self.remainder != 0.0 && self.remainder.signum() != delta.signum()) {
+            self.remainder = 0.0;
+        }
+        self.gesture = Some((target, discrete, time));
+        self.remainder += delta.clamp(-3.0, 3.0);
+        let steps = self.remainder.trunc().clamp(-3.0, 3.0) as i32;
+        self.remainder -= f64::from(steps);
+        steps
+    }
+}
+
+/// Workspace strip scroll browses adjacent workspaces, never switches the
+/// real desktop. Search controls do not navigate/erase the query.
+fn scroll_target(hit: Hit, pages: usize, searching: bool) -> Option<ScrollTarget> {
+    match hit {
+        Hit::Workspace(_) if !searching => Some(ScrollTarget::Workspace),
+        Hit::Workspace(_) | Hit::Search | Hit::ClearSearch | Hit::Manage(_, _) => None,
+        _ if pages > 1 => Some(ScrollTarget::Page),
+        _ => Some(ScrollTarget::Selection),
+    }
+}
+
 /// Compositor-owned cursor feedback. Never inherit a client cursor (which
 /// could be hidden or show an application-specific tool) in the gallery.
 fn overview_cursor(hit: Hit, searching: bool, dragging: bool) -> CursorIcon {
@@ -693,6 +737,7 @@ impl State {
     pub fn close_overview(&mut self) {
         self.cancel_overview_exit();
         if self.overview.take().is_some() {
+            self.overview_scroll.reset();
             // Release the gallery cursor before the next real pointer enter;
             // the newly focused client may then request its own cursor.
             let status = CursorImageStatus::default_named();
@@ -750,6 +795,7 @@ impl State {
     }
 
     pub fn begin_overview_press(&mut self, point: Point<f64, Logical>) -> Press {
+        self.overview_scroll.reset();
         self.validate_overview();
         let hit = self.overview_hit(point);
         if !matches!(hit, Hit::Manage(index, Manage::Close)
@@ -839,6 +885,42 @@ impl State {
         self.move_window_to_workspace(&entry.window, workspace);
         self.overview_editing = false;
         self.close_overview();
+    }
+
+    /// Scroll input is owned by the modal. No wheel event is forwarded to
+    /// a client, including when a drag/contact or a search control blocks it.
+    pub fn scroll_overview(&mut self, vertical: f64, horizontal: f64, discrete: bool, time: u32) {
+        if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
+            self.overview_scroll.reset();
+            return;
+        }
+        let Some(view) = &self.overview else { return; };
+        let Some(pointer) = self.seat.get_pointer() else { return; };
+        let hit = self.overview_hit(pointer.current_location());
+        let Some(target) = scroll_target(hit, view.pages(), view.search.is_some()) else {
+            self.overview_scroll.reset();
+            return;
+        };
+        // On workspace tabs accept horizontal swipes as well as vertical
+        // wheels. In the gallery, a horizontal swipe alone does not page.
+        let delta = if target == ScrollTarget::Workspace && horizontal.abs() > vertical.abs() {
+            horizontal
+        } else { vertical };
+        let steps = self.overview_scroll.advance(target, discrete, delta, time);
+        if steps == 0 { return; }
+        self.disarm_overview_close();
+        match target {
+            ScrollTarget::Workspace => {
+                let Some(view) = &self.overview else { return; };
+                let destination = (i32::from(view.workspace) + steps).clamp(1, i32::from(WORKSPACE_COUNT)) as u8;
+                self.browse_overview(destination);
+            }
+            ScrollTarget::Page | ScrollTarget::Selection => {
+                for _ in 0..steps.unsigned_abs() {
+                    self.step_overview(steps < 0, target == ScrollTarget::Page);
+                }
+            }
+        }
     }
 
     pub fn step_overview(&mut self, reverse: bool, page: bool) {
@@ -1364,6 +1446,54 @@ mod tests {
 
     // Keep the Xvfb test's fixed pixel coordinates honest. This fails in
     // the fast model suite if a future layout change requires updating them.
+    #[test]
+    fn scroll_accumulates_fractional_steps_and_rejects_invalid_or_stale_deltas() {
+        let mut scroll = OverviewScroll::default();
+        let page = ScrollTarget::Page;
+        assert_eq!(scroll.advance(page, true, 0.25, 0), 0);
+        assert_eq!(scroll.advance(page, true, 0.75, 10), 1);
+        assert_eq!(scroll.advance(page, true, -1.0, 20), -1);
+        assert_eq!(scroll.advance(page, false, 0.75, 30), 0);
+        assert_eq!(scroll.advance(page, false, -0.5, 40), 0);
+        assert_eq!(scroll.advance(page, false, -0.5, 50), -1);
+        assert_eq!(scroll.advance(page, false, 0.75, 60), 0);
+        assert_eq!(scroll.advance(page, false, 0.75, 500), 0);
+        assert_eq!(scroll.advance(ScrollTarget::Workspace, false, 0.75, 510), 0);
+        assert_eq!(scroll.advance(page, true, f64::INFINITY, 520), 0);
+        assert_eq!(scroll.advance(page, true, 1e30, 530), 3);
+        assert_eq!(scroll.advance(page, true, -1e30, 540), -3);
+        scroll.reset();
+        assert_eq!(scroll.advance(page, true, 0.5, u32::MAX - 5), 0);
+        assert_eq!(scroll.advance(page, true, 0.5, 10), 1);
+        assert_eq!(scroll.advance(page, true, 0.5, 20), 0);
+        assert_eq!(scroll.advance(page, true, 0.0, 30), 0);
+        assert_eq!(scroll.advance(page, true, 0.5, 40), 0);
+    }
+
+    #[test]
+    fn scroll_targets_preserve_search_and_never_activate_windows() {
+        assert_eq!(scroll_target(Hit::Workspace(1), 1, false), Some(ScrollTarget::Workspace));
+        assert_eq!(scroll_target(Hit::Workspace(1), 3, true), None);
+        assert_eq!(scroll_target(Hit::Search, 3, true), None);
+        assert_eq!(scroll_target(Hit::ClearSearch, 3, true), None);
+        assert_eq!(scroll_target(Hit::Manage(0, Manage::Close), 1, false), None);
+        assert_eq!(scroll_target(Hit::Window(0), 2, false), Some(ScrollTarget::Page));
+        assert_eq!(scroll_target(Hit::Dismiss, 1, false), Some(ScrollTarget::Selection));
+        let mut view = Overview::new(entries(1..=13, 1), 1).unwrap();
+        view.step_page(false);
+        assert_eq!(view.selected, PAGE_SIZE);
+        view.step_page(false);
+        assert_eq!(view.selected, 2 * PAGE_SIZE);
+        view.step_page(false);
+        assert_eq!(view.selected, 2 * PAGE_SIZE);
+        view.step_page(true);
+        assert_eq!(view.selected, PAGE_SIZE);
+        assert_eq!(view.active_workspace, 1);
+        assert!(view.browse(2));
+        assert_eq!(view.active_workspace, 1);
+        assert_eq!(view.workspace, 2);
+    }
+
     #[test]
     fn gallery_cursor_reflects_hit_and_drag_without_client_state() {
         assert_eq!(overview_cursor(Hit::Window(0), false, false), CursorIcon::Grab);

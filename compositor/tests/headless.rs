@@ -784,7 +784,14 @@ fn nested_overview_search_and_workspace_move() {
 
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "second overview", |c| c.keyboard_focus.is_none());
-    xdo(&["key", "3"]);
+    // Wheel down twice over the workspace strip browses 1 -> 2 -> 3.
+    // It must not activate workspace 3 before the explicit Return.
+    xdo(&["mousemove", "--window", id, "96", "107"]);
+    xdo(&["click", "--repeat", "2", "--delay", "100", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel browses workspaces");
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.keyboard_focus.is_none());
     client.keyboard_enters.clear();
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "select moved window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
@@ -879,9 +886,20 @@ fn nested_overview_search_and_workspace_move() {
     wait_until(&mut queue, &mut client, "return to workspace 1", |c|
         c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
 
+    // Scroll a single-page card grid to change selection, not activate.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "wheel selection overview", |c| c.keyboard_focus.is_none());
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["click", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel changes selection");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "wheel selected second window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+
     // Selecting a different window on the same workspace must emit just
     // one enter, not briefly re-enter the previously focused client.
-    for (query, expected) in [("krita", &second.surface), ("blender", &first.surface)] {
+    for (query, expected) in [("blender", &first.surface), ("krita", &second.surface), ("blender", &first.surface)] {
         xdo(&["key", "Super_L+Tab"]);
         wait_until(&mut queue, &mut client, "transactional activation overview", |c| c.keyboard_focus.is_none());
         client.keyboard_enters.clear();
