@@ -22,6 +22,7 @@ MallowWindow {
         return false
     }
     property int page: 0
+    onPageChanged: host.clearRecipe()
 
     Component.onCompleted: {
         host.setActive(active && visible)
@@ -95,9 +96,9 @@ MallowWindow {
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: width >= Math.max(600, root.theme.body * 34) ? 4 : 2
+            columns: width >= Math.max(680, root.theme.body * 42) ? 5 : 2
             Repeater {
-                model: [qsTr("등록 앱"), qsTr("앱 등록"), qsTr("Wine 환경"), qsTr("엔진 상태")]
+                model: [qsTr("등록 앱"), qsTr("앱 등록"), qsTr("Wine 환경"), qsTr("엔진 상태"), qsTr("앱 호환 설정")]
                 MallowButton {
                     required property int index
                     required property string modelData
@@ -420,6 +421,13 @@ MallowWindow {
                             + (!modelData.implemented ? " · " + qsTr("어댑터 미구현") : "")
                     }
                 }
+            }
+
+            RecipeEditor {
+                host: root.host
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.fillHeight: true
             }
         }
     }

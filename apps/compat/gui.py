@@ -24,6 +24,7 @@ class CompatHost(AppHost):
     registered = Signal()
     prefixCreated = Signal()
     prefixBound = Signal()
+    recipeChanged = Signal()
 
     def __init__(self, *args, model=None, starter=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -38,6 +39,9 @@ class CompatHost(AppHost):
         self._prepared_epoch = -1
         self._snapshot = {"apps": [], "prefixes": [], "engines": [], "invalid_apps": 0, "invalid_prefixes": 0}
         self._approval = {}
+        self._recipe = {}
+        self._recipe_epoch = 0
+        self._recipe_request_epoch = -1
         self._status = "새로고침하여 등록 앱과 엔진을 확인하세요."
         self.completed.connect(self._finish, Qt.ConnectionType.QueuedConnection)
         self._expiry = QTimer(self)
@@ -48,6 +52,48 @@ class CompatHost(AppHost):
     @Property("QVariantList", notify=changed)
     def apps(self):
         return self._snapshot["apps"]
+
+    @Property("QVariantList", notify=changed)
+    def wineApps(self):
+        return [row for row in self._snapshot["apps"] if row["engine"] == "wine"]
+
+    @Property("QVariantMap", notify=recipeChanged)
+    def recipeEditor(self):
+        return self._recipe
+
+    @Slot()
+    def clearRecipe(self):
+        self._recipe_epoch += 1
+        self._recipe = {}
+        self.recipeChanged.emit()
+
+    @Slot(str)
+    def loadRecipe(self, app_id):
+        if self._closed or self.busy or not self._active:
+            return
+        self._clear_approval()
+        self.clearRecipe()
+        row = next((row for row in self._snapshot["apps"]
+                    if row["id"] == app_id and row["engine"] == "wine"), None)
+        if row is None:
+            self._status = "Wine 앱을 선택하고 목록을 새로고침해 주세요."
+            self.changed.emit()
+            return
+        self._recipe_request_epoch = self._recipe_epoch
+        self._start("recipe-load", self.model.load_recipe, app_id, row["name"])
+
+    @Slot(str, str, str, str, str, int)
+    def saveRecipe(self, app_id, revision, graphics, debug, hud, fps):
+        if self._closed or self.busy or not self._active:
+            return
+        if (not self._recipe or app_id != self._recipe["id"]
+                or revision != self._recipe["revision"]):
+            self._status = "현재 편집한 Wine 앱 레시피를 다시 조회해 주세요."
+            self.changed.emit()
+            return
+        self._clear_approval()
+        self._recipe_request_epoch = self._recipe_epoch
+        self._start("recipe-save", self.model.save_recipe, app_id, revision, graphics, debug, hud, fps)
 
     @Property("QVariantList", notify=changed)
     def prefixes(self):
@@ -101,6 +147,7 @@ class CompatHost(AppHost):
         if self._closed or self.busy:
             return
         self._clear_approval()
+        self.clearRecipe()
         self._start("refresh", self.model.snapshot)
 
     @Slot(str)
@@ -204,9 +251,13 @@ class CompatHost(AppHost):
             result = future.result()
         except CompatError as exc:
             self._status = str(exc)
+            if kind == "recipe-save":
+                self.clearRecipe()
         except Exception:
             # Do not expose tracebacks, environment or paths in the UI.
             self._status = "작업을 완료하지 못했습니다. 설치 상태와 권한을 확인해 주세요."
+            if kind == "recipe-save":
+                self.clearRecipe()
         else:
             if kind == "refresh":
                 self._snapshot = result
@@ -221,6 +272,17 @@ class CompatHost(AppHost):
                     self._status = "계획을 확인하고 60초 안에 작업을 승인해 주세요."
                 else:
                     self._status = "실행 계획 승인이 취소되었습니다."
+            elif kind == "recipe-load":
+                if self._recipe_request_epoch == self._recipe_epoch:
+                    self._recipe = result
+                    self.recipeChanged.emit()
+                    self._status = "레시피 조회 완료. 저장 전까지 변경하지 않습니다."
+            elif kind == "recipe-save":
+                if self._recipe_request_epoch == self._recipe_epoch:
+                    self._recipe = {**self._recipe, "revision": result["revision"], "recipe": result["recipe"]}
+                    self.recipeChanged.emit()
+                self._status = ("레시피 저장 완료 · 다음 실행부터 적용 · 실제 그래픽 동작 미확인"
+                                if result["changed"] else "변경된 레시피 항목이 없습니다.")
             elif kind == "register":
                 # A successful registration must not be replayed if refresh
                 # fails. Keep status distinct from a later refresh failure.
@@ -278,6 +340,7 @@ class CompatHost(AppHost):
     def shutdown(self):
         self._closed = True
         self._clear_approval()
+        self.clearRecipe()
         # Do not interrupt a pending prefix operation; detached apps are not killed.
         self._pool.shutdown(wait=True, cancel_futures=True)
 

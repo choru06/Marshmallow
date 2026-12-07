@@ -10,6 +10,7 @@ import unicodedata
 from .catalog import Catalog
 from .core import CompatError, execute, probe
 from .prefixes import PrefixManager
+from .recipes import WineRecipe
 
 APPROVAL_SECONDS = 60
 
@@ -166,6 +167,28 @@ class ManagerModel:
         if approval.kind == "init":
             return self.prefixes.initialize(approval.name, expected_plan=approval.plan)
         raise CompatError("지원하지 않는 Wine 환경 작업입니다.")
+
+    def load_recipe(self, app_id, expected_name):
+        Catalog.filename(app_id)
+        def matching():
+            return [row for row in self.catalog.list()["apps"] if row["id"] == app_id]
+        before = matching()
+        if (len(before) != 1 or before[0]["engine"] != "wine"
+                or before[0]["name"] != expected_name):
+            raise CompatError("Wine 앱 목록이 변경되었습니다. 새로고침해 주세요.")
+        result = self.catalog.recipe(app_id)
+        if matching() != before or result["id"] != app_id:
+            raise CompatError("Wine 앱 목록이 변경되었습니다. 새로고침해 주세요.")
+        return {"id": app_id, "name": display_name(expected_name),
+                "revision": result["revision"],
+                "recipe": WineRecipe.parse(result["recipe"]).public()}
+
+    def save_recipe(self, app_id, revision, graphics, debug, hud, fps):
+        recipe = WineRecipe.parse({"graphics": graphics, "debug": debug,
+                                   "hud": hud, "dxvk_fps": fps}).public()
+        # Catalog owns compare-and-swap, locking and atomic publication.
+        # Do not rebuild a revision after a conflict or execute the app.
+        return self.catalog.configure(app_id, revision, recipe)
 
     def create_prefix(self, name):
         return self.prefixes.create(name)
