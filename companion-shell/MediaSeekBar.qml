@@ -21,6 +21,8 @@ ColumnLayout {
     readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
     readonly property alias slider: seek
     readonly property string spokenValue: Format.spokenPosition(previewPosition, duration)
+    readonly property string remainingTime: Format.mediaRemaining(previewPosition, duration)
+    readonly property string spokenRemaining: Format.spokenRemaining(previewPosition, duration)
     property bool editing: false
     property bool invalidated: false
     property bool movedDuringEdit: false
@@ -159,7 +161,7 @@ ColumnLayout {
         enabled: progress.seekable
         focusPolicy: Qt.StrongFocus
         Accessible.name: "재생 위치"
-        Accessible.description: progress.spokenValue + ", "
+        Accessible.description: progress.spokenValue + (progress.spokenRemaining ? ", " + progress.spokenRemaining : "") + ", "
             + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동, Escape로 이동 취소"
                        : "이 플레이어는 재생 위치 이동을 지원하지 않습니다")
         Keys.onPressed: event => {
@@ -257,14 +259,29 @@ ColumnLayout {
             border.color: progress.theme.card
         }
     }
-    RowLayout {
+    GridLayout {
+        id: timeLabels
         Layout.fillWidth: true
+        columnSpacing: 8
+        rowSpacing: 2
+        // Use the actual text widths: a long podcast or larger system font
+        // can need another row even at the same panel width.
+        readonly property bool inlineRemaining: remainingLabel.visible
+            && width >= positionLabel.implicitWidth + durationLabel.implicitWidth + remainingLabel.implicitWidth + 2 * columnSpacing
+        columns: inlineRemaining ? 3 : 2
         // The slider carries the spoken value; without it the times speak for themselves.
         Accessible.role: Accessible.StaticText
         Accessible.name: progress.durationKnown ? "" : "재생 위치 " + progress.spokenValue
         Accessible.ignored: progress.durationKnown
         Text {
+            id: positionLabel
             objectName: "mediaPositionLabel"
+            Layout.row: 0
+            Layout.column: 0
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            horizontalAlignment: Text.AlignLeft
+            elide: Text.ElideRight
             Accessible.ignored: true
             text: progress.clock(progress.previewPosition)
             textFormat: Text.PlainText
@@ -273,11 +290,36 @@ ColumnLayout {
             font.variableAxes: progress.theme.fontAxes(Font.Normal)
             font.pixelSize: 12
         }
-        Item { Layout.fillWidth: true }
         Text {
+            id: durationLabel
             objectName: "mediaDurationLabel"
+            Layout.row: 0
+            Layout.column: timeLabels.inlineRemaining ? 2 : 1
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            horizontalAlignment: Text.AlignRight
+            elide: Text.ElideRight
             Accessible.ignored: true
             text: Format.mediaLength(progress.duration)
+            textFormat: Text.PlainText
+            color: progress.secondary
+            font.family: progress.theme.fontFamily
+            font.variableAxes: progress.theme.fontAxes(Font.Normal)
+            font.pixelSize: 12
+        }
+        Text {
+            id: remainingLabel
+            objectName: "mediaRemainingLabel"
+            visible: progress.remainingTime !== ""
+            Layout.row: timeLabels.inlineRemaining ? 0 : 1
+            Layout.column: timeLabels.inlineRemaining ? 1 : 0
+            Layout.columnSpan: timeLabels.inlineRemaining ? 1 : 2
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            horizontalAlignment: timeLabels.inlineRemaining ? Text.AlignHCenter : Text.AlignRight
+            elide: Text.ElideRight
+            Accessible.ignored: true
+            text: visible ? qsTr("남은 %1").arg(progress.remainingTime) : ""
             textFormat: Text.PlainText
             color: progress.secondary
             font.family: progress.theme.fontFamily
