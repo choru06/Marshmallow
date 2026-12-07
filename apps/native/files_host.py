@@ -9,6 +9,7 @@ from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
+from .files_preview_cache import PreviewCache
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 
@@ -39,6 +40,7 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
+        self._preview_cache = PreviewCache()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
         # folder navigation behind it; each lane admits only one in-flight job.
@@ -376,7 +378,7 @@ class FilesHost(AppHost):
             return False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
+        self._preview_future = self._preview_pool.submit(self._preview_cache.load, path, expected, load_preview)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -392,7 +394,9 @@ class FilesHost(AppHost):
                 self._preview = dict(future.result(), name=name)
             except (OSError, ValueError, RuntimeError):
                 self._preview = {'kind': 'error', 'name': name,
-                                 'message': '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'}
+                                 'message': ('압축되었거나 저장된 썸네일이 없거나 파일이 변경된 BLEND는 미리 볼 수 없습니다.'
+                                             if Path(name).suffix.casefold() == '.blend' else
+                                             '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
         self.previewChanged.emit()
 
     @Slot()

@@ -2,7 +2,10 @@
 import codecs
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
+
+from .files_blend_preview import extract_thumbnail
 
 TEXT_LIMIT = 64 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
@@ -21,7 +24,30 @@ def preview_kind(path):
         return 'text'
     if suffix in IMAGE_SUFFIXES:
         return 'image'
+    if suffix == '.blend':
+        return 'blend'
     return ''
+
+
+@contextmanager
+def verified_file(path, expected):
+    """Pin an ordinary file and check its identity before and after use."""
+    pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(pinned)
+        if not stat.S_ISREG(before.st_mode) or file_identity(before) != expected:
+            raise ValueError('file changed')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            if file_identity(os.fstat(fd)) != expected:
+                raise ValueError('file changed')
+            yield fd, before
+            if file_identity(os.fstat(fd)) != expected:
+                raise ValueError('file changed')
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pinned)
 
 
 def read_preview(path, expected):
@@ -29,33 +55,19 @@ def read_preview(path, expected):
     kind = preview_kind(path)
     if not kind:
         raise ValueError('unsupported preview')
-    # Linux O_PATH does not open a device or block on a FIFO. NOFOLLOW pins
-    # a symlink itself, which is rejected by fstat before any content read.
-    pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        before = os.fstat(pinned)
-        if not stat.S_ISREG(before.st_mode) or file_identity(before) != expected:
-            raise ValueError('file changed')
+    with verified_file(path, expected) as (fd, before):
+        if kind == 'blend':
+            return extract_thumbnail(lambda offset, count: os.pread(fd, count, offset), before.st_size)
         if kind == 'image' and before.st_size > IMAGE_LIMIT:
             raise ValueError('image too large')
-        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        try:
-            if file_identity(os.fstat(fd)) != expected:
-                raise ValueError('file changed')
-            limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
-            chunks, remaining = [], limit + 1
-            while remaining:
-                chunk = os.read(fd, min(remaining, 65536))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                remaining -= len(chunk)
-            if file_identity(os.fstat(fd)) != expected:
-                raise ValueError('file changed')
-        finally:
-            os.close(fd)
-    finally:
-        os.close(pinned)
+        limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
+        chunks, remaining = [], limit + 1
+        while remaining:
+            chunk = os.read(fd, min(remaining, 65536))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
     data = b''.join(chunks)
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:

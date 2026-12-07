@@ -80,6 +80,48 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_blend_preview_cached_and_changed(self):
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.blend"
+            path.write_bytes(fixture())
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            for _ in range(2):
+                self.click("fileEntry0")
+                self.click("filesPreview")
+                settled()
+                self.assertEqual(self.host.preview["blendVersion"], "5.0")
+                self.assertIn("저장된 썸네일", self.item("filesPreviewStatus").property("text"))
+                for _ in range(100):
+                    if self.item("filesPreviewImage").property("previewReady"):
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(self.item("filesPreviewImage").property("previewReady"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.preview, {})
+            path.write_bytes(b"changed")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("source", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

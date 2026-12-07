@@ -116,7 +116,9 @@ MallowWindow {
                 visible: text.length > 0
                 text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
                     : root.host.preview.kind === "error" ? root.host.preview.message
-                    : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
+                    : root.host.preview.kind === "image" ? (root.host.preview.blendVersion
+                        ? qsTr("Blender %1 · 저장된 썸네일 · %2 × %3 px").arg(root.host.preview.blendVersion).arg(root.host.preview.width).arg(root.host.preview.height)
+                        : qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height))
                     : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
             }
             ScrollView {

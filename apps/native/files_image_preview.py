@@ -1,4 +1,5 @@
-"""Decode only bounded PNG/JPEG input on the file browser's worker."""
+"""Decode bounded raster input or display an extracted Blender thumbnail."""
+import base64
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
 from PySide6.QtGui import QImageReader
 
@@ -12,6 +13,10 @@ def load_preview(path, expected):
     result = read_preview(path, expected)
     if result['kind'] == 'text':
         return result
+    if 'blendVersion' in result:
+        return {'kind': 'image', 'width': result['width'], 'height': result['height'],
+                'blendVersion': result['blendVersion'],
+                'source': 'data:image/png;base64,' + base64.b64encode(result['data']).decode('ascii')}
     raw = QByteArray(result['data'])
     buffer = QBuffer(raw)
     if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
