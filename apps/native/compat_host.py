@@ -9,7 +9,7 @@ from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands
 from apps.compat.prefixes import PrefixManager
-from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk
+from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk, copy_disk
 from apps.compat.vm_profiles import VMProfiles
 from apps.compat.firmware import create_vars
 from apps.compat.tpm import create_state
@@ -142,7 +142,15 @@ class CompatHost(AppHost):
 
     @Slot(str, int, result=bool)
     def createVMDisk(self, path, size):
+        if self.running:
+            return False
         return self._submit("vm-disk", create_disk, path, size)
+
+    @Slot(str, str, bool, result=bool)
+    def copyVMDisk(self, source, destination, offline):
+        if self.running or not offline:
+            return False
+        return self._submit("vm-copy", copy_disk, source, destination)
 
     @Slot(str, str, int, int, str, bool, result=bool)
     @Slot(str, str, int, int, str, bool, str, str, str, result=bool)
@@ -383,7 +391,9 @@ class CompatHost(AppHost):
             elif self._action == "vm-vars":
                 self._status = "VM 전용 NVRAM을 생성했습니다: " + result["path"]
             elif self._action == "vm-disk":
-                self._status = "새 RAW 디스크를 생성했습니다: " + result["path"]
+                self._status = "새 디스크를 생성했습니다: " + result["path"]
+            elif self._action == "vm-copy":
+                self._status = "새 디스크 복제본을 생성했습니다 (NVRAM/TPM 제외): " + result["path"]
             elif self._action == "vm-plan":
                 if self._vm_wanted:
                     self._vm_plan = result

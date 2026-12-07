@@ -20,6 +20,7 @@ from .core import CompatError, command, command_status
 from .identity import optional_fingerprint
 from .resources import read_host_memory, assess_budget
 from .firmware import flash_fd, check_pair
+from .qcow import qcow_size, publish_image, QCOW_OPTIONS
 from .tpm import state_fd, tpm_session, SOCKET_OPTION
 from .qmp import monitor_options
 
@@ -42,6 +43,8 @@ def kvm_available():
 def vm_status(lookup=shutil.which, machine=None, kvm_check=kvm_available):
     arch = (machine or platform.machine()).lower()
     return {"command": "qemu-system-x86_64", "status": command_status("qemu-system-x86_64", lookup),
+            "qemu_img": command_status("qemu-img", lookup),
+            "disk_formats": ["raw", "qcow2"],
             "host_architecture": arch, "guest_architecture": "x86_64",
             "kvm": "api-available" if arch in ("x86_64", "amd64") and kvm_check() else "unavailable",
             "swtpm": command_status("swtpm", lookup),
@@ -90,6 +93,16 @@ def safe_path(value, suffix):
     return Path(value)
 
 
+def disk_format(value):
+    if not isinstance(value, str):
+        raise CompatError("가상 디스크 경로를 확인해 주세요.")
+    suffix = Path(value).suffix.lower()
+    if suffix not in (".raw", ".qcow2"):
+        raise CompatError("RAW 또는 QCOW2 디스크를 선택해 주세요.")
+    safe_path(value, suffix)
+    return suffix[1:]
+
+
 def signature(path, info):
     return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -97,7 +110,8 @@ def signature(path, info):
 
 @contextmanager
 def media_fd(value, disk, expected=None):
-    path = safe_path(value, ".raw" if disk else ".iso")
+    fmt = disk_format(value) if disk else "iso"
+    path = safe_path(value, "." + fmt)
     pinned = fd = None
     try:
         if str(path.resolve(strict=True)) != str(path):
@@ -107,8 +121,9 @@ def media_fd(value, disk, expected=None):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise CompatError("현재 사용자 소유의 일반 미디어 파일이 필요합니다.")
         if disk and (info.st_nlink != 1 or info.st_mode & 0o022
-                     or not 1024 * 1024 <= info.st_size <= MAX_DISK or info.st_size % 512):
-            raise CompatError("공유되지 않은 1 MiB~2 TiB의 512바이트 정렬 RAW 디스크가 필요합니다.")
+                     or not 104 <= info.st_size <= MAX_DISK
+                     or (fmt == "raw" and (info.st_size < 1024**2 or info.st_size % 512))):
+            raise CompatError("공유되지 않은 정상 크기의 RAW/QCOW2 디스크가 필요합니다.")
         if not disk and (info.st_size < 2048 or info.st_size > MAX_DISK):
             raise CompatError("ISO 파일 크기를 확인해 주세요.")
         evidence = signature(path, info)
@@ -118,7 +133,9 @@ def media_fd(value, disk, expected=None):
                      (os.O_RDWR if disk else os.O_RDONLY) | os.O_NONBLOCK | os.O_CLOEXEC)
         if signature(path, os.fstat(fd)) != evidence or optional_fingerprint(path) != evidence:
             raise CompatError("미디어 파일이 변경되었습니다.")
-        if disk:
+        if fmt == "qcow2":
+            qcow_size(fd)
+        elif disk:
             header = os.pread(fd, 8, 0)
             if header.startswith((b"QFI\xfb", b"KDMV", b"vhdxfile", b"\x7fELF")):
                 raise CompatError("다른 이미지 형식으로 보이는 파일입니다. RAW 전용 경로를 사용하세요.")
@@ -139,7 +156,11 @@ def create_disk(value, size_gib):
         raise CompatError("관리자(root) 계정에서는 가상 디스크를 생성하지 않습니다.")
     if type(size_gib) is not int or not 1 <= size_gib <= 2048:
         raise CompatError("가상 디스크 크기는 1~2048 GiB 정수입니다.")
-    path = safe_path(value, ".raw")
+    fmt = disk_format(value)
+    path = safe_path(value, "." + fmt)
+    if fmt == "qcow2":
+        return publish_image(path, fmt, ["create", "-f", fmt, "-o", QCOW_OPTIONS,
+                                        "image", str(size_gib * 1024**3)], size_gib * 1024**3)
     try:
         if str(path.parent.resolve(strict=True)) != str(path.parent):
             raise CompatError("실제 존재하는 정규 폴더를 선택해 주세요.")
@@ -157,11 +178,42 @@ def create_disk(value, size_gib):
             "warning": "희소 파일입니다. 게스트가 데이터를 쓰면 호스트 저장 공간이 사용됩니다."}
 
 
-def block_node(name, number, read_only):
-    return json.dumps({"driver": "raw", "node-name": name, "read-only": read_only,
-                       "file": {"driver": "file", "filename": f"/dev/fdset/{number}",
-                                "read-only": read_only, "auto-read-only": False}},
-                      separators=(",", ":"))
+def copy_disk(source, destination):
+    """Offline disk-only copy. Caller must stop all guests using the disk."""
+    if os.geteuid() == 0:
+        raise CompatError("관리자(root) 계정에서는 가상 디스크를 복제하지 않습니다.")
+    fmt = disk_format(source)
+    if disk_format(destination) != fmt or source == destination:
+        raise CompatError("같은 형식의 새 복구 경로를 선택해 주세요.")
+    with media_fd(source, True) as (fd, evidence):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise CompatError("사용 중인 디스크는 복제할 수 없습니다.") from exc
+        def verify():
+            if (signature(Path(source), os.fstat(fd)) != evidence
+                    or optional_fingerprint(source) != evidence):
+                raise CompatError("복제 중 원본 디스크가 변경되었습니다. 새 파일을 등록하지 않습니다.")
+        verify()
+        size = qcow_size(fd) if fmt == "qcow2" else evidence[5]
+        # QEMU retains its normal image locking (never -U/force-share).
+        args = ["convert", "-f", fmt, "-O", fmt]
+        if fmt == "qcow2":
+            args += ["-o", QCOW_OPTIONS]
+        args += [f"/proc/self/fd/{fd}", "image"]
+        result = publish_image(Path(destination), fmt, args, size,
+                               source_fd=fd, verify_source=verify)
+        return dict(result, disk_only=True, source=source,
+                    warning="디스크만 복제했습니다. 메모리, NVRAM, TPM 상태는 포함하지 않습니다.")
+
+
+def block_node(name, number, read_only, fmt="raw"):
+    node = {"driver": fmt, "node-name": name, "read-only": read_only,
+            "file": {"driver": "file", "filename": f"/dev/fdset/{number}",
+                     "read-only": read_only, "auto-read-only": False}}
+    if fmt == "qcow2":
+        node["backing"] = None
+    return json.dumps(node, separators=(",", ":"))
 
 
 def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_available):
@@ -199,7 +251,7 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     if request.disk:
         with media_fd(request.disk, True) as (_, fp):
             identities.append(fp)
-        argv += ["-blockdev", block_node("disk", 1, False),
+        argv += ["-blockdev", block_node("disk", 1, False, disk_format(request.disk)),
                  "-device", "ide-hd,drive=disk,bus=ide.0,unit=0" +
                  (",bootindex=2" if request.iso else ",bootindex=1") if request.firmware == "uefi"
                  else "ide-hd,drive=disk,bus=ide.0,unit=0"]

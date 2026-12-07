@@ -12,7 +12,7 @@ from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 from .setup import setup_report
-from .vm import VMRequest, create_disk, make_vm_plan, execute_vm, vm_status
+from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
 from .tpm import create_state
@@ -26,9 +26,14 @@ def main(argv=None):
     vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
     vm_sub = vm.add_subparsers(dest="vm_action", required=True)
     vm_sub.add_parser("status")
-    disk = vm_sub.add_parser("create-disk", help="create a new sparse RAW file, never overwrite")
+    disk = vm_sub.add_parser("create-disk", help="create a new RAW/QCOW2 file, never overwrite")
     disk.add_argument("path")
     disk.add_argument("--size-gib", type=int, required=True)
+    backup = vm_sub.add_parser("copy-disk", help="copy an offline disk to a new file (disk only)")
+    backup.add_argument("source")
+    backup.add_argument("destination")
+    backup.add_argument("--offline", action="store_true", required=True,
+                        help="confirm all guests using the source disk are stopped")
     nvram = vm_sub.add_parser("create-vars", help="copy a trusted OVMF VARS template without overwrite")
     nvram.add_argument("template")
     nvram.add_argument("destination")
@@ -46,7 +51,7 @@ def main(argv=None):
         guest.add_argument("--memory-mib", type=int, default=2048)
         guest.add_argument("--vcpus", type=int, default=2)
         guest.add_argument("--accelerator", choices=("tcg", "kvm"), required=True)
-        guest.add_argument("--write-disk", action="store_true", help="explicitly allow guest writes to RAW disk")
+        guest.add_argument("--write-disk", action="store_true", help="explicitly allow guest writes to RAW/QCOW2 disk")
         guest.add_argument("--firmware", choices=("bios", "uefi"), default="bios")
         guest.add_argument("--firmware-code", default="")
         guest.add_argument("--firmware-vars", default="")
@@ -103,6 +108,8 @@ def main(argv=None):
                 result = vm_status()
             elif args.vm_action == "create-disk":
                 result = create_disk(args.path, args.size_gib)
+            elif args.vm_action == "copy-disk":
+                result = copy_disk(args.source, args.destination)
             elif args.vm_action == "create-vars":
                 result = create_vars(args.template, args.destination)
             elif args.vm_action == "create-tpm":

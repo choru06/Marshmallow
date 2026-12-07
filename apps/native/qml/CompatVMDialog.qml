@@ -131,7 +131,7 @@ MallowConfirmDialog {
                     objectName: "compatVMDisk"
                     theme: dialog.theme
                     Layout.fillWidth: true
-                    placeholderText: qsTr("선택 사항: .raw 디스크 절대 경로")
+                    placeholderText: qsTr("선택 사항: .raw / .qcow2 디스크 절대 경로")
                     Accessible.name: placeholderText
                     maximumLength: 4096
                 }
@@ -148,11 +148,52 @@ MallowConfirmDialog {
                     }
                     MallowButton {
                         theme: dialog.theme
-                        text: qsTr("새 RAW 생성 (GiB)")
-                        enabled: !dialog.host.busy && disk.text.length > 0 && size.acceptableInput
+                        text: qsTr("새 디스크 생성 (GiB)")
+                        enabled: !dialog.host.busy && !dialog.host.running && disk.text.length > 0 && size.acceptableInput
+                            && (!disk.text.toLowerCase().endsWith(".qcow2") || dialog.info.qemu_img === "command-found")
                             && !disk.inputMethodComposing && !size.inputMethodComposing
                         onClicked: dialog.host.createVMDisk(disk.text, Number(size.text))
                     }
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("종료된 디스크 복제 / 복구 · qemu-img: %1").arg(dialog.info.qemu_img || "—")
+                    wrapMode: Text.Wrap
+                }
+                MallowField {
+                    id: copyTarget
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("새 복제본 절대 경로 (같은 형식)")
+                    Accessible.name: placeholderText
+                    maximumLength: 4096
+                }
+                CheckBox {
+                    id: offline
+                    Layout.fillWidth: true
+                    text: qsTr("원본을 사용하는 모든 VM을 종료했습니다.")
+                    onEnabledChanged: if (!enabled) checked = false
+                    enabled: !dialog.host.busy && !dialog.host.running
+                }
+                MallowButton {
+                    objectName: "compatVMCopyDisk"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("새 디스크로 복제 (원본 유지)")
+                    enabled: offline.enabled && offline.checked && dialog.info.qemu_img === "command-found"
+                        && disk.text.length > 0 && copyTarget.text.length > 0
+                        && !disk.inputMethodComposing && !copyTarget.inputMethodComposing
+                    onClicked: {
+                        if (dialog.host.copyVMDisk(disk.text, copyTarget.text, offline.checked))
+                            offline.checked = false
+                    }
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("복제는 디스크만 포함합니다. UEFI NVRAM과 TPM 상태는 별도로 함께 백업하세요. 복제본으로 복구할 때는 새 설정으로 등록합니다.")
+                    wrapMode: Text.Wrap
                 }
                 MallowField {
                     id: iso
@@ -166,12 +207,12 @@ MallowConfirmDialog {
                 MallowLabel {
                     theme: dialog.theme
                     Layout.fillWidth: true
-                    text: qsTr("새 RAW는 희소 파일입니다. 게스트가 쓰는 데이터만큼 호스트 저장 공간을 사용합니다. 중요한 디스크는 백업하세요.")
+                    text: qsTr("RAW와 QCOW2는 실제 데이터에 따라 호스트 공간을 사용합니다. 게스트가 쓰는 데이터만큼 호스트 저장 공간을 사용합니다. 중요한 디스크는 백업하세요.")
                     wrapMode: Text.Wrap
                 }
                 CheckBox {
                     id: writable
-                    text: qsTr("선택한 RAW 디스크의 게스트 쓰기를 허용")
+                    text: qsTr("선택한 디스크의 게스트 쓰기를 허용")
                     Layout.fillWidth: true
                     enabled: disk.text.length > 0
                     onEnabledChanged: if (!enabled) checked = false

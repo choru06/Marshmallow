@@ -10,7 +10,7 @@ import uuid
 
 from .catalog import Catalog, MAX_RECORD, MAX_APPS, name_value, strict_object, default_root
 from .core import CompatError
-from .vm import VMRequest, make_vm_plan, safe_path
+from .vm import VMRequest, make_vm_plan, safe_path, disk_format
 from .firmware import flash_path
 from .tpm import state_path
 
@@ -33,7 +33,7 @@ def evidence(plan):
     i = 1
     disk = iso = None
     if plan.request.disk:
-        disk = list(plan.identities[i][:6])
+        disk = list(plan.identities[i][:5 if disk_format(plan.request.disk) == "qcow2" else 6])
         i += 1
     if plan.request.iso:
         iso = list(plan.identities[i])
@@ -74,11 +74,12 @@ def check_record(record, profile_id):
             or type(req.memory_mib) is not int or not 512 <= req.memory_mib <= 16384
             or type(req.vcpus) is not int or not 1 <= req.vcpus <= 16
             or req.accelerator not in ("tcg", "kvm")
-            or not check_identity(record["disk_identity"], req.disk, 6)
+            or not check_identity(record["disk_identity"], req.disk,
+                                  5 if req.disk and disk_format(req.disk) == "qcow2" else 6)
             or not check_identity(record["iso_identity"], req.iso, 8)):
         raise CompatError("가상 머신 설정 또는 미디어 식별 정보를 확인해 주세요.")
     if req.disk:
-        safe_path(req.disk, ".raw")
+        disk_format(req.disk)
     if req.iso:
         safe_path(req.iso, ".iso")
     if (req.firmware not in ("bios", "uefi")
