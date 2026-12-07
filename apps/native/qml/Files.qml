@@ -68,7 +68,7 @@ MallowWindow {
         const path = selectedPath
         if (!host.sortFiles(order)) return
         listing.forceLayout()
-        const index = path ? host.rows.findIndex(row => row.path === path) : -1
+        const index = host.visibleRowIndex(path)
         listing.currentIndex = index
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
         else listing.positionViewAtBeginning()
