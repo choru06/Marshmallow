@@ -316,7 +316,7 @@ impl State {
         let index = self.window_fades.iter().position(|fade| &fade.window == window)?;
         let fade = self.window_fades.remove(index);
         self.needs_redraw = true;
-        Some(fade.transition.alpha())
+        self.window_fade_valid(&fade).then(|| fade.transition.alpha())
     }
 
     fn start_window_fade(&mut self, window: &Window, start: f32, leaving: Option<Rectangle<i32, Logical>>) {
@@ -389,7 +389,7 @@ impl State {
         self.space.map_element(window.clone(), location, false);
         self.stack.push(window.clone());
         self.publish_toplevel(&window);
-        self.take_window_fade_alpha(&window);
+        let _ = self.take_window_fade_alpha(&window);
         self.start_window_fade(&window, 0.15, None);
         let (title, app_id) = title_and_app_id(&window);
         debug!(title, app_id, x = location.x, y = location.y, "window mapped");
@@ -400,7 +400,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
-        self.take_window_fade_alpha(window);
+        let _ = self.take_window_fade_alpha(window);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
@@ -422,7 +422,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
-        self.take_window_fade_alpha(window);
+        let _ = self.take_window_fade_alpha(window);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
@@ -1886,10 +1886,10 @@ impl State {
     pub fn minimize(&mut self, window: &Window) {
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
+        let alpha = if was_visible { self.take_window_fade_alpha(window).unwrap_or(1.0) } else { 1.0 };
         if !self.stack.minimize(window) {
             return;
         }
-        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
         // Tiled reflow may move other clients into the outgoing cell.
         // Keep that path immediate, rather than display stale tile content.
         let leaving = if was_visible && !self.stack.auto_layout_enabled() {
@@ -1907,10 +1907,11 @@ impl State {
     }
 
     pub fn restore(&mut self, window: &Window) {
+        if !self.stack.is_minimized(window) { return; }
+        let alpha = self.take_window_fade_alpha(window).unwrap_or(0.15);
         if !self.stack.restore(window) {
             return;
         }
-        let alpha = self.take_window_fade_alpha(window).unwrap_or(0.15);
         if !self.stack.is_visible(window) {
             return;
         }

@@ -1122,6 +1122,53 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
 }
 
 #[test]
+fn lifecycle_fade_drops_minimized_and_destroyed_windows_after_transition() {
+    let dir = std::env::temp_dir().join(format!("mm-lifecycle-fade-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("fade dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("fade.png");
+    fs::write(&config, "window_animation_ms = 500\n").expect("fade config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let green = create_toplevel(&client, &qh, "fade stable green");
+    map_toplevel(&mut queue, &mut client, &green, (400, 300), 0xff_00_ff_00);
+    let red = create_toplevel(&client, &qh, "fade minimized red");
+    map_toplevel(&mut queue, &mut client, &red, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "red focus", |c| c.keyboard_focus.as_ref() == Some(&red.surface));
+    red.toplevel.set_minimized();
+    wait_until(&mut queue, &mut client, "immediate focus restoration", |c| c.keyboard_focus.as_ref() == Some(&green.surface));
+    let blue = create_toplevel(&client, &qh, "fade destroyed blue");
+    map_toplevel(&mut queue, &mut client, &blue, (400, 300), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "blue focus", |c| c.keyboard_focus.as_ref() == Some(&blue.surface));
+    blue.toplevel.destroy();
+    blue.xdg_surface.destroy();
+    blue.surface.destroy();
+    wait_until(&mut queue, &mut client, "focus after destroy", |c| c.keyboard_focus.as_ref() == Some(&green.surface));
+    assert!(!path.exists(), "capture must follow minimize and destroy");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "fade screenshot missing");
+        queue.roundtrip(&mut client).expect("fade roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
+    // No stale red or blue content may remain after the fade duration.
+    for y in (0..image.height).step_by(17) {
+        for x in (0..image.width).step_by(17) {
+            let pixel = image.pixel(x, y);
+            assert!(!(pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 30));
+            assert!(!(pixel[2] > 200 && pixel[0] < 30 && pixel[1] < 30));
+        }
+    }
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("screenshot dir");
