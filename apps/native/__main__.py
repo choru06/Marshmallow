@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "pdf"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -32,8 +32,8 @@ def _main_locked(argv):
     parser.add_argument("--check-runtime", action="store_true",
                         help="load task manager QML, check warnings and exit")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "pdf"):
+        parser.error("--check-runtime은 작업 관리자와 PDF 앱 전용입니다.")
     return _run(options)
 
 
@@ -64,7 +64,11 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
-    host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    try:
+        host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    except ImportError as error:
+        print("선택한 앱의 런타임을 확인하세요: " + str(error), file=sys.stderr)
+        return 1
     try:
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
@@ -91,6 +95,8 @@ def _run(options):
             host.wait_for_monitor()
         elif options.app == "files":
             host.wait_for_scan()
+        elif options.app == "pdf":
+            host.wait_for_pdf()
 
 
 if __name__ == "__main__":
