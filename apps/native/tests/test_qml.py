@@ -182,6 +182,74 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_navigation_does_not_wait_for_cancelled_preview(self):
+        from threading import Event
+        from unittest.mock import patch
+
+        started, release = Event(), Event()
+
+        def slow_preview(path, expected):
+            started.set()
+            if not release.wait(15):
+                raise RuntimeError("test preview was not released")
+            return {"kind": "text", "text": "stale preview"}
+
+        def wait_until(condition):
+            for _ in range(150):
+                if condition():
+                    return
+                QTest.qWait(20)
+            self.assertTrue(condition(), "operation did not settle")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "Folder"
+            folder.mkdir()
+            source = path / "a.txt"
+            source.write_text("old", encoding="utf-8")
+            target = folder / "b.txt"
+            target.write_text("new", encoding="utf-8")
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            with patch("apps.native.files_host.load_preview", side_effect=slow_preview):
+                try:
+                    self.click("fileEntry1")
+                    self.click("filesPreview")
+                    self.assertTrue(started.wait(2))
+                    QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                    wait_until(lambda: not self.host.preview)
+                    self.assertTrue(self.host.previewBusy)
+
+                    # The old decode is deliberately still blocked. Both
+                    # navigation directions must complete without releasing it.
+                    self.host.openDirectory(str(folder))
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, str(folder))
+                    self.assertEqual([r["name"] for r in self.host.rows], ["b.txt"])
+                    self.assertTrue(self.host.canBack)
+                    self.assertTrue(self.host.previewBusy)
+                    self.assertFalse(self.host.requestPreview(str(target)))
+                    self.host.goBack()
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, tmp)
+                    self.host.goForward()
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, str(folder))
+                    self.assertTrue(self.host.previewBusy)
+                finally:
+                    release.set()
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview, {})
+
+            # No stale payload leaks; a fresh preview uses the new snapshot.
+            self.assertTrue(self.host.requestPreview(str(target)))
+            wait_until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.host.preview["text"], "new")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
