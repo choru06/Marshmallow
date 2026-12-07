@@ -306,5 +306,17 @@ Context=Applications
         self.assertEqual(icons.original_icons(), {str(good): good.as_uri()})
 
 
+    def test_missing_direct_icon_is_checked_once_per_scan(self):
+        missing = self.home / "missing.svg"
+        for i in range(100):
+            self.desktop(f"{i}.desktop", f"[Desktop Entry]\nIcon={missing}\n")
+        original = Path.is_file
+        with patch.object(Path, "is_file", autospec=True, side_effect=original) as check:
+            self.assertNotIn(str(missing), icons.original_icons())
+            self.assertEqual(check.call_count, 1)
+        self.image(missing)
+        self.assertEqual(icons.original_icons()[str(missing)], missing.as_uri())
+
+
 if __name__ == "__main__":
     unittest.main()

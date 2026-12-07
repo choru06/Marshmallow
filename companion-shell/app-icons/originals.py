@@ -199,15 +199,19 @@ def original_icons(environment=None):
     for root in data:
         collect(root / "pixmaps", icons)
     # Direct Icon=/path and file:///path entries need their original paths
-    # even outside XDG icon directories. Cache the local-file check as well.
+    # even outside XDG icon directories. Cache negative results only for
+    # this scan, so a later refresh can discover newly installed files.
+    missing = set()
     for root in data:
         for desktop in desktop_files(root / "applications"):
             try:
                 for name in desktop_icon_names(desktop):
-                    if name.startswith(("/", "file:///")) and name not in icons:
+                    if name.startswith(("/", "file:///")) and name not in icons and name not in missing:
                         path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
                         if path.is_file():
                             icons[name] = path.as_uri()
+                        else:
+                            missing.add(name)
             except (OSError, UnicodeError, ValueError):
                 continue
     return icons
