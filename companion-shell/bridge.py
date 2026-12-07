@@ -322,7 +322,13 @@ def network_addresses():
             count += len(addresses)
             if count > 128:
                 raise ValueError("network address limit")
-            rows.append({"name": name, "addresses": [
+            # Administrative UP and an assigned address do not imply a usable link.
+            # Virtual interfaces often report UNKNOWN even when they work.
+            operstate = device.get("operstate")
+            link_state = {"UP": "up", "DOWN": "down", "LOWERLAYERDOWN": "down",
+                          "NOTPRESENT": "down", "DORMANT": "pending", "TESTING": "pending"}.get(
+                              operstate, "unknown") if isinstance(operstate, str) else "unknown"
+            rows.append({"name": name, "linkState": link_state, "addresses": [
                 {"family": family, "address": address, "prefix": prefix}
                 for family, address, prefix in sorted(addresses)]})
         return {"interfaces": sorted(rows, key=lambda row: row["name"])}
