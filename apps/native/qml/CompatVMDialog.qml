@@ -1,0 +1,186 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Marshmallow.Kit 1.0
+
+MallowConfirmDialog {
+    id: dialog
+    required property var host
+    readonly property var info: host.vmInfo
+    readonly property var plan: info.plan || ({})
+    readonly property bool hasPlan: !!plan.request
+    objectName: "compatVMDialog"
+    width: Math.min(680, parent.width - 24)
+    height: Math.min(660, parent.height - 24)
+    title: hasPlan ? qsTr("가상 머신 실행 계획 확인") : qsTr("x86-64 가상 머신")
+    cancelText: qsTr("닫기")
+    confirmationText: qsTr("가상 머신 시작")
+    confirmationVisible: hasPlan && !host.busy && !host.running
+    onOpened: host.diagnoseVM()
+    onAccepted: host.confirmVM()
+    onClosed: host.cancelVM()
+
+    contentItem: ScrollView {
+        id: scroll
+        clip: true
+        contentWidth: availableWidth
+        ColumnLayout {
+            width: scroll.availableWidth
+            spacing: 8
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: qsTr("QEMU: %1 · KVM: %2").arg(dialog.info.status || "—").arg(dialog.info.kvm || "—")
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: qsTr("BIOS 기반 x86-64 PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. 보안 격리는 보장하지 않습니다.")
+                wrapMode: Text.Wrap
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !dialog.hasPlan
+                MallowField {
+                    id: disk
+                    objectName: "compatVMDisk"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("선택 사항: .raw 디스크 절대 경로")
+                    Accessible.name: placeholderText
+                    maximumLength: 4096
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowField {
+                        id: size
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: "32"
+                        validator: IntValidator { bottom: 1; top: 2048 }
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        Accessible.name: qsTr("새 디스크 크기 GiB")
+                    }
+                    MallowButton {
+                        theme: dialog.theme
+                        text: qsTr("새 RAW 생성 (GiB)")
+                        enabled: !dialog.host.busy && disk.text.length > 0 && size.acceptableInput
+                            && !disk.inputMethodComposing && !size.inputMethodComposing
+                        onClicked: dialog.host.createVMDisk(disk.text, Number(size.text))
+                    }
+                }
+                MallowField {
+                    id: iso
+                    objectName: "compatVMISO"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("선택 사항: .iso 부팅 미디어 절대 경로")
+                    Accessible.name: placeholderText
+                    maximumLength: 4096
+                }
+                CheckBox {
+                    id: writable
+                    text: qsTr("선택한 RAW 디스크의 게스트 쓰기를 허용")
+                    Layout.fillWidth: true
+                    enabled: disk.text.length > 0
+                    onEnabledChanged: if (!enabled) checked = false
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("게스트 메모리 (MiB)")
+                }
+                MallowField {
+                    id: memory
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: "2048"
+                    validator: IntValidator { bottom: 512; top: 16384 }
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    Accessible.name: qsTr("게스트 메모리 MiB")
+                }
+                MallowLabel {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("가상 CPU 수")
+                }
+                MallowField {
+                    id: cpus
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: "2"
+                    validator: IntValidator { bottom: 1; top: 16 }
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    Accessible.name: qsTr("가상 CPU 수")
+                }
+                ComboBox {
+                    id: accelerator
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: dialog.theme.target
+                    model: ["tcg", "kvm"]
+                    Accessible.name: qsTr("가상화 가속 방식")
+                }
+                MallowButton {
+                    objectName: "compatVMPlan"
+                    theme: dialog.theme
+                    Layout.fillWidth: true
+                    text: qsTr("실행 계획 확인")
+                    enabled: !dialog.host.busy && !dialog.host.running && dialog.info.status === "command-found"
+                        && (accelerator.currentText === "tcg" || dialog.info.kvm === "api-available")
+                        && (disk.text.length > 0 || iso.text.length > 0)
+                        && (disk.text.length > 0 ? writable.checked : !writable.checked)
+                        && memory.acceptableInput && cpus.acceptableInput
+                        && !disk.inputMethodComposing && !iso.inputMethodComposing
+                        && !memory.inputMethodComposing && !cpus.inputMethodComposing
+                    onClicked: dialog.host.prepareVM(disk.text, iso.text, Number(memory.text),
+                                                   Number(cpus.text), accelerator.currentText, writable.checked)
+                }
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: dialog.hasPlan ? JSON.stringify(dialog.plan.request, null, 2) : ""
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: dialog.hasPlan ? qsTr("메모리 여유: %1 (추정)").arg(dialog.plan.memory.status) : ""
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: dialog.hasPlan ? dialog.plan.argv.map(a => JSON.stringify(a)).join("\n") : ""
+                wrapMode: Text.WrapAnywhere
+                textFormat: Text.PlainText
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: dialog.plan.warning || ""
+                wrapMode: Text.Wrap
+            }
+            MallowButton {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                visible: dialog.hasPlan
+                text: qsTr("계획 취소 및 수정")
+                onClicked: dialog.host.cancelVM()
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
+                text: dialog.host.busy ? qsTr("확인 중…") : dialog.host.status
+                wrapMode: Text.WrapAnywhere
+                Accessible.role: Accessible.AlertMessage
+            }
+        }
+    }
+}

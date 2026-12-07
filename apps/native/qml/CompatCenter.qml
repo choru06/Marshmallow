@@ -70,6 +70,14 @@ MallowWindow {
             enabled: !root.host.busy && !root.hasPlan
             onClicked: setupDialog.open()
         }
+        MallowButton {
+            objectName: "compatVM"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("가상 머신 (QEMU)")
+            enabled: !root.host.busy && !root.host.running && !root.hasPlan
+            onClicked: vmDialog.open()
+        }
         ListView {
             id: listing
             Layout.fillWidth: true
@@ -172,6 +180,12 @@ MallowWindow {
             planDialog.open()
         else if (!hasPlan && planDialog.visible)
             planDialog.close()
+    }
+    CompatVMDialog {
+        id: vmDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
     }
     CompatSetupDialog {
         id: setupDialog

@@ -12,6 +12,7 @@ from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
 from .setup import setup_report
+from .vm import VMRequest, create_disk, make_vm_plan, execute_vm, vm_status
 
 
 def main(argv=None):
@@ -19,6 +20,20 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("doctor", help="read-only executable discovery")
     sub.add_parser("setup", help="read-only runtime preparation guidance")
+    vm = sub.add_parser("vm", help="explicit local x86-64 PC system emulation")
+    vm_sub = vm.add_subparsers(dest="vm_action", required=True)
+    vm_sub.add_parser("status")
+    disk = vm_sub.add_parser("create-disk", help="create a new sparse RAW file, never overwrite")
+    disk.add_argument("path")
+    disk.add_argument("--size-gib", type=int, required=True)
+    for action in ("plan", "run"):
+        guest = vm_sub.add_parser(action)
+        guest.add_argument("--disk", default="")
+        guest.add_argument("--iso", default="")
+        guest.add_argument("--memory-mib", type=int, default=2048)
+        guest.add_argument("--vcpus", type=int, default=2)
+        guest.add_argument("--accelerator", choices=("tcg", "kvm"), required=True)
+        guest.add_argument("--write-disk", action="store_true", help="explicitly allow guest writes to RAW disk")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
@@ -65,6 +80,20 @@ def main(argv=None):
             return 0
         if args.action == "setup":
             print(json.dumps(setup_report(), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "vm":
+            if args.vm_action == "status":
+                result = vm_status()
+            elif args.vm_action == "create-disk":
+                result = create_disk(args.path, args.size_gib)
+            else:
+                plan = make_vm_plan(VMRequest(args.disk, args.iso, args.memory_mib,
+                                               args.vcpus, args.accelerator, args.write_disk))
+                if args.vm_action == "run":
+                    code = execute_vm(plan)
+                    return code if code >= 0 else 128 - code
+                result = plan.public()
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "budget":
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),

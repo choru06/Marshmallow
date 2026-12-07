@@ -129,7 +129,11 @@ def setup_report(*, distro=None, machine=None, lookup=shutil.which, immutable=No
                      "install_argv": install, "install_command": shlex.join(install) if install else ""})
     return {"distribution": dict(distro), "architecture": machine,
             "package_manager": manager, "package_guidance": "curated-hints" if supported else "manual-only",
-            "engines": rows, "verification": "presence-only",
+            "engines": rows, "system_vm": {"command": "qemu-system-x86_64",
+                "status": command_status("qemu-system-x86_64", lookup),
+                "documentation": "https://www.qemu.org/docs/master/system/invocation.html",
+                "preparation": "앱 센터 가상 머신에서 별도로 KVM API와 미디어를 확인하세요."},
+            "verification": "presence-only",
             "warning": "명령 발견은 설치된 앱, 버전, 그래픽, 커널 또는 호환성 검증이 아닙니다. 설치 명령은 후보이며 저장소/버전을 확인한 후 직접 실행하세요."}
 
 

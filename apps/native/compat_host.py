@@ -9,6 +9,8 @@ from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
 from apps.compat.setup import setup_report, prefix_commands
 from apps.compat.prefixes import PrefixManager
+from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk
+from .compat_vm import start_vm
 import shlex
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
 from .compat_discovery import discover, register_discovered
@@ -27,6 +29,9 @@ class CompatHost(AppHost):
         self._apps = []
         self._discovery = {}
         self._setup = {}
+        self._vm_info = {}
+        self._vm_plan = None
+        self._vm_wanted = False
         self._prefixes = {}
         self._invalid = 0
         self._status = ""
@@ -60,6 +65,52 @@ class CompatHost(AppHost):
     @Property("QVariantMap", notify=changed)
     def setupInfo(self):
         return self._setup
+
+    @Property("QVariantMap", notify=changed)
+    def vmInfo(self):
+        return dict(self._vm_info, plan=self._vm_plan.public() if self._vm_plan else {})
+
+    @Slot(result=bool)
+    def diagnoseVM(self):
+        return self._submit("vm-status", vm_status)
+
+    @Slot(str, int, result=bool)
+    def createVMDisk(self, path, size):
+        return self._submit("vm-disk", create_disk, path, size)
+
+    @Slot(str, str, int, int, str, bool, result=bool)
+    def prepareVM(self, disk, iso, memory, cpus, accelerator, writable):
+        if self.running or self._vm_plan is not None:
+            return False
+        request = VMRequest(disk, iso, memory, cpus, accelerator, writable)
+        self._vm_wanted = True
+        if not self._submit("vm-plan", make_vm_plan, request):
+            self._vm_wanted = False
+            return False
+        return True
+
+    @Slot()
+    def cancelVM(self):
+        self._vm_wanted = False
+        self._vm_plan = None
+        self.changed.emit()
+
+    @Slot(result=bool)
+    def confirmVM(self):
+        if self._closed or self.busy or self.running or self._vm_plan is None:
+            return False
+        plan, self._vm_plan = self._vm_plan, None
+        self._vm_wanted = False
+        try:
+            self._process = start_vm(plan)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._status = str(exc) if isinstance(exc, CompatError) else "가상 머신 요청을 시작하지 못했습니다."
+            self.changed.emit()
+            return False
+        self._status = "가상 머신 시작 요청을 전달했습니다. 게스트 부팅은 미검증입니다."
+        self._process_timer.start()
+        self.changed.emit()
+        return True
 
     @Property("QVariantMap", notify=changed)
     def prefixInfo(self):
@@ -146,7 +197,7 @@ class CompatHost(AppHost):
         return any(row["id"] == app_id for row in self._apps)
 
     def _submit(self, action, func, *args):
-        if self._closed or self.busy or self._plan is not None:
+        if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
             return False
         self._status = ""
         self._action = action
@@ -241,6 +292,15 @@ class CompatHost(AppHost):
             if self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
+            elif self._action == "vm-status":
+                self._vm_info = result
+                self._status = "QEMU 명령과 KVM API 상태를 확인했습니다."
+            elif self._action == "vm-disk":
+                self._status = "새 RAW 디스크를 생성했습니다: " + result["path"]
+            elif self._action == "vm-plan":
+                if self._vm_wanted:
+                    self._vm_plan = result
+                    self._status = "가상 머신 실행 계획을 확인해 주세요."
             elif self._action == "setup":
                 self._setup = result
                 self._status = "런타임 명령 존재 여부를 확인했습니다."
@@ -323,6 +383,8 @@ class CompatHost(AppHost):
         self._timer.stop()
         self._process_timer.stop()
         self._plan = None
+        self._vm_plan = None
+        self._vm_wanted = False
         if self._process is not None:
             self._process.poll()
         self._pool.shutdown(wait=False, cancel_futures=True)
