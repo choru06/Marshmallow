@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import shell_smoke
+import benchmark_shell_latency as benchmark
 
 
 class ShellLatencyTests(unittest.TestCase):
@@ -33,6 +34,37 @@ class ShellLatencyTests(unittest.TestCase):
                 self.assertEqual(report["pollIntervalMs"], 20)
                 self.assertIsNone(report["startupIpcMs"])
                 self.assertEqual(report["failures"], ["missing runtime: qs"])
+
+
+class ComparisonTests(unittest.TestCase):
+    def report(self, ms):
+        return {"schemaVersion": 2, "backend": "software", "compositor": "virtual-kwin",
+                "outputSize": [1280, 800], "pollIntervalMs": 20, "repeats": 2,
+                "readinessEndpoint": "pageState", "sessionMode": "plasma-compat", "commonRoutes": True,
+                "complete": True, "skipped": False, "failures": [], "startupIpcMs": ms,
+                "firstPageMs": {call: ms for call, page in shell_smoke.COMMON_PAGES},
+                "repeatPageMs": {page: shell_smoke.summarize_samples([ms, ms * 2], 2)
+                                 for call, page in shell_smoke.COMMON_PAGES}}
+
+    def test_same_endpoint_and_pooled_samples(self):
+        result = benchmark.compare([self.report(100), self.report(120)],
+                                   [self.report(50), self.report(60)], 2)
+        self.assertEqual(result["metrics"]["startupIpc"]["p50Speedup"], 2)
+        self.assertEqual(result["metrics"]["repeat.apps"]["p95Speedup"], 2)
+        self.assertEqual(result["metrics"]["repeat.apps"]["baseline"]["samples"], [100, 200, 120, 240])
+
+    def test_refuses_missing_or_mismatched_samples(self):
+        for key, value in (("readinessEndpoint", "pageLoadState"), ("pollIntervalMs", 100),
+                           ("complete", False), ("startupIpcMs", 0), ("skipped", True)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                benchmark.compare([self.report(100)] * 2,
+                                  [dict(self.report(50), **{key: value})] * 2, 2)
+        broken = self.report(50)
+        broken["repeatPageMs"]["apps"]["samples"] = [50]
+        with self.assertRaises(ValueError):
+            benchmark.compare([self.report(100)] * 2, [broken] * 2, 2)
+        with self.assertRaises(ValueError):
+            benchmark.compare([self.report(100)], [self.report(50)] * 2, 2)
 
 
 if __name__ == "__main__":

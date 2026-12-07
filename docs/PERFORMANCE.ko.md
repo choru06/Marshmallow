@@ -506,3 +506,32 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.
 ```
 
 회귀 검사는 테스트 대역으로 디코딩을 의도적으로 보류한 채 닫기, 폴더 이동, 뒤로/앞으로, 늦은 결과 폐기 및 새 미리보기를 확인한다. 실제 저장 장치의 지연이나 이미지 디코딩 속도 측정은 아니다. 실기기에서 큰 지원 이미지 미리보기를 닫자마자 로컬 폴더로 이동하는 동작을 비교하며, 네트워크 파일시스템 자체의 느린 조회나 앱 종료 대기는 여전히 발생할 수 있다.
+
+## 20차: 동일 조건의 버전 간 시작/페이지 로딩 비교
+
+main의 신규 3개 커밋(16개 경로)이 기존 최적화 변경 경로와 겹치지 않아
+원본 blob 및 mode를 그대로 통합했다. 강제 push는 하지 않았다.
+
+기준 버전과 개선 버전은 동일한 최신 측정 harness로 별도의 임시 HOME,
+D-Bus, 가상 KWin에서 번갈아 실행한다. 기존 버전에 pageLoadState가
+없으므로 비교 전용 모드는 양쪽 모두 pageState를 이용하며 앱/제어 센터/
+외형/모션의 최초 호출과 반복 호출, 시작 IPC 응답까지를 측정한다.
+이는 내부 페이지 Loader 완료, 첫 화면 픽셀 표시 또는 실제 Wayland
+독립 세션 로그인 완료를 뜻하지 않는다. 기존 단일 측정은 더 엄격한
+pageLoadState를 유지하며 두 종류 결과를 혼합하지 않는다.
+매 실행의 raw samples, revision, 측정 조건과 누락된 결과를 보존하고
+불완전하거나 측정 조건이 다른 보고서는 배율을 생성하지 않는다.
+반복 샘플을 합쳐 nearest-rank P50/P95를 계산한다. OS 페이지 캐시를
+강제로 비우지 않으므로 새 프로세스 시작(완전한 디스크 cold cache 아님)이다.
+
+실제 Quickshell/KWin이 설치된 머신에서 최신 PR checkout으로 실행:
+
+```sh
+git worktree add --detach ../mm-baseline d194987e24c3657166278274eab4c8d550a322c2
+python3 -B tests/benchmark_shell_latency.py --baseline ../mm-baseline --candidate . --runs 5 --repeats 10 --poll-ms 20
+python3 -B tests/test_shell_latency.py
+```
+
+출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
+이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
+오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.
