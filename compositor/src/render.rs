@@ -44,6 +44,14 @@ pub const CLEAR_COLOR: Color32F = Color32F::new(0.12, 0.10, 0.14, 1.0);
 pub const LOCKED_COLOR: Color32F = Color32F::new(0.0, 0.0, 0.0, 1.0);
 
 /// Everything visible on one output, borrowed from the compositor state.
+/// Owned window handles avoid borrowing all of State during backend render.
+/// Only one render instance of the dragged client's surfaces is emitted.
+pub(crate) struct StripRenderPreview {
+    pub geometry: crate::wm::geometry::StripDragPreview,
+    pub dragged: Window,
+    pub offsets: Vec<(Window, i32)>,
+}
+
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
@@ -59,7 +67,7 @@ pub struct Scene<'a> {
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
-    pub strip_preview: Option<(crate::wm::geometry::StripDragPreview, &'a PreviewPaint, &'a PreviewPaint)>,
+    pub(crate) strip_preview: Option<(StripRenderPreview, &'a PreviewPaint, &'a PreviewPaint)>,
 }
 
 impl Scene<'_> {
@@ -210,12 +218,16 @@ where
     R::TextureId: Clone + Texture + 'static,
 {
     use crate::wm::geometry::ViewportClip;
-    let clip = crate::shell::viewport_clip(window, scene.usable, scene.viewport_offset);
+    let extra = scene.strip_preview.as_ref().and_then(|(preview, _, _)| {
+        preview.offsets.iter().find(|(candidate, _)| candidate == window).map(|(_, offset)| *offset)
+    }).unwrap_or(0);
+    let Some(offset) = scene.viewport_offset.checked_add(extra) else { return Vec::new(); };
+    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(mut location) = scene.space.element_location(window) else {
         return Vec::new();
     };
-    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, scene.viewport_offset)) else { return Vec::new(); };
+    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
     location.x = x;
     let render_location = location - window.geometry().loc;
     let elements = window.render_elements::<Element<R>>(
@@ -237,6 +249,26 @@ where
             }).collect()
         }
     }
+}
+
+/// Move the live surface tree to the unclipped ghost origin, then crop
+/// to its visible rectangle. The source is omitted from the normal pass.
+fn strip_ghost_elements<R>(renderer: &mut R, preview: &StripRenderPreview, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll,
+    R::TextureId: Clone + Texture + 'static,
+{
+    let loc = preview.geometry.ghost_origin;
+    let surface_origin = preview.dragged.geometry().loc;
+    let (Some(x), Some(y)) = (loc.x.checked_sub(surface_origin.x), loc.y.checked_sub(surface_origin.y)) else { return Vec::new(); };
+    let location: Point<i32, Logical> = (x, y).into();
+    let crop = preview_physical_rect(preview.geometry.ghost, scale);
+    if crop.size.w <= 0 || crop.size.h <= 0 { return Vec::new(); }
+    preview.dragged.render_elements::<Element<R>>(renderer,
+        location.to_physical_precise_round(scale), scale, 0.82)
+        .into_iter().filter_map(|element| {
+            CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
+        }).collect()
 }
 
 /// Render elements for the whole output, front (topmost) first.
@@ -275,17 +307,19 @@ where
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
-    if let Some((preview, ghost_paint, marker_paint)) = scene.strip_preview {
-        if let Some(marker) = preview.marker {
+    if let Some((preview, ghost_paint, marker_paint)) = &scene.strip_preview {
+        if let Some(marker) = preview.geometry.marker {
             elements.extend(marker_paint.elements::<R>(marker, scale));
         }
-        elements.extend(ghost_paint.elements::<R>(preview.ghost, scale));
+        elements.extend(ghost_paint.elements::<R>(preview.geometry.ghost, scale));
+        elements.extend(strip_ghost_elements(renderer, preview, scale));
     }
     if let Some((rect, paint)) = scene.snap_preview {
         elements.extend(paint.elements::<R>(rect, scale));
     }
     for window in scene.windows.iter().rev() {
-        if Some(*window) != scene.fullscreen {
+        if Some(*window) != scene.fullscreen
+            && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
             elements.extend(window_elements(renderer, scene, window, scale));
         }
     }

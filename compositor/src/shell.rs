@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, StripDragPreview, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, strip_reorder_offsets, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -54,6 +54,7 @@ pub(crate) struct StripReorderDrag {
     center_from_pointer: f64,
     activated: bool,
     scroll: crate::wm::gesture::StripEdgeScroll,
+    motion: Vec<crate::wm::animation::ReorderMotion>,
     tick: std::time::Instant,
 }
 
@@ -705,9 +706,10 @@ impl State {
         if !ViewportClip::for_side_at_offset(area, Some(sides[source]), 0).allows_point(point) { return false; }
         let Some(scroll) = crate::wm::gesture::StripEdgeScroll::new(before, after) else { return false; };
         let center_from_pointer = f64::from(tile.loc.x) + f64::from(tile.size.w) / 2.0 - point.x;
+        let motion = vec![crate::wm::animation::ReorderMotion::default(); windows.len()];
         self.strip_reorder_drag = Some(StripReorderDrag {
             workspace: self.stack.active_workspace(), area, columns, windows, limits, weights, sides, source,
-            start: point, pointer: point, center_from_pointer, activated: false, scroll, tick: std::time::Instant::now(),
+            start: point, pointer: point, center_from_pointer, activated: false, scroll, motion, tick: std::time::Instant::now(),
         });
         true
     }
@@ -758,6 +760,20 @@ impl State {
             let x = drag.pointer.x - f64::from(drag.area.loc.x);
             let width = drag.area.size.w;
             if drag.scroll.advance(x, width, elapsed) || drag.scroll.moving(x, width) {
+                self.needs_redraw = true;
+            }
+        }
+        // Sample the old animation before retargeting; rapid direction
+        // changes must begin at the last interpolated position.
+        let offsets = drag.drop_plan().and_then(|(target, _)| {
+            strip_reorder_offsets(drag.area, &drag.sides, drag.source, target)
+        });
+        for (index, motion) in drag.motion.iter_mut().enumerate() {
+            let before = motion.offset();
+            let running = motion.advance(elapsed);
+            let target = offsets.as_ref().map_or(0, |values| values[index]);
+            motion.retarget(target, self.config.viewport_animation_ms);
+            if running || before != motion.offset() || motion.offset() != target {
                 self.needs_redraw = true;
             }
         }
@@ -1022,12 +1038,16 @@ impl State {
         )
     }
 
-    pub(crate) fn strip_reorder_preview(&self) -> Option<StripDragPreview> {
+    pub(crate) fn strip_reorder_preview(&self) -> Option<crate::render::StripRenderPreview> {
         let drag = self.strip_reorder_drag.as_ref()?;
         if !self.strip_reorder_valid(drag) { return None; }
         let (target, _) = drag.drop_plan()?;
         let center = drag.pointer.x - f64::from(drag.area.loc.x) + drag.center_from_pointer;
-        strip_drag_preview(drag.area, &drag.sides, drag.source, target, drag.scroll.offset(), center)
+        let geometry = strip_drag_preview(drag.area, &drag.sides, drag.source, target, drag.scroll.offset(), center)?;
+        let offsets = drag.windows.iter().zip(&drag.motion)
+            .filter_map(|(window, motion)| (motion.offset() != 0).then(|| (window.clone(), motion.offset())))
+            .collect();
+        Some(crate::render::StripRenderPreview { geometry, dragged: drag.windows[drag.source].clone(), offsets })
     }
 
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
