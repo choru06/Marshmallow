@@ -59,6 +59,7 @@ pub struct Scene<'a> {
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
+    pub strip_preview: Option<(crate::wm::geometry::StripDragPreview, &'a PreviewPaint, &'a PreviewPaint)>,
 }
 
 impl Scene<'_> {
@@ -274,6 +275,12 @@ where
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
+    if let Some((preview, ghost_paint, marker_paint)) = scene.strip_preview {
+        if let Some(marker) = preview.marker {
+            elements.extend(marker_paint.elements::<R>(marker, scale));
+        }
+        elements.extend(ghost_paint.elements::<R>(preview.ghost, scale));
+    }
     if let Some((rect, paint)) = scene.snap_preview {
         elements.extend(paint.elements::<R>(rect, scale));
     }

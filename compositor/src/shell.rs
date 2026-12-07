@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, strip_drag_preview, StripDragPreview, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -55,6 +55,23 @@ pub(crate) struct StripReorderDrag {
     activated: bool,
     scroll: crate::wm::gesture::StripEdgeScroll,
     tick: std::time::Instant,
+}
+
+impl StripReorderDrag {
+    /// The preview and actual release share exactly the same validated
+    /// drop target and plan, including the rounded autoscroll origin.
+    fn drop_plan(&self) -> Option<(usize, Vec<SnapSide>)> {
+        if !self.activated { return None; }
+        let x = self.pointer.x - f64::from(self.area.loc.x);
+        let y = self.pointer.y - f64::from(self.area.loc.y);
+        if !(0.0..f64::from(self.area.size.w)).contains(&x)
+            || !(0.0..f64::from(self.area.size.h)).contains(&y) { return None; }
+        let center = x + self.center_from_pointer - f64::from(self.scroll.offset());
+        let target = strip_drop_target(&self.sides, self.area.size.w, self.source, center)?;
+        let plan = strip_insert_plan(self.area, &self.limits, &self.weights, &self.sides,
+            self.source, target, self.columns, self.scroll.origin())?;
+        Some((target, plan))
+    }
 }
 
 pub(crate) struct ViewportBoundaryDrag {
@@ -717,11 +734,13 @@ impl State {
     pub(crate) fn motion_strip_reorder(&mut self, point: Point<f64, Logical>) {
         if let Some(drag) = &mut self.strip_reorder_drag {
             if !point.x.is_finite() || !point.y.is_finite() { return; }
+            let changed = drag.pointer != point;
             drag.pointer = point;
             if !drag.activated && (point.x - drag.start.x).abs() >= 8.0 {
                 drag.activated = true;
                 drag.tick = std::time::Instant::now();
             }
+            if changed && drag.activated { self.needs_redraw = true; }
         }
     }
 
@@ -752,14 +771,8 @@ impl State {
     pub(crate) fn finish_strip_reorder(&mut self) {
         let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
         self.needs_redraw = true;
-        if !drag.activated || !self.strip_reorder_valid(&drag) { return; }
-        let x = drag.pointer.x - f64::from(drag.area.loc.x);
-        let y = drag.pointer.y - f64::from(drag.area.loc.y);
-        if x < 0.0 || x >= f64::from(drag.area.size.w) || y < 0.0 || y >= f64::from(drag.area.size.h) { return; }
-        let center = x + drag.center_from_pointer - f64::from(drag.scroll.offset());
-        let Some(target) = strip_drop_target(&drag.sides, drag.area.size.w, drag.source, center) else { return; };
-        let Some(plan) = strip_insert_plan(drag.area, &drag.limits, &drag.weights, &drag.sides,
-            drag.source, target, drag.columns, drag.scroll.origin()) else { return; };
+        if !self.strip_reorder_valid(&drag) { return; }
+        let Some((target, plan)) = drag.drop_plan() else { return; };
         if target != drag.source {
             if !self.stack.move_layout_item(&drag.windows[drag.source], target) { return; }
             move_strip_item(&mut drag.windows, drag.source, target);
@@ -1007,6 +1020,14 @@ impl State {
             self.output_geometry(), self.usable_area(), drag.start, drag.pointer,
             window_size_limits(window),
         )
+    }
+
+    pub(crate) fn strip_reorder_preview(&self) -> Option<StripDragPreview> {
+        let drag = self.strip_reorder_drag.as_ref()?;
+        if !self.strip_reorder_valid(drag) { return None; }
+        let (target, _) = drag.drop_plan()?;
+        let center = drag.pointer.x - f64::from(drag.area.loc.x) + drag.center_from_pointer;
+        strip_drag_preview(drag.area, &drag.sides, drag.source, target, drag.scroll.offset(), center)
     }
 
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {

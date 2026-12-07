@@ -77,6 +77,7 @@ macro_rules! scene {
             cursor: $cursor,
             dnd_icon: None,
             snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
+            strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
         }
     };
 }
