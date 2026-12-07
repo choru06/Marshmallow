@@ -294,11 +294,11 @@ Item {
 
             // A press held across an attention reorder still lands on the
             // pressed app, not on whatever row now sits under that slot.
-            tryVerify(() => action.width > 0 && extra.parent.y > action.parent.y);
+            tryVerify(() => action.width > 0 && extra.mapToItem(tray, 0, 0).y > action.mapToItem(tray, 0, 0).y);
             mousePress(action, action.width / 2, action.height / 2);
             verify(action.pressed);
             extraItem.status = 2;
-            tryVerify(() => action.parent.y > extra.parent.y);
+            tryVerify(() => action.mapToItem(tray, 0, 0).y > extra.mapToItem(tray, 0, 0).y);
             verify(action.pressed);
             compare(tray.shown[0], extraItem);
             compare(findChild(tray, "trayActivate-active"), action);
@@ -309,7 +309,7 @@ Item {
             // A press whose row is filtered away by search does nothing, even
             // though another app's row moves under the pointer.
             extraItem.status = 1;
-            tryVerify(() => tray.shown[0] === activeItem && extra.parent.y > action.parent.y);
+            tryVerify(() => tray.shown[0] === activeItem && extra.mapToItem(tray, 0, 0).y > action.mapToItem(tray, 0, 0).y);
             const point = action.mapToItem(root, action.width / 2, action.height / 2);
             mousePress(root, point.x, point.y);
             field.text = "audio";
