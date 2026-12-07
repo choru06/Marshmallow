@@ -259,16 +259,14 @@ ColumnLayout {
             border.color: progress.theme.card
         }
     }
-    GridLayout {
+    RowLayout {
         id: timeLabels
         Layout.fillWidth: true
-        columnSpacing: 8
-        rowSpacing: 2
-        // Use the actual text widths: a long podcast or larger system font
-        // can need another row even at the same panel width.
-        readonly property bool inlineRemaining: remainingLabel.visible
-            && width >= positionLabel.implicitWidth + durationLabel.implicitWidth + remainingLabel.implicitWidth + 2 * columnSpacing
-        columns: inlineRemaining ? 3 : 2
+        spacing: 8
+        // Measure the actual text widths, including long hour fields.
+        // The compact row remains structurally stable as the panel resizes.
+        readonly property bool inlineRemaining: progress.remainingTime !== ""
+            && width >= positionLabel.implicitWidth + durationLabel.implicitWidth + remainingLabel.implicitWidth + 2 * spacing
         // The slider carries the spoken value; without it the times speak for themselves.
         Accessible.role: Accessible.StaticText
         Accessible.name: progress.durationKnown ? "" : "재생 위치 " + progress.spokenValue
@@ -276,11 +274,7 @@ ColumnLayout {
         Text {
             id: positionLabel
             objectName: "mediaPositionLabel"
-            Layout.row: 0
-            Layout.column: 0
-            Layout.fillWidth: true
             Layout.minimumWidth: 0
-            horizontalAlignment: Text.AlignLeft
             elide: Text.ElideRight
             Accessible.ignored: true
             text: progress.clock(progress.previewPosition)
@@ -291,11 +285,25 @@ ColumnLayout {
             font.pixelSize: 12
         }
         Text {
+            id: remainingLabel
+            objectName: "mediaRemainingLabel"
+            visible: timeLabels.inlineRemaining
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            Accessible.ignored: true
+            text: progress.remainingTime ? qsTr("남은 %1").arg(progress.remainingTime) : ""
+            textFormat: Text.PlainText
+            color: progress.secondary
+            font.family: progress.theme.fontFamily
+            font.variableAxes: progress.theme.fontAxes(Font.Normal)
+            font.pixelSize: 12
+        }
+        Item { Layout.fillWidth: true; visible: !timeLabels.inlineRemaining }
+        Text {
             id: durationLabel
             objectName: "mediaDurationLabel"
-            Layout.row: 0
-            Layout.column: timeLabels.inlineRemaining ? 2 : 1
-            Layout.fillWidth: true
             Layout.minimumWidth: 0
             horizontalAlignment: Text.AlignRight
             elide: Text.ElideRight
@@ -307,24 +315,20 @@ ColumnLayout {
             font.variableAxes: progress.theme.fontAxes(Font.Normal)
             font.pixelSize: 12
         }
-        Text {
-            id: remainingLabel
-            objectName: "mediaRemainingLabel"
-            visible: progress.remainingTime !== ""
-            Layout.row: timeLabels.inlineRemaining ? 0 : 1
-            Layout.column: timeLabels.inlineRemaining ? 1 : 0
-            Layout.columnSpan: timeLabels.inlineRemaining ? 1 : 2
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            horizontalAlignment: timeLabels.inlineRemaining ? Text.AlignHCenter : Text.AlignRight
-            elide: Text.ElideRight
-            Accessible.ignored: true
-            text: visible ? qsTr("남은 %1").arg(progress.remainingTime) : ""
-            textFormat: Text.PlainText
-            color: progress.secondary
-            font.family: progress.theme.fontFamily
-            font.variableAxes: progress.theme.fontAxes(Font.Normal)
-            font.pixelSize: 12
-        }
+    }
+    Text {
+        objectName: "mediaRemainingNarrowLabel"
+        visible: progress.remainingTime !== "" && !timeLabels.inlineRemaining
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        horizontalAlignment: Text.AlignRight
+        elide: Text.ElideRight
+        Accessible.ignored: true
+        text: remainingLabel.text
+        textFormat: Text.PlainText
+        color: progress.secondary
+        font.family: progress.theme.fontFamily
+        font.variableAxes: progress.theme.fontAxes(Font.Normal)
+        font.pixelSize: 12
     }
 }
