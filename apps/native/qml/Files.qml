@@ -66,6 +66,8 @@ MallowWindow {
     // Preserve the exact entry path instead of a row index while refreshing.
     // A different file can occupy the same index after an external change.
     property string refreshSelectionPath: ""
+    property string refreshDirectoryPath: ""
+    property int refreshGeneration: 0
     function restoreSelection(path) {
         const index = path ? host.rows.findIndex(row => row.path === path) : -1
         listing.currentIndex = index
@@ -74,6 +76,7 @@ MallowWindow {
     function refreshFilesPreservingSelection() {
         if (host.busy || previewDialog.visible) return
         refreshSelectionPath = selectedPath
+        refreshDirectoryPath = host.currentPath
         host.refreshFiles()
     }
     function changeOrder(order) {
@@ -165,7 +168,9 @@ MallowWindow {
     Connections {
         target: root.host
         function onPathChanged() {
+            ++root.refreshGeneration
             root.refreshSelectionPath = ""
+            root.refreshDirectoryPath = ""
             pathField.text = root.host.currentPath
             listing.currentIndex = -1
             listing.positionViewAtBeginning()
@@ -175,11 +180,15 @@ MallowWindow {
         function onSnapshotChanged() {
             if (root.refreshSelectionPath && !root.host.busy) {
                 const path = root.refreshSelectionPath
+                const directory = root.refreshDirectoryPath
+                const generation = root.refreshGeneration
                 root.refreshSelectionPath = ""
-                // Defer until GridView has consumed the new model; restoring
-                // during the notification can be overwritten by its reset.
+                root.refreshDirectoryPath = ""
+                // Defer until GridView consumes the new model. Navigation or a
+                // tab switch invalidates this queued selection restoration.
                 Qt.callLater(() => {
-                    if (root.host.busy || root.host.currentPath.length === 0) return
+                    if (root.refreshGeneration !== generation || root.host.busy
+                            || root.host.currentPath !== directory) return
                     listing.forceLayout()
                     root.restoreSelection(path)
                 })
@@ -188,7 +197,9 @@ MallowWindow {
             }
         }
         function onActiveTabChanged() {
+            ++root.refreshGeneration
             root.refreshSelectionPath = ""
+            root.refreshDirectoryPath = ""
             root.restoringTab = true
             searchField.text = root.host.searchQuery
             hiddenSwitch.checked = root.host.showHidden
