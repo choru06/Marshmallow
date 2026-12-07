@@ -129,7 +129,7 @@ Item {
             compare(scene.light, 0.5);
             compare(scene.twilight, 1);
             compare(scene.warmLight, 0.24);
-            verify(scene.skyBottom !== day && scene.skyBottom !== night);
+            verify(scene.skyBottom.toString() !== day.toString() && scene.skyBottom.toString() !== night.toString());
             compare(findChild(scene, "weatherCelestial").opacity, 0);
             scene.scene = "storm";
             compare(scene.warmLight, 0.06);
