@@ -535,3 +535,14 @@ python3 -B tests/test_shell_latency.py
 출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
 이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
 오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.
+
+
+## 프로세스 관리자 — 스냅샷 세대별 파생 목록 재사용
+
+검색·정렬·트리 구성 결과는 기존 선택 토큰의 generation을 기준으로 재사용한다. 새 스냅샷, 검색, 정렬, 트리 전환, 가지 접기/펼치기 및 종료 확인은 세대를 갱신한다. 동기 Qt 변경 신호보다 먼저 세대를 갱신하여 이전 목록을 반환하지 않도록 한다. 캐시에는 파생 목록만 보관하며 권한 플래그 및 선택 토큰은 기존대로 반환 시 계산한다. 실제 종료 대상의 재검증 정책은 변경하지 않는다.
+
+동일 세대에서 파생 목록을 N회 조회하면 검색·정렬 또는 트리 구성 호출은 N회에서 1회로 줄어든다. 이는 호출 수의 구조적 감소이며 전체 UI 지연이나 실제 기기 CPU 시간 개선율을 의미하지 않는다. Qt 회귀 검사와 실기기 측정은 별도 확인한다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_process_view_cache_tracks_generation -v
+```
