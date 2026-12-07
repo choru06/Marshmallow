@@ -39,3 +39,20 @@ test('only the currently displayed object from a registered root can be activate
     assert.equal(Search.currentTarget(row, rows, [roots[0]]), false);
     assert.equal(Search.currentTarget(null, rows, roots), false);
 });
+
+test('quick action is scoped to the exact expanded row and action epoch', () => {
+    const row={root:roots[0],path:roots[0]+'/모델 #%.txt',kind:'file'};
+    assert.equal(Search.actionCurrent(row,3,row,3,[row],roots),true);
+    assert.equal(Search.actionCurrent(row,3,row,4,[row],roots),false);
+    assert.equal(Search.actionCurrent(row,3,{...row},3,[row],roots),false);
+    assert.equal(Search.actionCurrent(row,3,row,3,[],roots),false);
+    assert.equal(Search.actionCurrent(row,3,row,3,[row],[roots[1]]),false);
+});
+
+test('copy response must confirm the exact path and kind', () => {
+    const row={root:roots[0],path:roots[0]+'/모델 #%.txt',kind:'file'};
+    assert.equal(Search.copyResult({path:row.path,kind:'file'},row),row.path);
+    assert.equal(Search.copyResult({path:row.path,kind:'folder'},row),null);
+    assert.equal(Search.copyResult({path:'/tmp/other.txt',kind:'file'},row),null);
+    assert.equal(Search.copyResult(null,row),null);
+});

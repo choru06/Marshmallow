@@ -247,6 +247,23 @@ Item {
             compare(child("unitAmount").text, "1.5");
             compare(result.value, "0.025 시간");
         }
+        function test_data_rate_conversion_and_reverse_are_keyboard_accessible() {
+            create(toolsComponent);
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 9; ++i) keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "data-rate");
+            tryCompare(child("unitFrom"), "currentValue", "Mbps");
+            tryCompare(child("unitTo"), "currentValue", "MB/s");
+            typeInto("unitAmount", "100");
+            const result = child("unitResult");
+            compare(result.value, "12.5 MB/s");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "12.5");
+            click(child("unitReverseResult"));
+            compare(child("unitAmount").text, "12.5");
+            compare(result.value, "100 Mbps");
+        }
         function test_copy_feedback_empty_input_and_discount_labels() {
             create(toolsComponent);
             typeInto("unitAmount", "25.4");
@@ -481,14 +498,17 @@ Item {
             keyClick(Qt.Key_Down); keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
             tryCompare(mode, "currentValue", "scale");
             compare(result.value, "960 × 540 px");
+            verify(result.detail.includes("전체 픽셀: 518,400 px · 원본 25%"));
             typeInto("ratioScale", "125");
             compare(result.value, "2400 × 1350 px");
+            verify(result.detail.includes("3,240,000 px · 원본 156.25%"));
             click(findChild(result, "copyResult"));
             compare(Quickshell.clipboardText, "2400 × 1350");
             typeInto("ratioWidth", "3"); typeInto("ratioHeight", "5");
             typeInto("ratioScale", "50");
             compare(result.value, "2 × 3 px");
             verify(result.detail.includes("1.5 × 2.5"));
+            verify(result.detail.includes("6 px · 원본 40%"));
             verify(result.detail.includes("반올림"));
             typeInto("ratioScale", "0");
             verify(!result.valid);
@@ -1145,6 +1165,25 @@ Item {
                 verify(!child("worldTimeError").visible);
                 compare(child("worldTime_seoul").text, "09:31");
                 verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_common_time_phrases() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                const field = child("worldTime");
+                field.text = "오후 ２시 반";
+                compare(child("worldHeading").text, "서울 오늘 14:30 기준");
+                compare(child("worldTime_newyork").text, "00:30");
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("뉴욕 2026년 12월 6일 (일) 00:30"));
+                field.text = "자정";
+                compare(child("worldTime_seoul").text, "00:00");
+                field.text = "정오";
+                compare(child("worldTime_seoul").text, "12:00");
+                field.text = "오후 13시 반";
+                verify(child("worldTimeError").visible);
+                verify(!child("worldCopy").enabled);
             });
         }
         function test_world_clock_repeated_hour_choice_and_copy() {

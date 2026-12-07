@@ -700,6 +700,121 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_refresh_keeps_selected_path_after_reorder_and_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("alpha")
+            selected = path / "c.txt"
+            selected.write_text("charlie")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            (path / "b.txt").write_text("bravo")
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 2)
+
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+
+            selected.unlink()
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            # A subsequent refresh must not resurrect the removed selection.
+            selected.write_text("new file")
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+
+            self.click("fileEntry0")
+            self.click("filesNewTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.click("filesCloseTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_refresh_respects_filter_changed_during_scan(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_host import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").touch()
+            (path / "b.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(path / "b.txt"))
+            gate = Event()
+
+            def delayed(directory):
+                if not gate.wait(5):
+                    raise RuntimeError("test scan gate timed out")
+                return scan_directory(directory)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.assertEqual(self.host.searchQuery, "a.txt")
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.host.filterFiles("", False)
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("selectedPath"), "")
+
+            # Clearing the filter before the scan completes must not revive
+            # a selection that was already excluded by the intermediate filter.
+            self.click("fileEntry1")
+            gate.clear()
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.host.filterFiles("", False)
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 2)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -1313,6 +1428,83 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "한글.txt").write_text("bbbb")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertEqual(self.host.visibleRowIndex(""), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "missing")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "Folder")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 2)
+            self.assertTrue(self.host.sortFiles("size"))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("a.txt", False)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), -1)
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("", True)
+            for i, row in enumerate(self.host.rows):
+                self.assertEqual(self.host.visibleRowIndex(row["path"]), i)
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_view_mode_preserves_visible_row_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(240):
+                (path / f"asset-{index:03d}.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            self.assertEqual(listing.property("count"), 240)
+            self.click("fileEntry0")
+            selected = str(path / "asset-000.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            # Browse well away from the selected item. A view-mode switch
+            # must not jump back to that selection or change it.
+            listing.setProperty("contentY", listing.property("originY")
+                                + 120 * listing.property("cellHeight"))
+            QTest.qWait(100)
+
+            def visible(index):
+                item = self.item("fileEntry" + str(index))
+                pos = item.mapToItem(listing, item.boundingRect().center())
+                return 0 <= pos.y() <= listing.height()
+
+            self.assertTrue(visible(120))
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -1425,6 +1617,63 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(finished.is_set())
         finally:
             release.set()
+
+    def test_process_action_groups_reflow_and_preserve_controls(self):
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        self.load("processes", process_reader=lambda: {
+            "rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+            "resources": {"gpu": {"status": "ok", "devices": [
+                {"vendor": "0x10de", "card": "card0"}]}}})
+        self.window.resize(900, 900)
+        for _ in range(150):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        live = self.item("liveRefresh")
+        refresh = self.item("refreshProcesses")
+        gpu = self.item("selectedGpuDetail")
+        nvidia = self.item("selectedNvidiaDetail")
+        stop = self.item("stopProcess")
+        listing = self.item("processList")
+        self.assertTrue(nvidia.property("visible"))
+        # Use long translated labels to force reflow even with a different font.
+        live.setProperty("text", "자동 갱신 설정 " * 3)
+        gpu.setProperty("text", "선택 프로세스 그래픽 상세 " * 2)
+        nvidia.setProperty("text", "NVIDIA 그래픽 상세 정보 " * 2)
+        QTest.qWait(50)
+        live.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        for first, second in ((live, refresh), (gpu, nvidia)):
+            self.assertAlmostEqual(first.y(), second.y(), delta=1)
+            self.assertGreater(second.x(), first.x())
+        wide_height = listing.height()
+        self.window.resize(320, 900)
+        QTest.qWait(50)
+        for grid, first, second in (
+            (self.item("processRefreshGrid"), live, refresh),
+            (self.item("processGpuActionsGrid"), gpu, nvidia),
+        ):
+            self.assertEqual(grid.property("columns"), 1)
+            self.assertGreater(second.y(), first.y())
+            for control in (first, second):
+                self.assertGreaterEqual(control.width(), 48)
+                self.assertGreaterEqual(control.height(), 48)
+                self.assertLessEqual(control.x() + control.width(), grid.width() + 1)
+        self.assertLess(listing.height(), wide_height)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(stop, self.item("stopProcess"))
+        self.window.resize(900, 900)
+        QTest.qWait(50)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(live, self.item("liveRefresh"))
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_process_live_refresh_and_failure(self):
         calls = []
@@ -1584,6 +1833,84 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_search_and_refresh_shortcuts_respect_modal(self):
+        calls = []
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+             "cpuPercent": 0.0, "parentPid": 1, "threads": 4},
+            {"pid": 43, "name": "Firefox", "state": "R", "rssBytes": 4096,
+             "cpuPercent": 100.0, "parentPid": 1, "threads": 2},
+        ]
+        identities = {row["pid"]: dict(row, uid=1000, startTicks=row["pid"],
+                                      device=1, inode=row["pid"]) for row in rows}
+
+        def reader():
+            calls.append(True)
+            return {"rows": rows, "identities": identities, "skipped": 0, "limited": False}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(600, 900)
+        settled()
+        field = self.item("processSearch")
+        listing = self.item("processList")
+        field.setProperty("text", "Blender")
+        self.item("sortMemory").forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("selectedText"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Down)
+        self.assertTrue(listing.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(field.property("text"), "Blender")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertEqual(field.property("text"), "")
+        self.assertEqual(len(self.host.rows), 2)
+        count = len(calls)
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        settled()
+        self.assertEqual(len(calls), count + 1)
+        field.setProperty("text", "Blender")
+        self.click("openResources")
+        count = len(calls)
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(field.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.assertEqual(len(calls), count)
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(field.property("text"), "Blender")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_memory_units_preserve_raw_sort_order(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 2**30 + 1, "cpuPercent": 0.0},
+            {"pid": 43, "name": "Render", "state": "R", "rssBytes": 2**30 + 2, "cpuPercent": 100.0},
+            {"pid": 44, "name": "Worker", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "skipped": 0, "limited": False})
+        self.window.resize(640, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        self.assertEqual([row["pid"] for row in self.host.rows], [43, 42, 44])
+        for pid, label in ((42, "1.0 GiB"), (43, "1.0 GiB"), (44, "4.0 KiB")):
+            self.assertEqual(self.item("processRow" + str(pid)).property("memoryText"), label)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
@@ -1701,6 +2028,44 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_usage_tracks_keep_unknown_distinct_and_cpu_uncapped(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "R", "rssBytes": 2**29, "cpuPercent": 250.0},
+            {"pid": 43, "name": "Worker", "state": "S", "rssBytes": 0, "cpuPercent": 0.0},
+            {"pid": 44, "name": "New", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        state = {"resources": {"memory": {"totalBytes": 2**30}}}
+
+        def reader():
+            return {"rows": rows, "skipped": 0, "limited": False, **state}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(640, 1000)
+        settled()
+        blender = self.item("processRow42")
+        self.assertEqual(blender.property("cpuFraction"), 1)
+        self.assertEqual(blender.property("memoryFraction"), 0.5)
+        self.assertEqual(self.item("processRow43").property("cpuFraction"), 0)
+        self.assertEqual(self.item("processRow43").property("memoryFraction"), 0)
+        self.assertEqual(self.item("processRow44").property("cpuFraction"), -1)
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        state["resources"] = {}
+        self.host.refreshProcesses()
+        settled()
+        self.assertEqual(self.item("processRow42").property("memoryFraction"), -1)
+        self.assertEqual(self.item("processRow42").property("cpuFraction"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_resource_view(self):
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,
@@ -1724,6 +2089,7 @@ class QmlTests(unittest.TestCase):
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.property("visible"))
+        self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(50)
         self.assertFalse(dialog.property("visible"))
@@ -2018,10 +2384,22 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(field.property("text"), "1,920 × 1,080")
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         QTest.qWait(30)
-        self.assertEqual(self.item("result").property("text"), "2073600")
+        self.assertEqual(self.item("result").property("text"), "2,073,600")
         self.assertEqual(self.host.calculationHistory[0]["expression"], "1,920 × 1,080")
         self.click("copy")
         self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.assertEqual(self.host.calculationHistory[0]["answer"], "2073600")
+        field.setProperty("cursorPosition", len(field.property("text")))
+        self.click("key+")
+        self.assertEqual(field.property("text"), "2073600+")
+        self.assertEqual(self.item("result").property("text"), "—")
+        self.click("openCalculationHistory")
+        self.assertEqual(self.item("historyResult0").property("text"), "= 2,073,600")
+        self.click("historyCopy0")
+        self.assertEqual(self.app.clipboard().text(), "2073600")
+        self.click("historyAnswer0")
+        QTest.qWait(150)
+        self.assertEqual(field.property("text"), "2073600")
         field.setProperty("text", "1,2")
         field.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key.Key_Return)
@@ -2650,11 +3028,14 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body.property("selectionStart"), 2)
         self.assertEqual(body.property("selectedText"), "한글")
         self.assertEqual(self.item("bodySearchStatus").property("text"), "1 / 2개")
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
-        self.click("nextBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 2)
-        self.click("previousBodyMatch")
+        QTest.keyClick(self.window, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+        QTest.qWait(30)
         self.assertEqual(body.property("selectionStart"), 7)
         query.setProperty("text", "없는 말")
         self.assertFalse(self.item("nextBodyMatch").property("enabled"))
@@ -2681,10 +3062,19 @@ class QmlTests(unittest.TestCase):
         body = self.item("noteBody")
         body.setProperty("text", "😀old\nold old")
         self.app.clipboard().setText("unchanged")
-        self.click("openBodySearch")
-        self.item("bodySearchField").setProperty("text", "old")
-        self.click("toggleBodyReplace")
+        self.shortcut(Qt.Key.Key_H)
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.assertTrue(self.window.property("replaceOpen"))
+        query = self.item("bodySearchField")
+        self.assertTrue(query.property("activeFocus"))
+        for key in (Qt.Key.Key_O, Qt.Key.Key_L, Qt.Key.Key_D):
+            QTest.keyClick(self.window, key)
+        QTest.qWait(30)
+        self.assertEqual(query.property("text"), "old")
+        self.shortcut(Qt.Key.Key_H)
         field = self.item("bodyReplaceField")
+        self.assertTrue(field.property("activeFocus"))
+        self.assertEqual(query.property("text"), "old")
         field.setProperty("text", "새")
         self.click("replaceBodyCurrent")
         self.assertEqual(body.property("text"), "😀새\nold old")
@@ -3243,6 +3633,90 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_confirmation_actions_reflow_without_losing_focus(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        dialog.setProperty("cancelText", "저장하지 않고 이동")
+        dialog.setProperty("confirmationText", "변경 사항 저장하기")
+        QTest.qWait(50)
+        cancel = self.item("cancelButton")
+        confirm = self.item("confirmButton")
+
+        def verify_targets():
+            for button in (cancel, confirm):
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                self.assertGreaterEqual(button.width() + 1, button.property("implicitWidth"))
+
+        # At narrow width the full labels do not fit side by side.
+        self.assertGreater(confirm.y(), cancel.y())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(800, 700)
+        QTest.qWait(50)
+        self.assertAlmostEqual(confirm.y(), cancel.y(), delta=1)
+        self.assertGreater(confirm.x(), cancel.x())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertGreater(confirm.y(), cancel.y())
+        self.assertTrue(cancel.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertTrue(self.item("openConfirm").property("activeFocus"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_button_checked_hover_and_keyboard_focus_are_distinct(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery", appearance_settings={"highContrast": True})
+        button = self.item("sampleNormalButton")
+        primary = self.item("samplePrimaryButton")
+        button.setProperty("checkable", True)
+        def verify_border(control, width, role):
+            face = control.property("background")
+            self.assertEqual(QQmlProperty.read(face, "border.width"), width)
+            if width:
+                color = QQmlProperty.read(face, "border.color").name()
+                self.assertEqual(color.upper(), self.host.theme[role].upper())
+                self.assertGreaterEqual(contrast(color, face.property("color").name()), 7)
+
+        field = self.item("sampleField")
+        field.forceActiveFocus()
+        self.assertFalse(button.property("checked"))
+        verify_border(button, 0, "accent")
+        # Use actual native keyboard activation, then move focus away.
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(button.property("checked"))
+        verify_border(button, 2, "accent")
+        field.forceActiveFocus()
+        verify_border(button, 1, "accent")
+        self.assertEqual(button.property("contentInk").name().upper(), self.host.theme["accent"].upper())
+        button.setProperty("enabled", False)
+        verify_border(button, 1, "muted")
+        self.assertTrue(button.property("checked"))
+        button.setProperty("enabled", True)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertFalse(button.property("checked"))
+        field.forceActiveFocus()
+        verify_border(button, 0, "accent")
+        # Primary actions previously had no hover paint at all.
+        point = primary.mapToScene(primary.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(50)
+        self.assertTrue(primary.property("hovered"))
+        verify_border(primary, 1, "onAccent")
+        primary.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        verify_border(primary, 2, "onAccent")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
@@ -3273,6 +3747,53 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(50)
         self.assertTrue(origin.property("activeFocus"), "Esc restores the opener")
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def assert_selection_palette(self, control):
+        theme = self.host.theme
+        minimum = 7 if theme["highContrast"] else 4.5
+        background = control.property("selectionColor").name()
+        foreground = control.property("selectedTextColor").name()
+        self.assertEqual(background.upper(), theme["accent"].upper())
+        self.assertEqual(foreground.upper(), theme["onAccent"].upper())
+        self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
+        self.assertGreaterEqual(contrast(foreground, background), minimum)
+
+    def test_field_selection_visible_across_live_themes(self):
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                QTest.qWait(30)
+                self.assert_selection_palette(field)
+                self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.host._appearance_settings.update(highContrast=True, colorMode="custom",
+                                              customAccent="#888888", customTint="#777777")
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        QTest.qWait(30)
+        self.assertTrue(self.host.theme["highContrast"])
+        self.assert_selection_palette(field)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_note_body_selection_visible_in_high_contrast(self):
+        self.load("notes", appearance_settings={"highContrast": True})
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "한글 메모")
+        body.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.assertTrue(self.host.selectTheme("Cream", True, 16, True))
+        QTest.qWait(30)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.click("discardNote")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_gallery(self):

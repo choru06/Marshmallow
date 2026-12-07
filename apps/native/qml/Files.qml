@@ -132,16 +132,30 @@ MallowWindow {
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
+    function toggleViewMode() {
+        // Anchor the visible row independently of the selected entry.
+        listing.cancelFlick()
+        const index = listing.indexAt(listing.contentX + Math.min(listing.cellWidth, listing.width) / 2,
+                                      listing.contentY + Math.min(listing.cellHeight, listing.height) / 2)
+        const previous = gridMode
+        host.setGridMode(!previous)
+        if (gridMode === previous || index < 0 || index >= listing.count) return
+        listing.forceLayout()
+        listing.positionViewAtIndex(index, GridView.Beginning)
+    }
+    function restoreSelection(path) {
+        listing.forceLayout()
+        const index = host.visibleRowIndex(path)
+        listing.currentIndex = index
+        if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+    }
     function changeOrder(order) {
         // A row index can refer to a different file after reordering.
         closeTools()
         const path = selectedPath
         if (!host.sortFiles(order)) return
-        listing.forceLayout()
-        const index = path ? host.rows.findIndex(row => row.path === path) : -1
-        listing.currentIndex = index
-        if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
-        else listing.positionViewAtBeginning()
+        restoreSelection(path)
+        if (listing.currentIndex < 0) listing.positionViewAtBeginning()
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -340,13 +354,10 @@ MallowWindow {
             root.refreshSelectionPath = root.host.retainsRefreshSelection(path) ? path : ""
         }
         function onAutoRefreshApplied() {
-            listing.forceLayout()
-            const path = root.refreshSelectionPath
-            const index = path ? root.host.rows.findIndex(row => row.path === path) : -1
-            listing.currentIndex = index
-            if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+            root.restoreSelection(root.refreshSelectionPath)
             root.refreshSelectionPath = ""
         }
+        function onManualRefreshApplied(path) { root.restoreSelection(path) }
         function onActiveTabChanged() {
             root.closeTools()
             root.operationMessage = ""
@@ -385,7 +396,7 @@ MallowWindow {
     Shortcut { sequence: "Escape"; enabled: listing.activeFocus && root.host.copySelectionMode && root.canSelectCopy; onActivated: root.host.setCopySelectionMode(false) }
     Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles(root.selectedPath) }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -423,7 +434,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
-                onClicked: root.host.refreshFiles()
+                onClicked: root.host.refreshFiles(root.selectedPath)
             }
         }
         RowLayout {
@@ -555,7 +566,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
-                onClicked: root.host.setGridMode(!root.gridMode)
+                onClicked: root.toggleViewMode()
             }
         }
         MallowSwitch {
