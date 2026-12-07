@@ -126,7 +126,9 @@ MallowWindow {
                         ? qsTr("원본(저장 방향) %1 × %2 px · %3")
                             .arg(root.host.preview.width).arg(root.host.preview.height).arg(info.aspectRatio)
                             + "\n" + qsTr("미리보기 %1 × %2 px").arg(info.previewWidth).arg(info.previewHeight)
-                            + "\n" + qsTr("%1 · %2 (%3 B)").arg(info.format).arg(info.fileSizeLabel).arg(info.fileBytes)
+                            + "\n" + (info.fileBytes < 1000
+                                ? qsTr("%1 · %2").arg(info.format).arg(info.fileSizeLabel)
+                                : qsTr("%1 · %2 (%3 B)").arg(info.format).arg(info.fileSizeLabel).arg(info.fileBytes))
                             + "\n" + (info.previewHasAlpha ? qsTr("미리보기 알파 채널 있음") : qsTr("미리보기 알파 채널 없음"))
                             + " · " + (info.powerOfTwo ? qsTr("POT") : qsTr("NPOT"))
                     : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
