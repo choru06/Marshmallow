@@ -27,7 +27,7 @@ use wayland_client::{
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
-        wl_surface::WlSurface,
+        wl_surface::{self, WlSurface},
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
@@ -133,7 +133,8 @@ impl Compositor {
     fn wait(mut self) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(status) = self.child.try_wait().expect("poll compositor") {
+                assert!(status.success(), "compositor exited with {status}");
                 return;
             }
             assert!(Instant::now() < deadline, "compositor did not exit");
@@ -174,6 +175,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    output_enters: Vec<WlSurface>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -401,7 +403,14 @@ impl Dispatch<workspace_group::ExtWorkspaceGroupHandleV1, ()> for Client {
 }
 
 delegate_noop!(Client: ignore WlCompositor);
-delegate_noop!(Client: ignore WlSurface);
+impl Dispatch<WlSurface, ()> for Client {
+    fn event(state: &mut Self, surface: &WlSurface, event: wl_surface::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(event, wl_surface::Event::Enter { .. }) {
+            state.output_enters.push(surface.clone());
+        }
+    }
+}
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
@@ -538,8 +547,13 @@ fn app_workspace_rules_route_new_windows_without_stealing_focus() {
     let qh = queue.handle();
 
     let current = create_toplevel(&client, &qh, "current");
+    current.toplevel.set_app_id("Blender".into()); // Case differs from the rule.
     map_toplevel(&mut queue, &mut client, &current, (300,200), 0xff_ff_00_00);
-    wait_until(&mut queue, &mut client, "initial focus", |c| c.keyboard_focus.as_ref()==Some(&current.surface) && c.membership_rows.len()==1);
+    wait_until(&mut queue, &mut client, "initial focus and output enter", |c| {
+        c.keyboard_focus.as_ref() == Some(&current.surface)
+            && c.membership_rows.len() == 1
+            && c.output_enters.contains(&current.surface)
+    });
     let current_id = client.membership_rows.keys().next().unwrap().clone();
 
     let routed = create_toplevel(&client, &qh, "Blender");
@@ -564,14 +578,20 @@ fn app_workspace_rules_route_new_windows_without_stealing_focus() {
     // The app ID is a placement hint, not a live relocation rule.
     routed.toplevel.set_app_id("editor".into());
     queue.roundtrip(&mut client).expect("app ID change");
-    assert_eq!(client.membership_rows[&routed_id],3);
+    assert_eq!(client.membership_rows[&routed_id], 3);
+    assert!(!client.output_enters.contains(&routed.surface), "routed window entered before activation");
+    assert!(!client.output_enters.contains(&dialog.surface), "dialog entered before activation");
 
     let manager = Client::global(&client.workspace_manager,"ext_workspace_manager_v1");
     let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:3").unwrap().0;
     client.workspace_handles.get(&key).unwrap().activate();
     manager.commit();
-    wait_until(&mut queue, &mut client, "routed window visible", |c| c.workspace_committed==["marshmallow:3"]
-        && c.keyboard_focus.as_ref()==Some(&dialog.surface));
+    wait_until(&mut queue, &mut client, "routed windows enter the active output", |c| {
+        c.workspace_committed == ["marshmallow:3"]
+            && c.keyboard_focus.as_ref() == Some(&dialog.surface)
+            && c.output_enters.contains(&routed.surface)
+            && c.output_enters.contains(&dialog.surface)
+    });
 }
 
 #[test]
@@ -695,7 +715,9 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "4"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "4", "--exit-after", "4.1",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -730,14 +752,9 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
     assert!(!path.exists(), "screenshot must be captured after hidden commit");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
     let image = read_png(&path);
     assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
     assert_ne!(image.pixel(50, 100), [255, 0, 0, 255], "hidden window must not be mapped");
@@ -751,7 +768,9 @@ fn screenshot_shows_window_contents() {
     let path = dir.join("shot.png");
     let _ = fs::remove_file(&path);
     let path_arg = path.to_string_lossy().into_owned();
-    let compositor = Compositor::start(&["--screenshot", &path_arg, "--screenshot-after", "1.5"]);
+    let compositor = Compositor::start(&[
+        "--screenshot", &path_arg, "--screenshot-after", "1.5", "--exit-after", "1.6",
+    ]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
 
@@ -760,14 +779,9 @@ fn screenshot_shows_window_contents() {
     map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
     queue.roundtrip(&mut client).expect("roundtrip");
 
-    let deadline = Instant::now() + TIMEOUT;
-    while !path.exists() {
-        assert!(Instant::now() < deadline, "screenshot was not written");
-        queue.roundtrip(&mut client).expect("roundtrip");
-        thread::sleep(Duration::from_millis(50));
-    }
-    thread::sleep(Duration::from_millis(200));
-    drop(compositor);
+    // The encoder writes directly to the final path in the event loop.
+    // A clean exit after the capture timer also waits for encoding to finish.
+    compositor.wait();
 
     let image = read_png(&path);
     assert_eq!((image.width, image.height), (OUTPUT_SIZE.0 as u32, OUTPUT_SIZE.1 as u32));
