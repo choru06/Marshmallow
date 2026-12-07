@@ -105,17 +105,11 @@ def _schedule(day, all_day, end_day, repeat, until):
     return last.isoformat(), repeat, until
 
 
-def occurs_on(row, target):
+def occurs_on(first, last, repeat, target):
     """Civil dates, inclusive bounds; monthly skips absent calendar dates."""
-    first = civil(row['day'])
-    if target < first:
+    if not first <= target <= last:
         return False
-    repeat = row['repeat']
-    if repeat == 'none':
-        return target <= civil(row['endDay'])
-    if target > civil(row['repeatUntil']):
-        return False
-    if repeat == 'daily':
+    if repeat in ('none', 'daily'):
         return True
     if repeat == 'weekly':
         return (target - first).days % 7 == 0
@@ -199,15 +193,19 @@ class CalendarStore:
             raise ValueError('event-limit')
         agenda = []
         limited = False
+        schedules = []
         for row in rows:
             row['allDay'] = bool(row['allDay'])
+            repeat = row['repeat']
+            schedules.append((row, civil(row['day']),
+                              civil(row['endDay'] if repeat == 'none' else row['repeatUntil']), repeat))
         for day in days:
             target = date.fromisoformat(day['iso'])
             day['count'] = 0
             if not day['allowed']:
                 continue
-            for row in rows:
-                if not occurs_on(row, target):
+            for row, start, end, repeat in schedules:
+                if not occurs_on(start, end, repeat, target):
                     continue
                 day['count'] += 1
                 if weekly or day['iso'] == value:

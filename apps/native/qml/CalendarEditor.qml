@@ -209,6 +209,12 @@ Dialog {
             }
             MallowLabel {
                 theme: panel.theme
+                visible: panel.repeatIndex > 0 && endDayField.text.trim().length > 0
+                Layout.fillWidth: true
+                text: qsTr("반복 일정은 하루씩 발생합니다. 여러 날 일정의 종료 날짜는 적용하지 않습니다.")
+            }
+            MallowLabel {
+                theme: panel.theme
                 visible: panel.repeatIndex === 3
                 Layout.fillWidth: true
                 text: qsTr("해당 날짜가 없는 달은 건너뜁니다.")

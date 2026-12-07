@@ -32,6 +32,10 @@ class QmlTests(unittest.TestCase):
             favorites_temp = tempfile.TemporaryDirectory()
             self.addCleanup(favorites_temp.cleanup)
             options["favorites_path"] = Path(favorites_temp.name) / "private/favorites.json"
+        if name == "calendar" and "calendar_path" not in options:
+            calendar_temp = tempfile.TemporaryDirectory()
+            self.addCleanup(calendar_temp.cleanup)
+            options["calendar_path"] = Path(calendar_temp.name) / "private/events.sqlite3"
         self.host = make_host(name, reduced_motion=options.pop("reduced_motion", True), **options,
                               notes_path=Path(self.notes_temp.name) / "notes.sqlite3" if self.notes_temp else None)
         self.engine, url = create_engine(name, self.host)
@@ -51,6 +55,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_calendar"):
+            self.host.close_calendar()
         self.engine.deleteLater()
         QTest.qWait(30)
         if hasattr(self.host, "close_calendar"):
