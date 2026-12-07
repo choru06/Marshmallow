@@ -39,3 +39,9 @@ jobs:
           trap 'rm -rf -- "$profile"' EXIT
           XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config" "$RUNNER_TEMP/compat-qt/bin/python" -B -m apps.compat.gui --check-runtime
           test ! -e "$profile/data"
+      - name: Qt host lifecycle and approval tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/compat-qt/bin/python" -B -m unittest discover -s apps/compat/gui_tests -v

@@ -24,6 +24,12 @@ MallowWindow {
 
     Connections {
         target: root.host
+        function onRegistered() {
+            appName.clear()
+            target.clear()
+            prefixPath.clear()
+            root.page = 0
+        }
         function onChanged() {
             if (!root.approval.token && launchDialog.visible)
                 launchDialog.close()
@@ -32,6 +38,7 @@ MallowWindow {
 
     MallowConfirmDialog {
         id: launchDialog
+        objectName: "compatLaunchDialog"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width - 24)
@@ -72,11 +79,6 @@ MallowWindow {
             text: root.host.status
             Accessible.name: text
         }
-        BusyIndicator {
-            Layout.alignment: Qt.AlignHCenter
-            visible: root.host.busy
-            running: visible
-        }
         GridLayout {
             Layout.fillWidth: true
             columns: width >= Math.max(600, root.theme.body * 34) ? 4 : 2
@@ -111,6 +113,7 @@ MallowWindow {
                 }
                 ListView {
                     id: appsList
+                    objectName: "compatAppsList"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -244,7 +247,7 @@ MallowWindow {
                     MallowLabel {
                         theme: root.theme
                         Layout.fillWidth: true
-                        text: qsTr("등록 후 새로고침하세요. Wine 환경 초기화·엔진 연결은 기존 CLI를 사용합니다.")
+                        text: qsTr("등록 후 목록을 갱신합니다. Wine 환경 초기화·엔진 연결은 기존 CLI를 사용합니다.")
                     }
                 }
             }

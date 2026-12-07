@@ -19,6 +19,7 @@ from .gui_model import ManagerModel, APPROVAL_SECONDS
 class CompatHost(AppHost):
     changed = Signal()
     completed = Signal(object)
+    registered = Signal()
 
     def __init__(self, *args, model=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -125,12 +126,21 @@ class CompatHost(AppHost):
         self._clear_approval()
         self._start("run", self.model.run, approved)
 
+    def _register_and_refresh(self, name, engine, target, prefix):
+        # Registration is committed separately. A refresh error cannot turn
+        # it into a failed write or induce replay of the same registration.
+        self.model.register(name, engine, target, prefix)
+        try:
+            return self.model.snapshot()
+        except Exception:
+            return None
+
     @Slot(str, str, str, str)
     def registerApp(self, name, engine, target, prefix):
         if self._closed or self.busy or not self._active:
             return
         self._clear_approval()
-        self._start("register", self.model.register, name, engine, target, prefix)
+        self._start("register", self._register_and_refresh, name, engine, target, prefix)
 
     @Slot(object)
     def _finish(self, future):
@@ -162,7 +172,12 @@ class CompatHost(AppHost):
             elif kind == "register":
                 # A successful registration must not be replayed if refresh
                 # fails. Keep status distinct from a later refresh failure.
-                self._status = "앱 등록 완료. 새로고침하면 목록에 표시됩니다."
+                if result is not None:
+                    self._snapshot = result
+                    self._status = "앱 등록 완료. 목록을 갱신했습니다."
+                else:
+                    self._status = "앱 등록 완료. 목록 조회에 실패했습니다. 새로고침해 주세요."
+                self.registered.emit()
             else:
                 self._status = ("호출 반환 코드 %d · 앱의 정상 동작 또는 전체 종료는 미확인" % result)
         self.changed.emit()

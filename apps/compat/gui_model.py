@@ -68,6 +68,9 @@ class ManagerModel:
                 or matches[0]["engine"] != expected_engine):
             raise CompatError("앱 등록 목록이 변경되었습니다. 새로고침해 주세요.")
         plan = self.catalog.plan(app_id)
+        after = [row for row in self.catalog.list()["apps"] if row["id"] == app_id]
+        if after != matches:
+            raise CompatError("앱 등록 목록이 변경되었습니다. 새로고침해 주세요.")
         if plan.operation != "launch" or plan.engine != expected_engine:
             raise CompatError("등록 앱의 실행 계획이 변경되었습니다.")
         return Approval(secrets.token_hex(16), app_id, expected_name, plan,

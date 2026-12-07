@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+import os
+import threading
+import time
+import unittest
+from unittest.mock import Mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuickControls2 import QQuickStyle
+
+from apps.compat.core import Plan
+from apps.compat.gui import CompatHost, create_engine
+from apps.compat.gui_model import ManagerModel
+
+
+class GuiHostTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        QQuickStyle.setStyle("Basic")
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def setUp(self):
+        self.store = Mock()
+        self.prefixes = Mock()
+        self.executor = Mock(return_value=4)
+        self.app_id = "a" * 32
+        self.store.list.return_value = {"apps": [{"id": self.app_id, "name": "Test", "engine": "appimage"}],
+                                       "invalid_count": 0}
+        self.store.plan.return_value = Plan("appimage", "launch", ("/test.AppImage",))
+        self.prefixes.list.return_value = {"prefixes": [], "invalid_count": 0}
+        self.model = ManagerModel(self.store, self.prefixes, discover=lambda: {"engines": {}, "future": {}},
+                                  executor=self.executor)
+        self.host = CompatHost(model=self.model)
+        self.addCleanup(self.host.shutdown)
+
+    def until(self, condition):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if condition():
+                return
+            time.sleep(0.005)
+        self.fail("Qt completion did not arrive")
+
+    def refresh(self):
+        self.host.setActive(True)
+        self.host.refresh()
+        self.until(lambda: not self.host.busy)
+        self.assertEqual(len(self.host.apps), 1)
+
+    def test_real_qml_load_and_initial_snapshot(self):
+        engine, url = create_engine(self.host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects())
+        self.until(lambda: not self.host.busy and len(self.host.apps) == 1)
+        self.assertFalse(self.host.approval)
+        self.executor.assert_not_called()
+        engine.rootObjects()[0].close()
+        self.app.processEvents()
+        self.assertEqual(warnings, [])
+
+    def test_approval_canceled_on_inactive_during_prepare(self):
+        self.refresh()
+        gate = threading.Event()
+        original = self.model.prepare
+        def delayed(*args):
+            gate.wait(2)
+            return original(*args)
+        self.model.prepare = delayed
+        self.host.prepareLaunch(self.app_id)
+        try:
+            self.host.setActive(False)
+        finally:
+            gate.set()
+        self.until(lambda: not self.host.busy)
+        self.assertFalse(self.host.approval)
+        self.executor.assert_not_called()
+
+    def test_explicit_approval_and_close_protection(self):
+        self.refresh()
+        gate = threading.Event()
+        def execute(plan):
+            gate.wait(2)
+            return 4
+        self.executor.side_effect = execute
+        self.host.prepareLaunch(self.app_id)
+        self.until(lambda: not self.host.busy)
+        token = self.host.approval["token"]
+        self.executor.assert_not_called()
+        self.host.approveLaunch(token)
+        try:
+            self.assertFalse(self.host.requestClose())
+            self.assertFalse(self.host.approval)
+        finally:
+            gate.set()
+        self.until(lambda: not self.host.busy)
+        self.executor.assert_called_once()
+        self.assertIn("4", self.host.status)
+        self.assertTrue(self.host.requestClose())
+
+    def test_successful_registration_not_replayed_after_refresh_error(self):
+        self.refresh()
+        self.store.list.side_effect = OSError("unavailable")
+        self.host.registerApp("Test", "appimage", "/test.AppImage", "")
+        self.until(lambda: not self.host.busy)
+        self.store.add.assert_called_once()
+        self.assertIn("앱 등록 완료", self.host.status)
+        self.executor.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
