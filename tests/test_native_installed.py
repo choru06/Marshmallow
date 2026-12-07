@@ -47,6 +47,11 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            music = subprocess.run([*argv[:-2], "music", "--check-runtime"], cwd=layout.bundle,
+                                   env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(music.returncode, 0, music.stdout + music.stderr)
+            self.assertIn("runtime check: ok", music.stdout)
+            self.assertFalse((layout.data / "marshmallow/music/library.sqlite3").exists())
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 

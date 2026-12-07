@@ -1,0 +1,400 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
+import QtMultimedia
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 음악")
+    width: 1000
+    height: 740
+    minimumHeight: 480
+    readonly property var tracks: host.musicRows
+    property string artist: ""
+    property string album: ""
+    property string query: ""
+    property bool showQueue: false
+    property var queue: []
+    property string currentId: ""
+    property int generation: 0
+    property url artwork: ""
+    property string playbackMessage: ""
+    property string removeId: ""
+    readonly property bool wide: width >= 780
+    readonly property var artists: [...new Set(tracks.map(t => t.artist).filter(t => t))]
+    readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
+    readonly property var filtered: tracks.filter(t => (!artist || t.artist === artist) && (!album || t.album === album)
+        && (t.title + " " + t.artist + " " + t.album).normalize("NFC").toLowerCase().includes(query.normalize("NFC").toLowerCase()))
+    readonly property var current: tracks.find(t => t.id === currentId) || ({})
+    readonly property var visibleTracks: showQueue ? queue.map(id => tracks.find(t => t.id === id)).filter(t => t) : filtered
+    readonly property int queueIndex: queue.indexOf(currentId)
+
+    function timeText(ms) {
+        const seconds = Math.max(0, Math.floor(ms / 1000))
+        return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
+    }
+
+    function startTrack(id, replaceQueue) {
+        const result = host.musicSource(id)
+        if (!result.ok) { playbackMessage = result.error; return false }
+        if (replaceQueue) queue = filtered.map(t => t.id)
+        generation += 1
+        player.stop()
+        player.source = ""
+        currentId = id
+        artwork = result.art
+        playbackMessage = ""
+        player.source = result.url
+        player.play()
+        return true
+    }
+
+    function step(direction) {
+        const index = queueIndex + direction
+        if (index >= 0 && index < queue.length) startTrack(queue[index], false)
+    }
+
+    function togglePlay() {
+        if (!currentId) {
+            if (visibleTracks.length) startTrack(visibleTracks[0].id, !showQueue)
+            else openDialog.open()
+        } else if (player.playing) player.pause()
+        else if (player.mediaStatus === MediaPlayer.InvalidMedia) startTrack(currentId, false)
+        else if (player.mediaStatus === MediaPlayer.EndOfMedia) startTrack(currentId, false)
+        else player.play()
+    }
+
+    function unload() {
+        generation += 1
+        currentId = ""
+        player.stop()
+        player.source = ""
+        artwork = ""
+    }
+
+    onClosing: unload()
+    onActiveChanged: if (active) host.refreshMusic()
+
+    Connections {
+        target: root.host
+        function onMusicChanged() {
+            if (root.artist && !root.artists.includes(root.artist)) root.artist = ""
+            if (root.album && !root.albums.includes(root.album)) root.album = ""
+            root.queue = root.queue.filter(id => root.tracks.some(t => t.id === id))
+            if (root.currentId && !root.tracks.some(t => t.id === root.currentId)) root.unload()
+        }
+    }
+    MediaPlayer {
+        id: player
+        objectName: "musicPlayer"
+        audioOutput: AudioOutput { id: audio; volume: 0.6 }
+        onErrorOccurred: (error, message) => {
+            if (root.currentId) root.playbackMessage = qsTr("재생하지 못했습니다: %1").arg(message)
+        }
+        onMediaStatusChanged: {
+            if (mediaStatus !== MediaPlayer.EndOfMedia || !root.currentId) return
+            const token = root.generation
+            Qt.callLater(() => {
+                if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
+                if (root.queueIndex + 1 < root.queue.length) root.step(1)
+                else root.playbackMessage = qsTr("대기열이 끝났습니다.")
+            })
+        }
+    }
+    NativeDialogs.FileDialog {
+        id: openDialog
+        title: qsTr("음악 파일 가져오기 · 최대 32개")
+        fileMode: NativeDialogs.FileDialog.OpenFiles
+        nameFilters: [qsTr("음악 (*.mp3 *.flac *.m4a *.ogg *.opus *.wav)")]
+        onAccepted: root.host.importMusic(Array.from(selectedFiles))
+    }
+    MallowConfirmDialog {
+        id: removeDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(420, parent.width - 24)
+        title: qsTr("라이브러리에서 제거")
+        message: qsTr("선택한 곡을 목록에서 제거합니다. 원본 음악 파일은 삭제하지 않습니다.")
+        confirmationText: qsTr("제거")
+        onAccepted: root.host.removeMusic(root.removeId)
+    }
+    Shortcut {
+        sequence: StandardKey.Open
+        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !removeDialog.visible
+        onActivated: openDialog.open()
+    }
+    Shortcut {
+        sequence: StandardKey.Find
+        enabled: !openDialog.visible && !removeDialog.visible
+        onActivated: search.forceActiveFocus()
+    }
+    Shortcut {
+        sequence: "F5"
+        enabled: !openDialog.visible && !removeDialog.visible
+        onActivated: root.host.refreshMusic()
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                text: qsTr("음악")
+                Layout.fillWidth: true
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicImport"
+                text: qsTr("가져오기")
+                primary: true
+                enabled: root.host.musicAvailable && !root.host.musicBusy
+                onClicked: openDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicQueueToggle"
+                text: root.showQueue ? qsTr("보관함") : qsTr("대기열")
+                onClicked: root.showQueue = !root.showQueue
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.wide ? 3 : 1
+            visible: !root.showQueue
+            columnSpacing: 6
+            rowSpacing: 4
+            MallowField {
+                id: search
+                theme: root.theme
+                objectName: "musicSearch"
+                Layout.fillWidth: true
+                maximumLength: 120
+                placeholderText: qsTr("제목, 아티스트, 앨범 검색")
+                Accessible.name: placeholderText
+                onTextChanged: if (!inputMethodComposing) root.query = text
+                onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
+            }
+            ComboBox {
+                id: artistFilter
+                objectName: "musicArtist"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                model: [qsTr("모든 아티스트")].concat(root.artists)
+                currentIndex: Math.max(0, root.artists.indexOf(root.artist) + 1)
+                Accessible.name: qsTr("아티스트 필터")
+                onActivated: index => { root.artist = index > 0 ? root.artists[index - 1] : ""; root.album = "" }
+            }
+            ComboBox {
+                objectName: "musicAlbum"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                model: [qsTr("모든 앨범")].concat(root.albums)
+                currentIndex: Math.max(0, root.albums.indexOf(root.album) + 1)
+                Accessible.name: qsTr("앨범 필터")
+                onActivated: index => root.album = index > 0 ? root.albums[index - 1] : ""
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            text: root.playbackMessage || root.host.musicStatus || (root.showQueue ? qsTr("대기열 %1곡").arg(root.queue.length) : qsTr("보관함 %1곡").arg(root.tracks.length))
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            columns: root.wide ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 6
+            ListView {
+                id: list
+                objectName: "musicTrackList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: root.wide ? 600 : -1
+                clip: true
+                spacing: 4
+                model: root.visibleTracks
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    width: list.width
+                    height: implicitHeight
+                    spacing: 4
+                    MallowButton {
+                        id: trackButton
+                        theme: root.theme
+                        objectName: "musicTrack" + row.index
+                        Layout.fillWidth: true
+                        Layout.minimumHeight: 64
+                        primary: row.modelData.id === root.currentId
+                        text: row.modelData.title
+                        Accessible.name: qsTr("재생: %1 · %2").arg(text).arg(row.modelData.artist)
+                        contentItem: ColumnLayout {
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: row.modelData.title
+                                textFormat: Text.PlainText
+                                color: trackButton.contentInk
+                                font.pixelSize: root.theme.body
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: [row.modelData.artist, row.modelData.album, root.timeText(row.modelData.duration)].filter(t => t).join(" · ")
+                                textFormat: Text.PlainText
+                                color: trackButton.secondaryContentInk
+                                font.pixelSize: root.theme.caption
+                                elide: Text.ElideRight
+                            }
+                        }
+                        onClicked: root.startTrack(row.modelData.id, !root.showQueue)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: "+"
+                        visible: !root.showQueue
+                        enabled: !root.queue.includes(row.modelData.id)
+                        Accessible.name: qsTr("대기열에 추가: %1").arg(row.modelData.title)
+                        onClicked: root.queue = root.queue.concat([row.modelData.id])
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: "×"
+                        enabled: !root.host.musicBusy && (!root.showQueue || row.modelData.id !== root.currentId)
+                        Accessible.name: root.showQueue ? qsTr("대기열에서 제거") : qsTr("라이브러리에서 제거")
+                        onClicked: {
+                            if (root.showQueue) root.queue = root.queue.filter(id => id !== row.modelData.id)
+                            else { root.removeId = row.modelData.id; removeDialog.open() }
+                        }
+                    }
+                }
+            }
+            MallowCard {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: root.wide ? 300 : -1
+                Layout.alignment: Qt.AlignTop
+                implicitHeight: now.implicitHeight + 16
+                RowLayout {
+                    id: now
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 8
+                    Rectangle {
+                        color: root.theme.tint
+                        radius: root.theme.radius
+                        Layout.preferredWidth: root.wide ? 112 : 64
+                        Layout.preferredHeight: root.wide ? 112 : 64
+                        clip: true
+                        Image {
+                            id: cover
+                            objectName: "musicArtwork"
+                            anchors.fill: parent
+                            source: root.artwork
+                            fillMode: Image.PreserveAspectFit
+                            cache: false
+                        }
+                        MallowLabel {
+                            anchors.centerIn: parent
+                            theme: root.theme
+                            visible: cover.status !== Image.Ready
+                            text: "♪"
+                            font.pixelSize: 32
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        MallowLabel {
+                            theme: root.theme
+                            heading: true
+                            text: root.current.title || qsTr("재생할 음악")
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                        }
+                        MallowLabel {
+                            theme: root.theme
+                            text: [root.current.artist, root.current.album].filter(t => t).join(" · ")
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                        }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel { theme: root.theme; text: root.timeText(player.position) }
+            Slider {
+                objectName: "musicTimeline"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                enabled: !!root.currentId && player.seekable
+                from: 0
+                to: Math.max(1, player.duration)
+                value: player.position
+                onMoved: if (enabled) player.position = Math.round(value)
+                Accessible.name: qsTr("재생 위치")
+            }
+            MallowLabel { theme: root.theme; text: root.timeText(player.duration) }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("이전")
+                enabled: root.queueIndex > 0
+                onClicked: root.step(-1)
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicPlayPause"
+                Layout.fillWidth: true
+                primary: true
+                text: player.playing ? qsTr("일시정지") : qsTr("재생")
+                onClicked: root.togglePlay()
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("다음")
+                enabled: root.queueIndex >= 0 && root.queueIndex + 1 < root.queue.length
+                onClicked: root.step(1)
+            }
+            MallowButton {
+                theme: root.theme
+                text: audio.muted ? qsTr("무음") : qsTr("소리")
+                Accessible.name: audio.muted ? qsTr("음소거 해제") : qsTr("음소거")
+                onClicked: audio.muted = !audio.muted
+            }
+            Slider {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 48
+                Layout.minimumHeight: root.theme.target
+                from: 0
+                to: 1
+                value: audio.volume
+                onMoved: audio.volume = value
+                Accessible.name: qsTr("볼륨")
+            }
+        }
+    }
+}
