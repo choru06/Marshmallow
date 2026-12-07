@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Validate explicitly chosen local directories before saving or opening them."""
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -124,57 +124,79 @@ def search_directory_fd(root_fd, chain):
         os.close(fd)
 
 
-def scan_folder(value, terms, extension, budget):
-    # Reuse recent-file relevance and Korean initial matching. A relative
-    # path deliberately excludes the selected root and its ancestors.
-    from recent_files import search_rank
-    phrase = ' '.join(terms)
-    matches = []
-    scanned, skipped, limited = 0, 0, False
-    with scope_fd(value) as (root, root_fd, device):
-        # Spend the bounded scan budget on nearby names before descending
-        # into deep trees. Queue only directories already counted by the scan.
-        pending = deque([(root, ())])
-        while pending:
-            if scanned >= budget:
-                limited = True
-                break
-            parent, chain = pending.popleft()
-            try:
-                with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
-                    for entry in entries:
-                        if scanned >= budget:
-                            limited = True
-                            break
-                        scanned += 1
-                        if entry.name.startswith('.'):
-                            continue
-                        target = parent / entry.name
-                        try:
-                            checked_path(str(target))
-                            info = entry.stat(follow_symlinks=False)
-                            is_dir = stat.S_ISDIR(info.st_mode)
-                            if info.st_dev != device:
-                                limited = True
+class FolderScan:
+    """One resumable, breadth-first scan with at most one open directory."""
+
+    def __init__(self, value, terms, extension):
+        self.matches = []
+        self.limited = False
+        self.skipped = 0
+        self.pending = False
+        self._entries = self._scan(value, terms, extension)
+
+    def __enter__(self):
+        self.advance()
+        return self
+
+    def __exit__(self, *exc):
+        self._entries.close()
+
+    def advance(self):
+        # Look ahead to the next entry without inspecting its metadata. Each
+        # subsequent advance spends exactly one entry of the caller's budget.
+        self.pending = next(self._entries, False)
+
+    def _scan(self, value, terms, extension):
+        # Reuse recent-file relevance and Korean initial matching. A relative
+        # path deliberately excludes the selected root and its ancestors.
+        from recent_files import search_rank
+        phrase = ' '.join(terms)
+        with scope_fd(value) as (root, root_fd, device):
+            # Visit nearby names first, retaining the original identity checks
+            # when a queued directory is reopened.
+            pending = deque([(root, ())])
+            while pending:
+                parent, chain = pending.popleft()
+                try:
+                    with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
+                        for entry in entries:
+                            yield True
+                            if entry.name.startswith('.'):
                                 continue
-                            if not is_dir and not stat.S_ISREG(info.st_mode):
-                                continue
-                            name = unicodedata.normalize('NFKC', entry.name).casefold()
-                            suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
-                            if extension is None or (not is_dir and suffix == extension):
-                                rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
-                                if rank is not None:
-                                    matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
-                            if is_dir:
-                                if len(chain) >= SEARCH_DEPTH:
-                                    limited = True
+                            target = parent / entry.name
+                            try:
+                                checked_path(str(target))
+                                info = entry.stat(follow_symlinks=False)
+                                is_dir = stat.S_ISDIR(info.st_mode)
+                                if info.st_dev != device:
+                                    self.limited = True
                                     continue
-                                pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
-                        except (FolderError, OSError):
-                            skipped += 1
-            except (FolderError, OSError):
-                skipped += 1
-    return matches, limited, skipped
+                                if not is_dir and not stat.S_ISREG(info.st_mode):
+                                    continue
+                                name = unicodedata.normalize('NFKC', entry.name).casefold()
+                                suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
+                                if extension is None or (not is_dir and suffix == extension):
+                                    rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
+                                    if rank is not None:
+                                        self.matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                                if is_dir:
+                                    if len(chain) >= SEARCH_DEPTH:
+                                        self.limited = True
+                                        continue
+                                    pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
+                            except (FolderError, OSError):
+                                self.skipped += 1
+                except (FolderError, OSError):
+                    self.skipped += 1
+
+
+def scan_folder(value, terms, extension, budget):
+    with FolderScan(value, terms, extension) as scan:
+        for _ in range(budget):
+            if not scan.pending:
+                break
+            scan.advance()
+        return scan.matches, scan.limited or scan.pending, scan.skipped
 
 
 def search_folder(value, query):
@@ -194,30 +216,47 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
-    # Share one global scan budget. Each root gets its own slice so a large
-    # first folder cannot exhaust the allowance of later projects.
-    base, remainder = divmod(SEARCH_SCAN, len(roots))
+    # One shared budget, round-robin among roots that still have entries.
+    # Empty, exhausted and unavailable roots cannot consume another root's
+    # allowance. Retain each iterator rather than reopening/rescanning it.
     best = {}
-    limited, skipped, failed = False, 0, 0
-    for index, root in enumerate(roots):
-        budget = base + (index < remainder)
-        if not budget:
-            limited = True
-            continue
-        try:
-            matches, partial, missed = scan_folder(root, terms, extension, budget)
-        except FolderError:
-            failed += 1
-            limited = True
-            continue
-        limited |= partial
-        skipped += missed
-        for rank, name, path, kind in matches:
-            # Keep the best actual match and its originating registered root.
-            # On equal relevance prefer the narrower explicitly saved scope.
-            candidate = (rank, name, path, kind, -len(root), root)
-            if path not in best or candidate < best[path]:
-                best[path] = candidate
+    limited, skipped, failed = len(roots) > SEARCH_SCAN, 0, 0
+    with ExitStack() as stack:
+        scans = {}
+        active = deque()
+        for root in roots[:SEARCH_SCAN]:
+            try:
+                scan = stack.enter_context(FolderScan(root, terms, extension))
+            except FolderError:
+                failed += 1
+                limited = True
+                continue
+            scans[root] = scan
+            if scan.pending:
+                active.append(root)
+        for _ in range(SEARCH_SCAN):
+            if not active:
+                break
+            root = active.popleft()
+            scan = scans[root]
+            try:
+                scan.advance()
+            except FolderError:
+                failed += 1
+                limited = True
+                del scans[root]
+                continue
+            if scan.pending:
+                active.append(root)
+        for root, scan in scans.items():
+            limited |= scan.limited or scan.pending
+            skipped += scan.skipped
+            for rank, name, path, kind in scan.matches:
+                # Keep the best actual match and its originating registered root.
+                # On equal relevance prefer the narrower explicitly saved scope.
+                candidate = (rank, name, path, kind, -len(root), root)
+                if path not in best or candidate < best[path]:
+                    best[path] = candidate
     matches = sorted(best.values())
     return {'rows': [{'path': path, 'kind': kind, 'root': root}
                      for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],

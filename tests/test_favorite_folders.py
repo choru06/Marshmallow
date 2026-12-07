@@ -136,16 +136,68 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(value['rows'][2]['root'], str(a))
         self.assertFalse(value['limited'])
 
-    def test_all_search_budget_is_shared_and_each_root_gets_a_slice(self):
+    def test_all_search_reuses_unused_budget_in_either_root_order(self):
         from unittest.mock import patch
         for i in range(12):
             self.make_file(f'A/item-{i}.png')
         hit = self.make_file('B/item.png')
+        roots = [str(self.root / 'A'), str(hit.parent)]
         with patch.object(favorites, 'SEARCH_SCAN', 6):
-            value = favorites.search_all([str(self.root / 'A'), str(hit.parent)], 'ext:png')
-        self.assertEqual(len(value['rows']), 4)
-        self.assertIn(str(hit), [row['path'] for row in value['rows']])
+            for order in (roots, roots[::-1]):
+                with self.subTest(order=order):
+                    value = favorites.search_all(order, 'ext:png')
+                    self.assertEqual(len(value['rows']), 6)
+                    self.assertIn(str(hit), [row['path'] for row in value['rows']])
+                    self.assertTrue(value['limited'])
+
+    def test_all_search_late_exact_match_with_empty_and_unavailable_roots(self):
+        from contextlib import contextmanager
+        import os
+        from unittest.mock import patch
+        empty = self.root / 'empty'
+        empty.mkdir()
+        for i in range(5):
+            self.make_file(f'Work/cache-{i}.png')
+        hit = self.make_file('Work/zz-캐릭터 모델.blend')
+        roots = [str(hit.parent), str(empty), str(self.root / 'missing')]
+        scan = os.scandir
+
+        @contextmanager
+        def ordered(fd):
+            with scan(fd) as entries:
+                yield iter(sorted(entries, key=lambda entry: entry.name))
+
+        with patch.object(favorites.os, 'scandir', ordered), patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all(roots, 'ㅋㄹㅌㅁㄷ ext:blend')
+        self.assertEqual(value, {'rows': [{'path': str(hit), 'kind': 'file', 'root': str(hit.parent)}],
+                                 'limited': True, 'skipped': 0, 'failedRoots': 1})
+
+    def test_all_search_busy_roots_share_budget_and_release_descriptors(self):
+        import os
+        from unittest.mock import patch
+        roots = []
+        for name in ('A', 'B', 'C'):
+            for i in range(8):
+                self.make_file(f'{name}/item-{i}.png')
+            roots.append(str(self.root / name))
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(favorites, 'SEARCH_SCAN', 7):
+            value = favorites.search_all(roots, 'ext:png')
+        self.assertEqual(len(value['rows']), 7)
+        self.assertEqual([sum(row['root'] == root for row in value['rows']) for root in roots], [3, 2, 2])
         self.assertTrue(value['limited'])
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_all_search_exact_budget_is_not_reported_as_partial(self):
+        from unittest.mock import patch
+        hits = [self.make_file(f'A/item-{i}.png') for i in range(5)]
+        hits.append(self.make_file('B/item.png'))
+        roots = [str(hits[0].parent), str(hits[-1].parent)]
+        with patch.object(favorites, 'SEARCH_SCAN', 6):
+            value = favorites.search_all(roots, 'ext:png')
+        self.assertEqual({row['path'] for row in value['rows']}, set(map(str, hits)))
+        self.assertFalse(value['limited'])
+        self.assertEqual(value['failedRoots'], 0)
 
     def test_all_search_unavailable_root_is_reported_without_losing_results(self):
         hit = self.make_file('Work/캐릭터 모델.blend')
