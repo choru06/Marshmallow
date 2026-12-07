@@ -108,6 +108,25 @@ pub(crate) struct WindowFade {
 }
 
 const MAX_WINDOW_FADES: usize = 32;
+const PREPARED_CLOSE_TTL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A short-lived capture made before a client's buffers are released.
+/// Active animations retain only this object ID, never the Window or wl_buffer.
+pub(crate) struct PreparedClose {
+    id: smithay::reexports::wayland_server::backend::ObjectId,
+    frame: crate::snapshot::CloseFrame,
+    workspace: u8,
+    output: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    scale: f64,
+    captured: std::time::Instant,
+}
+
+pub(crate) struct ClosedAnimation {
+    prepared: PreparedClose,
+    progress: crate::wm::animation::OpacityTransition,
+    tick: std::time::Instant,
+}
 
 pub(crate) struct StripSettle {
     workspace: u8,
@@ -295,6 +314,111 @@ impl State {
         self.needs_redraw = true;
     }
 
+    fn close_context_valid(&self, prepared: &PreparedClose) -> bool {
+        !self.lock.is_locked() && !self.stack.auto_layout_enabled()
+            && self.top_fullscreen_window().is_none()
+            && self.stack.active_workspace() == prepared.workspace
+            && self.output_geometry() == prepared.output
+            && self.usable_area() == prepared.usable
+            && self.output.current_scale().fractional_scale() == prepared.scale
+    }
+
+    /// Capture only explicit compositor closes or a root's null-buffer commit,
+    /// while the old renderer state is still available. Failure is harmless.
+    pub(crate) fn prepare_close_snapshot(&mut self, window: &Window) {
+        let Some(surface) = window.wl_surface() else { return; };
+        let id = surface.id();
+        if self.prepared_close.as_ref().is_some_and(|p| p.id == id) {
+            self.prepared_close = None;
+        }
+        if self.config.window_animation_ms == 0 || self.lock.is_locked()
+            || self.stack.auto_layout_enabled() || self.top_fullscreen_window().is_some()
+            || !self.stack.is_visible(window) || is_viewport_tile(window)
+            || !surface.is_alive()
+            || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
+        { return; }
+        let Some(location) = self.space.element_location(window) else { return; };
+        let rect = Rectangle::new(location, window.geometry().size);
+        let output = self.output_geometry();
+        // Never capture invisible or off-output content to shrink it back
+        // into view. Partially offscreen windows take the immediate path.
+        if !crate::snapshot::snapshot_size_allowed(rect.size)
+            || rect.loc.x < output.loc.x || rect.loc.y < output.loc.y
+            || i64::from(rect.loc.x) + i64::from(rect.size.w) > i64::from(output.loc.x) + i64::from(output.size.w)
+            || i64::from(rect.loc.y) + i64::from(rect.size.h) > i64::from(output.loc.y) + i64::from(output.size.h)
+        { return; }
+        let workspace = self.stack.active_workspace();
+        let usable = self.usable_area();
+        let scale = self.output.current_scale().fractional_scale();
+        // At most one prepared capture; release it before allocating a new one.
+        self.prepared_close = None;
+        let texture = match &mut self.backend {
+            crate::backend::Backend::Winit(backend) => crate::snapshot::CloseTexture::capture_gles(backend.renderer(), window, rect.size),
+            crate::backend::Backend::Headless(backend) => crate::snapshot::CloseTexture::capture_pixman(backend.renderer(), window, rect.size),
+        };
+        let Ok(texture) = texture else { return; };
+        self.prepared_close = Some(PreparedClose {
+            id, frame: crate::snapshot::CloseFrame { texture, rect, alpha: 1.0 },
+            workspace, output, usable, scale, captured: std::time::Instant::now(),
+        });
+    }
+
+    pub(crate) fn discard_prepared_close(&mut self, surface: &WlSurface) {
+        if self.prepared_close.as_ref().is_some_and(|p| p.id == surface.id()) {
+            self.prepared_close = None;
+        }
+    }
+
+    fn start_closed_animation(&mut self, window: &Window, alpha: f32) {
+        let Some(id) = window.wl_surface().map(|surface| surface.id()) else { return; };
+        if !self.prepared_close.as_ref().is_some_and(|p| p.id == id) { return; }
+        let Some(mut prepared) = self.prepared_close.take() else { return; };
+        if !self.close_context_valid(&prepared) || prepared.captured.elapsed() > PREPARED_CLOSE_TTL
+            || !self.stack.is_visible(window) || self.space.element_location(window) != Some(prepared.frame.rect.loc)
+            || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
+        { return; }
+        let Some(progress) = crate::wm::animation::OpacityTransition::new(0.0, 1.0, self.config.window_animation_ms) else { return; };
+        prepared.frame.alpha = alpha;
+        self.closed_animations.push(ClosedAnimation { prepared, progress, tick: std::time::Instant::now() });
+        self.needs_redraw = true;
+    }
+
+    fn discard_close_for_window(&mut self, window: &Window) {
+        let Some(surface) = window.wl_surface() else { return; };
+        self.discard_prepared_close(&surface);
+        let before = self.closed_animations.len();
+        self.closed_animations.retain(|animation| animation.prepared.id != surface.id());
+        if before != self.closed_animations.len() { self.needs_redraw = true; }
+    }
+
+    pub(crate) fn advance_closed_animations(&mut self) {
+        if self.prepared_close.as_ref().is_some_and(|p| p.captured.elapsed() > PREPARED_CLOSE_TTL || !self.close_context_valid(p)) {
+            self.prepared_close = None;
+        }
+        if self.closed_animations.is_empty() { return; }
+        let now = std::time::Instant::now();
+        let mut animations = std::mem::take(&mut self.closed_animations);
+        animations.retain_mut(|animation| {
+            if !self.close_context_valid(&animation.prepared) { return false; }
+            animation.progress.advance(now.saturating_duration_since(animation.tick));
+            animation.tick = now;
+            !animation.progress.finished()
+        });
+        self.closed_animations = animations;
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn close_animation_frames(&self) -> Vec<crate::snapshot::CloseFrame> {
+        self.closed_animations.iter().filter_map(|animation| {
+            if !self.close_context_valid(&animation.prepared) { return None; }
+            let progress = animation.progress.alpha();
+            let mut frame = animation.prepared.frame.clone();
+            frame.rect = crate::snapshot::close_rect(frame.rect, progress)?;
+            frame.alpha *= 1.0 - progress;
+            Some(frame)
+        }).collect()
+    }
+
     fn window_fade_valid(&self, fade: &WindowFade) -> bool {
         if self.lock.is_locked() || self.stack.active_workspace() != fade.workspace
             || self.output_geometry() != fade.output || self.usable_area() != fade.usable
@@ -333,6 +457,11 @@ impl State {
     }
 
     pub(crate) fn clear_window_fades(&mut self) {
+        self.prepared_close = None;
+        if !self.closed_animations.is_empty() {
+            self.closed_animations.clear();
+            self.needs_redraw = true;
+        }
         if !self.window_fades.is_empty() {
             self.window_fades.clear();
             self.needs_redraw = true;
@@ -371,6 +500,7 @@ impl State {
     }
 
     pub fn map_window(&mut self, window: Window) {
+        self.discard_close_for_window(&window);
         self.unmapped.retain(|other| other != &window);
         let output = self.output_geometry();
         let usable = self.usable_area();
@@ -400,7 +530,8 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
-        let _ = self.take_window_fade_alpha(window);
+        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
+        self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
@@ -422,7 +553,8 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
-        let _ = self.take_window_fade_alpha(window);
+        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
+        self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
@@ -1884,6 +2016,7 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        self.discard_close_for_window(window);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         let alpha = if was_visible { self.take_window_fade_alpha(window).unwrap_or(1.0) } else { 1.0 };

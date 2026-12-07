@@ -231,8 +231,11 @@ impl State {
             }
             Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
             Action::CloseWindow => {
-                if let Some(toplevel) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
-                    toplevel.send_close();
+                if let Some(window) = self.focused_window() {
+                    if let Some(toplevel) = window.toplevel().cloned() {
+                        self.prepare_close_snapshot(&window);
+                        toplevel.send_close();
+                    }
                 }
             }
             Action::Minimize => {

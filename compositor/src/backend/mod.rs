@@ -70,6 +70,7 @@ macro_rules! scene {
             viewport_offset: $state.viewport_offset(),
             strip_settle_offsets: $state.strip_settle_render_offsets(),
             window_fades: $state.window_fade_scene(),
+            close_frames: $state.close_animation_frames(),
             windows: $state.stack.visible_bottom_to_top().collect(),
             fullscreen: $fullscreen,
             lock: $state
