@@ -36,6 +36,10 @@ Item {
         Shell.AppLabState { theme: config; nativeEnabled: false; preloadApps: false; transport: helper }
     }
     Component {
+        id: nativeDeferredLab
+        Shell.AppLabState { theme: config; preloadApps: false }
+    }
+    Component {
         id: labPage
         Shell.AppLab { theme: config; width: 780 }
     }
@@ -96,6 +100,31 @@ Item {
             compare(helper.request.op, "detail");
             helper.reply(detail());
             wait(30);
+        }
+        function test_native_worker_created_only_on_first_request() {
+            const state = createTemporaryObject(nativeDeferredLab, root);
+            verify(state !== null);
+            wait(0);
+            compare(state.transport, null);
+            verify(!state.transportRequested);
+            verify(state.ensureInitialList());
+            verify(state.transport !== null);
+            const helper = state.transport.process;
+            verify(helper !== null);
+            compare(JSON.parse(helper.command[3]).op, "list");
+            helper.stdout.text = '{"ok":true,"apps":[]}';
+            helper.stdout.streamFinished();
+            helper.running = false;
+            helper.exited(0, 0);
+            verify(!state.busy);
+            verify(!state.ensureInitialList());
+            verify(state.refresh());
+            compare(state.transport.process, helper);
+            helper.stdout.text = '{"ok":true,"apps":[]}';
+            helper.stdout.streamFinished();
+            helper.running = false;
+            helper.exited(0, 0);
+            verify(!state.busy);
         }
         function test_first_page_requests_deferred_catalog() {
             const state = createTemporaryObject(deferredLab, root);

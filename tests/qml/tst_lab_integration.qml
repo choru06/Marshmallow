@@ -75,11 +75,11 @@ Item {
             compare(launcher.queuedProfiles.length, 0);
         }
         function test_saved_profiles_are_serialized_with_original_casing_and_current_dark_mode() {
-            tryVerify(() => process() !== null);
             Artwork.AppIcons.profiles = {"example.Paint": "example.Paint", "example.Other": "example.Other"};
             launcher.dark = true;
             launcher.launch(paint, true, "Mint");
             launcher.launch(other, false, "Cream");
+            tryVerify(() => process() !== null);
             const request = JSON.parse(process().command[3]);
             compare(request.op, "launch");
             compare(request.appId, "example.Paint");

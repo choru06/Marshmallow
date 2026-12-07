@@ -557,3 +557,20 @@ python3 -B tests/shell_components.py --require-runtime --suite launcher --suite 
 벤치마크는 5,000개 앱, 최근 앱 8개, 캐시 적중 재개방 모델 준비 비용만 비교한다.
 새 카탈로그 생성, Qt 객체 생성, 이미지 I/O, 첫 페인트 및 Wayland 시작은 포함하지 않는다.
 전체 로딩 100배 목표는 실제 동일 조건 비교 및 실기기 확인 전에는 달성으로 판정하지 않는다.
+
+
+## 초기 App Lab 전송 객체 지연 생성
+
+공유 AppLabState(preloadApps:false)의 전송 Scope·Process·수집기·타이머와
+루트 AppLauncher의 프로필 전송 객체는 최초 명시적 요청까지 생성하지 않는다.
+일반 앱 실행은 프로필 요청 플래그를 건드리지 않는다. 프로필 요청을 큐에 넣은 뒤
+Loader를 활성화하고, 최초 실행 이후에는 전송 객체를 유지한다. 다중 출력의 공유 큐,
+실행 예약, 시간 초과·늦은 EOF 복구와 요청 소유권을 보존한다.
+셸과 독립 컴포넌트의 기존 preloadApps:true 정책은 유지한다.
+초기 두 전송 인스턴스 및 그 자식 객체 생성을 생략하는 구조적 개선이며,
+실제 시작 시간 및 첫 App Lab 진입 비용은 Qt 실측이 필요하다.
+
+```sh
+node --test tests/test_profile_launch_queue.js tests/test_app_lab_transport.js
+python3 -B tests/shell_components.py --require-runtime --suite app_lab --suite shared_profile_launcher --suite lab_integration
+```

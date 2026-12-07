@@ -39,11 +39,15 @@ Item {
             const acceptedRight = spy(right, "profileLaunchAccepted");
             const failedLeft = spy(left, "launchFailed");
             const failedRight = spy(right, "launchFailed");
+            wait(0);
+            verify(!findChild(shared, "appLabProcess"));
+            verify(!findChild(left, "appLabProcess"));
+            verify(!findChild(right, "appLabProcess"));
+            click(left, "a"); click(right, "a"); click(right, "b");
             tryVerify(() => findChild(shared, "appLabProcess") !== null);
             const process = findChild(shared, "appLabProcess");
             verify(!findChild(left, "appLabProcess"));
             verify(!findChild(right, "appLabProcess"));
-            click(left, "a"); click(right, "a"); click(right, "b");
             verify(right.hasPendingProfile("a"));
             compare(shared.queuedProfiles.length, 1);
             compare(JSON.parse(process.command[3]).appId, "profile-a");
@@ -59,9 +63,9 @@ Item {
         }
         function test_success_does_not_release_until_window_appears() {
             const shared = launcher(null), left = launcher(shared), right = launcher(shared);
+            click(left, "a");
             tryVerify(() => findChild(shared, "appLabProcess") !== null);
             const process = findChild(shared, "appLabProcess");
-            click(left, "a");
             reply(process, {ok:true});
             verify(right.hasPendingProfile("a"));
             verify(right.profileWindowWaitRemaining("a") > 0);
@@ -87,9 +91,9 @@ Item {
             const unknownRight = spy(right, "launchOutcomeUnknown");
             const acceptedLeft = spy(left, "profileLaunchAccepted");
             const acceptedRight = spy(right, "profileLaunchAccepted");
+            click(left, "a"); click(right, "b");
             tryVerify(() => findChild(shared, "appLabProcess") !== null);
             const retired = findChild(shared, "appLabProcess");
-            click(left, "a"); click(right, "b");
             retired.started();
             retired.running = false;
             retired.exited(0, 0);
@@ -123,9 +127,9 @@ Item {
         function test_removed_output_does_not_cancel_shared_request() {
             const shared = launcher(null), removed = launcher(shared), other = launcher(shared);
             const otherAccepted = spy(other, "profileLaunchAccepted");
+            click(removed, "a"); click(other, "b");
             tryVerify(() => findChild(shared, "appLabProcess") !== null);
             const process = findChild(shared, "appLabProcess");
-            click(removed, "a"); click(other, "b");
             const oldOrigin = removed.originId;
             removed.destroy();
             wait(0);

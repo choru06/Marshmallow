@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, "../companion-shell/app-laun
 function fixture() {
     let now = 1000;
     const state = {
-        queuedProfiles: [], launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
+        queuedProfiles: [], profileTransportRequested: false, launchToken: 0, profileBusy: false, activeProfile: null, drainingProfile: null,
         dark: false, sharedLauncher: null, originId: 0, nextOriginId: 0,
         profileQueueTimeout: 8000, profileWindowTimeout: 10000, visibleAppIds: [], awaitingWindows: [], Date: {now: () => now},
         Artwork: {AppIcons: {entries: {}, profiles: {a: "p-a", b: "p-b", c: "p-c", A: "p-A"}}},
@@ -46,6 +46,34 @@ function fixture() {
         complete() { api.completeProfile(state.launchToken, {ok: true}); },
         seeWindows(ids) { state.visibleAppIds = ids; api.pruneWindowWaits(now); }};
 }
+
+test("ordinary launch never creates the profile transport; first saved launch queues before loading", () => {
+    const f = fixture();
+    const worker = f.state.profileTransport.item;
+    f.state.profileTransport.item = null;
+    let requested = false, loads = 0, normal = 0;
+    Object.defineProperty(f.state, "profileTransportRequested", {
+        get() { return requested; },
+        set(value) {
+            if (value && !requested) {
+                loads++;
+                assert.equal(f.state.queuedProfiles[0].appId, "a");
+                f.state.profileTransport.item = worker;
+            }
+            requested = value;
+        }
+    });
+    f.launch({id:"plain", execute() { normal++; }}, false, "");
+    assert.equal(normal, 1);
+    assert.equal(loads, 0);
+    f.click("a"); f.click("b"); f.click("a");
+    assert.equal(loads, 1);
+    assert.deepEqual(f.state.started, ["p-a"]);
+    f.complete();
+    assert.deepEqual(f.state.started, ["p-a", "p-b"]);
+    f.complete();
+    assert.equal(loads, 1);
+});
 
 test("same desktop ID cannot queue another launch while active or waiting", () => {
     const f = fixture();

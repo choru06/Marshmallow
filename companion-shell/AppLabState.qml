@@ -10,6 +10,7 @@ QtObject {
     property bool nativeEnabled: true
     property bool preloadApps: true
     property bool listRequested: false
+    property bool transportRequested: false
     property var transport: nativeTransport.item
     property var apps: []
     property string selectedId: ""
@@ -49,7 +50,10 @@ QtObject {
 
     property QtObject nativeLoader: Loader {
         id: nativeTransport
-        active: state.nativeEnabled
+        // A shared state with preloadApps:false should not create a worker
+        // until a view actually asks for data. Keep it after the first request.
+        active: state.nativeEnabled && (state.preloadApps || state.transportRequested)
+        asynchronous: false
         source: Qt.resolvedUrl("AppLabTransport.qml")
         onLoaded: if (state.preloadApps) Qt.callLater(state.ensureInitialList)
     }
@@ -115,6 +119,7 @@ QtObject {
     function request(op, values) {
         if (busy) return false;
         lastOperation = op;
+        if (!transport && nativeEnabled) transportRequested = true;
         if (!transport || typeof transport.run !== "function") return fail("실험실 도구를 준비하지 못했습니다. 다시 열어 주세요.");
         const payload = Object.assign({op: op}, values || {});
         const token = ++nextToken;

@@ -16,6 +16,7 @@ Scope {
     onSharedLauncherChanged: originId = 0
     signal routedProfileResult(int origin, string appId, string appName, string kind, string message)
     property var queuedProfiles: []
+    property bool profileTransportRequested: false
     property int launchToken: 0
     property bool profileBusy: false
     property var activeProfile: null
@@ -32,9 +33,13 @@ Scope {
     signal launchFailed(string appId, string appName, string message)
     Loader {
         id: profileTransport
-        active: !launcher.sharedLauncher
+        // Ordinary desktop launches and idle outputs need no profile worker.
+        // Once created, keep the root worker alive through queued requests,
+        // uncertain outcomes and recovery (even when the queue is empty).
+        active: !launcher.sharedLauncher && launcher.profileTransportRequested
+        asynchronous: false
         source: Qt.resolvedUrl("../AppLabTransport.qml")
-        onLoaded: launcher.flushProfiles()
+        onLoaded: Qt.callLater(launcher.flushProfiles)
     }
     Connections {
         target: profileTransport.item
@@ -271,6 +276,7 @@ Scope {
             }
             queuedProfiles = queuedProfiles.concat([{appId: String(entry.id), appName: String(entry.name || entry.id),
                 origin: origin, queuedAt: Date.now(), payload: {op: "launch", appId: savedId, dark: dark}}]);
+            profileTransportRequested = true;
             flushProfiles();
             return;
         }
