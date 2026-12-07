@@ -80,6 +80,60 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_batch_selection_and_trash(self):
+        from apps.native.files_trash import TrashStore
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            work = home / "work"
+            work.mkdir()
+            a, b, c = [work / name for name in ("a.txt", "b.txt", "c.txt")]
+            for file in (a, b, c):
+                file.write_text(file.name)
+            store = TrashStore(home, home / "data")
+            self.load("files", files_home=work, trash_store=store)
+            self.window.resize(640, 800)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(60)
+
+            settled()
+            self.click("filesBatchMode")
+            self.click("fileEntry0")
+            self.click("fileEntry2")
+            self.assertEqual(self.host.batchPaths, [str(a), str(c)])
+            self.click("fileEntry0")
+            self.assertEqual(self.host.batchPaths, [str(c)])
+            self.shortcut(Qt.Key.Key_A)
+            self.assertEqual(self.host.batchPaths, [str(a), str(b), str(c)])
+            self.click("filesMoveToTrash")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertTrue(all(file.exists() for file in (a, b, c)))
+            self.assertEqual(len(self.host.batchPaths), 3)
+            self.host.filterFiles("a.txt", False)
+            self.assertFalse(self.host.batchMode)
+            self.assertEqual(self.host.batchPaths, [])
+            self.host.filterFiles("", False)
+            QTest.qWait(60)
+            self.click("filesBatchMode")
+            self.click("fileEntry0")
+            self.click("fileEntry2")
+            self.click("filesMoveToTrash")
+            self.click("confirmButton")
+            settled()
+            self.assertFalse(a.exists())
+            self.assertTrue(b.exists())
+            self.assertFalse(c.exists())
+            self.assertEqual(len(store.entries().entries), 2)
+            self.assertFalse(self.host.batchMode)
+            self.assertIn("2개 이동 완료", self.host.trashMessage)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_trash_confirm_cancel_collision_restore(self):
         from apps.native.files_trash import TrashStore
         with tempfile.TemporaryDirectory() as tmp:

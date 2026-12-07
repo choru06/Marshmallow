@@ -46,22 +46,28 @@ MallowWindow {
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
+    readonly property bool canPreview: !host.batchMode && listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
-    readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
+    readonly property bool canOpen: !host.batchMode && selectedFile && listing.currentItem.modelData.canOpen === true
         && !host.busy && !host.previewBusy && !root.modalOpen && !showingCompactPlaces
-    readonly property bool canTrash: selectedFile && host.trashReady && !host.busy && !host.previewBusy
-        && !modalOpen && !showingCompactPlaces && host.trashEligible(selectedPath)
-    readonly property bool canListTrash: host.trashAvailable && !host.busy && !host.previewBusy
+    readonly property bool canSelectBatch: host.trashAvailable && host.trashReady && !host.busy
+        && !host.previewBusy && !modalOpen && !showingCompactPlaces
+    readonly property bool canTrash: canSelectBatch && (host.batchMode ? host.batchPaths.length > 0
+        : selectedFile && host.trashEligible(selectedPath))
+    readonly property bool canListTrash: !host.batchMode && host.trashAvailable && !host.busy && !host.previewBusy
         && !modalOpen && !showingCompactPlaces
     function askTrash() {
         if (!canTrash) return
-        const token = host.prepareTrash(selectedPath)
+        const batch = host.batchMode
+        const token = batch ? host.prepareBatchTrash() : host.prepareTrash(selectedPath)
         if (!token) return
+        trashConfirm.batch = batch
         trashConfirm.token = token
-        trashConfirm.message = qsTr("휴지통으로 이동할 파일:\n%1\n\n휴지통에서 원래 위치로 복원할 수 있습니다.").arg(selectedPath)
+        trashConfirm.message = batch
+            ? qsTr("%1개 파일을 휴지통으로 이동합니다.\n현재 폴더: %2\n오류 또는 취소 시 이미 이동한 파일은 휴지통에 남습니다.").arg(host.batchPaths.length).arg(host.currentPath)
+            : qsTr("휴지통으로 이동할 파일:\n%1\n\n휴지통에서 원래 위치로 복원할 수 있습니다.").arg(selectedPath)
         trashConfirm.open()
     }
     function showTrash() {
@@ -78,6 +84,10 @@ MallowWindow {
     }
     function activateCurrent(previewFile) {
         if (!listing.currentItem || host.busy) return
+        if (host.batchMode) {
+            host.toggleBatchPath(selectedPath)
+            return
+        }
         if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
@@ -177,11 +187,16 @@ MallowWindow {
         theme: root.theme
         width: Math.min(480, parent.width - 32)
         property string token: ""
+        property bool batch: false
         title: qsTr("휴지통으로 이동")
         confirmationText: qsTr("이동")
-        onAccepted: root.host.confirmTrash(token)
+        onAccepted: {
+            if (batch) root.host.confirmBatchTrash(token)
+            else root.host.confirmTrash(token)
+        }
         onClosed: {
             root.host.cancelTrashApproval()
+            batch = false
             token = ""
             message = ""
             if (root.visible) listing.forceActiveFocus()
@@ -312,6 +327,8 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !root.modalOpen && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+A"; enabled: listing.activeFocus && root.canSelectBatch; onActivated: root.host.selectBatchAll() }
+    Shortcut { sequence: "Escape"; enabled: root.host.batchMode && root.canSelectBatch && listing.activeFocus; onActivated: root.host.setBatchMode(false) }
     Shortcut { sequence: "Delete"; enabled: listing.activeFocus && root.canTrash; onActivated: root.askTrash() }
     Shortcut { sequence: "F5"; enabled: !root.modalOpen && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
@@ -685,10 +702,27 @@ MallowWindow {
                             objectName: "filesMoveToTrash"
                             theme: root.theme
                             Layout.fillWidth: true
-                            text: qsTr("휴지통 이동")
-                            enabled: root.canTrash
-                            Accessible.description: qsTr("목록에서 Delete")
-                            onClicked: root.askTrash()
+                            text: root.host.batchRunning ? qsTr("작업 중단") : qsTr("휴지통 이동")
+                            enabled: root.host.batchRunning ? !root.host.batchCancelPending : root.canTrash
+                            Accessible.description: root.host.batchRunning ? qsTr("현재 파일 이후 작업 중단") : qsTr("목록에서 Delete")
+                            onClicked: {
+                                if (root.host.batchRunning) root.host.cancelBatchTrash()
+                                else root.askTrash()
+                            }
+                        }
+                        MallowButton {
+                            objectName: "filesBatchMode"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: root.host.batchMode ? qsTr("선택 종료") : qsTr("다중 선택")
+                            enabled: root.canSelectBatch
+                            primary: root.host.batchMode
+                            Accessible.checkable: true
+                            Accessible.checked: root.host.batchMode
+                            onClicked: {
+                                root.host.setBatchMode(!root.host.batchMode)
+                                listing.forceActiveFocus()
+                            }
                         }
                     }
                     MallowLabel {
@@ -698,8 +732,34 @@ MallowWindow {
                         text: root.host.trashMessage
                         Accessible.role: Accessible.AlertMessage
                     }
+                    RowLayout {
+                        visible: root.host.batchMode
+                        Layout.fillWidth: true
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("%1/%2개 선택").arg(root.host.batchPaths.length).arg(root.host.batchLimit)
+                        }
+                        MallowButton {
+                            objectName: "filesBatchAll"
+                            theme: root.theme
+                            text: qsTr("전체")
+                            Accessible.name: qsTr("표시된 지원 파일 모두 선택")
+                            enabled: root.canSelectBatch
+                            onClicked: { root.host.selectBatchAll(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesBatchClear"
+                            theme: root.theme
+                            text: qsTr("해제")
+                            Accessible.name: qsTr("선택 모두 해제")
+                            enabled: root.canSelectBatch && root.host.batchPaths.length > 0
+                            onClicked: { root.host.clearBatchPaths(); listing.forceActiveFocus() }
+                        }
+                    }
                     GridLayout {
                         objectName: "filesSortGrid"
+                        visible: !root.host.batchMode
                         Layout.fillWidth: true
                         columns: width >= Math.max(300, root.theme.body * 20) ? 3 : 2
                         columnSpacing: 4
@@ -740,7 +800,9 @@ MallowWindow {
                         cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
                         cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
                         Accessible.name: qsTr("파일 및 폴더")
-                        Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                        Accessible.description: root.host.batchMode
+                            ? qsTr("방향키로 이동하고 Enter 또는 Space로 선택을 전환합니다. Ctrl+A 전체 선택, Esc 선택 종료.")
+                            : qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
                         function handleActivationKey(event) {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
@@ -761,9 +823,15 @@ MallowWindow {
                             focusPolicy: Qt.NoFocus
                             Keys.onPressed: event => listing.handleActivationKey(event)
                             text: modelData.name
-                            primary: GridView.isCurrentItem
+                            readonly property bool batchSelected: root.host.batchMode && root.host.batchPaths.indexOf(modelData.path) >= 0
+                            enabled: !root.host.batchMode || root.host.batchEligible(modelData.path)
+                            primary: root.host.batchMode ? batchSelected : GridView.isCurrentItem
                             Accessible.name: modelData.name
-                            Accessible.description: metadata
+                            Accessible.description: root.host.batchMode
+                                ? (batchSelected ? qsTr("선택됨 · ") : qsTr("선택 안 됨 · ")) + metadata
+                                : metadata
+                            Accessible.checkable: root.host.batchMode
+                            Accessible.checked: batchSelected
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
                                 : modelData.kind === "file" ? (root.host.order === "modified"
@@ -807,7 +875,9 @@ MallowWindow {
                                     spacing: 2
                                     Text {
                                         Layout.fillWidth: true
-                                        text: entry.modelData.name
+                                        text: root.host.batchMode
+                                            ? (entry.batchSelected ? "✓ " : "□ ") + entry.modelData.name
+                                            : entry.modelData.name
                                         textFormat: Text.PlainText
                                         color: entry.ink
                                         font: entry.font
@@ -886,7 +956,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("경로 복사")
                 Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
-                enabled: !root.host.busy && root.host.currentPath.length > 0
+                enabled: !root.host.batchMode && !root.host.busy && root.host.currentPath.length > 0
                 onClicked: root.copyPath()
             }
         }

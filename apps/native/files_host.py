@@ -1,5 +1,6 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
@@ -13,6 +14,7 @@ from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 from .files_trash import TrashStore
 from .files_trash_selection import TrashApproval, eligible, invalidate_trash_snapshots
+from .files_batch import Selection, BatchApproval, move_batch, MAX_BATCH
 
 
 class FilesHost(AppHost):
@@ -26,6 +28,7 @@ class FilesHost(AppHost):
     viewChanged = Signal()
     openMessageChanged = Signal()
     trashChanged = Signal()
+    batchChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, trash_store=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -44,9 +47,16 @@ class FilesHost(AppHost):
         except (OSError, ValueError):
             self._trash_store = None
         self._trash_approval = TrashApproval()
+        self._batch = Selection()
+        self._batch_approval = BatchApproval()
+        self._batch_mode = False
+        self._batch_allowed = ()
+        self._batch_allowed_set = set()
+        self._batch_cancel = Event()
         self._trash_entries = {}
         self._trash_message = ''
         self.snapshotChanged.connect(self._trash_approval.clear)
+        self.snapshotChanged.connect(self._reset_batch)
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -246,7 +256,7 @@ class FilesHost(AppHost):
             self._finish_open(future)
             self.busyChanged.emit()
             return
-        if self._action in ('trash-list', 'trash-move', 'trash-restore'):
+        if self._action in ('trash-list', 'trash-move', 'trash-restore', 'trash-batch'):
             self._finish_trash(future)
             return
         try:
@@ -376,15 +386,125 @@ class FilesHost(AppHost):
         self._trash_message = message
         self.trashChanged.emit()
 
+    @Property(bool, notify=batchChanged)
+    def batchMode(self):
+        return self._batch_mode
+
+    @Property('QStringList', notify=batchChanged)
+    def batchPaths(self):
+        return list(self._batch.paths)
+
+    @Property(int, constant=True)
+    def batchLimit(self):
+        return MAX_BATCH
+
+    @Property(bool, notify=busyChanged)
+    def batchRunning(self):
+        return self.busy and self._action == 'trash-batch'
+
+    @Property(bool, notify=batchChanged)
+    def batchCancelPending(self):
+        return self._batch_cancel.is_set()
+
+    def _reset_batch(self):
+        self._batch_mode = False
+        self._batch.clear()
+        self._batch_allowed = ()
+        self._batch_allowed_set = set()
+        self._batch_approval.clear()
+        self.batchChanged.emit()
+
+    @Slot(bool, result=bool)
+    def setBatchMode(self, enabled):
+        if not self._trash_idle():
+            return False
+        if not enabled:
+            self._reset_batch()
+            return True
+        if self._batch_mode:
+            return True
+        allowed = Selection.allowed(self._trash_store, self._tab.snapshot, self._rows)
+        if not allowed:
+            self._trash_status('현재 목록에 선택할 수 있는 일반 파일이 없습니다.')
+            return False
+        self._batch_allowed = allowed
+        self._batch_allowed_set = set(allowed)
+        self._batch_mode = True
+        self._trash_approval.clear()
+        self.batchChanged.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def batchEligible(self, path):
+        return path in self._batch_allowed_set
+
+    @Slot(str, result=bool)
+    def toggleBatchPath(self, path):
+        if not self._trash_idle() or not self._batch_mode:
+            return False
+        self._batch_approval.clear()
+        if not self._batch.toggle(path, self._batch_allowed_set):
+            self._trash_status('지원하는 파일만 최대 %s개 선택할 수 있습니다.' % MAX_BATCH)
+            return False
+        self.batchChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def selectBatchAll(self):
+        if not self._trash_idle() or not self.setBatchMode(True):
+            return False
+        self._batch_approval.clear()
+        if not self._batch.select_all(self._batch_allowed):
+            self._trash_status('선택 가능한 파일이 %s개를 넘습니다. 검색하거나 일부를 선택하세요.' % MAX_BATCH)
+            return False
+        self.batchChanged.emit()
+        return True
+
+    @Slot()
+    def clearBatchPaths(self):
+        if self._trash_idle() and self._batch_mode:
+            self._batch.clear()
+            self._batch_approval.clear()
+            self.batchChanged.emit()
+
+    @Slot(result=str)
+    def prepareBatchTrash(self):
+        if not self._trash_idle() or not self._batch_mode:
+            return ''
+        self._trash_approval.clear()
+        return self._batch_approval.prepare(self._trash_store, self._tab, self._rows, self._batch.paths)
+
+    @Slot(str, result=bool)
+    def confirmBatchTrash(self, token):
+        if not self._trash_idle() or not self._batch_mode:
+            self._batch_approval.clear()
+            return False
+        args = self._batch_approval.consume(self._trash_store, self._tab, self._rows, self._batch.paths, token)
+        if args is None:
+            self._trash_status('선택이 바뀌었습니다. 다시 확인하세요.')
+            return False
+        self._batch_cancel = Event()
+        self._submit_trash('trash-batch', move_batch, self._trash_store, args, self._batch_cancel)
+        self.batchChanged.emit()
+        return True
+
+    @Slot()
+    def cancelBatchTrash(self):
+        if self.batchRunning and not self.batchCancelPending:
+            self._batch_cancel.set()
+            self._trash_status('현재 파일 작업 이후 중단을 요청했습니다…')
+            self.batchChanged.emit()
+
     @Slot(str, result=str)
     def prepareTrash(self, path):
-        if not self._trash_idle():
+        if not self._trash_idle() or self._batch_mode:
             return ''
         return self._trash_approval.prepare(self._trash_store, self._tab, self._rows, path)
 
     @Slot()
     def cancelTrashApproval(self):
         self._trash_approval.clear()
+        self._batch_approval.clear()
 
     def _submit_trash(self, action, function, *args):
         self._action = action
@@ -395,7 +515,7 @@ class FilesHost(AppHost):
 
     @Slot(str, result=bool)
     def confirmTrash(self, token):
-        if not self._trash_idle():
+        if not self._trash_idle() or self._batch_mode:
             self._trash_approval.clear()
             return False
         args = self._trash_approval.consume(self._trash_store, self._tab, self._rows, token)
@@ -438,6 +558,14 @@ class FilesHost(AppHost):
                     message += ' · 조회 한도 도달'
                 if result.skipped:
                     message += ' · 확인 불가 %s개' % result.skipped
+            elif action == 'trash-batch':
+                message = '%s개 이동 완료 · %s개 미시도' % (result.moved, result.unattempted)
+                if result.reason == 'uncertain':
+                    message += ' · 1개 상태 확인 필요. 휴지통과 원래 위치를 확인하세요.'
+                elif result.reason == 'sync':
+                    message += ' · 동기화 확인 필요'
+                elif result.reason == 'cancelled':
+                    message += ' · 작업 중단'
             elif action == 'trash-move':
                 _, durable = result
                 message = '휴지통으로 이동했습니다.' if durable else '이동했습니다. 저장 동기화 확인이 필요합니다.'
@@ -450,6 +578,8 @@ class FilesHost(AppHost):
         # Even a reported failure can follow an external change or a committed
         # rename. Never reuse write identities from any old tab.
         self._trash_entries = {}
+        if action == 'trash-batch':
+            self._batch_cancel.clear()
         invalidate_trash_snapshots(self._tabs.tabs)
         self._trash_status(message)
         self._start(self.currentPath, 'refresh')
@@ -532,6 +662,7 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
+            self._batch_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
