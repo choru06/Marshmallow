@@ -49,6 +49,12 @@ Item {
         property var mutedApps: []
         property var setAppMuted: null
         function markRead(targets) { readOrder = Policy.markRead(list, arrivalOrder, readOrder, targets); }
+        function markUnread(targets) {
+            const next = Policy.markUnread(list, arrivalOrder, readOrder, targets);
+            if (next === readOrder) return false;
+            readOrder = next;
+            return true;
+        }
         function clean(text) { return text || ""; }
         function iconFor(note) { return ""; }
         function age(note, date) { return "방금"; }
@@ -563,6 +569,44 @@ Item {
             compare(notificationCenter.list.length,2);
             compare(root.dismissCalls,0);
             verify(findChild(history,"notificationUnreadToggle").activeFocus);
+        }
+        function test_mark_unread_restores_unread_filter_without_opening_or_dismissing() {
+            const first = root.note(1), other = root.note(2);
+            first.summary = "회의 PDF";
+            other.summary = "회의 메모";
+            notificationCenter.list = [first, other];
+            notificationCenter.arrivalOrder = ({1:3,2:2});
+            notificationCenter.readOrder = ({1:3,2:2});
+            notificationTheme.motionEnabled = false;
+            const history = createTemporaryObject(historyComponent, root, {width:280,height:750});
+            verify(!!history);
+            waitForRendering(history);
+            const list = findChild(history,"notificationHistory");
+            tryVerify(() => list.itemAtIndex(0) !== null);
+            const row = list.itemAtIndex(0);
+            const unread = findChild(row,"notificationMarkOneUnread");
+            tryVerify(() => unread.visible && unread.width >= 48 && unread.height >= 48);
+            verify(!findChild(row,"notificationMarkOneRead").visible);
+            const old = row.historyUnreadTarget;
+            notificationCenter.arrivalOrder = ({1:4,2:2});
+            notificationCenter.readOrder = ({1:4,2:2});
+            verify(!row.markHistoryUnread(old), "old delivery cannot undo a later read");
+            unread.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(unread,"visible",false);
+            verify(notificationCenter.readOrder[1] === undefined);
+            compare(notificationCenter.readOrder[2],2);
+            verify(row.activeFocus);
+            history.unreadOnly = true;
+            tryCompare(list,"count",1);
+            tryVerify(() => list.itemAtIndex(0) !== null && list.itemAtIndex(0).note === first);
+            compare(root.defaultCalls,0);
+            compare(root.actionCalls,0);
+            compare(root.dismissCalls,0);
+            compare(notificationState.page,"notifications");
+            const popup = makeCard({floating:true,historyReadEnabled:true});
+            popup.note = other;
+            verify(!findChild(popup,"notificationMarkOneUnread").visible);
         }
         function test_individual_read_is_history_only_and_rejects_stale_identity() {
             const first = root.note(1);

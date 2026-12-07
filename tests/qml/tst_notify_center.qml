@@ -136,6 +136,27 @@ Item {
             center.pruneHistory();
             compare(Object.keys(center.readOrder).length, 0);
         }
+        function test_mark_unread_does_not_represent_or_expire_notification() {
+            const first=deliver({appName:"메일"});
+            const second=deliver({appName:"메신저"});
+            const target={key:String(first.id),app:"메일",note:first,revision:center.arrivalOrder[first.id],
+                summary:first.summary,body:first.body,urgency:first.urgency};
+            verify(center.markRead([target]));
+            const before=center.popups.slice();
+            const revision=center.arrivalOrder[first.id];
+            const time=center.arrived[first.id];
+            verify(center.markUnread([target]));
+            compare(center.unreadCount,2);
+            compare(center.count,2);
+            compare(center.popups,before);
+            compare(center.arrivalOrder[first.id],revision);
+            compare(center.arrived[first.id],time);
+            compare(first.expireCalls,0);
+            verify(!center.markUnread([target]));
+            verify(center.markRead([target]));
+            first.body="새 내용";
+            verify(!center.markUnread([target]));
+        }
         function test_app_popup_mute_keeps_history_and_critical_alerts() {
             const mail=deliver({appName:"메일"});
             const other=deliver({appName:"메신저"});
