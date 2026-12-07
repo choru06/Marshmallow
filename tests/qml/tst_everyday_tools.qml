@@ -1147,6 +1147,25 @@ Item {
                 verify(child("worldRuleNotice").visible);
             });
         }
+        function test_world_clock_common_time_phrases() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                const field = child("worldTime");
+                field.text = "오후 ２시 반";
+                compare(child("worldHeading").text, "서울 오늘 14:30 기준");
+                compare(child("worldTime_newyork").text, "00:30");
+                click(child("worldCopy"));
+                verify(Quickshell.clipboardText.includes("뉴욕 2026년 12월 6일 (일) 00:30"));
+                field.text = "자정";
+                compare(child("worldTime_seoul").text, "00:00");
+                field.text = "정오";
+                compare(child("worldTime_seoul").text, "12:00");
+                field.text = "오후 13시 반";
+                verify(child("worldTimeError").visible);
+                verify(!child("worldCopy").enabled);
+            });
+        }
         function test_world_clock_repeated_hour_choice_and_copy() {
             withClock(Date.UTC(2026, 10, 1, 12), () => {
                 create(toolsComponent, {width: 600, height: 820});
