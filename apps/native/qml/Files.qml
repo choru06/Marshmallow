@@ -54,7 +54,7 @@ MallowWindow {
     readonly property bool canCompat: selectedFile && listing.currentItem.modelData.canCompat === true
         && !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible && !showingCompactPlaces
     function showPreview() {
-        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !previewDialog.visible && !compatDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
@@ -193,20 +193,20 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !compatDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !compatDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+Shift+O"; enabled: root.canCompat; onActivated: root.showCompat() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -315,7 +315,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -323,7 +323,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -331,7 +331,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !compatDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
