@@ -586,6 +586,49 @@ class BridgeProtocolTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in result], [SECOND, FIRST])
         self.assertEqual([row["title"] for row in result], ["가 파일", "나 문서"])
 
+    def test_missing_window_icons_are_looked_up_concurrently_by_uuid(self):
+        ids = [f"0_{{{i:08x}-1111-1111-1111-111111111111}}" for i in range(1, 7)]
+        rows = [[ident, str(9 - i), ""] for i, ident in enumerate(ids[:5])]
+        rows.append([ids[5], "0", "existing"])
+        barrier = threading.Barrier(4)
+        lock = threading.Lock()
+        active = peak = 0
+
+        def lookup(ident):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                if ident in ids[:4]:
+                    barrier.wait(timeout=5)
+                return "" if ident == ids[2] else "app-" + str(ids.index(ident))
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(bridge, "dbus", return_value=rows), \
+                patch.object(bridge, "window_app_id", side_effect=lookup) as query:
+            result = bridge.windows()
+        self.assertEqual(peak, 4)
+        self.assertEqual(query.call_count, 5)
+        self.assertEqual({call.args[0] for call in query.call_args_list}, set(ids[:5]))
+        self.assertEqual([row["id"] for row in result], list(reversed(ids)))
+        self.assertNotIn("appId", result[0])
+        self.assertEqual({row["id"]: row["appId"] for row in result[1:]},
+                         {ident: "" if i == 2 else "app-" + str(i)
+                          for i, ident in enumerate(ids[:5])})
+
+    def test_one_missing_window_icon_needs_no_worker_pool(self):
+        with patch.object(bridge, "dbus", return_value=[[FIRST, "one", ""], [SECOND, "two", "icon"]]), \
+                patch.object(bridge, "window_app_id", return_value="app") as lookup, \
+                patch.object(bridge, "ThreadPoolExecutor") as pool:
+            rows = bridge.windows()
+        pool.assert_not_called()
+        lookup.assert_called_once_with(FIRST)
+        self.assertEqual(rows[0]["appId"], "app")
+        self.assertNotIn("appId", rows[1])
+
     def test_invalid_window_collection_is_reported(self):
         for value in (None, {}, "windows"):
             with self.subTest(value=value), patch.object(bridge, "dbus", return_value=value):
