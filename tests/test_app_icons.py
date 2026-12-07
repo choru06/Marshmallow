@@ -280,6 +280,24 @@ Context=Applications
         replacement = self.image(self.system / "icons/hicolor/brand/apps/editor.svg")
         self.assertEqual(icons.original_icons(), {"editor": replacement.as_uri()})
 
+    def test_collect_preserves_last_suffix_and_hidden_basename(self):
+        folder = self.user / "pixmaps"
+        names = (".svg", "..svg", "...SVG", ".hidden.png", "a..svg",
+                 "a.svg.", "한글.svg", "a\\b.svg", "noextension", "a.svg", "a.png")
+        for name in names:
+            self.image(folder / name)
+        result = {}
+        icons.collect(folder, result)
+        self.assertEqual(result, {
+            ".": (folder / "..svg").as_uri(),
+            "..": (folder / "...SVG").as_uri(),
+            ".hidden": (folder / ".hidden.png").as_uri(),
+            "a.": (folder / "a..svg").as_uri(),
+            "한글": (folder / "한글.svg").as_uri(),
+            "a\\b": (folder / "a\\b.svg").as_uri(),
+            "a": (folder / "a.svg").as_uri(),
+        })
+
     def test_scandir_preserves_file_type_format_and_symlink_fallback(self):
         folder = self.user / "icons/hicolor/scalable/apps"
         preferred = self.image(folder / "editor.SVG")

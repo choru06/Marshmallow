@@ -130,10 +130,14 @@ def collect(folder, icons):
         with os.scandir(folder) as entries:
             candidates = []
             for entry in entries:
-                name = Path(entry.name)
-                rank = ICON_FORMAT_ORDER.get(name.suffix.lower())
-                if rank is not None and name.stem not in icons:
-                    candidates.append((rank, entry.name, name.stem, entry))
+                # DirEntry.name is a single basename. Split its last suffix
+                # without constructing Path objects for rejected/cached names.
+                key, dot, extension = entry.name.rpartition(".")
+                if not key or not dot:
+                    continue
+                rank = ICON_FORMAT_ORDER.get(dot + extension.lower())
+                if rank is not None and key not in icons:
+                    candidates.append((rank, entry.name, key, entry))
         candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
         return
