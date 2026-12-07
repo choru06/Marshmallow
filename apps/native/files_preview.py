@@ -7,7 +7,8 @@ from pathlib import Path
 TEXT_LIMIT = 64 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.log', '.csv', '.json', '.py',
-                           '.js', '.qml', '.rs', '.toml', '.yaml', '.yml', '.ini', '.xml', '.html', '.css'})
+                           '.js', '.qml', '.rs', '.toml', '.yaml', '.yml', '.ini', '.xml', '.html', '.css',
+                           '.obj', '.mtl', '.gltf', '.usda'})
 IMAGE_SUFFIXES = frozenset({'.png', '.jpg', '.jpeg'})
 
 
