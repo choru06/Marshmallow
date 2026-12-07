@@ -53,7 +53,7 @@ ColumnLayout {
     function refresh() {
         if (!requested) return false;
         if (request.running) {
-            if (!acceptReply) message = qsTr("이전 확인이 끝나면 다시 확인하세요.");
+            if (!acceptReply) message = qsTr("이전 확인이 끝나면 새로 확인합니다.");
             return false;
         }
         rows = null;
@@ -80,7 +80,13 @@ ColumnLayout {
         objectName: "networkInfoRequest"
         timeoutMs: 5000
         onFinished: result => {
-            if (!card.requested || !card.acceptReply) return;
+            if (!card.requested) return;
+            if (!card.acceptReply) {
+                // The disclosure was reopened while the previous read was
+                // draining. Start a new read only after that read has ended.
+                card.refresh();
+                return;
+            }
             card.acceptReply = false;
             card.rows = result.ok ? card.validatedRows(result.value) : null;
             card.message = card.rows === null
