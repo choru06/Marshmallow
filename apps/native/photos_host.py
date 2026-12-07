@@ -185,7 +185,6 @@ class PhotosHost(AppHost):
             self.images.paths = {f"thumb/{self._generation}/{i}": p for i, p in enumerate(paths)}
         self._set_photo(index, image)
         self.photosChanged.emit()
-        self.selectionChanged.emit()
 
     @Slot(QUrl)
     def openFolder(self, url):
@@ -268,7 +267,7 @@ class PhotosHost(AppHost):
     def reset(self):
         if self.ready and not self.busy:
             self._turns, self._ratio, self._brightness = 0, "original", 0
-                self._status = "원본 보기로 돌아왔습니다."
+            self._status = "원본 보기로 돌아왔습니다."
             self._refresh()
 
     @Slot(QUrl)

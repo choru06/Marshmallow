@@ -93,6 +93,34 @@ class PhotosTests(unittest.TestCase):
             self.assertTrue(host.dirty)
             host.select(1 - index)
             self.assertEqual(host.index, index)
+            def item(name):
+                pending = [window.contentItem()]
+                while pending:
+                    child = pending.pop()
+                    if child.objectName() == name:
+                        return child
+                    pending.extend(child.childItems())
+                self.fail("Missing visual item: " + name)
+
+            def click(name):
+                button = item(name)
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                point = button.mapToScene(button.boundingRect().center())
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                                 Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(point.x()), round(point.y())))
+                QTest.qWait(50)
+
+            click("photoNext" if index == 0 else "photoPrevious")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertTrue(host.dirty)
+            self.assertEqual(host.index, index)
+            click("photoNext" if index == 0 else "photoPrevious")
+            QTest.qWait(50)
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
             host.discardEdits()
             self.assertFalse(host.dirty)
             host.select(1 - index)

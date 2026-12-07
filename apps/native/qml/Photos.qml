@@ -13,7 +13,7 @@ MallowWindow {
     property bool compare: false
     property real zoom: 1.0
     property var pendingAction: null
-    minimumHeight: 560
+    minimumHeight: 600
 
     function navigate(action) {
         if (host.busy) return
@@ -45,7 +45,7 @@ MallowWindow {
         fileMode: FileDialog.SaveFile
         nameFilters: [qsTr("PNG 이미지 (*.png)")]
         defaultSuffix: "png"
-        onAccepted: root.host.saveCopy(selectedFile)
+        onAccepted: { root.compare = false; root.host.saveCopy(selectedFile) }
     }
     MallowConfirmDialog {
         id: discardDialog
@@ -240,6 +240,7 @@ MallowWindow {
                     model: root.host.photos
                     currentIndex: root.host.index
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    onCountChanged: if (root.host.index >= 0) positionViewAtIndex(root.host.index, ListView.Contain)
                     delegate: MallowButton {
                         id: thumbnail
                         required property int index
@@ -287,11 +288,11 @@ MallowWindow {
                 compare: root.compare
                 onCompareRequested: root.compare = !root.compare
                 onSaveRequested: { root.compare = false; saveDialog.open() }
-                visible: root.showTools
+                visible: root.showTools && root.host.ready
                 Layout.fillWidth: !root.wide
                 Layout.preferredWidth: root.wide ? 268 : -1
                 Layout.fillHeight: root.wide
-                Layout.preferredHeight: root.wide ? -1 : 196
+                Layout.preferredHeight: root.wide ? -1 : 164
             }
         }
 
