@@ -59,8 +59,8 @@ Scope {
     function noteActive() {
         if (!monitor || !monitor.ready) return;
         const list = monitor.windows || [];
-        const live = list.map(row => String(row.id));
-        let next = recent.filter(id => live.includes(id));
+        const live = new Set(list.map(row => String(row.id)));
+        let next = recent.filter(id => live.has(id));
         const active = list.find(row => row.active === true);
         if (active) next = [String(active.id)].concat(next.filter(id => id !== String(active.id)));
         if (next.length !== recent.length || next.some((id, i) => id !== recent[i])) recent = next;
@@ -78,7 +78,10 @@ Scope {
     function orderedRows() {
         if (!canActivate) return [];
         const list = (monitor.windows || []).filter(row => row && row.id !== undefined && row.id !== null && row.id !== "");
-        const rank = id => { const at = recent.indexOf(String(id)); return at < 0 ? recent.length : at; };
+        const ranks = new Map();
+        for (let i = 0; i < recent.length; ++i)
+            if (!ranks.has(recent[i])) ranks.set(recent[i], i);
+        const rank = id => ranks.has(String(id)) ? ranks.get(String(id)) : recent.length;
         const workspaces = monitor.snapshot && Array.isArray(monitor.snapshot.workspaces)
             ? monitor.snapshot.workspaces : [];
         return list.map((row, index) => ({row: row, index: index}))
@@ -100,7 +103,19 @@ Scope {
     function prune() {
         const selected = currentRow;
         // Freeze ordering and metadata, but remove vanished/replaced targets.
-        const keep = rows.filter(row => liveWindow(row) !== null);
+        const byId = new Map();
+        if (canActivate) {
+            for (const item of monitor.windows || []) {
+                if (!item) continue;
+                const id = String(item.id);
+                if (!byId.has(id)) byId.set(id, new Set());
+                byId.get(id).add(String(item.appId || ""));
+            }
+        }
+        const keep = rows.filter(row => {
+            const apps = byId.get(String(row.id));
+            return !!apps && apps.has(String(row.appId || ""));
+        });
         if (keep.length === rows.length) return;
         rows = keep;
         // Never silently choose a different window on modifier release.
@@ -119,6 +134,9 @@ Scope {
         const count = rows.length;
         currentIndex = count === 0 ? -1 : reverse ? count - 1
             : count > 1 && rows[0].active ? 1 : 0;
+        // Latch before showing; even a same-turn shortcut cancellation
+        // must not destroy the view before the exit transition.
+        panelLoader.active = true;
         shown = true;
         emptyClose.restart();
         return count > 0 ? "opened" : "empty";
@@ -197,321 +215,332 @@ Scope {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: switcher.shown ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-        FocusScope {
-            id: surface
-            objectName: "nativeSwitcher"
+        // Keep the transition and MRU state ready from login, but do not
+        // create the whole panel, ListView and its controls until first use.
+        Shell.MotionTransition {
+            id: revealPose
+            objectName: "nativeSwitcherMotion"
+            style: motion
+            shown: switcher.shown
+            animateOnCompleted: false
+        }
+        Loader {
+            id: panelLoader
+            objectName: "nativeSwitcherPanelLoader"
             anchors.fill: parent
             focus: true
-            Connections {
-                target: switcher
-                function onShownChanged() {
-                    if (!switcher.shown) return;
-                    surface.forceActiveFocus();
+            active: false
+            onLoaded: if (switcher.shown) item.focusSelection()
+            sourceComponent: FocusScope {
+                id: surface
+                objectName: "nativeSwitcher"
+                focus: true
+                function focusSelection() {
+                    forceActiveFocus();
                     strip.queueReveal();
                 }
-            }
-            Shell.MotionTransition {
-                id: revealPose
-                objectName: "nativeSwitcherMotion"
-                style: motion
-                shown: switcher.shown
-                animateOnCompleted: false
-            }
-            Keys.onPressed: event => {
-                switch (event.key) {
-                case Qt.Key_Tab: switcher.step(event.modifiers & Qt.ShiftModifier ? -1 : 1); break;
-                case Qt.Key_Backtab: switcher.step(-1); break;
-                case Qt.Key_Right: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1); break;
-                case Qt.Key_Left: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break;
-                case Qt.Key_Home: switcher.select(0); break;
-                case Qt.Key_End: switcher.select(switcher.rows.length - 1); break;
-                case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: switcher.commit(); break;
-                case Qt.Key_Escape: switcher.cancel(); break;
-                default: return;
-                }
-                event.accepted = true;
-            }
-            Keys.onReleased: event => {
-                if (!switcher.holdToCommit || event.isAutoRepeat) return;
-                if ([Qt.Key_Alt, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_AltGr].includes(event.key)) {
-                    event.accepted = true;
-                    switcher.commit();
-                }
-            }
-
-            // A quiet veil; a tap on it cancels.
-            Rectangle {
-                anchors.fill: parent
-                color: switcher.theme.ink
-                opacity: 0.14 * switcher.reveal
-                TapHandler { onTapped: switcher.cancel() }
-            }
-
-            Shell.MaterialSurface {
-                id: panel
-                objectName: "nativeSwitcherPanel"
-                theme: switcher.theme
-                surfaceRole: "panel"
-                readonly property var metrics: Layout.metrics(window.width, window.height,
-                    switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length,
-                    switcher.theme.typeScale.caption, switcher.rows.some(row => row.context !== ""))
-                readonly property real pad: metrics.pad
-                readonly property real cardWidth: metrics.cardWidth
-                readonly property real cardHeight: metrics.cardHeight
-                readonly property real gap: metrics.gap
-                width: metrics.panelWidth
-                height: metrics.panelHeight
-                anchors.centerIn: parent
-                radius: Math.min(28, switcher.theme.radius + 8)
-                // Pose and fade straight from the shared transition.
-                scale: motion.spatial ? revealPose.poseScale : 1
-                transform: Translate {
-                    x: motion.spatial ? revealPose.poseX : 0
-                    y: motion.spatial ? revealPose.poseY : 0
-                }
-                opacity: revealPose.fadeAmount
-                // Taps on the panel itself are not taps on the veil.
-                TapHandler {}
-
-                Text {
-                    id: header
-                    objectName: "nativeSwitcherHeader"
-                    visible: switcher.rows.length > 0 && height > 0
-                    x: panel.pad + 4
-                    y: panel.pad
-                    width: Math.max(0, panel.width - 2 * panel.pad - 8)
-                    height: panel.metrics.headerHeight
-                    clip: true
-                    verticalAlignment: Text.AlignVCenter
-                    text: switcher.currentRow
-                        ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · "
-                            + (switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
-                            + switcher.currentRow.title
-                        : switcher.message
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: switcher.theme.ink
-                    font.family: switcher.theme.fontFamily
-                    font.variableAxes: switcher.theme.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: switcher.theme.typeScale.body + 1
-                    Accessible.ignored: !!switcher.currentRow
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-                Text {
-                    id: note
-                    objectName: "nativeSwitcherMessage"
-                    visible: switcher.rows.length === 0
-                    anchors.centerIn: parent
-                    width: Math.max(0, panel.width - 2 * panel.pad)
-                    height: Math.min(implicitHeight, Math.max(0, panel.height - 2 * panel.pad))
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                    wrapMode: Text.Wrap
-                    elide: Text.ElideRight
-                    maximumLineCount: 2
-                    clip: true
-                    text: switcher.message
-                    textFormat: Text.PlainText
-                    color: switcher.theme.secondary
-                    font.family: switcher.theme.fontFamily
-                    font.pixelSize: switcher.theme.typeScale.control
-                    Accessible.role: Accessible.StaticText
-                    Accessible.name: text
-                }
-
-                ListView {
-                    id: strip
-                    objectName: "nativeSwitcherStrip"
-                    visible: switcher.rows.length > 0
-                    x: panel.pad
-                    y: panel.pad + header.height + panel.metrics.headerGap
-                    width: Math.max(0, panel.width - 2 * panel.pad)
-                    height: panel.cardHeight
-                    orientation: ListView.Horizontal
-                    spacing: panel.gap
-                    clip: true
-                    interactive: contentWidth > width
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: switcher.rows
-                    currentIndex: switcher.currentIndex
-                    highlightFollowsCurrentItem: false
-                    keyNavigationEnabled: false
-                    Accessible.role: Accessible.List
-                    Accessible.name: "열린 창"
-                    // Defer until the model and viewport have both settled. The
-                    // same callback is coalesced across selection/geometry changes.
-                    function queueReveal() { Qt.callLater(strip.revealSelection); }
-                    function revealSelection() {
-                        const index = switcher.currentIndex;
-                        if (!switcher.shown || index < 0 || index >= count || width <= 0) return;
-                        cancelFlick();
-                        forceLayout();
-                        positionViewAtIndex(index, ListView.Contain);
+                Connections {
+                    target: switcher
+                    function onShownChanged() {
+                        if (switcher.shown) surface.focusSelection();
                     }
-                    onCurrentIndexChanged: queueReveal()
-                    onWidthChanged: queueReveal()
-                    onCountChanged: queueReveal()
-                    delegate: Item {
-                        id: card
-                        required property var modelData
-                        required property int index
-                        readonly property bool selected: index === switcher.currentIndex
-                        width: panel.cardWidth
-                        height: panel.cardHeight
-                        objectName: "nativeSwitcherCard-" + index
-                        Accessible.role: Accessible.ListItem
-                        Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
-                            + (modelData.context ? ", " + modelData.context : "")
-                            + ", " + (index + 1) + "/" + switcher.rows.length
-                        Accessible.selected: selected
-                        Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
+                }
+                Keys.onPressed: event => {
+                    switch (event.key) {
+                    case Qt.Key_Tab: switcher.step(event.modifiers & Qt.ShiftModifier ? -1 : 1); break;
+                    case Qt.Key_Backtab: switcher.step(-1); break;
+                    case Qt.Key_Right: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? -1 : 1); break;
+                    case Qt.Key_Left: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break;
+                    case Qt.Key_Home: switcher.select(0); break;
+                    case Qt.Key_End: switcher.select(switcher.rows.length - 1); break;
+                    case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: switcher.commit(); break;
+                    case Qt.Key_Escape: switcher.cancel(); break;
+                    default: return;
+                    }
+                    event.accepted = true;
+                }
+                Keys.onReleased: event => {
+                    if (!switcher.holdToCommit || event.isAutoRepeat) return;
+                    if ([Qt.Key_Alt, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R, Qt.Key_AltGr].includes(event.key)) {
+                        event.accepted = true;
+                        switcher.commit();
+                    }
+                }
 
-                        // The chosen card lifts slightly; the same motion tokens, no fade.
-                        property bool snappingLift: false
-                        property real lift: selected && motion.spatial ? 1 : 0
-                        Connections {
-                            target: motion
-                            function onSignatureChanged() {
-                                card.snappingLift = true;
-                                card.lift = Qt.binding(() => card.selected && motion.spatial ? 1 : 0);
-                                selectionRing.opacity = Qt.binding(() => card.selected ? 1 : 0);
-                                card.snappingLift = false;
-                            }
+                // A quiet veil; a tap on it cancels.
+                Rectangle {
+                    anchors.fill: parent
+                    color: switcher.theme.ink
+                    opacity: 0.14 * switcher.reveal
+                    TapHandler { onTapped: switcher.cancel() }
+                }
+
+                Shell.MaterialSurface {
+                    id: panel
+                    objectName: "nativeSwitcherPanel"
+                    theme: switcher.theme
+                    surfaceRole: "panel"
+                    readonly property var metrics: Layout.metrics(window.width, window.height,
+                        switcher.theme.typeScale.body, switcher.theme.typeScale.control, switcher.rows.length,
+                        switcher.theme.typeScale.caption, switcher.rows.some(row => row.context !== ""))
+                    readonly property real pad: metrics.pad
+                    readonly property real cardWidth: metrics.cardWidth
+                    readonly property real cardHeight: metrics.cardHeight
+                    readonly property real gap: metrics.gap
+                    width: metrics.panelWidth
+                    height: metrics.panelHeight
+                    anchors.centerIn: parent
+                    radius: Math.min(28, switcher.theme.radius + 8)
+                    // Pose and fade straight from the shared transition.
+                    scale: motion.spatial ? revealPose.poseScale : 1
+                    transform: Translate {
+                        x: motion.spatial ? revealPose.poseX : 0
+                        y: motion.spatial ? revealPose.poseY : 0
+                    }
+                    opacity: revealPose.fadeAmount
+                    // Taps on the panel itself are not taps on the veil.
+                    TapHandler {}
+
+                    Text {
+                        id: header
+                        objectName: "nativeSwitcherHeader"
+                        visible: switcher.rows.length > 0 && height > 0
+                        x: panel.pad + 4
+                        y: panel.pad
+                        width: Math.max(0, panel.width - 2 * panel.pad - 8)
+                        height: panel.metrics.headerHeight
+                        clip: true
+                        verticalAlignment: Text.AlignVCenter
+                        text: switcher.currentRow
+                            ? (switcher.currentIndex + 1) + "/" + switcher.rows.length + " · "
+                                + (switcher.currentRow.context ? switcher.currentRow.context + " · " : "")
+                                + switcher.currentRow.title
+                            : switcher.message
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: switcher.theme.ink
+                        font.family: switcher.theme.fontFamily
+                        font.variableAxes: switcher.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: switcher.theme.typeScale.body + 1
+                        Accessible.ignored: !!switcher.currentRow
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Text {
+                        id: note
+                        objectName: "nativeSwitcherMessage"
+                        visible: switcher.rows.length === 0
+                        anchors.centerIn: parent
+                        width: Math.max(0, panel.width - 2 * panel.pad)
+                        height: Math.min(implicitHeight, Math.max(0, panel.height - 2 * panel.pad))
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideRight
+                        maximumLineCount: 2
+                        clip: true
+                        text: switcher.message
+                        textFormat: Text.PlainText
+                        color: switcher.theme.secondary
+                        font.family: switcher.theme.fontFamily
+                        font.pixelSize: switcher.theme.typeScale.control
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+
+                    ListView {
+                        id: strip
+                        objectName: "nativeSwitcherStrip"
+                        visible: switcher.rows.length > 0
+                        x: panel.pad
+                        y: panel.pad + header.height + panel.metrics.headerGap
+                        width: Math.max(0, panel.width - 2 * panel.pad)
+                        height: panel.cardHeight
+                        orientation: ListView.Horizontal
+                        spacing: panel.gap
+                        clip: true
+                        interactive: contentWidth > width
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: switcher.rows
+                        currentIndex: switcher.currentIndex
+                        highlightFollowsCurrentItem: false
+                        keyNavigationEnabled: false
+                        Accessible.role: Accessible.List
+                        Accessible.name: "열린 창"
+                        // Defer until the model and viewport have both settled. The
+                        // same callback is coalesced across selection/geometry changes.
+                        function queueReveal() { Qt.callLater(strip.revealSelection); }
+                        function revealSelection() {
+                            const index = switcher.currentIndex;
+                            if (!switcher.shown || index < 0 || index >= count || width <= 0) return;
+                            cancelFlick();
+                            forceLayout();
+                            positionViewAtIndex(index, ListView.Contain);
                         }
-                        Behavior on lift {
-                            enabled: motion.spatial && !card.snappingLift
-                            NumberAnimation {
-                                duration: motion.duration("press")
-                                easing.type: motion.easing("settle")
-                                easing.bezierCurve: motion.bezierCurve("settle")
-                            }
-                        }
-                        Shell.PressSurface {
-                            id: face
-                            anchors.fill: parent
-                            theme: switcher.theme
-                            pressed: tap.pressed
-                            hovered: hover.hovered
-                            selected: card.selected
-                            keyboardFocus: card.selected
-                            curve: 20
-                            scale: motion.spatial ? 1 + 0.03 * card.lift : 1
-                        }
-                        Rectangle {
-                            id: selectionRing
-                            anchors.fill: face
-                            scale: face.scale
-                            radius: 20
-                            color: "transparent"
-                            border.width: 2
-                            border.color: switcher.theme.berry
-                            opacity: card.selected ? 1 : 0
-                            Behavior on opacity {
-                                enabled: motion.spatial && motion.fade && !card.snappingLift
-                                NumberAnimation {
-                                    duration: motion.duration("fade")
-                                    easing.type: Easing.OutCubic
+                        onCurrentIndexChanged: queueReveal()
+                        onWidthChanged: queueReveal()
+                        onCountChanged: queueReveal()
+                        delegate: Item {
+                            id: card
+                            required property var modelData
+                            required property int index
+                            readonly property bool selected: index === switcher.currentIndex
+                            width: panel.cardWidth
+                            height: panel.cardHeight
+                            objectName: "nativeSwitcherCard-" + index
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: modelData.title + (modelData.active ? ", 지금 보는 창" : "")
+                                + (modelData.context ? ", " + modelData.context : "")
+                                + ", " + (index + 1) + "/" + switcher.rows.length
+                            Accessible.selected: selected
+                            Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
+
+                            // The chosen card lifts slightly; the same motion tokens, no fade.
+                            property bool snappingLift: false
+                            property real lift: selected && motion.spatial ? 1 : 0
+                            Connections {
+                                target: motion
+                                function onSignatureChanged() {
+                                    card.snappingLift = true;
+                                    card.lift = Qt.binding(() => card.selected && motion.spatial ? 1 : 0);
+                                    selectionRing.opacity = Qt.binding(() => card.selected ? 1 : 0);
+                                    card.snappingLift = false;
                                 }
                             }
-                            antialiasing: true
-                        }
-                        Column {
-                            objectName: "nativeSwitcherCardContent"
-                            anchors.centerIn: parent
-                            anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
-                            width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
-                            spacing: 0
-                            scale: face.scale
-                            Image {
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                visible: panel.metrics.iconSize > 0
-                                source: panel.metrics.iconSize > 0
-                                    ? Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId}) : ""
-                                sourceSize: Qt.size(128, 128)
-                                width: panel.metrics.iconSize
-                                height: panel.metrics.iconSize
-                                fillMode: Image.PreserveAspectFit
-                                asynchronous: true
-                                smooth: true
+                            Behavior on lift {
+                                enabled: motion.spatial && !card.snappingLift
+                                NumberAnimation {
+                                    duration: motion.duration("press")
+                                    easing.type: motion.easing("settle")
+                                    easing.bezierCurve: motion.bezierCurve("settle")
+                                }
                             }
-                            Item {
-                                width: 1
-                                height: panel.metrics.iconGap
-                                visible: height > 0
+                            Shell.PressSurface {
+                                id: face
+                                anchors.fill: parent
+                                theme: switcher.theme
+                                pressed: tap.pressed
+                                hovered: hover.hovered
+                                selected: card.selected
+                                keyboardFocus: card.selected
+                                curve: 20
+                                scale: motion.spatial ? 1 + 0.03 * card.lift : 1
                             }
-                            Text {
-                                objectName: "nativeSwitcherCardTitle"
-                                width: parent.width
-                                height: Math.min(implicitHeight, panel.metrics.titleHeight)
-                                clip: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                text: Layout.cardTitle(
-                                    !panel.metrics.contextHeight && !panel.metrics.headerHeight && card.modelData.context
-                                        ? card.modelData.context + " · " + card.modelData.title : card.modelData.title,
-                                    card.modelData.active, panel.metrics.showBadge)
-                                textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
-                                maximumLineCount: panel.metrics.titleLines
-                                elide: Text.ElideRight
-                                color: switcher.theme.ink
-                                font.family: switcher.theme.fontFamily
-                                font.variableAxes: switcher.theme.fontAxes(card.selected ? Font.Bold : Font.Normal)
-                                font.pixelSize: switcher.theme.typeScale.control
+                            Rectangle {
+                                id: selectionRing
+                                anchors.fill: face
+                                scale: face.scale
+                                radius: 20
+                                color: "transparent"
+                                border.width: 2
+                                border.color: switcher.theme.berry
+                                opacity: card.selected ? 1 : 0
+                                Behavior on opacity {
+                                    enabled: motion.spatial && motion.fade && !card.snappingLift
+                                    NumberAnimation {
+                                        duration: motion.duration("fade")
+                                        easing.type: Easing.OutCubic
+                                    }
+                                }
+                                antialiasing: true
                             }
-                            Item {
-                                width: 1
-                                height: panel.metrics.contextGap
-                                visible: height > 0 && !!card.modelData.context
-                            }
-                            Text {
-                                objectName: "nativeSwitcherCardContext"
-                                visible: panel.metrics.contextHeight > 0 && !!card.modelData.context
-                                width: parent.width
-                                height: panel.metrics.contextHeight
-                                clip: true
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                text: card.modelData.context
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: switcher.theme.secondary
-                                font.family: switcher.theme.fontFamily
-                                font.variableAxes: switcher.theme.fontAxes(Font.Normal)
-                                font.pixelSize: switcher.theme.typeScale.caption
-                                Accessible.ignored: true
-                            }
-                        }
-                        // The window already in front.
-                        Rectangle {
-                            objectName: "nativeSwitcherActive"
-                            visible: card.modelData.active && panel.metrics.showBadge
-                            anchors.top: parent.top
-                            anchors.right: parent.right
-                            anchors.margins: 10
-                            width: badge.implicitWidth + 14
-                            height: panel.metrics.badgeHeight
-                            radius: height / 2
-                            color: switcher.theme.berry
-                            scale: face.scale
-                            Text {
-                                id: badge
+                            Column {
+                                objectName: "nativeSwitcherCardContent"
                                 anchors.centerIn: parent
-                                text: "지금"
-                                textFormat: Text.PlainText
-                                color: switcher.theme.paper
-                                font.family: switcher.theme.fontFamily
-                                font.variableAxes: switcher.theme.fontAxes(Font.Bold)
-                                font.weight: Font.Bold
-                                font.pixelSize: switcher.theme.typeScale.caption
+                                anchors.verticalCenterOffset: panel.metrics.badgeBand / 2
+                                width: Math.max(0, parent.width - 2 * panel.metrics.cardInset)
+                                spacing: 0
+                                scale: face.scale
+                                Image {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    visible: panel.metrics.iconSize > 0
+                                    source: panel.metrics.iconSize > 0
+                                        ? Artwork.AppIcons.windowSource({icon: card.modelData.icon, appId: card.modelData.appId}) : ""
+                                    sourceSize: Qt.size(128, 128)
+                                    width: panel.metrics.iconSize
+                                    height: panel.metrics.iconSize
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                    smooth: true
+                                }
+                                Item {
+                                    width: 1
+                                    height: panel.metrics.iconGap
+                                    visible: height > 0
+                                }
+                                Text {
+                                    objectName: "nativeSwitcherCardTitle"
+                                    width: parent.width
+                                    height: Math.min(implicitHeight, panel.metrics.titleHeight)
+                                    clip: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: Layout.cardTitle(
+                                        !panel.metrics.contextHeight && !panel.metrics.headerHeight && card.modelData.context
+                                            ? card.modelData.context + " · " + card.modelData.title : card.modelData.title,
+                                        card.modelData.active, panel.metrics.showBadge)
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: panel.metrics.titleLines
+                                    elide: Text.ElideRight
+                                    color: switcher.theme.ink
+                                    font.family: switcher.theme.fontFamily
+                                    font.variableAxes: switcher.theme.fontAxes(card.selected ? Font.Bold : Font.Normal)
+                                    font.pixelSize: switcher.theme.typeScale.control
+                                }
+                                Item {
+                                    width: 1
+                                    height: panel.metrics.contextGap
+                                    visible: height > 0 && !!card.modelData.context
+                                }
+                                Text {
+                                    objectName: "nativeSwitcherCardContext"
+                                    visible: panel.metrics.contextHeight > 0 && !!card.modelData.context
+                                    width: parent.width
+                                    height: panel.metrics.contextHeight
+                                    clip: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    text: card.modelData.context
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    color: switcher.theme.secondary
+                                    font.family: switcher.theme.fontFamily
+                                    font.variableAxes: switcher.theme.fontAxes(Font.Normal)
+                                    font.pixelSize: switcher.theme.typeScale.caption
+                                    Accessible.ignored: true
+                                }
                             }
-                        }
-                        HoverHandler { id: hover }
-                        TapHandler {
-                            id: tap
-                            onTapped: if (switcher.selectRow(card.modelData)) switcher.commit()
+                            // The window already in front.
+                            Rectangle {
+                                objectName: "nativeSwitcherActive"
+                                visible: card.modelData.active && panel.metrics.showBadge
+                                anchors.top: parent.top
+                                anchors.right: parent.right
+                                anchors.margins: 10
+                                width: badge.implicitWidth + 14
+                                height: panel.metrics.badgeHeight
+                                radius: height / 2
+                                color: switcher.theme.berry
+                                scale: face.scale
+                                Text {
+                                    id: badge
+                                    anchors.centerIn: parent
+                                    text: "지금"
+                                    textFormat: Text.PlainText
+                                    color: switcher.theme.paper
+                                    font.family: switcher.theme.fontFamily
+                                    font.variableAxes: switcher.theme.fontAxes(Font.Bold)
+                                    font.weight: Font.Bold
+                                    font.pixelSize: switcher.theme.typeScale.caption
+                                }
+                            }
+                            HoverHandler { id: hover }
+                            TapHandler {
+                                id: tap
+                                onTapped: if (switcher.selectRow(card.modelData)) switcher.commit()
+                            }
                         }
                     }
                 }

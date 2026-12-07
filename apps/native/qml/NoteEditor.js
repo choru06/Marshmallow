@@ -2,6 +2,9 @@
 
 // Python's storage limit counts Unicode code points, not QString/JS UTF-16 units.
 function characterCount(text) {
+    // Korean, Latin and other BMP text can use the UTF-16 length directly.
+    // Keep the original Unicode iterator for text containing high surrogates.
+    if (!/[\uD800-\uDBFF]/.test(text)) return text.length;
     let count = 0;
     for (const character of text) count += 1;
     return count;
@@ -48,7 +51,10 @@ function formatEdit(source, start, end, command) {
     if (!validOffset(start) || !validOffset(end) || start > end) return null;
     function result(a, b, text, selectionStart, selectionEnd) {
         if (text === source.slice(a, b)) return null;
-        if (characterCount(source.slice(0, a) + text + source.slice(b)) > 65536) return null;
+        // UTF-16 length is an upper bound on code points. Most edits fit
+        // without allocating or scanning a second copy of the document.
+        if (source.length - (b - a) + text.length > 65536
+                && characterCount(source.slice(0, a) + text + source.slice(b)) > 65536) return null;
         return {start: a, end: b, text, selectionStart, selectionEnd};
     }
     if (command === "bold" || command === "italic" || command === "code") {
@@ -81,8 +87,22 @@ function formatEdit(source, start, end, command) {
     const lineEnd = newline < 0 ? source.length : newline;
     const lines = source.slice(lineStart, lineEnd).split("\n");
     const task = /^([ \t]*[-+*][ \t]+)\[([ xX])\](?=[ \t]|$)/;
-    const tasks = lines.map(line => task.exec(line)).filter(match => match);
-    const allChecked = tasks.length > 0 && tasks.every(match => match[2] !== " ");
+    // Only task toggling needs to inspect the whole selection in advance.
+    let allChecked = false;
+    if (command === "toggleTask") {
+        let foundTask = false;
+        allChecked = true;
+        for (const line of lines) {
+            const match = task.exec(line);
+            if (!match) continue;
+            foundTask = true;
+            if (match[2] === " ") {
+                allChecked = false;
+                break;
+            }
+        }
+        allChecked = foundTask && allChecked;
+    }
     const replacement = lines.map(line => {
         if (command === "toggleTask")
             return line.replace(task, (_, prefix) => prefix + (allChecked ? "[ ]" : "[x]"));
@@ -103,31 +123,56 @@ function formatEdit(source, start, end, command) {
 
 
 // Match the existing literal, case-sensitive search and UTF-16 positions.
-// Check the final code-point budget before allocating a potentially large
-// replacement. Never split a surrogate pair or interpret replacement syntax.
-function replacementEdit(source, query, replacement, offset, all) {
+// Preview counts matches without building the replacement string or storing
+// every position. The edit path collects positions only for replace-all.
+function scanReplacement(source, query, replacement, offset, all, collectPositions) {
     if (typeof source !== "string" || typeof query !== "string" || !query.length
             || typeof replacement !== "string" || query === replacement
-            || typeof all !== "boolean" || replacement.length > 131072) return null;
+            || typeof all !== "boolean" || replacement.length > 131072
+            || (!all && (!Number.isInteger(offset) || offset < 0))) return null;
     function validText(value) {
         for (const character of value)
             if (character === "\0" || /^[\uD800-\uDFFF]$/.test(character)) return false;
         return true;
     }
     if (!validText(query) || !validText(replacement)) return null;
-    const positions = matchStarts(source, query);
-    const targets = all ? positions : positions.includes(offset) ? [offset] : [];
-    if (!targets.length) return null;
-    const count = targets.length;
-    if (characterCount(source) + count * (characterCount(replacement) - characterCount(query)) > 65536)
+    const positions = collectPositions ? [] : null;
+    let count = 0, start = -1, end = -1, cursor = 0;
+    while (cursor <= source.length - query.length) {
+        const found = source.indexOf(query, cursor);
+        if (found < 0 || (!all && found > offset)) break;
+        cursor = found + query.length;
+        // A single replacement still follows the original non-overlapping
+        // search from the beginning, but never scans beyond the chosen match.
+        if (!all && found !== offset) continue;
+        if (count === 0) start = found;
+        end = cursor;
+        count++;
+        if (positions) positions.push(found);
+        if (!all) break;
+    }
+    if (!count || characterCount(source) + count * (characterCount(replacement) - characterCount(query)) > 65536)
         return null;
-    const start = targets[0], end = targets[count - 1] + query.length;
+    return {start, end, count, positions};
+}
+
+function replacementPlan(source, query, replacement, offset, all) {
+    const plan = scanReplacement(source, query, replacement, offset, all, false);
+    return plan ? {start:plan.start, end:plan.end, count:plan.count} : null;
+}
+
+function replacementEdit(source, query, replacement, offset, all) {
+    const plan = scanReplacement(source, query, replacement, offset, all, all);
+    if (!plan) return null;
+    const {start, end, count, positions} = plan;
+    if (count === 1)
+        return {start,end,text:replacement,count,caret:start + replacement.length};
     const pieces = [];
     let cursor = start;
-    for (const at of targets) {
+    for (const at of positions) {
         pieces.push(source.slice(cursor, at), replacement);
         cursor = at + query.length;
     }
     const value = pieces.join("");
-    return {start:start,end:end,text:value,count:count,caret:start + value.length};
+    return {start,end,text:value,count,caret:start + value.length};
 }

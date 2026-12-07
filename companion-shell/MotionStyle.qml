@@ -9,7 +9,10 @@ QtObject {
     required property var theme
     property string channel: "controls"
 
-    readonly property var resolved: Motion.resolve(theme, channel)
+    // Config shares recipes across consumers; preview and third-party themes
+    // retain the original resolver. Durations still respect each theme.
+    readonly property var resolved: theme && typeof theme.resolveMotionProfile === "function"
+        ? theme.resolveMotionProfile(channel) : Motion.resolve(theme, channel)
     readonly property bool enabled: resolved.enabled
     readonly property bool spatial: resolved.spatial
     readonly property bool ambient: resolved.ambient

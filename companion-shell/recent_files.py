@@ -134,12 +134,12 @@ def initial_rank(name, text, terms):
     return 6 if initials.startswith(shorthand[0]) else 7
 
 
-def search_rank(target, terms, phrase):
+def search_rank(target, terms, phrase, *, allow_initials=True):
     """Prefer file names over containing folders, without changing file identity."""
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
-    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if name == phrase:
         return 0
+    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if stem == phrase:
         return 1
     if name.startswith(phrase):
@@ -150,7 +150,7 @@ def search_rank(target, terms, phrase):
     if all(term in text for term in terms):
         return 4
     # Direct name/path matches always outrank shorthand recovery.
-    return initial_rank(name, text, terms)
+    return initial_rank(name, text, terms) if allow_initials else None
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):
@@ -168,11 +168,12 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
     # Rank only explicit searches, before applying the result limit. The
     # normal recent list (including metadata) retains its existing ordering.
     phrase = ' '.join(terms)
+    allow_initials = any(initial_query(term) for term in terms)
     candidates = []
     for target, visited in records.items():
         if target in private:
             continue
-        rank = search_rank(target, terms, phrase) if terms else 0
+        rank = search_rank(target, terms, phrase, allow_initials=allow_initials) if terms else 0
         if rank is not None:
             candidates.append((rank, -visited, str(target), target))
     rows = []
@@ -255,9 +256,19 @@ def image_preview(stream, suffix):
         with Image.open(stream, formats=[formats[suffix]]) as source:
             if source.width * source.height > 12_000_000 or source.width <= 0 or source.height <= 0:
                 raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
-            oriented = ImageOps.exif_transpose(source)
-            width, height = oriented.size
-            oriented.thumbnail((320, 320))
+            if source.format == 'JPEG':
+                # As in session_extras.image_palette, thumbnail before EXIF
+                # transpose to permit JPEG decoder-level downsampling. Keep
+                # the original oriented dimensions for the preview metadata.
+                width, height = source.size
+                if source.getexif().get(274) in (5, 6, 7, 8):
+                    width, height = height, width
+                source.thumbnail((320, 320))
+                oriented = ImageOps.exif_transpose(source)
+            else:
+                oriented = ImageOps.exif_transpose(source)
+                width, height = oriented.size
+                oriented.thumbnail((320, 320))
             # New pixels only: never forward source EXIF, ICC, comments or URLs.
             clean = Image.new('RGBA', oriented.size)
             clean.paste(oriented.convert('RGBA'))
@@ -274,6 +285,51 @@ def image_preview(stream, suffix):
         raise RecentError('이미지를 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
 
 
+def limit_pdf_renderer():
+    # The CLI helper is single-threaded. Bound the child before executing
+    # Poppler, without changing limits for the shell or the Python parent.
+    import resource
+    for key, limit in ((resource.RLIMIT_AS, 512 * 1024 * 1024),
+                       (resource.RLIMIT_CPU, 2),
+                       (resource.RLIMIT_FSIZE, 512 * 1024),
+                       (resource.RLIMIT_CORE, 0)):
+        soft, hard = resource.getrlimit(key)
+        bound = min([limit] + [value for value in (soft, hard) if value != resource.RLIM_INFINITY])
+        resource.setrlimit(key, (bound, bound))
+
+
+def pdf_preview(stream):
+    import base64
+    import struct
+    import tempfile
+    if os.pread(stream.fileno(), 5, 0) != b'%PDF-':
+        raise RecentError('PDF 형식을 확인할 수 없습니다. 파일을 직접 여세요.')
+    os.lseek(stream.fileno(), 0, os.SEEK_SET)
+    try:
+        # Pass the already validated descriptor as stdin, never a path or
+        # command from the document. Limit output even before reading it.
+        with tempfile.TemporaryFile() as output:
+            subprocess.run(['pdftoppm', '-f', '1', '-l', '1', '-scale-to', '320',
+                            '-singlefile', '-png', '-'], stdin=stream, stdout=output,
+                           stderr=subprocess.DEVNULL, check=True, timeout=3,
+                           preexec_fn=limit_pdf_renderer)
+            output.seek(0)
+            data = output.read(512 * 1024 + 1)
+    except FileNotFoundError as error:
+        raise RecentError('PDF 미리보기 도구가 없습니다. 파일을 직접 여세요.') from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RecentError('PDF를 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
+    if (not 33 <= len(data) <= 512 * 1024
+            or not data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
+            or not data.endswith(b'\x00\x00\x00\x00IEND\xaeB`\x82')):
+        raise RecentError('PDF 미리보기를 확인하지 못했습니다. 파일을 직접 여세요.')
+    width, height = struct.unpack('>II', data[16:24])
+    if not (1 <= width <= 320 and 1 <= height <= 320):
+        raise RecentError('PDF 미리보기 크기를 확인하지 못했습니다. 파일을 직접 여세요.')
+    return {'kind': 'pdf', 'png': base64.b64encode(data).decode('ascii'),
+            'width': width, 'height': height}
+
+
 def preview(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
@@ -283,24 +339,41 @@ def preview(path, key):
         suffix = target.suffix.casefold()
         text_kind = suffix in ('.txt', '.md', '.csv', '.log')
         image_kind = suffix in ('.png', '.jpg', '.jpeg', '.webp')
-        if not row['canOpen'] or not (text_kind or image_kind):
+        pdf_kind = suffix == '.pdf'
+        if not row['canOpen'] or not (text_kind or image_kind or pdf_kind):
             raise RecentError('이 파일은 미리 볼 수 없습니다. 파일을 직접 여세요.')
         try:
             before = target.lstat()
             if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o111:
                 raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
-            fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-            with os.fdopen(fd, 'rb') as stream:
-                signature = preview_signature(before)
-                if preview_signature(os.fstat(stream.fileno())) != signature:
+            # Pin the object without opening it for I/O (as in the native
+            # file browser). A replacement FIFO/device must never be opened
+            # for reading just to discover that the identity changed.
+            signature = preview_signature(before)
+            pinned = os.open(target, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                if preview_signature(os.fstat(pinned)) != signature:
                     raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
                 if image_kind and before.st_size > 16 * 1024 * 1024:
                     raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
-                value = text_preview(stream) if text_kind else image_preview(stream, suffix)
-                if (preview_signature(os.fstat(stream.fileno())) != signature
-                        or preview_signature(target.lstat()) != signature):
-                    raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
-                return {'id': key, **value}
+                if pdf_kind and before.st_size > 16 * 1024 * 1024:
+                    raise RecentError('PDF가 너무 큽니다. 파일을 직접 여세요.')
+                fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                with os.fdopen(fd, 'rb') as stream:
+                    if preview_signature(os.fstat(stream.fileno())) != signature:
+                        raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                    if text_kind:
+                        value = text_preview(stream)
+                    elif pdf_kind:
+                        value = pdf_preview(stream)
+                    else:
+                        value = image_preview(stream, suffix)
+                    if (preview_signature(os.fstat(stream.fileno())) != signature
+                            or preview_signature(target.lstat()) != signature):
+                        raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                    return {'id': key, **value}
+            finally:
+                os.close(pinned)
         except (OSError, UnicodeError) as error:
             raise RecentError('파일을 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')

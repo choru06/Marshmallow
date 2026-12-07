@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
+const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+
 // Never preserve stale compositor state after a failed or malformed record.
 function decode(line) {
     try { return decodeValue(JSON.parse(String(line))); }
@@ -106,6 +108,43 @@ function bluetoothBatteryPercent(row) {
     return row && row.connected === true && Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
 }
 
+// Paired device identity is its validated address, not a mutable display name.
+function btPairedKind(row) {
+    return row && ["audio","keyboard","mouse","gamepad","phone","computer"].includes(row.kind) ? row.kind : "";
+}
+function btPairedSummary(rows) {
+    if (!Array.isArray(rows)) return null;
+    const seen = new Set();
+    let connected = 0;
+    for (const row of rows) {
+        if (!row || typeof row.address !== "string" || !btAddressPattern.test(row.address)
+                || typeof row.name !== "string" || typeof row.connected !== "boolean") return null;
+        const address = row.address.toUpperCase();
+        if (seen.has(address)) return null;
+        seen.add(address);
+        if (row.connected) connected++;
+    }
+    return {total:rows.length,connected:connected,disconnected:rows.length-connected};
+}
+function btPairedRows(rows, filter) {
+    if (!btPairedSummary(rows) || !["","connected","disconnected"].includes(filter)) return [];
+    const connected = rows.filter(row => row.connected);
+    const disconnected = rows.filter(row => !row.connected);
+    return filter === "connected" ? connected : filter === "disconnected" ? disconnected : connected.concat(disconnected);
+}
+function btPairedDuplicateName(rows, row) {
+    if (!row || typeof row.address !== "string" || typeof row.name !== "string" || !row.name || !Array.isArray(rows)) return false;
+    const name = row.name.normalize("NFKC").toLowerCase().trim();
+    return rows.some(other => other && typeof other.name === "string"
+        && typeof other.address === "string" && other.address.toUpperCase() !== row.address.toUpperCase()
+        && other.name.normalize("NFKC").toLowerCase().trim() === name);
+}
+function btPairedTarget(rows, candidate) {
+    if (!btPairedSummary(rows) || !candidate || typeof candidate.address !== "string") return null;
+    return rows.find(row => row.address.toUpperCase() === candidate.address.toUpperCase()
+        && row.name === candidate.name && row.connected === candidate.connected) || null;
+}
+
 function decodeDevice(record) {
     if (!record || record.version !== 1 || record.kind !== "device" ||
             !["network", "bluetooth", "power", "power-profiles"].includes(record.service) || typeof record.ok !== "boolean") return null;
@@ -129,6 +168,8 @@ function decodeDevice(record) {
             const result = {address: row.address, name: row.name, connected: row.connected};
             const battery = bluetoothBatteryPercent(row);
             if (battery !== null) result.batteryPercent = battery;
+            const kind = btPairedKind(row);
+            if (kind) result.kind = kind;
             return result;
         });
         return {service: "bluetooth", value: {bluetooth: bt, btDevices: devices}};
@@ -237,6 +278,18 @@ function screenLayout(screens) {
     }
     return rows.sort((a,b)=>a.x-b.x || a.y-b.y || a.name.localeCompare(b.name));
 }
+// All views use one deterministic number for each currently observed output.
+// Refuse an incomplete/ambiguous topology instead of numbering a subset.
+function displayIdentificationRows(screens) {
+    if (!Array.isArray(screens) || screens.length < 2 || screens.length > 128) return [];
+    const rows = screenLayout(screens);
+    if (rows.length !== screens.length || rows.some(row => /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(row.name))) return [];
+    // Use a code-unit tie-breaker, not locale-sensitive collation: distinct
+    // canonically equivalent names at the same position must not swap numbers.
+    rows.sort((a,b) => a.x-b.x || a.y-b.y || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return rows.map((row, index) => Object.assign({number:index+1}, row));
+}
+
 function layoutPreview(rows,width,height,padding) {
     if (!rows.length || width<=2*padding || height<=2*padding) return [];
     const left=Math.min(...rows.map(r=>r.x)), top=Math.min(...rows.map(r=>r.y));
@@ -528,6 +581,20 @@ const wifiJoinMessages = {
     unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
     "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
 };
+// The daemon verifies the exact raw backlight level; coarse hardware need
+// not report the requested percentage exactly. Validate the observed state.
+function backlightResult(record) {
+    if (!record || record.version !== 1 || record.kind !== "device-action" || record.service !== "backlight"
+            || typeof record.ok !== "boolean" || typeof record.error !== "string" || record.ok !== (record.error === "")) return null;
+    const v = record.value;
+    if (v === null) return record.ok ? null : {ok:false,value:null,message:"화면 밝기를 변경하지 못했습니다."};
+    if (!v || typeof v !== "object" || Array.isArray(v) || typeof v.brightnessControl !== "boolean"
+            || !(v.brightness === null || (Number.isInteger(v.brightness) && v.brightness >= 0 && v.brightness <= 100))) return null;
+    if (record.ok && (v.brightness === null || !v.brightnessControl)) return null;
+    return {ok:record.ok,value:{brightness:v.brightness,brightnessControl:v.brightnessControl},
+            message:record.ok ? "" : "화면 밝기를 변경하지 못했습니다."};
+}
+
 function radioResult(record, verb, setting) {
     const service = radioService(verb);
     if (!service || !record || record.version !== 1 || record.kind !== "device-action" || record.service !== service || typeof record.ok !== "boolean" || !validDeviceSetting(verb,setting)) return null;
@@ -578,6 +645,13 @@ function currentWindowId(rows, previousKey, activeAppId) {
 }
 
 // Only live, verified logind observations may advertise power actions.
+// A positive lock hint is sufficient to forbid an inhibitor, not to
+// authorize any privileged operation. Managed sessions require fresh state.
+function idleSessionAllowed(lifecycle,managed,lockState,pending) {
+    if (["secure","pending"].includes(lockState) || pending) return false;
+    if (lifecycle === null || lifecycle === undefined) return managed !== true;
+    return lifecycle.active === true && lifecycle.preparingForSleep === false && lifecycle.lockedHint === false;
+}
 function powerActions(p) {
     if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
             || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];
@@ -716,7 +790,6 @@ function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
 
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
 // BlueZ state; these helpers only validate its records and word them.
-const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 const btKinds = ["audio", "keyboard", "mouse", "gamepad", "phone", "computer", "other"];
 function btText(value, max) {
     return typeof value === "string" && value.trim() !== "" && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);

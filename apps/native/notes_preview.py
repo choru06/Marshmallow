@@ -1,4 +1,5 @@
 """Read-only Markdown preview with a resource-free HTML boundary."""
+from functools import lru_cache, partial
 from html import escape
 from html.parser import HTMLParser
 import re
@@ -48,7 +49,10 @@ def _safe_style(style, fixed_font):
 class _PreviewHTML(HTMLParser):
     def __init__(self, fixed_font):
         super().__init__(convert_charrefs=True)
-        self.fixed_font = fixed_font
+        # Qt repeats inline styles across paragraphs and spans. Cache only
+        # within this render; the font policy and private input never cross
+        # preview boundaries. Bound distinct entries even for unusual HTML.
+        self._style = lru_cache(maxsize=128)(partial(_safe_style, fixed_font=fixed_font))
         self.in_body = False
         self.skip = []
         self.parts = []
@@ -66,7 +70,8 @@ class _PreviewHTML(HTMLParser):
             alt = dict(attrs).get("alt") or ""
             self.parts.append(escape(f"[이미지: {alt}]" if alt else "[이미지]", quote=False))
         elif tag in TAGS:
-            style = _safe_style(dict(attrs).get("style") or "", self.fixed_font)
+            raw_style = dict(attrs).get("style") or ""
+            style = self._style(raw_style) if raw_style else ""
             self.parts.append(f'<{tag} style="{style}">' if style else f"<{tag}>")
             # Qt serializes task-list markers as li class=checked/unchecked.
             # Emit only a literal marker, never pass the class or CSS through.
@@ -106,7 +111,12 @@ def safe_preview_html(source, fixed_font="monospace"):
 
 def render_preview(body):
     """Parse with Qt's native Markdown reader, without laying out resources."""
-    if type(body) is not str or len(body) > MAX_BODY or body.count("\n") >= MAX_PREVIEW_LINES:
+    if type(body) is not str or len(body) > MAX_BODY:
+        raise NotesError("preview-limit")
+    # Match document import: CRLF and lone CR are Markdown line endings too.
+    # Normalize only the preview, not the stored note or its size limit.
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
+    if body.count("\n") >= MAX_PREVIEW_LINES:
         raise NotesError("preview-limit")
     # Import lazily so the HTML boundary can be tested without Qt.
     from PySide6.QtCore import QByteArray

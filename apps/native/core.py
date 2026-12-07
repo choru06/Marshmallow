@@ -1,12 +1,12 @@
 """Pure, offline contracts: shared design tokens and bounded calculator."""
 from decimal import Decimal, DecimalException, Context, localcontext
+from functools import lru_cache
 import json
 import hashlib
 import os
 from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
@@ -14,6 +14,16 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
 ROLES = ("window", "view", "card", "tint", "accent", "ink", "muted")
 MAX_INPUT = 128
 MAX_DEPTH = 24
+# Normalize only supported width variants and spacing, never superscript,
+# circled or styled digits: NFKC would silently turn 2² into 22.
+INPUT_TRANSLATION = str.maketrans({
+    **{chr(code + 0xFEE0): chr(code) for code in range(0x21, 0x7F)},
+    "×": "*", "÷": "/", "−": "-",
+    "\u00a0": " ", "\u2000": " ", "\u2001": " ", "\u2002": " ",
+    "\u2003": " ", "\u2004": " ", "\u2005": " ", "\u2006": " ",
+    "\u2007": " ", "\u2008": " ", "\u2009": " ", "\u200a": " ",
+    "\u202f": " ", "\u205f": " ", "\u3000": " ",
+})
 # Validate complete thousands groups before removing commas.
 TOKEN = re.compile(r"\s*(?:((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?|([+*/()%\-]))", re.ASCII)
 
@@ -22,17 +32,41 @@ def _read(name):
     return json.loads((ROOT / "source" / name).read_text(encoding="utf-8"))
 
 
+def _linear_channel(x):
+    return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+
+# Every accepted color is #RRGGBB. Precompute the 256 possible channel
+# conversions, retaining the same arithmetic and summation order.
+_LINEAR_CHANNELS = tuple(_linear_channel(value / 255) for value in range(256))
+
+
 def luminance(color):
     if not isinstance(color, str) or not HEX.fullmatch(color):
         raise ValueError("Invalid color")
-    channels = [int(color[i:i+2], 16) / 255 for i in (1, 3, 5)]
-    linear = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in channels]
-    return sum(x * w for x, w in zip(linear, (0.2126, 0.7152, 0.0722)))
+    return sum((_LINEAR_CHANNELS[int(color[1:3], 16)] * 0.2126,
+                _LINEAR_CHANNELS[int(color[3:5], 16)] * 0.7152,
+                _LINEAR_CHANNELS[int(color[5:7], 16)] * 0.0722))
 
 
 def contrast(a, b):
     x, y = sorted((luminance(a), luminance(b)))
     return (y + 0.05) / (x + 0.05)
+
+
+def _contrast_checker():
+    # One bounded cache per resolution, never retain a user's palette globally.
+    cached = lru_cache(maxsize=256)(luminance)
+
+    def measure(color):
+        # Keep luminance's validation for non-string (including unhashable) input.
+        return cached(color) if type(color) is str else luminance(color)
+
+    def compare(a, b):
+        x, y = sorted((measure(a), measure(b)))
+        return (y + 0.05) / (x + 0.05)
+
+    return compare
 
 
 def accessible_palette(colors, dark, minimum=4.5):
@@ -42,13 +76,14 @@ def accessible_palette(colors, dark, minimum=4.5):
     toward its semantic light/dark pole as far as needed for readable paint.
     Never discard the user's accessibility choice with a failed custom palette.
     """
+    compare = _contrast_checker()
     result = dict(colors)
     backgrounds = ("window", "view", "card", "controlSurface", "tint")
     white, black = "#FFFFFF", "#000000"
     paper, ink = (black, white) if dark else (white, black)
 
     def best_text(background):
-        return max((white, black), key=lambda c: contrast(c, background))
+        return max((white, black), key=lambda c: compare(c, background))
 
     def toward(color, pole, acceptable):
         if acceptable(color):
@@ -63,11 +98,11 @@ def accessible_palette(colors, dark, minimum=4.5):
 
     for role in backgrounds:
         # Reserve a common legible polarity, including on mixed custom tones.
-        result[role] = toward(result[role], paper, lambda c: contrast(c, ink) >= minimum)
+        result[role] = toward(result[role], paper, lambda c: compare(c, ink) >= minimum)
 
     def readable(color):
         return toward(color, ink, lambda c: all(
-            contrast(c, result[role]) >= minimum for role in backgrounds))
+            compare(c, result[role]) >= minimum for role in backgrounds))
 
     for role in ("ink", "muted", "accent"):
         result[role] = readable(result[role])
@@ -78,8 +113,8 @@ def accessible_palette(colors, dark, minimum=4.5):
         # A custom pressed tone may sit between black and white at 7:1.
         # Move only that tone, not the user's whole palette.
         result[color] = toward(result[color], paper if color == "pressed" else ink,
-                               lambda c: contrast(best_text(c), c) >= minimum)
-        result[foreground] = (result[preferred] if contrast(result[preferred], result[color]) >= minimum
+                               lambda c: compare(best_text(c), c) >= minimum)
+        result[foreground] = (result[preferred] if compare(result[preferred], result[color]) >= minimum
                               else best_text(result[color]))
     return result
 
@@ -129,12 +164,13 @@ def effective_graphics_quality(quality, simplify_on_battery, battery):
 
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
+    compare = _contrast_checker()
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
     for step in range(round(limit * 100), -1, -1):
         alpha = step / 100
         grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
                    for pole in (0, 255)]
-        if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+        if all(compare(ink, ground) >= 4.5 for ink in inks for ground in grounds):
             return alpha
     return 0.0
 
@@ -272,7 +308,7 @@ def calculate(expression):
 
     if not isinstance(expression, str) or len(expression) > MAX_INPUT:
         return error("식은 128자까지 입력할 수 있습니다.")
-    source = unicodedata.normalize("NFKC", expression).translate(str.maketrans("×÷−", "*/-")).strip()
+    source = expression.translate(INPUT_TRANSLATION).strip()
     if not source or len(source) > MAX_INPUT:
         return error("계산할 식을 입력하세요.")
     tokens = []

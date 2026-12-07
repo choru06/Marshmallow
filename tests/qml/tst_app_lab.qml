@@ -31,6 +31,14 @@ Item {
         height: 860
         Shell.AppLab { id: page; width: scroll.availableWidth; theme: config; lab: lab }
     }
+    Component {
+        id: deferredLab
+        Shell.AppLabState { theme: config; nativeEnabled: false; preloadApps: false; transport: helper }
+    }
+    Component {
+        id: labPage
+        Shell.AppLab { theme: config; width: 780 }
+    }
     SignalSpy { id: changed; target: lab; signalName: "configurationChanged" }
     TestCase {
         name: "ApplicationLab"
@@ -89,6 +97,25 @@ Item {
             helper.reply(detail());
             wait(30);
         }
+        function test_first_page_requests_deferred_catalog() {
+            const state = createTemporaryObject(deferredLab, root);
+            verify(state !== null);
+            helper.requests = [];
+            verify(!state.listRequested);
+            const first = createTemporaryObject(labPage, root, {lab: state});
+            verify(first !== null);
+            compare(helper.requests.length, 1);
+            compare(helper.request.op, "list");
+            const second = createTemporaryObject(labPage, root, {lab: state});
+            verify(second !== null);
+            compare(helper.requests.length, 1);
+            helper.reply({ok: true, apps: []});
+            verify(!state.busy);
+            const reopened = createTemporaryObject(labPage, root, {lab: state});
+            verify(reopened !== null);
+            compare(helper.requests.length, 1);
+        }
+
         function test_details_and_editor_use_shared_motion_without_changing_selection() {
             config.applyOptions(config.normalized({animationsEnabled: true, reducedMotion: false,
                 motionDistance: 12, motionStrength: 1, fades: true}));

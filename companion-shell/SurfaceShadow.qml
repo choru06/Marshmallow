@@ -105,8 +105,26 @@ Item {
                 rasterPadding = shadow.padding;
                 rasterRadius = shadow.cornerRadius;
                 rasterSize = Qt.size(Math.max(0, shadow.width), Math.max(0, shadow.height));
-                requestPaint();
+                invalidatePaint();
             }
+            // A hidden or not-yet-available Canvas does not need a paint
+            // request. Coalesce depth, tone, geometry and strength changes
+            // into one turn, retaining the dirty bit until a visible paint.
+            property bool paintDirty: true
+            function invalidatePaint() {
+                paintDirty = true;
+                if (visible && available && paintTurn && !paintTurn.running) paintTurn.start();
+            }
+            Timer {
+                id: paintTurn
+                objectName: "shadowPaintTurn"
+                interval: 0
+                onTriggered: if (raster.visible && raster.available && raster.paintDirty) {
+                    raster.paintDirty = false;
+                    raster.requestPaint();
+                }
+            }
+            onAvailableChanged: if (available && visible) invalidatePaint()
             // A one-off size change paints at once. During a resize animation a
             // costly raster follows at most every 90 ms, and once more at the final size.
             property bool resizePending: false
@@ -129,12 +147,21 @@ Item {
             Timer {
                 id: resizePaint
                 interval: shadow.graphics === "detail" ? 60 : 90
-                onTriggered: if (raster.resizePending) { raster.resizePending = false; raster.syncRaster(); restart(); }
+                onTriggered: {
+                    if (!raster.resizePending) return;
+                    raster.resizePending = false;
+                    if (!raster.visible) return;
+                    if (raster.withinHold()) { raster.heldStale = true; return; }
+                    raster.syncRaster();
+                    restart();
+                }
             }
             onVisibleChanged: {
                 if (visible) syncRaster();
                 else {
                     resizePaint.stop();
+                    if (paintTurn) paintTurn.stop();
+                    paintDirty = true;
                     resizePending = false;
                     heldStale = false;
                 }
@@ -156,11 +183,15 @@ Item {
                         if (raster.visible) raster.syncRaster();
                     }
                 }
-                function onPaintedDepthChanged() { raster.requestPaint(); }
-                function onStrengthChanged() { raster.requestPaint(); }
-                function onToneChanged() { raster.requestPaint(); }
+                function onPaintedDepthChanged() { raster.invalidatePaint(); }
+                function onStrengthChanged() { raster.invalidatePaint(); }
+                function onToneChanged() { raster.invalidatePaint(); }
             }
             onPaint: {
+                if (!visible) { paintDirty = true; return; }
+                // A geometry-driven Canvas paint may already satisfy the
+                // explicit request queued for this turn.
+                paintDirty = false;
                 paintStarted = Date.now();
                 const p = getContext("2d");
                 p.reset();

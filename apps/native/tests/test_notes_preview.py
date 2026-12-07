@@ -1,5 +1,7 @@
 import unittest
 from html.parser import HTMLParser
+from unittest.mock import patch
+from apps.native import notes_preview as preview
 from apps.native.notes_preview import safe_preview_html
 
 
@@ -66,3 +68,71 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaises(NotesError) as refused:
                 render_preview(body)
             self.assertEqual(refused.exception.code, "preview-limit")
+
+    def test_preview_line_endings_share_the_same_limit(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from apps.native.notes_preview import MAX_PREVIEW_LINES, render_preview
+        from apps.native.notes_store import MAX_BODY, NotesError
+
+        class Document:
+            MarkdownFeature = SimpleNamespace(MarkdownDialectGitHub=1, MarkdownNoHTML=2)
+            setLayoutEnabled = Mock()
+            setMarkdown = Mock()
+
+            def toHtml(self):
+                return '<body><p>fixture</p></body>'
+
+        qt = {
+            'PySide6.QtCore': SimpleNamespace(QByteArray=bytes),
+            'PySide6.QtGui': SimpleNamespace(QTextDocument=Document, QFontDatabase=SimpleNamespace(
+                SystemFont=SimpleNamespace(FixedFont=0),
+                systemFont=lambda _: SimpleNamespace(family=lambda: 'monospace'))),
+        }
+        with patch.dict(sys.modules, qt):
+            for ending in ('\n', '\r\n', '\r', '\n\r\r\n'):
+                with self.subTest(ending=repr(ending)):
+                    Document.setMarkdown.reset_mock()
+                    breaks = ending.replace('\r\n', '\n').replace('\r', '\n').count('\n')
+                    body = ('- 한글 😀' + ending) * (MAX_PREVIEW_LINES // breaks + 1)
+                    with self.assertRaises(NotesError) as refused:
+                        render_preview(body)
+                    self.assertEqual(refused.exception.code, 'preview-limit')
+                    Document.setMarkdown.assert_not_called()
+            for ending in ('\n', '\r\n', '\r'):
+                with self.subTest(accepted=repr(ending)):
+                    Document.setMarkdown.reset_mock()
+                    body = ('- 한글 😀' + ending) * (MAX_PREVIEW_LINES - 1) + 'tail'
+                    self.assertEqual(render_preview(body), '<p>fixture</p>')
+                    Document.setMarkdown.assert_called_once_with(
+                        ('- 한글 😀\n') * (MAX_PREVIEW_LINES - 1) + 'tail', 3)
+            Document.setMarkdown.reset_mock()
+            with self.assertRaises(NotesError):
+                render_preview('x' * MAX_BODY + '\r\n')
+            Document.setMarkdown.assert_not_called()
+
+
+class PreviewStyleCacheTests(unittest.TestCase):
+    def test_repeated_safe_and_rejected_styles_are_reused(self):
+        paragraph = ('<p style="margin-top:12px;font-weight:600;color:red">한글 &amp; 😀</p>'
+                     '<span style="background-image:url(file:///private)">text</span><br>')
+        expected = ('<p style="margin-top:12px;font-weight:bold">한글 &amp; 😀</p>'
+                    '<span>text</span><br>')
+        with patch.object(preview, '_safe_style', wraps=preview._safe_style) as sanitize:
+            self.assertEqual(preview.safe_preview_html('<body>' + paragraph * 200 + '</body>'), expected * 200)
+            self.assertEqual(sanitize.call_count, 2)
+
+    def test_styles_do_not_cross_preview_or_font_boundaries(self):
+        source = '<body><span style="font-family:Custom Font">text</span></body>'
+        self.assertEqual(preview.safe_preview_html(source, 'Custom Font'), '<span style="font-family:monospace">text</span>')
+        self.assertEqual(preview.safe_preview_html(source, 'Other Font'), '<span>text</span>')
+
+    def test_many_distinct_styles_still_pass_through_allowlist(self):
+        fragments = [f'<p style="font-weight:700;background-image:url(file:///{i})">{i}</p>'
+                     for i in range(300)]
+        expected = ''.join(f'<p style="font-weight:bold">{i}</p>' for i in range(300))
+        with patch.object(preview, '_safe_style', wraps=preview._safe_style) as sanitize:
+            self.assertEqual(preview.safe_preview_html('<body>' + ''.join(fragments) + fragments[0] + '</body>'),
+                             expected + '<p style="font-weight:bold">0</p>')
+            self.assertEqual(sanitize.call_count, 301)

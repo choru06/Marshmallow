@@ -32,3 +32,7 @@ XDG_DATA_HOME/marshmallow-compat-apps (기본 ~/.local/share) 전용 폴더, 070
 - 실제 Windows/Android/ARM/Steam/Flatpak/Wayland/IME/3D 앱 테스트. 이번에는 synthetic header/ZIP, 모의 실행 및 XDG 임시 파일 테스트만 수행.
 
 공개 계약: https://learn.microsoft.com/en-us/windows/win32/debug/pe-format · https://docs.appimage.org/reference/specification.html · https://developer.android.com/ndk/guides/abis · https://docs.flatpak.org/en/latest/flatpak-command-reference.html
+
+## Phase 0.6 레시피 확장
+
+기존 immutable v1 레코드 읽기를 유지하며 명시적인 설정 변경만 v2로 원자적으로 교체한다. revision 비교 및 협력 writer 잠금, 실행 계획의 레코드 identity 검증을 추가한다. [Wine 레시피 계약](MALLOW-COMPAT-RECIPES.ko.md)을 참조한다.

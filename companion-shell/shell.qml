@@ -83,6 +83,7 @@ ShellRoot {
     AppLabState {
         id: appLaboratory
         theme: palette
+        preloadApps: false
         onConfigurationChanged: Artwork.AppIcons.refreshOverrides()
     }
     Weather.WeatherProvider {
@@ -136,6 +137,13 @@ ShellRoot {
             target: idleChoice.item
             property: "screenAvailable"
             value: !!root.taskMonitor && root.taskMonitor.idleInhibitAvailable === true && Quickshell.screens.length > 0
+            when: idleChoice.item !== null
+        }
+        Binding {
+            target: idleChoice.item
+            property: "sessionAllowed"
+            value: Standalone.idleSessionAllowed(root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
+                Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)
             when: idleChoice.item !== null
         }
     }
@@ -214,7 +222,10 @@ ShellRoot {
     Connections {
         target: root.standaloneMode ? root.taskMonitor : null
         ignoreUnknownSignals: true
-        function onSessionRequested(request) { lockRouter.sessionRequest(request); }
+        function onSessionRequested(request) {
+            if (request === "lock" && idleChoice.item) idleChoice.item.revoke();
+            lockRouter.sessionRequest(request);
+        }
     }
     // "미리 보기": the lock design in an ordinary window. Nothing is locked
     // and nothing typed there is checked or kept.
@@ -246,13 +257,23 @@ ShellRoot {
             }
         }
     }
+    CapabilityMonitor {
+        id: sharedCapabilities
+        standaloneMode: root.standaloneMode
+    }
     CaptureState {
         id: sharedCapture
+        available: sharedCapabilities.state.capture
         standaloneMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") !== "kwin"
         portalMode: root.standaloneMode && Quickshell.env("MARSHMALLOW_CAPTURE_BACKEND") === "portal"
         outputName: root.activeOutput
     }
-    RemoteState { id: sharedRemote }
+    RecordingState {
+        id: sharedRecording
+        allowed: root.standaloneMode && !["secure","pending"].includes(lockRouter.lockState)
+    }
+    RemoteState { id: sharedRemote; preloadProbe: false }
+    SpectrumState { id: spectrumMonitor }
     // One player choice for every output. A missing MPRIS service only hides media.
     Loader { id: playerChoice; source: Quickshell.shellPath("MediaState.qml") }
     // Plasma's task model for the dock (window cycling, counts, closing) and
@@ -432,6 +453,7 @@ ShellRoot {
         function toggleIsland(): void { root.toggleIsland(); }
         // Super+L: the same session lock the control center's 잠금 uses.
         function lockScreen(): void {
+            if (idleChoice.item) idleChoice.item.revoke();
             const scene = root.sceneFor("");
             if (scene) scene.runAction("session", "lock");
         }
@@ -439,7 +461,10 @@ ShellRoot {
         // only ever the compositor's confirmation of the Marshmallow lock.
         // There is deliberately no unlock request here.
         function lockState(): string { return lockRouter.lockState; }
-        function lockForSleep(): string { return lockRouter.lockForSleep(); }
+        function lockForSleep(): string {
+            if (idleChoice.item) idleChoice.item.revoke();
+            return lockRouter.lockForSleep();
+        }
         function toggleDock(): void {
             const scene = root.sceneFor("");
             if (scene) scene.toggleDock();
@@ -455,6 +480,13 @@ ShellRoot {
         // For checks: the output that global requests go to.
         function activeOutput(): string { return root.activeOutput; }
     }
+    DisplayIdentifyState {
+        id: displayIdentifyState
+        allowed: root.standaloneMode && !["pending","secure"].includes(lockRouter.lockState)
+            && lockRouter.pending === ""
+        screens: root.standaloneMode ? Quickshell.screens.map(screen => ({
+            name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+    }
     Variants {
         id: outputs
         model: Quickshell.screens
@@ -462,6 +494,7 @@ ShellRoot {
             required property var modelData
             targetScreen: modelData
             theme: palette
+            capabilityMonitor: sharedCapabilities
             startupReveal: startupSequence
             blurAvailable: palette.usesBackdropBlur && blurMonitor.available
             clock: minuteClock
@@ -480,8 +513,10 @@ ShellRoot {
             notify: notifyCenter.item
             firstScreen: Quickshell.screens.length > 0 && modelData.name === Quickshell.screens[0].name
             captureTool: sharedCapture
+            recordingTool: sharedRecording
             remoteTool: sharedRemote
             sharedMedia: playerChoice.item
+            sharedSpectrum: spectrumMonitor
             sharedBattery: powerSource
             sharedVolume: volumeChoice.item
             privacyState: audioPrivacy.item
@@ -491,6 +526,7 @@ ShellRoot {
             activeOutput: root.activeOutput
             imeOutput: root.imeOutput
             lockRouter: lockRouter
+            displayIdentification: displayIdentifyState
         }
     }
 }

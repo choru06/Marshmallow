@@ -95,8 +95,14 @@ Group {
     }
     onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
-    readonly property var visibleHistory: extras.recording
-        ? Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly) : []
+    // Rebuild only when the history snapshot changes, not for each keystroke.
+    // Do not retain normalized clipboard text while hidden, idle or stopped.
+    readonly property bool searchActive: filter.text.trim() !== ""
+    readonly property var searchIndex: extras.recording && visible && searchActive
+        ? Logic.indexHistory(extras.clipboardHistory) : null
+    readonly property var visibleHistory: !extras.recording ? []
+        : searchIndex ? Logic.filterIndexedHistory(searchIndex, filter.text, pinnedOnly)
+            : Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly)
     // A JS array model recreates every delegate on history/filter changes.
     // Keep the existing record buttons alive for surviving clipboard values.
     ListModel { id: recordModel }
@@ -184,6 +190,7 @@ Group {
                     Accessible.role: Accessible.RadioButton
                     Accessible.checkable: true
                     Accessible.checked: accent
+                    enabled: !card.extras.recordingStopping
                     onClicked: card.extras.recordingMinutes = modelData[0]
                 }
             }
@@ -198,7 +205,9 @@ Group {
             objectName: "clipboardRecordingToggle"
             theme: card.theme
             Layout.fillWidth: true
-            text: card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
+            text: card.extras.recordingStopping ? "기록 종료 중…" : card.extras.recording ? "기록 멈추고 지우기" : "기록 시작"
+            enabled: !card.extras.recordingStopping
+            disabledReason: "이전 클립보드 감시가 끝나면 다시 기록할 수 있습니다."
             // Paper on the card, so the action reads as a button and not as a label.
             filled: false
             accent: card.extras.recordingReady

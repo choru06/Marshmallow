@@ -8,7 +8,9 @@ ToolPage {
     id: tool
     required property var theme
     signal copyRequested(string text)
-    readonly property var split: SplitMath.splitBill(totalField.text, peopleField.text, unitChoice.currentValue || 1)
+    readonly property bool exactMode: unitChoice.currentValue === "exact"
+    readonly property var split: exactMode ? SplitMath.exactBill(totalField.text, peopleField.text)
+        : SplitMath.splitBill(totalField.text, peopleField.text, unitChoice.currentValue || 1)
     readonly property bool rateMode: discountMode.currentValue === "rate"
     readonly property var discount: rateMode ? SplitMath.rateFromPrices(priceField.text, saleField.text)
         : SplitMath.discountFromRate(priceField.text, rateField.text)
@@ -44,17 +46,19 @@ ToolPage {
         id: unitChoice
         objectName: "splitUnit"
         theme: tool.theme
-        label: "1인당 금액 올림 단위"
-        model: [{id: 1, label: "1원 단위"}, {id: 100, label: "100원 단위 올림"}, {id: 1000, label: "1,000원 단위 올림"}]
+        label: "정산 방식"
+        model: [{id: 1, label: "1원 단위"}, {id: 100, label: "100원 단위 올림"},
+            {id: 1000, label: "1,000원 단위 올림"}, {id: "exact", label: "정확히 나누기 · 잔액 없음"}]
     }
     ToolResult {
         objectName: "splitResult"
         theme: tool.theme
         valid: tool.split.ok
-        value: valid ? "1인당 " + tool.split.text : ""
-        copyValue: valid ? tool.split.text : ""
+        value: !valid ? "" : tool.exactMode ? tool.split.text : "1인당 " + tool.split.text
+        copyValue: !valid ? "" : tool.exactMode ? tool.split.copyValue : tool.split.text
+        copyLabel: tool.exactMode ? "인원별 정확한 정산 내역 복사" : "계산 결과 복사"
         error: tool.split.error || ""
-        detail: !valid ? ""
+        detail: !valid ? "" : tool.exactMode ? tool.split.detail
             : tool.split.people + "명 × " + tool.split.text + " = " + SplitMath.formatWon(tool.split.collected)
               + (tool.split.exact ? " · 남는 돈 없음" : " · 올림으로 " + SplitMath.formatWon(tool.split.surplus) + " 남음")
         onCopyRequested: text => tool.copyRequested(text)

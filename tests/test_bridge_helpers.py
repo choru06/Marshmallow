@@ -107,6 +107,33 @@ class BridgeHelperTests(unittest.TestCase):
             with self.assertRaises(bridge.BridgeError):
                 bridge.home_storage_breakdown(root_alias)
 
+    def test_storage_breakdown_counts_direct_files_before_large_subtree(self):
+        from contextlib import contextmanager
+        spec = importlib.util.spec_from_file_location("bridge_breakdown_budget", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            cache = home / "00-cache"
+            cache.mkdir()
+            for index in range(8):
+                (cache / str(index)).write_bytes(b"x" * 4096)
+            direct = home / "zz-model.blend"
+            direct.write_bytes(b"x" * 8192)
+            scan = os.scandir
+
+            @contextmanager
+            def ordered(fd):
+                with scan(fd) as stream:
+                    yield iter(sorted(stream, key=lambda entry: entry.name))
+
+            with patch.object(bridge.os, "scandir", ordered):
+                result = bridge.home_storage_breakdown(home, max_entries=5)
+            self.assertTrue(result["partial"])
+            self.assertEqual(result["scanned"], 5)
+            self.assertEqual([row["bytes"] for row in result["rows"] if row["kind"] == "files"],
+                             [direct.stat().st_blocks * 512])
+
     def test_storage_breakdown_ranks_only_eight_groups_and_is_explicit(self):
         spec = importlib.util.spec_from_file_location("bridge_breakdown_rank", BRIDGE)
         bridge = importlib.util.module_from_spec(spec)
@@ -561,7 +588,7 @@ printf '%s\n' \
             with self.subTest(args=args):
                 reply, calls = self.bridge(tools, *args, env={"LC_ALL": "C.UTF-8"})
                 self.assertEqual(reply, {"ok": True, "value": {"wifiList": expected}})
-                self.assertEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+                self.assertCountEqual(calls, ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         reply, calls = self.bridge({}, "wifi-list")
         self.assertEqual(reply, {"ok": True, "value": {"wifiList": []}})
@@ -587,6 +614,50 @@ esac'''
         self.assertEqual(rows["Home"]["disconnectId"], first + "@7")
         for name in ("Duplicate", "Saved", "Incomplete"):
             self.assertNotIn("disconnectId", rows[name])
+
+    def test_wifi_list_reads_overlap_without_changing_timeout_or_rescan(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_wifi_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+        profile = ["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"]
+        signal = ["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"]
+        def read(args, *, timeout=4):
+            # Both readers must start before either can finish. Unlike a
+            # wall-clock benchmark, this fails even on a fast serial runner.
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return ""
+            return "Home:802-11-wireless:no" if args == profile else "Home:80"
+        with patch.object(bridge, "output", side_effect=read) as output:
+            self.assertEqual(bridge.wifi_list(), [{"name": "Home", "active": False}])
+        from unittest.mock import call
+        output.assert_has_calls([call(profile), call(signal, timeout=1)], any_order=True)
+        self.assertEqual(output.call_count, 2)
+
+    def test_wifi_list_rejects_repeated_disconnect_identity_across_names(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_identity", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        uuid = "11111111-1111-1111-1111-111111111111"
+        path = "/org/freedesktop/NetworkManager/ActiveConnection/"
+        listing = "\n".join([
+            f"A:802-11-wireless:yes:{uuid}:{path}7",
+            f"B:802-11-wireless:yes:{uuid}:{path}7",
+            f"C:802-11-wireless:yes:{uuid}:{path}8",
+            f"D:802-11-wireless:yes:{uuid}:{path}9",
+            f"D:802-11-wireless:yes:{uuid}:{path}9",
+            "E:802-11-wireless:yes",
+        ])
+        def read(args, *, timeout=4):
+            return listing if "connection" in args else ""
+        with patch.object(bridge, "output", side_effect=read):
+            rows = bridge.wifi_list()
+        self.assertEqual([row["name"] for row in rows], list("ABCDE"))
+        self.assertEqual([row.get("disconnectId") for row in rows],
+                         [None, None, uuid + "@8", None, None])
 
     def test_wifi_profiles_prioritize_visible_signal_and_fall_back(self):
         profiles = "'Offline:802-11-wireless:no' 'Weak:802-11-wireless:no' " \
@@ -624,11 +695,11 @@ esac
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
             "wifiList": [{"name": args[1], "active": True}]
         }})
-        self.assertEqual(calls, ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
-                                 "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                 "nmcli -t -f CONNECTIVITY general status",
-                                 "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
-                                 "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        self.assertEqual(calls[:4], ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
+                                     "nmcli -t -f TYPE,STATE,CONNECTION device",
+                                     "nmcli -t -f CONNECTIVITY general status"])
+        self.assertCountEqual(calls[4:], ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
                 reply, _ = self.bridge(tools, *args, env=env)
@@ -955,6 +1026,51 @@ esac"""
             result = bridge.capabilities()
         self.assertEqual(result["session"], ["logout", "reboot", "poweroff"])
         self.assertTrue(result["nativeSuspend"])
+
+    def test_capabilities_overlaps_independent_startup_reads(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_capabilities_startup", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(4)
+        permissions_ready = threading.Event()
+        caller = threading.get_ident()
+
+        def together(value, fallback):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return fallback
+            return value
+
+        def capture():
+            # The portal's synchronous Gio connection stays on the caller.
+            self.assertEqual(threading.get_ident(), caller)
+            return together(True, False) and permissions_ready.wait(timeout=2)
+
+        def permissions(observed, *, include_suspend):
+            if observed == context and include_suspend:
+                permissions_ready.set()
+                return ["suspend", "poweroff"]
+            return []
+
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(bridge, "managed_session_request", side_effect=lambda command: together(command == "probe", False)) as managed, \
+                patch.object(bridge, "local_session", side_effect=lambda: together(context, None)) as session, \
+                patch.object(bridge, "pairing_available", side_effect=lambda: together(None, False)) as pairing, \
+                patch.object(bridge, "standalone_locker", side_effect=lambda *, session_probe: ("kwin", ":1.77") if session_probe() == context else None), \
+                patch.object(bridge, "capability_power_actions", side_effect=permissions), \
+                patch.object(bridge, "capture_available", side_effect=capture):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+        self.assertTrue(result["capture"])
+        self.assertEqual(result["pending"], ["pairing"])
+        self.assertFalse(result["nativeSuspend"])
+        managed.assert_called_once_with("probe")
+        session.assert_called_once_with()
+        pairing.assert_called_once_with()
 
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):

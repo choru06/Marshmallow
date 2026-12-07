@@ -53,6 +53,11 @@ def runner_command(env):
 def prepare_component(suite, work):
     name = suite.stem[4:]
     shutil.copytree(SHELL, work / "shell")
+    # These suites measure Korean wrapping. Use the shipped face rather than
+    # the runner's system sans/fallback glyph metrics (no font installation).
+    if name in ("components", "widgets"):
+        font = ROOT / "typography/rounded/NanumSquareRoundR.ttf"
+        shutil.copy2(font, work / font.name)
     fixtures = QML_TESTS / (name + "-stubs")
     if name == "launcher_search":
         fixtures = QML_TESTS / "launcher"
@@ -121,6 +126,14 @@ def run_suite(command, suite, env):
                                     text=True, timeout=120)
         except subprocess.TimeoutExpired as error:
             print(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
+            # TimeoutExpired captures bytes even in text mode. Retain the
+            # last test/warning lines so a hang can be diagnosed without
+            # raising the time limit or discarding the failure.
+            output = error.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            if output:
+                print(output[-16000:].rstrip())
             return False
         # Preserve warning/test order to locate the specific failing action.
         output = result.stdout

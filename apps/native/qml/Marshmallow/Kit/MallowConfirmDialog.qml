@@ -8,6 +8,8 @@ Dialog {
     property string message
     property string confirmationText: qsTr("확인")
     property string cancelText: qsTr("취소")
+    // Action sheets can share the same modal motion with only a close button.
+    property bool confirmationVisible: true
     // Qt owns modal lifetime, escape/accept/reject and focus restoration.
     // The shared controller owns the painted pose. No deferred data action.
     property bool presentationRequested: false
@@ -75,11 +77,17 @@ Dialog {
     footer: Item {
         enabled: control.presentationRequested
         implicitHeight: actions.implicitHeight + 24
-        RowLayout {
+        GridLayout {
             id: actions
             anchors.fill: parent
             anchors.margins: 12
-            spacing: 8
+            columnSpacing: 8
+            rowSpacing: 8
+            // Use intrinsic button widths, not their assigned layout widths.
+            // Reflow in place so text scaling and resizing preserve focus.
+            columns: control.confirmationVisible
+                && width >= cancelButton.implicitWidth + confirmButton.implicitWidth + columnSpacing
+                ? 2 : 1
             MallowButton {
                 id: cancelButton
                 objectName: "cancelButton"
@@ -89,7 +97,10 @@ Dialog {
                 onClicked: control.reject()
             }
             MallowButton {
-                objectName: "confirmButton"
+                id: confirmButton
+                objectName: control.confirmationVisible ? "confirmButton" : ""
+                visible: control.confirmationVisible
+                enabled: control.confirmationVisible
                 theme: control.theme
                 text: control.confirmationText
                 primary: true

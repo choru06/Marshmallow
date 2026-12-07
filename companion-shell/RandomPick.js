@@ -66,10 +66,18 @@ function parseInteger(text) {
 // Lines and commas (including the Korean "、" and the full-width "，")
 // separate entries; blank and whitespace-only entries are dropped.
 function parseItems(text) {
-    var items = String(text || "").split(/[\r\n,，、]+/)
-        .map(function (item) { return item.trim(); })
-        .filter(function (item) { return item.length > 0; });
-    return {items: items.slice(0, MAX_ITEMS), truncated: items.length > MAX_ITEMS};
+    var value = String(text || "");
+    var items = [];
+    var segments = /[^\r\n,，、]+/g;
+    var match;
+    while ((match = segments.exec(value)) !== null) {
+        var item = match[0].trim();
+        if (!item.length) continue;
+        // A single extra nonempty item proves truncation; ignore the rest.
+        if (items.length === MAX_ITEMS) return {items: items, truncated: true};
+        items.push(item);
+    }
+    return {items: items, truncated: false};
 }
 
 function failure(error) {

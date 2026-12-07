@@ -298,13 +298,29 @@ Item {
         }
         function test_native_hide_cancels_a_held_control_without_invoking_it() {
             timerModel.running = true;
-            const host = createTemporaryObject(nativeHostComponent, root);
+            const host = createTemporaryObject(nativeHostComponent, root, {height: 640});
             verify(host !== null);
             host.visible = true;
             tryCompare(host.island, "presentationVisible", true);
             host.island.expanded = true;
+            tryCompare(host.island, "morphing", false, 3000);
             tryCompare(host.island, "displayWidth", host.island.targetWidth, 1000);
+            tryCompare(host.island, "displayHeight", host.island.targetHeight, 1000);
+            tryCompare(host.island, "contentMix", 1, 1000);
             const more = findChild(host.island, "islandAddMinute");
+            verify(more !== null && more.visible && more.enabled);
+            const scroll = findChild(host.island, "islandScroll");
+            verify(scroll !== null);
+            host.island.revealControl(more);
+            tryVerify(() => {
+                const center = more.mapToItem(scroll, more.width / 2, more.height / 2);
+                const windowCenter = more.mapToItem(host.contentItem, more.width / 2, more.height / 2);
+                return more.width >= 48 && more.height >= 48
+                    && center.x >= 0 && center.x < scroll.width && center.y >= 0 && center.y < scroll.height
+                    && windowCenter.x >= 0 && windowCenter.x < host.width
+                    && windowCenter.y >= 0 && windowCenter.y < host.height;
+            });
+            verify(waitForRendering(more));
             const finger = touchEvent(more);
             finger.press(0, more, more.width / 2, more.height / 2).commit();
             try {

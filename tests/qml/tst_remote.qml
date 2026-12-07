@@ -326,6 +326,27 @@ Item {
             compare(mockRemote.calls[0].id, "rdp-home");
         }
 
+        function test_shell_remote_probe_waits_for_first_panel() {
+            const state = createTemporaryObject(remoteComponent, root, {preloadProbe: false});
+            verify(state !== null);
+            const probe = findChild(state, "remoteProbeProcess");
+            verify(probe !== null);
+            wait(20);
+            verify(!probe.running && !state.loading && !state.probedOnce);
+            create(panelComponent, {remoteState: state});
+            verify(state.loading && probe.running);
+            const another = createTemporaryObject(panelComponent, root, {remoteState: state});
+            verify(another !== null);
+            verify(probe.running);
+            finish(probe, {ok: true, value: probeResult(mockRemote.profiles)});
+            verify(state.probedOnce && state.available);
+            const reopened = createTemporaryObject(panelComponent, root, {remoteState: state});
+            verify(reopened !== null);
+            verify(!probe.running && !state.loading);
+            verify(state.refresh(), "an explicit refresh still works");
+            finish(probe, {ok: true, value: probeResult(mockRemote.profiles)});
+        }
+
         function test_cancel_ignores_late_connect_events_and_finishes_once() {
             const state = createRemote();
             const worker = findChild(state, "remoteSessionProcess");

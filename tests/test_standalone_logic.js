@@ -812,3 +812,80 @@ test("app and state filters compose with workspace and output without reordering
     assert.deepEqual(Array.from(context.windowAppStateFilterRows(filtered,"blender","minimized"), row=>row.id),["a","d"]);
     assert.deepEqual(rows.map(row=>row.id),["a","b","c","d"]);
 });
+
+test("paired Bluetooth counts, filters and device identity use observed state only", () => {
+    const a={address:"00:11:22:33:44:55",name:"Headset",connected:false,kind:"audio"};
+    const b={address:"00:11:22:33:44:66",name:"Ｈｅａｄｓｅｔ",connected:true,kind:"keyboard"};
+    const c={address:"00:11:22:33:44:77",name:"Mouse",connected:true};
+    const rows=[a,b,c];
+    assert.deepEqual(JSON.parse(JSON.stringify(context.btPairedSummary(rows))),{total:3,connected:2,disconnected:1});
+    assert.deepEqual(Array.from(context.btPairedRows(rows,""),row=>row.address),[b.address,c.address,a.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"connected"),row=>row.address),[b.address,c.address]);
+    assert.deepEqual(Array.from(context.btPairedRows(rows,"disconnected"),row=>row.address),[a.address]);
+    assert.equal(context.btPairedRows(rows,"invalid").length,0);
+    assert.equal(context.btPairedSummary(undefined),null);
+    assert.equal(context.btPairedSummary([a,{...a,address:a.address.toLowerCase()}]),null);
+    assert.equal(context.btPairedSummary([{...a,connected:1}]),null);
+    assert.equal(context.btPairedDuplicateName(rows,a),true);
+    assert.equal(context.btPairedDuplicateName(rows,c),false);
+    assert.equal(context.btPairedTarget(rows,a),a);
+    assert.equal(context.btPairedTarget(rows,{...a,connected:true}),null);
+    assert.equal(context.btPairedTarget(rows,{...a,name:"renamed"}),null);
+    assert.equal(context.btPairedTarget([b,c],a),null);
+    assert.equal(rows[0],a,"must not mutate provider order");
+});
+test("optional paired Bluetooth device kind is validated without guessing from name", () => {
+    const row={address:"00:11:22:33:44:55",name:"Headphones",connected:true};
+    for (const [kind, expected] of [["audio","audio"],["keyboard","keyboard"],["mouse","mouse"],["gamepad","gamepad"],["phone","phone"],["computer","computer"],["other",""],["toString",""],[undefined,""],[1,""]]) {
+        const candidate={...row,kind};
+        const record={version:1,kind:"device",service:"bluetooth",ok:true,value:{bluetooth:{enabled:true},btDevices:[candidate]}};
+        const result=context.decodeDevice(record).value.btDevices[0];
+        assert.equal(context.btPairedKind(candidate),expected);
+        assert.equal(result.kind || "",expected);
+        assert.equal(result.name,row.name);
+        assert.equal(result.connected,true);
+    }
+});
+
+test("display identification is deterministic across providers and rejects ambiguous topology", () => {
+    const a={name:"DP-1",x:0,y:0,width:1920,height:1080};
+    const b={name:"HDMI-A-1",x:-1080,y:-100,width:1080,height:1920};
+    const c={name:"eDP-1",x:0,y:-900,width:1600,height:900};
+    const ids=rows=>Array.from(context.displayIdentificationRows(rows),row=>[row.number,row.name]);
+    assert.deepEqual(ids([a,b,c]),[[1,b.name],[2,c.name],[3,a.name]]);
+    assert.deepEqual(ids([c,a,b]),ids([a,b,c]));
+    const equivalent=[{...a,name:"é"},{...a,name:"e\u0301"}];
+    assert.deepEqual(ids(equivalent),ids(equivalent.slice().reverse()));
+    assert.deepEqual(ids([a]),[]);
+    assert.deepEqual(ids([a,{...b,name:a.name}]),[]);
+    assert.deepEqual(ids([a,{...b,width:0}]),[]);
+    assert.deepEqual(ids([a,{...b,name:"bad\u202ename"}]),[]);
+    assert.deepEqual(ids(null),[]);
+    assert.deepEqual(ids(Array.from({length:129},(_,i)=>({...a,name:"DP-"+i}))),[]);
+});
+
+test("backlight replies require a valid observation, not exact percentage equality", () => {
+ const r={version:1,kind:"device-action",service:"backlight",ok:true,error:"",value:{brightness:67,brightnessControl:true}};
+ assert.equal(context.backlightResult(r).ok,true);
+ assert.equal(context.backlightResult(r).value.brightness,67);
+ for (const value of [null,{},[],{brightness:101,brightnessControl:true},{brightness:1.5,brightnessControl:true},
+                      {brightness:null,brightnessControl:true},{brightness:70,brightnessControl:false}])
+  assert.equal(context.backlightResult({...r,value}),null);
+ assert.equal(context.backlightResult({...r,error:"unconfirmed"}),null);
+ assert.equal(context.backlightResult({...r,service:"network"}),null);
+ assert.equal(context.backlightResult({...r,ok:false,error:"unavailable",value:null}).ok,false);
+ assert.equal(context.backlightResult({...r,ok:false,error:"rejected",value:{brightness:42,brightnessControl:true}}).value.brightness,42);
+ assert.deepEqual(Object.keys(context.backlightResult({...r,value:{...r.value,wifi:{enabled:false}}}).value).sort(),["brightness","brightnessControl"]);
+});
+
+
+test("idle lease eligibility rejects lock, sleep and inactive managed sessions",()=>{
+    const live={active:true,preparingForSleep:false,lockedHint:false};
+    assert.equal(context.idleSessionAllowed(live,true,"unlocked",""),true);
+    for (const data of [{...live,active:false},{...live,preparingForSleep:true},{...live,lockedHint:true},{}])
+        assert.equal(context.idleSessionAllowed(data,true,"unlocked",""),false);
+    assert.equal(context.idleSessionAllowed(null,true,"unavailable",""),false);
+    assert.equal(context.idleSessionAllowed(null,false,"unavailable",""),true);
+    assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
+    assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
+});

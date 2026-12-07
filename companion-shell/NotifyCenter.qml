@@ -9,6 +9,43 @@ Scope {
     id: center
     // Do not disturb: keep notifications in the list but show no popup, except critical ones.
     property bool quiet: false
+    // Independent of the saved manual/focus setting: expiring a temporary
+    // period must never turn off a manual or focus-owned quiet mode.
+    property double temporaryQuietUntil: 0
+    property int temporaryQuietRemaining: 0
+    readonly property bool effectiveQuiet: quiet || temporaryQuietRemaining > 0
+    function refreshTemporaryQuiet(at) {
+        if (!temporaryQuietUntil) return;
+        const minutes = Policy.temporaryQuietMinutes(temporaryQuietUntil,
+            at === undefined ? Date.now() : at);
+        temporaryQuietRemaining = minutes;
+        if (!minutes) temporaryQuietUntil = 0;
+    }
+    function startTemporaryQuiet(minutes) {
+        // Preserve the original no-argument one-hour action.
+        const duration = minutes === undefined ? 60 : minutes;
+        if (![15, 30, 60].includes(duration)) return false;
+        const now = Date.now();
+        refreshTemporaryQuiet(now);
+        if (quiet || temporaryQuietUntil) return false;
+        temporaryQuietUntil = now + duration * 60000;
+        refreshTemporaryQuiet(now);
+        return true;
+    }
+    function stopTemporaryQuiet() {
+        if (!temporaryQuietUntil) return false;
+        temporaryQuietUntil = 0;
+        temporaryQuietRemaining = 0;
+        return true;
+    }
+    // Compare the absolute deadline after suspend or delayed frames. No
+    // wakeups while off; a delivery also checks expiry before choosing a popup.
+    Timer {
+        interval: 1000
+        repeat: true
+        running: center.temporaryQuietUntil > 0
+        onTriggered: center.refreshTemporaryQuiet()
+    }
     // Explicit, session-only display-name groups; never modify app settings.
     property var mutedApps: []
     function setAppMuted(app, muted) {
@@ -40,10 +77,10 @@ Scope {
     // Separate the display age from the ordering/confirmation revision.
     property var arrivalOrder: ({})
     property double nextArrival: 0
-    onQuietChanged: if (quiet) suppressOrdinaryPopups()
+    onEffectiveQuietChanged: if (effectiveQuiet) suppressOrdinaryPopups()
     onTrackedChanged: Qt.callLater(pruneHistory)
     function suppressOrdinaryPopups() {
-        const plan=Policy.suppressedPopups(popups,NotificationUrgency.Critical,quiet,mutedApps);
+        const plan=Policy.suppressedPopups(popups,NotificationUrgency.Critical,effectiveQuiet,mutedApps);
         // Remove cards first: expiry can synchronously change trackedNotifications.
         popups=plan.retained;
         for (const note of plan.expire)
@@ -72,13 +109,14 @@ Scope {
     // A new notification, or one whose app replaced its text: it becomes the
     // newest entry and pops up again unless do-not-disturb holds it back.
     function present(note) {
+        refreshTemporaryQuiet();
         const order = Object.assign({}, arrivalOrder);
         order[note.id] = ++nextArrival;
         arrivalOrder = order;
         const times = Object.assign({}, arrived);
         times[note.id] = Date.now();
         arrived = times;
-        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, quiet, mutedApps);
+        const plan = Policy.popupPlan(popups, note, 4, NotificationUrgency.Critical, effectiveQuiet, mutedApps);
         // Keep existing delegates and reading time when the order is unchanged.
         if (plan.retained.length !== popups.length || plan.retained.some((item, index) => item !== popups[index]))
             popups = plan.retained;

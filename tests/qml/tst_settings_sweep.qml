@@ -262,7 +262,8 @@ Item {
             compare(tabs.options.map(option => option[1]).join(", "),
                 "테마, 바탕 화면 카드, 진행 중인 일, 화면 동작, 저장한 꾸밈");
             verify(control("fontChoice").visible);
-            verify(!control("animationsToggle").visible);
+            compare(findChild(workspace.appearance, "animationsToggle"), null,
+                    "unvisited behavior controls are not constructed");
             mouseClick(tabs.itemAt(3));
             compare(workspace.appearance.selectedSection, "behavior");
             verify(control("animationsToggle").visible);

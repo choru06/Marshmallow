@@ -14,6 +14,7 @@ Item {
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
     Component { id: extrasComponent; Shell.SessionExtras {} }
+    Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
         id: autoLockFixture
         Standalone.AutoLockState {
@@ -22,6 +23,11 @@ Item {
     }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
     QtObject { id: clock; property date date: new Date(2026, 11, 2, 18, 30) }
+    Shell.DisplayIdentifyState {
+        id: identifyFixture
+        allowed: scene.standaloneMode
+        screens: scene.standaloneScreens
+    }
     QtObject {
         id: scene
         property var theme: config
@@ -55,6 +61,10 @@ Item {
         property var standaloneDisplays: []
         property var standaloneScreens: []
         property var targetScreen: ({name:"DP-1"})
+        property bool displayIdentificationAvailable: identifyFixture.allowed && identifyFixture.rows.length > 1
+        property bool displayIdentificationActive: identifyFixture.active && identifyFixture.owner === targetScreen.name
+        function identifyDisplays() { return identifyFixture.begin(targetScreen.name); }
+        function cancelDisplayIdentification() { identifyFixture.cancel(targetScreen.name); }
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
@@ -101,6 +111,18 @@ Item {
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
+        property bool outputSelectionAvailable: false
+        property var outputNodes: []
+        property bool sinkSelectionBusy: false
+        property string sinkSelectionMessage: ""
+        property var requestedSink: null
+        function selectOutputNode(node) {
+            if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
+            requestedSink = node;
+            sinkSelectionBusy = true;
+            sinkSelectionMessage = "출력 전환 중…";
+            return true;
+        }
         property var defaultSink: null
         property var sink: null
         property var source: null
@@ -117,6 +139,10 @@ Item {
         }
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
+    }
+    Component {
+        id: freshControlsFactory
+        Shell.Controls { width: 300; height: 740; stateModel: scene }
     }
     Shell.Controls {
         id: controls
@@ -169,6 +195,31 @@ Item {
             controls.recentFilesExpanded = false;
             controls.favoriteFoldersExpanded = false;
         }
+        function test_closed_device_lists_defer_first_construction() {
+            scene.standaloneMode = true;
+            scene.device = {wifi: {enabled: true, name: "Home"}, wifiList: [{name: "Home", active: true}],
+                sinks: [{id: 9, name: "Speaker"}], defaultSink: 9};
+            scene.standaloneDisplays = [{name:"DP-1",width:2560,height:1440,scale:2,refreshHz:60,transform:"normal"}];
+            scene.standaloneScreens = [{name:"DP-1",x:0,y:0,width:1280,height:720}];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            verify(findChild(fresh, "wifiProfile_Home") === null);
+            verify(findChild(fresh, "audioOutput_9") === null);
+            verify(findChild(fresh, "standaloneDisplay-DP-1") === null);
+            verify(findChild(fresh, "displayLayout-DP-1") === null);
+            fresh.toggleRadioDrawer("wifi");
+            tryVerify(() => findChild(fresh, "wifiProfile_Home") !== null);
+            fresh.toggleRadioDrawer("wifi");
+            verify(findChild(fresh, "wifiProfile_Home") !== null, "retain delegate through close");
+            findChild(fresh, "audioOutputPicker").expanded = true;
+            tryVerify(() => findChild(fresh, "audioOutput_9") !== null);
+            fresh.infoExpanded = true;
+            tryVerify(() => findChild(fresh, "standaloneDisplay-DP-1") !== null);
+            tryVerify(() => findChild(fresh, "displayLayout-DP-1") !== null);
+            scene.standaloneDisplays = [];
+            tryVerify(() => findChild(fresh, "standaloneDisplay-DP-1") === null);
+        }
         function test_audio_input_indicator_is_not_a_mute_indicator() {
             const label = findChild(controls, "audioInputPrivacyStatus");
             verify(label !== null);
@@ -209,6 +260,7 @@ Item {
             scene.nightLight = null;
             scene.screenIdleReady=false;
             idleLease.screenAvailable=false;
+            idleLease.sessionAllowed=true;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
             idleLease.finish(idleLease.ticket);
@@ -266,6 +318,11 @@ Item {
             pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
+            pipewire.outputSelectionAvailable = false;
+            pipewire.outputNodes = [];
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            pipewire.requestedSink = null;
             pipewire.sourceSelectionBusy = false;
             pipewire.sourceSelectionMessage = "";
             pipewire.requestedSource = null;
@@ -337,6 +394,26 @@ Item {
             config.settingsWritable = true;
             controls.visible = false;
             verify(!controls.accessibilityExpanded);
+        }
+        function test_temporary_quiet_tile_cancels_without_writing_preferences() {
+            const liveCenter = createTemporaryObject(timedQuietCenterComponent, root);
+            verify(liveCenter !== null);
+            scene.notify = liveCenter;
+            try {
+                verify(!config.editingOptions.doNotDisturb);
+                verify(liveCenter.startTemporaryQuiet());
+                const tile = button("dndToggle");
+                tryCompare(tile, "on", true);
+                compare(tile.status, "60분 남음");
+                tile.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(liveCenter, "temporaryQuietRemaining", 0);
+                tryCompare(tile, "on", false);
+                verify(!config.editingOptions.doNotDisturb);
+                compare(config.pendingOptions, null);
+            } finally {
+                scene.notify = null;
+            }
         }
         function test_standalone_focus_owns_quiet_even_without_plasma_preference() {
             scene.standaloneMode=true;
@@ -1056,6 +1133,50 @@ Item {
             activate(name);
             compare(scene.actions[scene.actions.length - 1], {action: "bt-connect", value: address});
         }
+        function test_paired_bluetooth_overview_filters_by_live_state_and_guards_actions() {
+            controls.width=260;
+            const a={address:"00:11:22:33:44:55",name:"Headset",connected:false,kind:"audio"};
+            const b={address:"00:11:22:33:44:66",name:"Headset",connected:true,kind:"audio",batteryPercent:64};
+            const c={address:"00:11:22:33:44:77",name:"Keyboard",connected:true,kind:"keyboard"};
+            scene.standaloneMode=true;
+            scene.device={bluetooth:{enabled:true},btDevices:[a,b,c]};
+            compare(button("bluetoothToggle").status,"2개 연결됨");
+            activate("bluetoothSettings");
+            const choice=findChild(controls,"btPairedStateFilter");
+            tryVerify(()=>choice.visible && choice.height>=48 && choice.width>=48);
+            compare(button("btDevice_"+b.address).detail,"오디오 · 배터리 64% · "+b.address);
+            verify(button("btDevice_"+a.address).label.includes(a.address));
+            verify(button("btDevice_"+a.address).wrapDetail);
+            compare(button("btDevice_"+c.address).detail,"키보드");
+            const before=scene.actions.length;
+            choice.activated(1);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)===null);
+            verify(!controls.changePairedBt(a));
+            compare(scene.actions.length,before);
+            verify(!controls.changePairedBt(Object.assign({},b,{connected:false})));
+            scene.deviceState.mutationBusy=true;
+            verify(!button("btDevice_"+b.address).enabled);
+            verify(!controls.changePairedBt(b));
+            scene.deviceState.mutationBusy=false;
+            scene.deviceState.stale=true;
+            compare(button("bluetoothToggle").status,"켜짐");
+            compare(button("btDevice_"+b.address).status,"확인 중");
+            compare(choice.currentText,"연결됨");
+            verify(!controls.changePairedBt(b));
+            scene.deviceState.stale=false;
+            activate("btDevice_"+b.address);
+            compare(scene.actions[scene.actions.length-1],{action:"bt-disconnect",value:b.address});
+            scene.device={bluetooth:{enabled:true},btDevices:[a,Object.assign({},b,{connected:false}),Object.assign({},c,{connected:false})]};
+            tryVerify(()=>findChild(controls,"btPairedFilterEmpty").visible);
+            compare(choice.currentValue,"connected");
+            compare(button("bluetoothToggle").status,"켜짐 · 연결 안 됨");
+            choice.activated(0);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)!==null);
+            activate("bluetoothSettings");
+            activate("bluetoothSettings");
+            compare(choice.currentValue,"");
+            verify(button("btDevice_"+a.address).visible);
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
@@ -1233,8 +1354,8 @@ Item {
             const drawer = findChild(controls, "radioDrawer");
             const list = findChild(controls, "radioDrawerList");
             const settings = button("radioDrawerSettings");
-            verify(drawer.height <= 360, "the drawer remains bounded");
-            compare(list.height, 240);
+            tryCompare(list, "height", 240);
+            verify(drawer.height < list.contentHeight, "the drawer stays smaller than its scrolling content");
             verify(settings.visible);
             const listBottom = list.mapToItem(drawer, 0, list.height).y;
             const settingsTop = settings.mapToItem(drawer, 0, 0).y;
@@ -1288,6 +1409,104 @@ Item {
             scene.standaloneScreens=[scene.standaloneScreens[0]];
             tryVerify(()=>findChild(controls,"displayLayout-HDMI-A-1")===null);
             compare(scene.actions.length,0);
+        }
+        function test_local_input_check_is_explicit_focus_bounded_and_cleared_on_close() {
+            controls.width=260;
+            activate("deviceInfoToggle");
+            activate("inputCheckToggle");
+            const card=findChild(controls,"inputCheckCard");
+            const pad=findChild(controls,"inputCheckPad");
+            verify(!card.testing && !pad.visible);
+            const before=scene.actions.length;
+            activate("inputCheckStart");
+            tryVerify(()=>card.testing && pad.activeFocus && pad.width>=48 && pad.height>=48);
+            keyPress(Qt.Key_A);
+            compare(card.observation.held,["a"]);
+            compare(card.observation.seen,["a"]);
+            keyRelease(Qt.Key_A);
+            compare(card.observation.held,[]);
+            keyClick(Qt.Key_B);
+            // QtTest may synthesize a separate modifier key press for a chord.
+            // Check the modified event itself without relying on that sequence.
+            const chord={key:Qt.Key_Right,modifiers:Qt.ControlModifier,isAutoRepeat:false,accepted:true};
+            card.handleKey(chord,true);
+            verify(!chord.accepted);
+            compare(card.observation.seen,["a"]);
+            keyPress(Qt.Key_Left);
+            compare(card.observation.held,["left"]);
+            const start=button("inputCheckStart");
+            start.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>card.observation.held.length===0);
+            keyRelease(Qt.Key_Left);
+            keyClick(Qt.Key_A);
+            compare(card.observation.seen,["a","left"]);
+            pad.forceActiveFocus(Qt.TabFocusReason);
+            controls.revealItem(pad);
+            waitForRendering(controls);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.LeftButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.RightButton);
+            mouseClick(pad,pad.width/2,pad.height/2,Qt.MiddleButton);
+            mouseWheel(pad,pad.width/2,pad.height/2,0,120);
+            compare(card.observation.pointer,["left-click","right-click","middle-click","wheel-up"]);
+            activate("inputCheckReset");
+            tryVerify(()=>pad.activeFocus);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            keyClick(Qt.Key_A);
+            controls.infoExpanded=false;
+            tryCompare(card,"testing",false);
+            compare(card.observation.seen,[]);
+            compare(card.observation.pointer,[]);
+            verify(!controls.inputCheckExpanded);
+            compare(scene.actions.length,before,"test never dispatches device actions");
+        }
+
+        function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
+            scene.standaloneMode=true;
+            const a={name:"DP-1",x:0,y:0,width:1280,height:720};
+            const b={name:"HDMI-A-1",x:-1080,y:0,width:1080,height:1920};
+            scene.standaloneScreens=[a,b];
+            controls.infoExpanded=true;
+            const trigger=findChild(controls,"displayIdentify");
+            tryVerify(()=>trigger.visible && trigger.enabled && trigger.height>=48);
+            compare(controls.displayIdentityName(b.name),"1 · "+b.name);
+            compare(controls.displayIdentityName(a.name),"2 · "+a.name);
+            verify(!identifyFixture.active);
+            activate("displayIdentify");
+            verify(identifyFixture.active);
+            compare(identifyFixture.rowFor(b.name).number,1);
+            compare(identifyFixture.rowFor(a.name).number,2);
+            verify(findChild(controls,"displayIdentifyStatus").visible);
+            scene.standaloneScreens=[b,a];
+            verify(identifyFixture.active,"provider enumeration alone does not change identity");
+            activate("displayIdentify");
+            verify(!identifyFixture.active);
+            activate("displayIdentify");
+            scene.standaloneScreens=[a,Object.assign({},b,{x:-1200})];
+            tryCompare(identifyFixture,"active",false);
+            activate("displayIdentify");
+            controls.infoExpanded=false;
+            tryCompare(identifyFixture,"active",false);
+            controls.infoExpanded=true;
+            activate("displayIdentify");
+            scene.standaloneScreens=[a];
+            tryCompare(identifyFixture,"active",false);
+            verify(!trigger.visible);
+            compare(scene.actions.length,0,"identification never dispatches a device action");
+        }
+        function test_display_identify_timeout_and_owner_boundary() {
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},
+                {name:"HDMI-A-1",x:1280,y:0,width:1080,height:1920}];
+            verify(identifyFixture.begin("DP-1"));
+            verify(identifyFixture.begin("HDMI-A-1"));
+            verify(!identifyFixture.cancel("DP-1"),"old owner cannot cancel newer request");
+            verify(identifyFixture.active);
+            tryCompare(identifyFixture,"active",false,6500);
+            compare(identifyFixture.rowFor("DP-1"),null);
+            verify(identifyFixture.begin("DP-1"));
+            scene.standaloneMode=false;
+            tryCompare(identifyFixture,"active",false);
         }
         function test_standalone_display_information_is_read_only_and_hides_kde_routes() {
             scene.standaloneMode = true;
@@ -1382,6 +1601,32 @@ Item {
             verify(idleLease.startScreen(60));
             activate("keepAwakeOff");
             verify(!idleLease.screenRequested);
+        }
+        function test_keep_awake_revokes_on_session_change_and_never_replays() {
+            scene.standaloneMode=true;
+            scene.idleInhibit=idleLease;
+            idleLease.screenAvailable=true;
+            scene.screenIdleReady=true;
+            verify(idleLease.startScreen(15));
+            idleLease.sessionAllowed=false;
+            verify(!idleLease.screenRequested);
+            compare(idleLease.phase,"idle");
+            verify(!controls.startKeepAwake(30));
+            verify(!findChild(controls,"keepAwake-30").enabled);
+            idleLease.sessionAllowed=true;
+            verify(!idleLease.screenRequested);
+            verify(idleLease.start(15));
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"stopping");
+            verify(worker.sentSignals.includes(15));
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            idleLease.sessionAllowed=true;
+            verify(!idleLease.busy);
+            verify(!worker.running);
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;
@@ -2246,9 +2491,10 @@ Item {
             const extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
             scene.sessionExtras = extras;
-            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
+            verify(findChild(controls, "sessionExtrasLoader").item === null, "closed card is not constructed");
             scene.sessionExtrasFocusRequested = true;
             scene.sessionExtrasRequest++;
+            tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
             const start = findChild(controls, "clipboardRecordingToggle");
             tryVerify(() => controls.moreExpanded && start.activeFocus);
             verify(!extras.recording);
@@ -2292,6 +2538,7 @@ Item {
             const extras = createTemporaryObject(extrasComponent, root);
             verify(extras !== null);
             scene.sessionExtras = extras;
+            controls.moreExpanded = true;
             tryVerify(() => findChild(controls, "sessionExtrasLoader").item !== null);
             const card = findChild(controls, "sessionExtrasLoader").item;
             verify(extras.powerViewers.includes(controls), "the control center watches the helper's profiles");
@@ -2636,13 +2883,18 @@ Item {
             verify(!row.enabled);
             fuzzyCompare(row.mapToItem(footer, 0, 0).y, 0, 0.001);
             fuzzyCompare(bar.mapToItem(footer, 0, 0).y, 0, 0.001);
-            tryCompare(footer, "confirmEffect", 1, 500);
-            verify(!row.visible);
+            // A fuzzy real-valued comparison can succeed during the last
+            // fade frame. Wait for the actual animation to finish, not just
+            // a value close to one/zero, before asserting face visibility.
+            tryCompare(footer.transition, "running", false, 500);
+            compare(footer.confirmEffect, 1);
+            tryCompare(row, "visible", false, 500);
             activate("cancelStandaloneLogout");
             compare(footer.confirmReveal, 0);
-            tryCompare(footer, "confirmEffect", 0, 500);
+            tryCompare(footer.transition, "running", false, 500);
+            compare(footer.confirmEffect, 0);
+            tryCompare(bar, "visible", false, 500);
             verify(row.visible && row.enabled);
-            verify(!bar.visible);
         }
         function test_suspend_asks_first_even_outside_the_managed_session() {
             scene.sessionActions = ["lock", "suspend", "logout"];
@@ -2897,6 +3149,53 @@ Item {
             compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
             pipewire.sourceNodes = [];
             tryCompare(picker, "visible", false);
+        }
+        function test_native_output_picker_waits_for_observed_default() {
+            scene.liveVolume = pipewire;
+            scene.audioState = pipewire;
+            const internal = {id:61, description:"내장 스피커"};
+            const usb = {id:62, description:"USB 헤드폰"};
+            pipewire.outputSelectionAvailable = true;
+            pipewire.outputNodes = [internal, usb];
+            pipewire.sink = internal;
+            pipewire.sinkReady = true;
+            pipewire.defaultSink = 61;
+            const picker = activate("audioOutputPicker");
+            wait(20);
+            const row = button("audioOutput_62");
+            verify(!row.current);
+            activate("audioOutput_62");
+            compare(pipewire.requestedSink, usb);
+            verify(picker.expanded);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 스피커");
+            verify(!row.enabled);
+            verify(!findChild(controls, "volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            const status = findChild(controls, "audioOutputSelectionStatus");
+            verify(status.visible);
+            compare(status.text, "출력 전환 중…");
+            pipewire.sink = null;
+            pipewire.defaultSink = null;
+            scene.liveVolume = null;
+            verify(status.visible);
+            verify(!row.enabled);
+            compare(picker.note, "기본 출력 미확인");
+            pipewire.sink = usb;
+            pipewire.defaultSink = 62;
+            scene.liveVolume = pipewire;
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 헤드폰");
+            verify(row.enabled);
+            compare(scene.actions.length, 0);
+            const stale = controls.outputChoiceRows[1];
+            pipewire.outputNodes = [internal, {id:62, description:"새 USB 헤드폰"}];
+            compare(controls.outputChoiceNode(stale), null);
+            pipewire.sinkSelectionMessage = "출력 전환을 확인하지 못했어요.";
+            verify(status.visible);
+            compare(status.text, pipewire.sinkSelectionMessage);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};

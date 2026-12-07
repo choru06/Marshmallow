@@ -27,16 +27,38 @@ function capture(s) {
     }
     return entries.length ? {backend:s.backend,sessionEpoch:s.sessionEpoch,entries:entries} : null;
 }
-function plan(p,s) {
+// Build each index lazily for this validation only. Duplicates stay
+// ambiguous, even when they refer to the same object. Never retain indexes
+// across snapshots: IDs can disappear, move or be reused.
+function indexedLookup() {
+    const indexes=new Map();
+    return (rows,id)=>{
+        if (!indexes.has(rows)) {
+            const index=new Map();
+            for (const row of rows) {
+                if (!row) continue;
+                const key=row.id;
+                index.set(key,index.has(key) ? null : row);
+            }
+            indexes.set(rows,index);
+        }
+        // Map treats NaN as equal to itself, unlike the original strict lookup.
+        return id===id ? indexes.get(rows).get(id) || null : null;
+    };
+}
+function planWithLookup(p,s,lookup) {
     if (!p || !supported(s) || p.backend!==s.backend || p.sessionEpoch!==s.sessionEpoch) return null;
     const changes=[];
     for (const entry of p.entries) {
-        const row=unique(s.windows,entry.id), dest=unique(s.workspaces,entry.workspaceRef);
-        if (!row || row.appId!==entry.appId || !unique(s.workspaces,row.workspaceRef)
+        const row=lookup(s.windows,entry.id), dest=lookup(s.workspaces,entry.workspaceRef);
+        if (!row || row.appId!==entry.appId || !lookup(s.workspaces,row.workspaceRef)
                 || !dest || dest.output!==entry.output) return null;
         if (row.workspaceRef!==entry.workspaceRef) changes.push(entry);
     }
     return changes;
+}
+function plan(p,s) {
+    return planWithLookup(p,s,p && Array.isArray(p.entries) && p.entries.length>=4 ? indexedLookup() : unique);
 }
 function observed(entry,s) {
     if (!entry || !supported(s)) return false;
@@ -56,8 +78,12 @@ function replaceSlot(slots,index,preset) {
 }
 function retainSlots(slots,snapshot) {
     let next=slots;
+    // Small checkpoints are cheaper to scan directly than to index.
+    let count=0;
+    for (const preset of slots) if (preset && Array.isArray(preset.entries)) count+=preset.entries.length;
+    const lookup=count>=4 ? indexedLookup() : unique;
     for (let index=0;index<slots.length;index++) {
-        if (slots[index] && plan(slots[index],snapshot)===null)
+        if (slots[index] && planWithLookup(slots[index],snapshot,lookup)===null)
             next=replaceSlot(next,index,null);
     }
     return next;

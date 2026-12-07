@@ -451,6 +451,52 @@ Item {
             keyClick(Qt.Key_Left);
             compare(first.position, 100);
         }
+        function test_seek_drag_escape_restores_live_position_without_write() {
+            const slider = progress.slider;
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.editing);
+            fuzzyCompare(progress.previewPosition, 180, 1);
+            // A jump must not commit the pointer's unfinished edit.
+            verify(!progress.jumpTo(240));
+            keyClick(Qt.Key_End);
+            compare(first.positionWrites, 0);
+            verify(progress.editing);
+            fuzzyCompare(progress.previewPosition, 180, 1);
+            keyClick(Qt.Key_Escape);
+            verify(progress.invalidated);
+            compare(progress.previewPosition, 30);
+            fuzzyCompare(progress.paintedPosition, 30 / 240, 0.01);
+            first.position = 40;
+            first.positionWrites = 0;
+            mouseMove(slider, sliderX(0.5), slider.height / 2);
+            compare(progress.previewPosition, 40);
+            fuzzyCompare(progress.paintedPosition, 40 / 240, 0.01);
+            mouseRelease(slider, sliderX(0.5), slider.height / 2);
+            compare(first.positionWrites, 0);
+            compare(first.position, 40);
+            compare(progress.editing, false);
+            tryCompare(slider, "value", 40);
+            // A fresh keyboard gesture remains available after cancellation.
+            keyClick(Qt.Key_End);
+            compare(first.position, 240);
+            compare(first.positionWrites, 1);
+        }
+        function test_seek_jump_refuses_hidden_and_nonfinite_target() {
+            verify(!progress.jumpTo(NaN));
+            verify(!progress.jumpTo(Infinity));
+            progress.visible = false;
+            try {
+                verify(!progress.jumpTo(0));
+                compare(first.positionWrites, 0);
+            } finally {
+                progress.visible = true;
+            }
+            verify(progress.jumpTo(0));
+            compare(first.position, 0);
+            compare(first.positionWrites, 1);
+        }
         function test_track_change_discards_in_progress_seek() {
             const slider = progress.slider;
             mousePress(slider, sliderX(0.125), slider.height / 2);

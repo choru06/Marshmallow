@@ -22,7 +22,7 @@ use smithay::{
         calloop::LoopHandle,
         winit::{dpi::LogicalSize, window::Window as WinitWindow},
     },
-    utils::Transform,
+    utils::{Physical, Size, Transform},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
 };
 use tracing::{info, warn};
@@ -45,9 +45,18 @@ fn track_host_key(pressed: &mut Vec<Keycode>, key: Keycode, state: KeyState) -> 
     true
 }
 
+fn drawable_size(size: Size<i32, Physical>, scale: f64) -> bool {
+    drawable_dimensions(size.w, size.h, scale)
+}
+
+fn drawable_dimensions(width: i32, height: i32, scale: f64) -> bool {
+    width > 0 && height > 0 && scale.is_finite() && scale > 0.0
+}
+
 pub struct WinitBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
     damage_tracker: OutputDamageTracker,
+    drawable: bool,
 }
 
 impl WinitBackend {
@@ -56,7 +65,9 @@ impl WinitBackend {
     }
 
     pub fn schedule_redraw(&mut self) {
-        self.graphics.window().request_redraw();
+        if self.drawable {
+            self.graphics.window().request_redraw();
+        }
     }
 
     pub fn update_cursor(&mut self, status: &CursorImageStatus) {
@@ -106,12 +117,17 @@ pub fn init(size: (i32, i32)) -> Result<(WinitBackend, WinitEventLoop, Output), 
     let (graphics, event_loop) =
         winit::init_from_attributes::<GlesRenderer>(attributes).map_err(|err| err.to_string())?;
 
+    let size = graphics.window_size();
+    let scale_factor = graphics.window().scale_factor();
+    if !drawable_size(size, scale_factor) {
+        return Err("nested host returned an invalid initial output size/scale".into());
+    }
     let mode = Mode {
-        size: graphics.window_size(),
+        size,
         refresh: REFRESH_MILLIHERTZ,
     };
     // Follow the host's scale so the nested desktop has the logical size asked for.
-    let scale = Scale::Fractional(graphics.window().scale_factor());
+    let scale = Scale::Fractional(scale_factor);
     let output = Output::new(
         "winit".to_owned(),
         PhysicalProperties {
@@ -130,6 +146,7 @@ pub fn init(size: (i32, i32)) -> Result<(WinitBackend, WinitEventLoop, Output), 
         WinitBackend {
             graphics,
             damage_tracker,
+            drawable: true,
         },
         event_loop,
         output,
@@ -169,6 +186,20 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
     handle
         .insert_source(event_loop, move |event, _, state| match event {
             WinitEvent::Resized { size, scale_factor } => {
+                let Backend::Winit(backend) = &mut state.backend else {
+                    return;
+                };
+                let was_drawable = backend.drawable;
+                backend.drawable = drawable_size(size, scale_factor);
+                if !backend.drawable {
+                    // Host minimization/resize may transiently report 0x0.
+                    // Keep the last valid logical layout; never advertise an
+                    // invalid wl_output mode or spin on an unusable EGL target.
+                    return;
+                }
+                if !was_drawable {
+                    backend.damage_tracker = OutputDamageTracker::from_output(&state.output);
+                }
                 let mode = Mode {
                     size,
                     refresh: REFRESH_MILLIHERTZ,
@@ -186,7 +217,11 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 }
                 state.process_input_event(event);
             }
-            WinitEvent::Redraw => state.render_frame(),
+            WinitEvent::Redraw => {
+                if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
+                    state.render_frame();
+                }
+            }
             WinitEvent::CloseRequested => {
                 info!("nested window closed");
                 state.loop_signal.stop();
@@ -226,7 +261,7 @@ delegate_dmabuf!(State);
 
 #[cfg(test)]
 mod tests {
-    use super::{track_host_key, KeyState, Keycode};
+    use super::{drawable_dimensions, drawable_size, track_host_key, KeyState, Keycode};
 
     #[test]
     fn nested_keyboard_recovers_after_losing_focus_with_keys_held() {
@@ -244,5 +279,18 @@ mod tests {
         assert!(track_host_key(&mut pressed, letter, KeyState::Pressed));
         assert!(track_host_key(&mut pressed, letter, KeyState::Released));
         assert!(pressed.is_empty());
+    }
+
+    #[test]
+    fn drawable_output_requires_positive_dimensions_and_finite_scale() {
+        assert!(drawable_size((1920, 1080).into(), 1.25));
+        assert!(!drawable_size((0, 1080).into(), 1.0));
+        assert!(!drawable_size((1920, 0).into(), 1.0));
+        // Smithay Size rejects negative dimensions at construction in debug builds.
+        assert!(!drawable_dimensions(-1, 1080, 1.0));
+        assert!(!drawable_dimensions(1920, -1, 1.0));
+        assert!(!drawable_size((1920, 1080).into(), 0.0));
+        assert!(!drawable_size((1920, 1080).into(), f64::NAN));
+        assert!(!drawable_size((1920, 1080).into(), f64::INFINITY));
     }
 }

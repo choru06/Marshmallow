@@ -86,11 +86,14 @@ def block(source, pattern):
 
 
 def screen_fixture(source):
-    queue_import = re.findall(r'^import "ActionQueue\.js" as ActionQueue$', source, re.MULTILINE)
-    if len(queue_import) != 1:
-        raise AssertionError("Expected the production ActionQueue import")
+    imports = []
+    for module, alias in (("ActionQueue", "ActionQueue"), ("FavoriteFolderLogic", "Folders")):
+        matches = re.findall(r'^import "' + module + r'\.js" as ' + alias + '$', source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"Expected the production {module} import")
+        imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "nativeRadio", "deviceActionBlocked", "finishNativeRadio", "joinSecureWifi", "finishSecureWifiJoin", "runAction", "startAction", "nextAction", "cancelFilePlace", "openFilePlace")]
+             for name in ("nativeAudio", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -102,18 +105,28 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
-                 "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady"):
-        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name + r": [^\n]+", source, re.MULTILINE)
+                 "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
+                 "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
+        # Preserve continuation lines of the production binding (e.g. volumeTarget).
+        # Do not silently truncate a multiline expression to a different value.
+        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name
+                             + r": [^\n]+(?:\n {8,}[^\n]+)*", source, re.MULTILINE)
         if len(matches) != 1:
             raise AssertionError(f"Expected one production property: {name}")
         declarations.extend(matches)
-    signals = re.findall(r"^    signal wifiSecureJoinFinished\([^\n]+", source, re.MULTILINE)
-    if len(signals) != 1:
-        raise AssertionError("Expected the production secured Wi-Fi join signal")
-    declarations.extend(signals)
-    return "\n".join(queue_import) + "\n" + """import QtQuick
+    for name in ("wifiSecureJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
+        signals = re.findall(r"^    signal " + name + r"\([^\n]+", source, re.MULTILINE)
+        if len(signals) != 1:
+            raise AssertionError(f"Expected the production {name} signal")
+        declarations.extend(signals)
+    for name in ("onMicrophoneTargetChanged", "onMicrophoneSelectionBusyChanged"):
+        matches = re.findall(r"^    " + name + r": [^\n]+", source, re.MULTILINE)
+        if len(matches) != 1:
+            raise AssertionError(f"Expected the production {name} handler")
+        declarations.extend(matches)
+    return "\n".join(imports) + "\n" + """import QtQuick
 import Quickshell
 Scope {
     id: scene
@@ -122,7 +135,11 @@ Scope {
     property string page: ""
     property string displayedPage: ""
     // Unused UI dependencies referenced by the extracted lifecycle handlers.
-    property QtObject theme: QtObject { function dismissNotice() {} }
+    property QtObject theme: QtObject {
+        property bool settingsLoaded: true
+        property var favoriteFolders: []
+        function dismissNotice() {}
+    }
     property bool capabilitiesComplete: true
     property var sheetOwner: null
     property var progressMedia: null
@@ -133,6 +150,8 @@ Scope {
     property var sessionExtras: null
     property var lockRouter: null
     property var audioState: null
+    property var displayIdentification: null
+    property var targetScreen: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
     property int sessionExtrasRequest: 0
@@ -171,6 +190,7 @@ class ScreenActionTests(unittest.TestCase):
         (io / "Process.qml").write_text("""import QtQml
 QtObject {
     property var command: []
+    property var environment: ({})
     property bool running: false
     property bool stdinEnabled: false
     property QtObject stdout
@@ -189,7 +209,7 @@ QtObject {
     function signal(number) { finish(128 + number, 1); }
 }
 """)
-        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js"):
+        for name in ("DeviceState.qml", "BridgeProcess.qml", "ActionQueue.js", "FavoriteFolderLogic.js"):
             shutil.copy2(ROOT / "companion-shell" / name, work / name)
         for name in ("StandaloneWindowMonitor.qml", "StandaloneLogic.js",
                      "WorkspacePresetState.qml", "WorkspacePresetLogic.js"):
@@ -206,6 +226,9 @@ QtObject {
         property bool ready: true
         property bool sinkReady: true
         property bool sourceReady: true
+        property var sink: null
+        property var source: null
+        property bool sourceSelectionBusy: false
         property int micPercent: 45
         property int percent: 30
         property int defaultSink: 1
@@ -248,7 +271,8 @@ QtObject {
         self.reader_transport = self.state.findChild(QObject, "deviceReader")
         reader = self.reader_transport.findChild(QObject, "bridgeWorker")
         QTest.qWait(10)
-        self.assertTrue(reader.property("running"))
+        self.assertTrue(reader.property("running"), "\n".join(self.warnings))
+        self.assertEqual(value(reader, "environment"), {})
         self.complete(reader, {"ok": True, "value": FULL})
         self.assertFalse(self.state.property("mutationBusy"))
 
@@ -426,6 +450,298 @@ QtObject {
         self.assertEqual(self.worker_a.property("starts"),0)
         self.assertEqual(len(value(self.daemon,"writes")),1)
 
+    def test_window_and_secure_wifi_use_independent_reply_slots(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        finished=[]
+        QObject.connect(self.a,SIGNAL("wifiSecureJoinFinished(bool,QString,QString)"),
+                        lambda ok,error,message: finished.append((ok,error,message)))
+        self.assertTrue(call(self.a,"joinSecureWifi",{"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"},"correct horse 7"))
+        radio=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        # Even across outputs, a window request has an independent deadline.
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        window=json.loads(value(self.daemon,"writes")[-1])
+        self.assertNotEqual(radio["requestId"],window["requestId"])
+        self.assertTrue(self.monitor.property("actionBusy"))
+        self.assertFalse(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        # A mismatched kind/id or service cannot release either slot.
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":radio["requestId"],"ok":True,"completed":1}))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"bluetooth",
+            "requestId":radio["requestId"],"ok":False,"error":"unavailable","value":None}))
+        self.assertTrue(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":window["requestId"],"ok":True,"completed":1}))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertEqual(finished,[])
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":radio["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":True,"name":"Home"},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(len(finished),1)
+        self.assertTrue(finished[0][0])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_window_epoch_change_retires_only_window_reply(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        window=json.loads(value(self.daemon,"writes")[-1])
+        call(self.a,"runAction","wifi","off")
+        radio=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(radio["kind"],"device-action")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({**snapshot,"sessionEpoch":2}))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"action","backend":"hyprland",
+            "sessionEpoch":1,"requestId":window["requestId"],"ok":True,"completed":1}))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.reply_radio(True)
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+
+    def test_window_timeout_waits_for_radio_completion_before_restart(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"windowTimedOut")
+        self.assertTrue(self.monitor.property("windowRecoveryPending"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.daemon.property("running"))
+        self.assertFalse(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        # Keep the device reply alive, but do not revive the retired window slot.
+        call(self.monitor,"accept",json.dumps(snapshot))
+        self.assertFalse(self.monitor.property("ready"))
+        self.reply_radio(True)
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("windowRecoveryPending"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.daemon.property("running"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
+
+    def test_daemon_stop_releases_both_reply_slots_without_replay(self):
+        self.enable_native_radios()
+        snapshot={"version":1,"backend":"hyprland","ok":True,"sessionEpoch":1,"windows":[],"outputs":["DP-1"],
+                  "capabilities":["window-list","workspace-list","workspace-focus"],
+                  "workspaces":[{"id":"hyprland:2","index":2,"name":"2","output":"DP-1","active":False,"focused":False}]}
+        call(self.monitor,"accept",json.dumps(snapshot))
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(call(self.b,"runAction","focus-workspace","hyprland:2"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(self.monitor.property("actionBusy"))
+        call(self.monitor,"stopUnresponsive","test transport loss")
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("actionBusy"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def advertise_parallel_actions(self):
+        self.enable_native_radios()
+        for service, fields in (
+            ("network", {"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}),
+            ("bluetooth", {"bluetooth":{"enabled":True},"btDevices":[],"radioControl":True}),
+            ("backlight", {"brightness":42,"brightnessControl":True}),
+            ("power-profiles", {"powerProfile":"balanced","powerProfiles":["balanced","power-saver"],"profileControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":service,
+                "ok":True,"parallelActions":True,"value":fields}))
+
+    def test_blocked_native_queue_head_does_not_delay_other_services(self):
+        self.advertise_parallel_actions()
+        self.assertTrue(call(self.a,"runAction","wifi","off"))
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        call(self.b,"runAction","wifi","on")
+        call(self.b,"runAction","brightness","70")
+        call(self.b,"runAction","bluetooth","off")
+        QTest.qWait(10)
+        requests=[json.loads(line) for line in value(self.daemon,"writes")]
+        self.assertEqual([r["verb"] for r in requests],["wifi","brightness","bluetooth"])
+        self.assertEqual([r[:2] for r in value(self.b,"actionQueue")],[["wifi","on"]])
+        for service,request,fields in (
+            ("backlight",requests[1],{"brightness":70,"brightnessControl":True}),
+            ("bluetooth",requests[2],{"bluetooth":{"enabled":False},"btDevices":[],"radioControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":service,
+                "requestId":request["requestId"],"ok":True,"error":"","value":fields}))
+        QTest.qWait(10)
+        self.assertEqual(len(value(self.daemon,"writes")),3)
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":wifi["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False,"joinControl":True}}))
+        QTest.qWait(10)
+        followup=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual((followup["verb"],followup["setting"]),("wifi","on"))
+        self.assertEqual(len(value(self.daemon,"writes")),4)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.reply_radio(True,enabled=True)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_parallel_radio_slots_complete_out_of_order(self):
+        self.advertise_parallel_actions()
+        self.assertTrue(call(self.a,"joinSecureWifi",{"name":"Home","bssid":"AA:BB:CC:DD:EE:0F"},"correct horse 7"))
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.a,"runAction","brightness","70"))
+        brightness=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.b,"runAction","bluetooth","off"))
+        bt=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.a,"runAction","power-profile","power-saver"))
+        profile=json.loads(value(self.daemon,"writes")[-1])
+        self.assertEqual(len({r["requestId"] for r in (wifi,brightness,bt,profile)}),4)
+        self.assertEqual(len(value(self.monitor,"radioSlots")),4)
+        self.assertFalse(call(self.monitor,"sendRadio","wifi","off",self.b))
+        self.assertNotIn("correct horse 7", str(value(self.monitor,"radioSlots")))
+        for service,request,fields in (
+            ("backlight",brightness,{"brightness":70,"brightnessControl":True}),
+            ("power-profiles",profile,{"powerProfile":"power-saver","powerProfiles":["balanced","power-saver"],"profileControl":True}),
+            ("bluetooth",bt,{"bluetooth":{"enabled":False},"btDevices":[],"radioControl":True}),
+            ("network",wifi,{"wifi":{"enabled":True,"name":"Home"},"radioControl":True,"radioSetting":True,"joinControl":True}),
+        ):
+            call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":service,
+                "requestId":request["requestId"],"ok":True,"error":"","value":fields}))
+            self.assertNotIn(service,value(self.monitor,"radioSlots"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        display=value(self.state,"displayValue")
+        self.assertEqual(display["brightness"],70)
+        self.assertEqual(display["powerProfile"],"power-saver")
+        self.assertFalse(display["bluetooth"]["enabled"])
+        self.assertEqual(display["wifi"]["name"],"Home")
+        self.assertEqual(self.worker_a.property("starts"),0)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_older_daemon_keeps_single_radio_slot(self):
+        self.enable_native_radios()
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"backlight",
+            "ok":True,"value":{"brightness":42,"brightnessControl":True}}))
+        self.assertFalse(self.monitor.property("parallelRadioActions"))
+        call(self.a,"runAction","wifi","off")
+        self.assertFalse(call(self.monitor,"sendRadio","brightness","70",self.b))
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        self.reply_radio(True)
+        self.assertTrue(call(self.b,"runAction","brightness","70"))
+
+    def test_radio_timeout_defers_restart_until_other_radio_reply(self):
+        self.advertise_parallel_actions()
+        call(self.a,"runAction","wifi","off")
+        wifi=json.loads(value(self.daemon,"writes")[-1])
+        self.assertTrue(call(self.b,"runAction","brightness","70"))
+        brightness=json.loads(value(self.daemon,"writes")[-1])
+        call(self.monitor,"radioTimedOut","backlight")
+        self.assertTrue(self.monitor.property("windowRecoveryPending"))
+        self.assertTrue(self.daemon.property("running"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertNotIn("backlight",value(self.monitor,"radioSlots"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"backlight",
+            "requestId":brightness["requestId"],"ok":True,"error":"","value":{"brightness":70,"brightnessControl":True}}))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device-action","service":"network",
+            "requestId":wifi["requestId"],"ok":True,"error":"",
+            "value":{"wifi":{"enabled":False,"name":""},"radioControl":True,"radioSetting":False}}))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        self.assertFalse(self.monitor.property("parallelRadioActions"))
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(self.daemon.property("running"))
+        self.assertEqual(len(value(self.daemon,"writes")),2)
+
+    def test_queued_native_radio_is_not_replayed_after_service_replacement(self):
+        self.advertise_parallel_actions()
+        call(self.a,"runAction","wifi","off")
+        call(self.b,"runAction","wifi","on")
+        queued = value(self.b,"actionQueue")
+        self.assertEqual(queued[0][:2],["wifi","on"])
+        self.assertIsInstance(queued[0][2],str)
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":False,"value":None}))
+        # A new owner appears before the first request completes.
+        call(self.monitor,"accept",json.dumps({"version":1,"kind":"device","service":"network","ok":True,
+            "parallelActions":True,"value":{"wifi":{"enabled":True,"name":""},"radioControl":True,"radioSetting":True,"joinControl":True}}))
+        self.reply_radio(False,"unavailable",True)
+        QTest.qWait(10)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.assertEqual(len(value(self.daemon,"writes")),1)
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_orphaned_radio_request_still_blocks_session_actions(self):
+        self.advertise_parallel_actions()
+        self.b.setProperty("sessionActions",["logout"])
+        call(self.a,"runAction","wifi","off")
+        self.a.deleteLater()
+        self.a = None
+        QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+        QTest.qWait(10)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertFalse(call(self.b,"runAction","session","logout"))
+        self.assertEqual(self.worker_b.property("starts"),0)
+        self.assertEqual(value(self.b,"actionQueue"),[])
+        self.reply_radio(True)
+        self.assertTrue(call(self.b,"runAction","session","logout"))
+        self.assertEqual(self.command(self.worker_b),["session","logout"])
+
+    def test_native_audio_during_wifi_on_same_and_other_output(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertTrue(call(self.a,"runAction","volume","70"))
+        self.assertEqual(self.audio.property("writes"),1)
+        call(self.b,"runAction","volume","65")
+        self.assertEqual(self.audio.property("writes"),1, "same audio lease is shared across outputs")
+        self.assertEqual(value(self.b,"actionQueue"),[["volume","65"]])
+        self.assertEqual(self.worker_a.property("starts"),0)
+        QTest.qWait(220)
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.assertEqual(self.audio.property("writes"),2, "other output need not wait for Wi-Fi")
+        QTest.qWait(220)
+        self.assertEqual(value(self.state,"value")["sound"]["value"],65)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.reply_radio(True)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state,"value")["sound"]["value"],65)
+        self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
+        self.assertEqual(self.worker_b.property("starts"),0)
+
+    def test_native_radio_during_audio_observation_keeps_audio_lease(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState",self.audio)
+        call(self.a,"runAction","volume","70")
+        call(self.a,"runAction","wifi","off")
+        self.assertTrue(self.monitor.property("radioBusy"))
+        self.reply_radio(True)
+        self.assertTrue(self.state.property("mutationBusy"))
+        self.assertFalse(self.monitor.property("radioBusy"))
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state,"value")["sound"]["value"],70)
+        self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("audioState",self.audio)
@@ -458,6 +774,25 @@ QtObject {
         self.complete(self.worker_b, {"ok": True, "value": {**FULL, "brightness": 50}})
         call(self.b, "runAction", "volume", "25")
         self.assertEqual(self.audio.property("writes"), 1)
+
+    def test_replaced_sink_with_same_id_discards_only_old_volume_request(self):
+        self.enable_native_radios()
+        first_sink, second_sink = QObject(self.audio), QObject(self.audio)
+        first_sink.setProperty("id", 1)
+        second_sink.setProperty("id", 1)
+        self.audio.setProperty("sink", first_sink)
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "volume", "65")
+        call(self.b, "runAction", "brightness", "50")
+        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.audio.setProperty("sink", second_sink)
+        self.assertEqual(self.audio.property("defaultSink"), 1)
+        self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
+        self.assertEqual(self.audio.property("writes"), 0)
 
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()
@@ -611,6 +946,10 @@ QtObject {
         changed = copy.deepcopy(FULL)
         changed["brightness"] = 80
         self.complete(self.worker_a, {"ok": True, "value": changed})
+        for _ in range(100):
+            if self.worker_b.property("starts"):
+                break
+            QTest.qWait(10)
         self.assertEqual(self.command(self.worker_b), ["sound", "toggle"])
         self.assertEqual(self.worker_b.property("starts"), 1)
         self.assertEqual(value(self.b, "actionQueue"), queued[1:])

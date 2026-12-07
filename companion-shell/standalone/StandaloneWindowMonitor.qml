@@ -70,7 +70,8 @@ QtObject {
     property int initialTimeoutMs: 20000
     property int actionTimeoutMs: 65000
     property int stableMs: 30000
-    readonly property bool actionBusy: pending !== 0 || terminating
+    property bool windowRecoveryPending: false
+    readonly property bool actionBusy: pending !== 0 || terminating || windowRecoveryPending
     // Shared across outputs and sheet lifetimes. Only the most recent
     // explicitly requested move to an existing workspace is reversible.
     property var workspaceUndoRecord: null
@@ -102,10 +103,55 @@ QtObject {
     }
     property var pendingOwner: null
     property string pendingVerb: ""
-    property string pendingService: ""
-    // A setting string, or {name, bssid} for a secured Wi-Fi join. Never a password.
-    property var pendingSetting: ""
-    readonly property bool radioBusy: pending !== 0 && pendingService !== ""
+    // One reply slot per service, but only a daemon advertising the
+    // concurrent action contract can receive multiple device writes.
+    property bool parallelRadioActions: false
+    property int radioGeneration: 0
+    property var radioServiceEpochs: ({})
+    property var radioSlots: ({})
+    readonly property bool radioBusy: Object.keys(radioSlots).length > 0
+    property string recoveryMessage: ""
+    function radioService(verb) {
+        return verb === "brightness" ? "backlight" : Logic.radioService(verb);
+    }
+    function radioQueueEpoch(verb) {
+        const service = radioService(verb);
+        return service ? radioGeneration + ":" + (radioServiceEpochs[service] || 0) : "";
+    }
+    function retireRadioService(service) {
+        const next = Object.assign({},radioServiceEpochs);
+        next[service] = (next[service] || 0) + 1;
+        radioServiceEpochs = next;
+    }
+    function radioBusyFor(verb) {
+        if (terminating || windowRecoveryPending) return true;
+        const service = radioService(verb);
+        return !service || !parallelRadioActions ? radioBusy : !!radioSlots[service];
+    }
+    function nextRequestId() {
+        do {
+            serial = serial >= 2147483646 ? 1 : serial + 1;
+        } while (serial === pending || Object.keys(radioSlots).some(key => radioSlots[key].id === serial));
+        return serial;
+    }
+    function radioTimer(service) {
+        if (service === "network") return networkDeadline;
+        if (service === "bluetooth") return bluetoothDeadline;
+        if (service === "backlight") return backlightDeadline;
+        if (service === "power-profiles") return profileDeadline;
+        return null;
+    }
+    function registerRadio(service, verb, setting, owner) {
+        const timer = radioTimer(service);
+        if (!timer || radioBusyFor(verb)) return 0;
+        const id = nextRequestId();
+        const slots = Object.assign({}, radioSlots);
+        // A secured Wi-Fi setting contains only name and BSSID.
+        slots[service] = {id:id, verb:verb, setting:setting, owner:owner || null};
+        radioSlots = slots;
+        timer.restart();
+        return id;
+    }
     signal actionFinished(var owner, string verb, bool ok, string message)
     signal deviceActionFinished(var owner, string verb, var result)
     // Bluetooth discovery and pairing run beside window and radio actions:
@@ -142,7 +188,6 @@ QtObject {
     signal sessionRequested(string request)
     function complete(ok, message) {
         if (!pending) return;
-        if (radioBusy) { completeRadio({ok:false,message:message}); return; }
         const owner = pendingOwner, verb = pendingVerb;
         if (verb === "move-workspace-ref" && workspaceUndoRecord) {
             const next = Logic.workspaceUndoAck(workspaceUndoRecord,ok);
@@ -153,18 +198,50 @@ QtObject {
         actionFinished(owner, verb, ok, message);
     }
     function clearPending() {
-        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = ""; pendingService = ""; pendingSetting = "";
+        pending = 0; pendingCount = 0; pendingOwner = null; pendingVerb = "";
         deadline.stop();
     }
-    function completeRadio(result) {
-        if (!radioBusy) return;
-        const owner = pendingOwner, verb = pendingVerb;
-        clearPending();
-        deviceActionFinished(owner, verb, result);
+    function completeRadio(service, result) {
+        const slot = radioSlots[service];
+        if (!slot) return;
+        const slots = Object.assign({}, radioSlots);
+        delete slots[service];
+        radioTimer(service).stop();
+        radioSlots = slots;
+        deviceActionFinished(slot.owner, slot.verb, result);
+        if (windowRecoveryPending && !radioBusy) stopUnresponsive(recoveryMessage);
+    }
+    function failRadios(message) {
+        const slots = radioSlots;
+        for (const service of Object.keys(slots)) radioTimer(service).stop();
+        radioSlots = ({});
+        for (const service of Object.keys(slots)) {
+            const slot = slots[service];
+            deviceActionFinished(slot.owner, slot.verb, {ok:false,message:message});
+        }
+    }
+    function deferRecovery(message) {
+        if (!windowRecoveryPending) radioGeneration++;
+        windowRecoveryPending = true;
+        recoveryMessage = message;
+        invalidate(message);
+    }
+    function windowTimedOut() {
+        const message = "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.";
+        if (radioBusy) deferRecovery(message);
+        else stopUnresponsive(message);
+    }
+    function radioTimedOut(service) {
+        if (!radioSlots[service]) return;
+        const message = "무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다.";
+        // Retire only this request. A different active Wi-Fi join may still
+        // need its bounded verification/cleanup before restarting the daemon.
+        deferRecovery(message);
+        completeRadio(service, {ok:false,message:message});
     }
     function invalidate(message) {
         snapshot = null;
-        if (!radioBusy) complete(false, message);
+        complete(false, message);
     }
     function updateDevice(value) {
         if (value.service === "system-metrics") {
@@ -183,6 +260,8 @@ QtObject {
                 if (valid && (v.brightness === null || (Number.isInteger(v.brightness) && v.brightness >= 0 && v.brightness <= 100)) && typeof v.brightnessControl === "boolean") {
                     fields.brightness = v.brightness; fields.brightnessControl = v.brightnessControl;
                 }
+                if (nativeFields.brightnessControl === true && fields.brightnessControl !== true)
+                    retireRadioService("backlight");
             } else if (value.service === "power-capabilities") {
                 delete fields.powerCapabilities;
                 const p = valid && v.powerCapabilities;
@@ -205,9 +284,12 @@ QtObject {
         controls[service + "Connection"] = !!record && !!record.value && value.value.connectionControl === true;
         controls[service + "Join"] = service === "network" && !!record && !!record.value && value.value.joinControl === true;
         if (service === "bluetooth") controls.bluetoothPairing = !!record && !!record.value && value.value.pairingControl === true;
+        if ([service, service + "Connection", service + "Join"].some(key => radioControls[key] === true && controls[key] !== true))
+            retireRadioService(service);
         radioControls = controls;
     }
     function canRadio(verb) {
+        if (windowRecoveryPending) return false;
         if (verb === "brightness") return nativeFields.brightnessControl === true && helper.running && !terminating;
         const service = Logic.radioService(verb);
         const kind = verb === "wifi-join-secure" ? "Join" : ["wifi-connect","bt-connect","bt-disconnect"].includes(verb) ? "Connection" : "";
@@ -217,15 +299,10 @@ QtObject {
     // request line and nowhere else: not the pending setting, not a result.
     function sendWifiJoin(network, password, owner) {
         const setting = Logic.wifiJoinSetting(network);
-        if (!setting || !Logic.validWifiPassword(password) || !canRadio("wifi-join-secure") || actionBusy) return false;
-        serial = serial >= 2147483646 ? 1 : serial + 1;
-        pendingService = "network";
-        pendingSetting = setting;
-        pendingOwner = owner || null;
-        pendingVerb = "wifi-join-secure";
-        pending = serial;
-        deadline.restart();
-        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:serial,verb:"wifi-join-secure",
+        if (!setting || !Logic.validWifiPassword(password) || !canRadio("wifi-join-secure")) return false;
+        const requestId = registerRadio("network", "wifi-join-secure", setting, owner);
+        if (!requestId) return false;
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:"wifi-join-secure",
                                            setting:{name:setting.name,bssid:setting.bssid,password:password}}) + "\n"); }
         catch (_) { stopUnresponsive("Wi-Fi 연결 요청을 전달하지 못했습니다."); }
         // A failed write might have reached the daemon. Never replay it.
@@ -236,15 +313,10 @@ QtObject {
             if (!/^(?:100|[0-9]{1,2})$/.test(String(setting))) return false;
             setting = Math.max(5, Number(setting));
         }
-        if (!canRadio(verb) || actionBusy || (verb === "brightness" ? !Number.isInteger(setting) || setting < 0 || setting > 100 : !Logic.validDeviceSetting(verb, setting))) return false;
-        serial = serial >= 2147483646 ? 1 : serial + 1;
-        pendingService = verb === "brightness" ? "backlight" : Logic.radioService(verb);
-        pendingSetting = setting;
-        pendingOwner = owner || null;
-        pendingVerb = verb;
-        pending = serial;
-        deadline.restart();
-        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:serial,verb:verb,setting:setting}) + "\n"); }
+        if (!canRadio(verb) || (verb === "brightness" ? !Number.isInteger(setting) || setting < 0 || setting > 100 : !Logic.validDeviceSetting(verb, setting))) return false;
+        const requestId = registerRadio(radioService(verb), verb, setting, owner);
+        if (!requestId) return false;
+        try { helper.write(JSON.stringify({version:1,kind:"device-action",requestId:requestId,verb:verb,setting:setting}) + "\n"); }
         catch (_) { stopUnresponsive("무선 제어 요청을 전달하지 못했습니다."); }
         // A failed write might have reached the service. Never fall back/replay.
         return true;
@@ -252,6 +324,10 @@ QtObject {
     function stopUnresponsive(message) {
         if (terminating) return;
         terminating = true;
+        radioGeneration++;
+        windowRecoveryPending = false;
+        recoveryMessage = "";
+        parallelRadioActions = false;
         connectionState = "restarting";
         connectionDetail = message;
         displayRecords = null;
@@ -262,7 +338,7 @@ QtObject {
         radioControls = ({});
         resetBtPairing(message);
         invalidate(message);
-        complete(false,message);
+        failRadios(message);
         initialDeadline.stop();
         stableTimer.stop();
         if (helper.running) helper.signal(9);
@@ -279,6 +355,10 @@ QtObject {
         launchCheck.restart();
     }
     function helperStopped() {
+        radioGeneration++;
+        windowRecoveryPending = false;
+        recoveryMessage = "";
+        parallelRadioActions = false;
         initialDeadline.stop();
         stableTimer.stop();
         launchCheck.stop();
@@ -292,7 +372,7 @@ QtObject {
         connectionState = "restarting";
         if (!connectionDetail) connectionDetail = "창 데몬이 종료되었습니다. 다시 시작하는 중입니다.";
         invalidate("창 데몬이 종료되었습니다.");
-        complete(false,"시스템 데몬이 종료되었습니다.");
+        failRadios("시스템 데몬이 종료되었습니다.");
         terminating = false;
         if (!started || restartTimer.running) return;
         restartTimer.interval = restartDelay;
@@ -336,7 +416,15 @@ QtObject {
                 sessionRequested(value.request);
             return;
         }
-        if (value && value.kind === "device") { updateDevice(value); return; }
+        if (value && value.kind === "device") {
+            // An additive record field is ignored by older shells. Do not
+            // infer capability from the presence of a radio-control field.
+            if (value.version === 1 && value.parallelActions === true &&
+                    ["network","bluetooth","power-profiles","backlight"].includes(value.service))
+                parallelRadioActions = true;
+            updateDevice(value);
+            return;
+        }
         if (value && value.kind === "bt-pairing") {
             const state = Logic.decodeBtPairing(value);
             if (!state) stopUnresponsive("블루투스 페어링 상태 형식이 올바르지 않습니다.");
@@ -355,18 +443,23 @@ QtObject {
             return;
         }
         if (value && value.kind === "device-action") {
-            if (radioBusy && value.requestId === pending && value.service === pendingService) {
-                const result = pendingVerb === "brightness" ? (value.version === 1 && typeof value.ok === "boolean" && typeof value.error === "string" ? {ok:value.ok, value:value.value, message:value.ok ? "" : "화면 밝기를 변경하지 못했습니다."} : null) : Logic.radioResult(value, pendingVerb, pendingSetting);
-                if (!result) stopUnresponsive("무선 제어 응답 형식이 올바르지 않습니다.");
-                else {
-                    updateDevice({version:1,kind:"device",service:pendingService,ok:value.value !== null,value:value.value});
-                    completeRadio(result);
+            const service = value.service;
+            const slot = Object.prototype.hasOwnProperty.call(radioSlots, service) ? radioSlots[service] : null;
+            if (slot && value.requestId === slot.id) {
+                const result = slot.verb === "brightness" ? Logic.backlightResult(value) : Logic.radioResult(value, slot.verb, slot.setting);
+                if (!result) {
+                    const message = "무선 제어 응답 형식이 올바르지 않습니다.";
+                    deferRecovery(message);
+                    completeRadio(service, {ok:false,message:message});
+                } else {
+                    updateDevice({version:1,kind:"device",service:service,ok:value.value !== null,value:value.value});
+                    completeRadio(service,result);
                 }
             }
             return;
         }
         if (value && value.kind === "action") {
-            if (pending && !radioBusy && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
+            if (pending && snapshot && value.requestId === pending && value.backend === snapshot.backend) {
                 // Ignore acknowledgements from a retired connection.
                 if (snapshot.sessionEpoch && value.sessionEpoch !== snapshot.sessionEpoch) return;
                 const result = Logic.actionResult(value, pendingCount);
@@ -375,6 +468,7 @@ QtObject {
             }
             return;
         }
+        if (windowRecoveryPending) return;
         const next = Logic.decodeValue(value);
         if (next && (!expectedBackend || next.backend === expectedBackend)) {
             if (observedEpoch && !next.sessionEpoch) {
@@ -422,12 +516,12 @@ QtObject {
             if (rows.length !== 1 || !Logic.canMoveWorkspace(rows[0], workspace, capabilities)) return false;
             clearWorkspaceUndo();
         } else if (workspace !== undefined) return false;
-        serial = serial >= 2147483646 ? 1 : serial + 1;
-        pending = serial;
+        const requestId = nextRequestId();
+        pending = requestId;
         pendingCount = rows.length;
         pendingOwner = owner || null;
         pendingVerb = verb;
-        const request = {version: 1, requestId: serial, verb: verb,
+        const request = {version: 1, requestId: requestId, verb: verb,
                          targets: rows.map(row => ({id: row.id, appId: row.appId}))};
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         if (workspace !== undefined) request.workspace = workspace;
@@ -447,12 +541,12 @@ QtObject {
             workspaceUndoRecord = Logic.workspaceUndoStart(snapshot,row,id);
             if (workspaceUndoRecord) workspaceUndoExpiry.restart();
         }
-        serial = serial >= 2147483646 ? 1 : serial + 1;
+        const requestId = nextRequestId();
         pendingCount = 1;
         pendingOwner = owner || null;
         pendingVerb = "move-workspace-ref";
-        pending = serial;
-        const request = {version:1,requestId:serial,verb:"move-workspace-ref",
+        pending = requestId;
+        const request = {version:1,requestId:requestId,verb:"move-workspace-ref",
             targets:[{id:row.id,appId:row.appId}],workspaceRef:id};
         if (snapshot.backend === "ext-toplevel") request.sourceWorkspaceRef = row.workspaceRef;
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
@@ -470,12 +564,12 @@ QtObject {
     }
     function focusWorkspace(id, owner) {
         if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;
-        serial = serial >= 2147483646 ? 1 : serial + 1;
+        const requestId = nextRequestId();
         pendingCount = 1;
         pendingOwner = owner || null;
         pendingVerb = "focus-workspace";
-        pending = serial;
-        const request = {version:1,requestId:serial,verb:"focus-workspace",targets:[],workspaceRef:id};
+        pending = requestId;
+        const request = {version:1,requestId:requestId,verb:"focus-workspace",targets:[],workspaceRef:id};
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }
@@ -497,7 +591,23 @@ QtObject {
     }
     readonly property Timer deadline: Timer {
         interval: monitor.actionTimeoutMs
-        onTriggered: monitor.stopUnresponsive(monitor.radioBusy ? "무선 제어 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다." : "창 작업 응답이 없습니다. 자동 재실행하지 않습니다.")
+        onTriggered: monitor.windowTimedOut()
+    }
+    readonly property Timer networkDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("network")
+    }
+    readonly property Timer bluetoothDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("bluetooth")
+    }
+    readonly property Timer backlightDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("backlight")
+    }
+    readonly property Timer profileDeadline: Timer {
+        interval: monitor.actionTimeoutMs
+        onTriggered: monitor.radioTimedOut("power-profiles")
     }
     readonly property Timer restartTimer: Timer { onTriggered: monitor.startHelper() }
     readonly property Timer launchCheck: Timer {

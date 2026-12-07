@@ -176,6 +176,12 @@ def sample_client_gpu(identity,root=Path('/proc')):
     result={'pid':identity['pid'],'name':identity['name'],'clients':[],'status':'unavailable'}
     try:
         before,limited_a=scan_clients(identity,root)
+        # A complete scan with no DRM clients has no counters to compare.
+        # Only skip sampling when absence was verified; incomplete reads
+        # still need the second observation and retain their limited status.
+        if not before and not limited_a:
+            result['status']='empty'
+            return result
         time.sleep(0.35)
         after,limited_b=scan_clients(identity,root)
     except (OSError,ValueError):

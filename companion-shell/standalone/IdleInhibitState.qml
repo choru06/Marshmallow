@@ -12,6 +12,16 @@ Scope {
     property string message: ""
     property int minutes: 0
     property bool screenAvailable: false
+    property bool sessionAllowed: true
+    onSessionAllowedChanged: if (!sessionAllowed) revoke()
+    function revoke() {
+        if (!busy) return false;
+        if (mode==="screen") return releaseScreen("세션 상태가 변경되어 화면 유휴 억제를 해제했습니다.");
+        if (phase==="stopping") return false;
+        const stopped=stop();
+        if (stopped) message="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.";
+        return stopped;
+    }
     property string mode: ""
     property double screenDeadline: 0
     property double lastScreenTick: 0
@@ -22,10 +32,10 @@ Scope {
     readonly property int remainingMinutes: phase !== "active" ? 0
         : mode === "screen" ? Math.max(0, Math.ceil((screenDeadline-lastScreenTick)/60000))
         : mode === "system" ? Math.max(0, Math.ceil((systemDeadline-lastSystemTick)/60000)) : 0
-    readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable
+    readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable && sessionAllowed
     onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
     function startScreen(duration) {
-        if (busy || !screenAvailable || ![15,30,60].includes(duration)) return false;
+        if (busy || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
         mode="screen";
         minutes=duration;
         lastScreenTick=Date.now();
@@ -70,7 +80,7 @@ Scope {
     property int ticket: 0
     readonly property bool busy: phase !== "idle" || worker.running
     function start(duration) {
-        if (busy || ![15,30,60].includes(duration)) return false;
+        if (busy || !sessionAllowed || ![15,30,60].includes(duration)) return false;
         ++ticket;
         mode="system";
         minutes=duration;
@@ -116,6 +126,8 @@ Scope {
         shutdown.stop();
         if (phase==="starting" || phase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
         else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
+        else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
+            message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
         phase="idle";
         mode="";
         minutes=0;

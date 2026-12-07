@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import fcntl
@@ -117,9 +118,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -341,10 +348,24 @@ def valid_wifi_name(name):
     return isinstance(name, str) and 0 < len(name) <= 256 and not any(char in name for char in "\0\r\n")
 
 
+def wifi_visible_signals():
+    try:
+        return output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def wifi_list():
+    # Independent, read-only observations. Keep the existing per-command
+    # timeouts and never initiate a scan or a connection change here.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        profiles_read = pool.submit(quiet, ["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"])
+        signals_read = pool.submit(wifi_visible_signals)
+        listing = profiles_read.result()
+        visible = signals_read.result()
     profiles = {}
     active_ids = {}
-    for line in quiet(["nmcli", "-t", "-f", "NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH", "connection", "show"]).split("\n"):
+    for line in listing.split("\n"):
         match = WIFI_PROFILE.fullmatch(line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
@@ -353,16 +374,13 @@ def wifi_list():
                 if match[2] == "yes":
                     active_ids.setdefault(name, []).append(wifi_disconnect_id(match[3], match[4]))
     signals = {}
-    try:
-        visible = output(["nmcli", "-t", "-f", "SSID,SIGNAL", "device", "wifi", "list", "--rescan", "no"], timeout=1)
-    except (OSError, subprocess.SubprocessError):
-        visible = ""
     for line in visible.splitlines():
         match = re.fullmatch(r"((?:\\[\\:]|[^\\:\r\n])+):([0-9]+)", line)
         if match:
             name = NMCLI_ESCAPE.sub(r"\1", match[1])
             signal = int(match[2])
             signals[name] = max(signals.get(name, 0), signal)
+    identity_counts = Counter(candidate for values in active_ids.values() for candidate in values if candidate)
     rows = []
     for name, active in sorted(profiles.items(), key=lambda row: (not row[1], not row[1] and row[0] not in signals,
                                                                   -signals.get(row[0], 0) if not row[1] else 0,
@@ -372,7 +390,7 @@ def wifi_list():
         # Names are not identities. An ambiguous or incomplete observation
         # remains usable for display, but cannot authorize a disconnect.
         if (len(ids) == 1 and ids[0]
-                and sum(candidate == ids[0] for values in active_ids.values() for candidate in values) == 1):
+                and identity_counts[ids[0]] == 1):
             row["disconnectId"] = ids[0]
         rows.append(row)
     return rows
@@ -1131,6 +1149,9 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             seen_dirs.add((device, root_info.st_ino))
             direct = 0
             direct_seen = set()
+            groups = []
+            # Account for immediate files before a large subtree can consume
+            # the shared scan budget. Pending groups are bounded by max_entries.
             for name, info in entries(root):
                 if info.st_dev != device:
                     continue
@@ -1140,12 +1161,15 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                     if not storage_group_name(name):
                         partial = True
                         continue
-                    size = directory(root, name, info, 1, set())
-                    if size > 0:
-                        rows.append({"kind": "folder", "name": name, "bytes": size,
-                                     "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
-                if stopped:
+                    groups.append((name, info))
+            for name, info in groups:
+                if stopped or scanned >= max_entries or time.monotonic() >= deadline:
+                    partial = True
                     break
+                size = directory(root, name, info, 1, set())
+                if size > 0:
+                    rows.append({"kind": "folder", "name": name, "bytes": size,
+                                 "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
             if 0 < direct <= 2**53 - 1:
                 rows.append({"kind": "files", "name": "", "bytes": direct,
                              "openToken": storage_group_token(resolved, root_info, "files", "", root_info)})
@@ -1639,7 +1663,14 @@ def valid_time_zone(value):
 
 
 def time_snapshot():
-    raw = output(["timedatectl", "--no-ask-password", "--all", *["--property=" + key for key in TIME_FIELDS], "show"])
+    # The current clock state and installed zone catalog are independent reads.
+    # Join both before any write; every snapshot still reads fresh values.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        state = pool.submit(output, ["timedatectl", "--no-ask-password", "--all",
+                                     *["--property=" + key for key in TIME_FIELDS], "show"])
+        catalog = pool.submit(output, ["timedatectl", "--no-ask-password", "list-timezones"])
+        raw = state.result()
+        zone_text = catalog.result()
     fields = {}
     for line in raw.splitlines():
         key, sep, value = line.partition("=")
@@ -1648,7 +1679,7 @@ def time_snapshot():
         fields[key] = value
     if set(fields) != set(TIME_FIELDS) or not valid_time_zone(fields["Timezone"]) or any(fields[key] not in ("yes", "no") for key in TIME_FIELDS[1:]):
         raise ValueError("invalid timedate state")
-    zones = output(["timedatectl", "--no-ask-password", "list-timezones"]).splitlines()
+    zones = zone_text.splitlines()
     if not zones or len(zones) > 1024 or not all(valid_time_zone(zone) for zone in zones):
         raise ValueError("invalid zone list")
     return {"zone": fields["Timezone"], "canNtp": fields["CanNTP"] == "yes", "ntp": fields["NTP"] == "yes",
@@ -1879,14 +1910,25 @@ def startup_read(config):
     return ids
 
 
-def startup_catalog(api):
+def startup_catalog(api, *, selected=None):
+    # Login needs only the saved IDs, but still checks GIO enumeration and
+    # the same visibility/executable rules as the settings catalog.
+    wanted = None if selected is None else set(selected)
     apps = {}
+    if wanted == set():
+        return apps
     for app in api.AppInfo.get_all():
         key = app.get_id()
-        if startup_valid_id(key) and app.should_show() and key not in apps:
+        if not startup_valid_id(key) or (wanted is not None and key not in wanted):
+            continue
+        if app.should_show() and key not in apps:
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
+                # Keep searching for missing/ineligible IDs, but once every
+                # selected app has passed validation no other row can matter.
+                if wanted is not None and len(apps) == len(wanted):
+                    break
     return apps
 
 
@@ -1898,10 +1940,14 @@ def startup_label(app, key):
 
 
 def startup_snapshot(ids, apps):
-    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
-    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
-            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
-            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+    # A snapshot uses one sanitized label per app for both sorting and display.
+    labels = {key: startup_label(app, key) for key, app in apps.items()}
+    selected = set(ids)
+    candidates = sorted((key for key in apps if key not in selected),
+                        key=lambda key: (labels[key].casefold(), key))
+    return {"selected": [{"id": key, "label": labels.get(key, key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": labels[key]} for key in candidates[:300]],
+            "truncated": len(candidates) > 300}
 
 
 def startup_save(config, ids):
@@ -1977,7 +2023,7 @@ def startup_run():
     os.close(fd)
     if not ids:
         return {"alreadyStarted": False, "failed": []}
-    apps = startup_catalog(startup_api())
+    apps = startup_catalog(startup_api(), selected=ids)
     failed = []
     for index, key in enumerate(ids):
         if not managed_session_request("probe"):
@@ -2060,13 +2106,25 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
-        # Share only this read-only observation. Execution paths resolve and
-        # validate the current session again when the user confirms an action.
-        context = local_session()
-        locker = standalone_locker(session_probe=lambda: context)
-        allowed = capability_power_actions(context, include_suspend=managed)
+        # Independent read-only probes can overlap. Keep the portal's Gio
+        # connection on the caller thread, and retain the session dependency
+        # chain (one context, managed permission before suspend checks).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            managed_read = pool.submit(managed_session_request, "probe")
+
+            def read_session():
+                context = local_session()
+                managed = managed_read.result()
+                locker = standalone_locker(session_probe=lambda: context)
+                allowed = capability_power_actions(context, include_suspend=managed)
+                return managed, locker, allowed
+
+            session_read = pool.submit(read_session)
+            pairing_read = pool.submit(pairing_available) if kwin else None
+            capture = capture_available()
+            managed, locker, allowed = session_read.result()
+            pairing = pairing_read.result() if pairing_read is not None else False
+        # Actual actions still resolve and validate the session at confirmation.
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
@@ -2076,7 +2134,7 @@ def capabilities():
             session.append("suspend")
         session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
-                "capture": capture_available(),
+                "capture": capture,
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.

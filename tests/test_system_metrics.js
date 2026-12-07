@@ -15,6 +15,34 @@ test("cpu samples use the first eight counters and count iowait as idle", () => 
     assert.deepEqual({total: older.total, idle: older.idle}, {total: 10, idle: 4});
     assert.equal(metrics.cpuPercent(older, metrics.parseCpu("cpu 2 2 3 5")), 50);
 });
+test("aggregate CPU parsing does not split the discarded proc stat lines", () => {
+    const vm = require("node:vm");
+    const first = "cpu 100 20 30 400 10 5 6 9 20 10";
+    const expected = JSON.stringify(metrics.parseCpu(first));
+    metrics.fixtureStat = first + "\n" + "cpu0 1 2 3 4\n".repeat(4096) + "intr " + "0 ".repeat(100000);
+    try {
+        const result = vm.runInContext(`(() => {
+            const split = String.prototype.split;
+            String.prototype.split = function(separator, ...args) {
+                if (separator === "\\n") throw new Error("unexpected full line split");
+                return split.call(this, separator, ...args);
+            };
+            try { return JSON.stringify(parseCpu(fixtureStat)); }
+            finally { String.prototype.split = split; }
+        })()`, metrics);
+        assert.equal(result, expected);
+    } finally { delete metrics.fixtureStat; }
+});
+test("aggregate CPU parsing preserves the first line boundary", () => {
+    const first = "cpu 1 2 3 4";
+    const expected = JSON.stringify(metrics.parseCpu(first));
+    for (const text of [first, first + "\n", first + "\r\ninvalid", first + "\nnot counters"]) {
+        assert.equal(JSON.stringify(metrics.parseCpu(text)), expected);
+    }
+    for (const text of ["\n" + first, "cpu0 1 2 3 4\n" + first, "cpu 1 2\n" + first]) {
+        assert.equal(metrics.parseCpu(text), null);
+    }
+});
 test("invalid lines, resets and an unchanged sample give no figure", () => {
     for (const text of ["", "cpu0 1 2 3 4", "cpu 1 2 3", "cpu 1 2 nope 4"]) assert.equal(metrics.parseCpu(text), null);
     const sample = metrics.parseCpu("cpu 100 20 30 400 10");

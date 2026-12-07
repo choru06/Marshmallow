@@ -12,6 +12,9 @@ Item {
     readonly property var theme: stateModel.theme
     readonly property var center: stateModel.notify
     readonly property var notes: center ? center.list : []
+    readonly property bool timedQuietAvailable: !!center && typeof center.startTemporaryQuiet === "function"
+        && typeof center.stopTemporaryQuiet === "function"
+    readonly property bool timedQuietActive: timedQuietAvailable && center.temporaryQuietRemaining > 0
     property string selectedApp: ""
     property bool searchOpen: false
     property bool unreadOnly: false
@@ -185,9 +188,11 @@ Item {
     }
     readonly property real muteFilterSpace: muteButton.visible ? muteButton.implicitHeight + 12 : 0
     readonly property real unreadFilterSpace: unreadToggle.visible ? unreadToggle.implicitHeight + 12 : 0
-    implicitHeight: Math.max((searchOpen ? 260 : 190) + unreadFilterSpace + muteFilterSpace, Math.min(520, list.contentHeight + 60
+    readonly property real timedQuietSpace: timedQuietPanel.visible ? timedQuietPanel.implicitHeight + 12 : 0
+    implicitHeight: Math.max((searchOpen ? 260 : 190) + unreadFilterSpace + muteFilterSpace + timedQuietSpace,
+        Math.min(520, list.contentHeight + 60
         + (filterBar.visible ? filterBar.height + 12 : 0) + (searchSlot.visible ? searchSlot.implicitHeight + 12 : 0)
-        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0) + unreadFilterSpace + muteFilterSpace))
+        + (markReadButton.visible ? markReadButton.implicitHeight + 12 : 0) + unreadFilterSpace + muteFilterSpace + timedQuietSpace))
 
     ColumnLayout {
         anchors.fill: parent
@@ -233,6 +238,77 @@ Item {
                     enabled: searchField.text.length > 0
                     Layout.preferredWidth: 48
                     onClicked: page.clearSearch()
+                }
+            }
+        }
+        ColumnLayout {
+            id: timedQuietPanel
+            Layout.fillWidth: true
+            spacing: 4
+            visible: page.timedQuietAvailable
+            readonly property bool choosingDuration: page.timedQuietAvailable
+                && !page.timedQuietActive && page.center.quiet !== true
+            Text {
+                Layout.fillWidth: true
+                visible: timedQuietPanel.choosingDuration
+                text: "임시 방해 금지"
+                color: page.theme.secondary
+                font.family: page.theme.fontFamily
+                font.pixelSize: page.theme.typeScale.caption
+                Accessible.role: Accessible.StaticText
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TouchButton {
+                    objectName: "notificationQuiet15"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "15분"
+                    label: "15분 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(15);
+                    }
+                }
+                TouchButton {
+                    objectName: "notificationQuiet30"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    visible: timedQuietPanel.choosingDuration
+                    text: "30분"
+                    label: "30분 방해 금지"
+                    onClicked: {
+                        if (!timedQuietPanel.choosingDuration) return;
+                        if (activeFocus) timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
+                        page.center.startTemporaryQuiet(30);
+                    }
+                }
+                TouchButton {
+                    id: timedQuietButton
+                    objectName: "notificationTimedQuiet"
+                    theme: page.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    enabled: page.timedQuietAvailable && (page.timedQuietActive || page.center.quiet !== true)
+                    symbol: timedQuietPanel.choosingDuration ? "" : "moon"
+                    accent: page.timedQuietActive
+                    text: page.timedQuietActive ? "임시 해제 · " + page.center.temporaryQuietRemaining + "분"
+                        : page.center && page.center.quiet === true ? "방해 금지 켜짐" : "1시간"
+                    label: page.timedQuietActive ? "임시 방해 금지 해제, " + page.center.temporaryQuietRemaining + "분 남음"
+                        : timedQuietPanel.choosingDuration ? "1시간 방해 금지" : text
+                    disabledReason: "제어 센터에서 방해 금지를 끌 수 있습니다."
+                    onClicked: {
+                        if (page.timedQuietActive) page.center.stopTemporaryQuiet();
+                        else if (timedQuietPanel.choosingDuration) page.center.startTemporaryQuiet(60);
+                    }
                 }
             }
         }

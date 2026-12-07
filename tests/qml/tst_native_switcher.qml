@@ -85,6 +85,45 @@ Item {
             verify(card !== null);
             verify(card.width >= 48 && card.height >= 48);
         }
+        function test_lazy_panel_preserves_mru_and_reuses_the_view() {
+            const loader = part("nativeSwitcherPanelLoader");
+            compare(loader.item, null);
+            verify(findChild(switcher, "nativeSwitcherPanel") === null);
+            // A window activation before the first Alt+Tab must still be
+            // reflected in the most-recently-used ordering.
+            testMonitor.windows = testMonitor.windows.map((row, index) =>
+                Object.assign({}, row, {active: index === 5}));
+            compare(switcher.recent[0], "window-5");
+            compare(loader.item, null);
+            show();
+            compare(switcher.rows[0].id, "window-5");
+            compare(switcher.rows[1].id, "window-0");
+            compare(switcher.currentIndex, 1);
+            const panel = loader.item;
+            const strip = part("nativeSwitcherStrip");
+            verify(panel !== null);
+            tryVerify(() => panel.activeFocus);
+            compare(switcher.cancel(), "cancelled");
+            compare(loader.item, panel);
+            show();
+            compare(loader.item, panel);
+            compare(part("nativeSwitcherStrip"), strip);
+            tryVerify(() => inView(switcher.currentIndex));
+        }
+
+        function test_same_turn_cancel_retains_the_first_panel() {
+            const loader = part("nativeSwitcherPanelLoader");
+            compare(loader.item, null);
+            compare(switcher.open(false, true), "opened");
+            const panel = loader.item;
+            verify(panel !== null);
+            compare(switcher.cancel(), "cancelled");
+            compare(loader.item, panel);
+            compare(switcher.open(false, true), "opened");
+            compare(loader.item, panel);
+            tryVerify(() => inView(switcher.currentIndex));
+        }
+
         function test_geometry_rotation_and_keyboard_commit() {
             show();
             compare(switcher.currentIndex, 1);

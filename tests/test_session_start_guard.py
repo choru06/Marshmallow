@@ -125,5 +125,108 @@ with patch.object(m.subprocess,'Popen',side_effect=spawn):
         self.assertEqual(guard.status(self.root, self.key), ('ready', 0))
 
 
+    def test_idle_child_wait_has_no_periodic_timeouts(self):
+        # The real child exits on its own; an outer process bounds the test
+        # even if a regression misses SIGCHLD and hangs the guard.
+        code = '''import importlib.util,sys,signal,socket
+from unittest.mock import patch
+s=importlib.util.spec_from_file_location('guard',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+spawn=m.subprocess.Popen
+waits=[]
+def observed(*args,**kwargs):
+    child=spawn(*args,**kwargs)
+    wait=child.wait
+    def record(timeout=None):
+        waits.append(timeout)
+        return wait(timeout=timeout)
+    child.wait=record
+    return child
+signals=(signal.SIGHUP,signal.SIGINT,signal.SIGTERM,signal.SIGCHLD)
+previous=[signal.getsignal(sig) for sig in signals]
+reader,wake=socket.socketpair()
+with reader,wake:
+    wake.setblocking(False)
+    old=signal.set_wakeup_fd(wake.fileno())
+    try:
+        with patch.object(m.subprocess,'Popen',side_effect=observed):
+            assert m._child([sys.executable,'-c','import time; time.sleep(.5); raise SystemExit(7)'])==(7,False)
+        assert not any(t is not None for t in waits), waits
+        assert [signal.getsignal(sig) for sig in signals]==previous
+        assert signal.set_wakeup_fd(old)==wake.fileno()
+    finally:
+        signal.set_wakeup_fd(old)
+'''
+        subprocess.run([sys.executable, '-B', '-c', code, str(MODULE)], check=True, timeout=20)
+
+    def test_real_stop_signals_are_forwarded_once(self):
+        # A real child deliberately takes time to finish after SIGTERM. The
+        # guard must keep waiting and not send another termination request.
+        code = '''import importlib.util,sys,signal,threading,time,os
+from pathlib import Path
+from unittest.mock import patch
+s=importlib.util.spec_from_file_location('guard',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+spawn=m.subprocess.Popen
+terms=[]
+child_code="""import signal,time,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+def stop(*_):
+    (root/'term').touch()
+    deadline=time.monotonic()+5
+    while not (root/'release').exists() and time.monotonic()<deadline: time.sleep(.01)
+    raise SystemExit(0 if (root/'release').exists() else 1)
+signal.signal(signal.SIGTERM,stop)
+(root/'ready').touch()
+while True: time.sleep(.1)
+"""
+root=Path(sys.argv[2])
+def observed(*args,**kwargs):
+    child=spawn(*args,**kwargs)
+    terminate=child.terminate
+    def record():
+        terms.append(True)
+        terminate()
+    child.terminate=record
+    return child
+def wait_for(path):
+    deadline=time.monotonic()+5
+    while not path.exists() and time.monotonic()<deadline: time.sleep(.01)
+    return path.exists()
+def stop_guard():
+    if wait_for(root/'ready'):
+        os.kill(os.getpid(),signal.SIGTERM)
+        if wait_for(root/'term'):
+            os.kill(os.getpid(),signal.SIGHUP)
+            (root/'release').touch()
+thread=threading.Thread(target=stop_guard,daemon=True)
+thread.start()
+with patch.object(m.subprocess,'Popen',side_effect=observed):
+    assert m._child([sys.executable,'-c',child_code,str(root)])==(0,True)
+thread.join(3)
+assert not thread.is_alive()
+assert terms==[True], terms
+'''
+        with subprocess.Popen([sys.executable, '-B', '-c', code, str(MODULE), str(self.root)],
+                              start_new_session=True) as process:
+            try:
+                self.assertEqual(process.wait(timeout=20), 0)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+
+    def test_blocked_sigchld_retains_bounded_poll_fallback(self):
+        code = '''import importlib.util,sys,signal
+s=importlib.util.spec_from_file_location('guard',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+old=signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGCHLD})
+try:
+    assert m._child([sys.executable,'-c','raise SystemExit(7)'])==(7,False)
+    assert signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK,[])
+finally:
+    signal.pthread_sigmask(signal.SIG_SETMASK,old)
+'''
+        subprocess.run([sys.executable, '-B', '-c', code, str(MODULE)], check=True, timeout=20)
+
+
 if __name__ == '__main__':
     unittest.main()

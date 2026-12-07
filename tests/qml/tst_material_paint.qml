@@ -167,6 +167,36 @@ Item {
             compare(finish.visible, true);
         }
 
+        function test_hidden_shadow_defers_changes_and_repaints_on_reveal() {
+            const surface = make();
+            const raster = findChild(surface, "shadowRaster");
+            verify(raster !== null);
+            const turn = findChild(raster, "shadowPaintTurn");
+            verify(turn !== null);
+            shadowPaints.target = raster;
+            config.applyOptions({graphicsQuality: "simple"});
+            tryCompare(raster, "visible", false);
+            wait(60);
+            shadowPaints.clear();
+            const oldWidth = raster.width;
+            for (let i = 0; i < 20; ++i) {
+                surface.width += 1;
+                config.applyOptions({shadowStrength: 20 + i});
+            }
+            verify(!turn.running);
+            verify(raster.paintDirty);
+            wait(100);
+            compare(shadowPaints.count, 0, "hidden shadow must not paint");
+            compare(raster.width, oldWidth);
+            config.applyOptions({graphicsQuality: "balanced"});
+            tryCompare(raster, "visible", true);
+            tryVerify(() => raster.width > oldWidth);
+            tryVerify(() => shadowPaints.count > 0);
+            tryCompare(raster, "paintDirty", false);
+            wait(120);
+            verify(shadowPaints.count <= 2, "reveal paints the current geometry and tone, not the hidden edits");
+        }
+
         function test_shadow_cache_tracks_padding_after_throttled_resize() {
             const surface = make();
             let shadow = null;

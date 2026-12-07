@@ -5,6 +5,8 @@
 A page whose contents stall never finishes loading. That has happened once, so this
 check opens each page the way a user would and asks the shell whether the sheet exists.
 Nothing here touches the caller's session, settings or devices."""
+import argparse
+import math
 import os
 import json
 from motion_report import one_report, island_geometry_pass, island_finish_cache_pass
@@ -23,17 +25,69 @@ PAGES = (("showControls", "controls"), ("showCalendar", "controls"), ("showAppea
          ("showMemo", "memo"), ("showTasks", "tasks"), ("showAppLab", "app-lab"),
          ("showWeather", "weather"), ("showTools", "tools"), ("showCapture", "capture"),
          ("showTips", "tips"), ("showDock", ""))
+# The original and optimized revisions both expose pageState for these routes.
+COMMON_PAGES = (("showApps", "apps"), ("showControls", "controls"),
+                ("showAppearance", "appearance"), ("showMotion", "motion"))
 # Warnings that always mean a QML mistake rather than a missing host service.
 WARNINGS = ("Binding loop detected", "TypeError", "ReferenceError", "Unable to assign", "is not defined")
 
 
-def main():
+def summarize_samples(samples, expected):
+    """Keep partial samples for diagnosis, but label incomplete series."""
+    ordered = sorted(samples)
+    return {"samples": samples, "expected": expected, "complete": len(samples) == expected,
+            "p50": ordered[math.ceil(len(ordered) * 0.50) - 1] if ordered else None,
+            "p95": ordered[math.ceil(len(ordered) * 0.95) - 1] if ordered else None}
+
+
+def main(argv=None):
     # A skip must never look like coverage: CI asks for the runtime explicitly.
-    require = "--require-runtime" in sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-runtime", action="store_true")
+    parser.add_argument("--latency-report", action="store_true",
+                        help="report IPC-observed startup and first/repeated page-open latency")
+    parser.add_argument("--latency-repeats", type=int, default=20,
+                        help="repeated opens per selected page (2–100)")
+    parser.add_argument("--latency-poll-ms", type=int, default=20,
+                        help="poll interval for latency observations (10–1000 ms)")
+    parser.add_argument("--latency-common", action="store_true",
+                        help="measure only common routes with the legacy pageState endpoint")
+    parser.add_argument("--shell-root", type=Path, default=ROOT,
+                        help="checkout containing companion-shell/shell.qml")
+    args = parser.parse_args(argv)
+    if args.latency_common and not args.latency_report:
+        parser.error("--latency-common requires --latency-report")
+    shell = args.shell_root.resolve() / "companion-shell/shell.qml"
+    endpoint = "pageLoadState" if args.latency_report and not args.latency_common else "pageState"
+    pages = COMMON_PAGES if args.latency_common else PAGES
+    if not 2 <= args.latency_repeats <= 100:
+        parser.error("--latency-repeats must be 2–100")
+    if not 10 <= args.latency_poll_ms <= 1000:
+        parser.error("--latency-poll-ms must be 10–1000")
+    require = args.require_runtime
+    poll_seconds = args.latency_poll_ms / 1000 if args.latency_report else 0.1
+    latency = {"schemaVersion": 2, "backend": "software", "compositor": "virtual-kwin",
+               "outputSize": [1280, 800], "pollIntervalMs": round(poll_seconds * 1000),
+               "repeats": args.latency_repeats, "readinessEndpoint": endpoint,
+               "sessionMode": "plasma-compat", "commonRoutes": args.latency_common,
+               "startupIpcMs": None,
+               "firstPageMs": {}, "repeatPageMs": {}}
+
+    def emit_latency(failures, skipped=False):
+        if args.latency_report:
+            print("MM-LATENCY " + json.dumps({"complete": not failures and not skipped,
+                  "skipped": skipped, "failures": failures, **latency}, separators=(",", ":")))
+
+    executables = {}
     for tool in ("qs", "kwin_wayland", "dbus-daemon"):
-        if not shutil.which(tool):
+        executables[tool] = shutil.which(tool)
+        if not executables[tool]:
             print(f"{'실패' if require else '건너뜀'}: {tool}을(를) 찾을 수 없습니다.")
+            emit_latency(["missing runtime: " + tool], skipped=not require)
             return int(require)
+    if not shell.is_file():
+        emit_latency(["missing shell: " + str(shell)])
+        return 1
     work = Path(tempfile.mkdtemp(prefix="mm-smoke-"))
     runtime = Path(tempfile.mkdtemp(prefix="mms-", dir="/tmp"))
     env = {"PATH": os.defpath + ":/usr/bin", "LANG": "ko_KR.UTF-8", "XDG_RUNTIME_DIR": str(runtime),
@@ -59,12 +113,12 @@ def main():
         while time.monotonic() < end:
             if test():
                 return True
-            time.sleep(0.1)
+            time.sleep(poll_seconds)
         return False
 
     def ipc(*args):
         try:
-            return subprocess.run(["qs", "ipc", "--path", str(SHELL), *args], env=env, cwd=work,
+            return subprocess.run([executables["qs"], "ipc", "--path", str(shell), *args], env=env, cwd=work,
                                   text=True, capture_output=True, timeout=6).stdout.strip()
         except subprocess.TimeoutExpired:
             return "timeout"
@@ -105,18 +159,19 @@ def main():
 
     failures = []
     try:
-        start(["dbus-daemon", "--nofork", "--config-file=" + str(conf)], "bus.log")
+        start([executables["dbus-daemon"], "--nofork", "--config-file=" + str(conf)], "bus.log")
         if not wait(lambda: (runtime / "bus").is_socket(), 10):
             raise SystemExit("D-Bus가 시작되지 않았습니다.")
         procs.append(subprocess.Popen(
-            ["kwin_wayland", "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
+            [executables["kwin_wayland"], "--virtual", "--width", "1280", "--height", "800", "--socket", "mm-smoke",
              "--no-lockscreen", "--no-kactivities"], cwd=work, stdout=open(work / "kwin.log", "wb"),
             stderr=subprocess.STDOUT, env={**env, "QT_LOGGING_RULES": "js.debug=true", "QT_FORCE_STDERR_LOGGING": "1"}))
         if not wait(lambda: (runtime / "mm-smoke").is_socket(), 20):
             raise SystemExit("가상 KWin이 시작되지 않았습니다.")
         env["WAYLAND_DISPLAY"] = "mm-smoke"
         time.sleep(1.5)
-        start(["qs", "--path", str(SHELL)], "qs.log")
+        startup_at = time.monotonic()
+        start([executables["qs"], "--path", str(shell)], "qs.log")
         target = ""
 
         def found():
@@ -126,17 +181,45 @@ def main():
 
         if not wait(found, 20):
             raise SystemExit("셸이 시작되지 않았습니다.\n" + (work / "qs.log").read_text(errors="replace")[-2000:])
-        for call, page in PAGES:
+        latency["startupIpcMs"] = round((time.monotonic() - startup_at) * 1000, 3)
+        for call, page in pages:
             ipc("call", target, "closePage")
-            time.sleep(0.5)
+            if args.latency_report:
+                if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                    failures.append("first page close " + call)
+                    break
+            else:
+                time.sleep(0.5)
+            opened_at = time.monotonic()
             ipc("call", target, call)
             expected = page + ":ready" if page else ":empty"
-            ready = wait(lambda: ipc("call", target, "pageState") == expected, 5)
+            ready = wait(lambda: ipc("call", target, endpoint) == expected, 5)
+            if args.latency_report and ready and page:
+                latency["firstPageMs"][call] = round((time.monotonic() - opened_at) * 1000, 3)
             print(("통과" if ready else "실패"), call)
             if not ready:
                 failures.append(call)
                 break  # a stalled shell answers nothing further
-        if not failures:
+        if not failures and args.latency_report:
+            # Start each measured request with the previous sheet destroyed.
+            # Include IPC round trips and polling, not compositor presentation.
+            for call, page in COMMON_PAGES:
+                samples = []
+                for _ in range(args.latency_repeats):
+                    ipc("call", target, "closePage")
+                    if not wait(lambda: ipc("call", target, endpoint) == ":empty", 5):
+                        failures.append("latency close " + page)
+                        break
+                    opened_at = time.monotonic()
+                    ipc("call", target, call)
+                    if not wait(lambda: ipc("call", target, endpoint) == page + ":ready", 5):
+                        failures.append("latency open " + page)
+                        break
+                    samples.append(round((time.monotonic() - opened_at) * 1000, 3))
+                latency["repeatPageMs"][page] = summarize_samples(samples, args.latency_repeats)
+                if failures:
+                    break
+        if not failures and not args.latency_common:
             # Global toggles reach the output in use and close what they opened.
             ipc("call", target, "closePage")
             time.sleep(0.5)
@@ -153,7 +236,7 @@ def main():
             print("통과" if ok else "실패", "전역 단축 동작", "" if ok else output)
             if not ok:
                 failures.append("global toggles")
-        if not failures:
+        if not failures and not args.latency_common:
             # Close the last sheet and show and hide the island so their windows
             # hide after their own animations, where binding loops used to appear.
             ipc("call", target, "closePage")
@@ -190,6 +273,10 @@ def main():
         for line in errors[-10:]:
             print(line)
         failures.extend(errors[:1])
+    except (SystemExit, OSError, subprocess.SubprocessError) as exc:
+        # Report startup/IPC failures too, instead of exiting without JSON.
+        failures.append(str(exc))
+        print("실패:", exc)
     finally:
         for proc in reversed(procs):
             proc.terminate()
@@ -200,6 +287,7 @@ def main():
                 proc.kill()
         shutil.rmtree(runtime, ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
+    emit_latency(failures)
     return 1 if failures else 0
 
 

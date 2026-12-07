@@ -29,6 +29,8 @@ Scope {
     property string probeError: ""
     readonly property string helper: Quickshell.shellPath("remote.py")
     property bool probedOnce: false
+    // ShellRoot defers the optional discovery to RemotePanel's first open.
+    property bool preloadProbe: true
 
     signal hideRequested()
     signal notified(string message)
@@ -167,7 +169,7 @@ Scope {
         }
     }
 
-    Component.onCompleted: refresh()
+    Component.onCompleted: if (preloadProbe) refresh()
 
     function finishProbe(result) {
         loading = false;

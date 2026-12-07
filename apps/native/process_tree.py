@@ -1,7 +1,7 @@
 """Build a bounded, read-only tree from the observed same-user snapshot."""
 from collections import Counter, defaultdict
 
-from .processes import MAX_ROWS, select_processes
+from .processes import MAX_ROWS, filter_processes, select_processes
 
 
 def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
@@ -36,9 +36,12 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
 
     # Rank matching rows first so a deep ancestor chain cannot crowd the
     # actual search hit out of the bounded display. Spare space shows context.
-    matching = select_processes(unique, query, order, len(unique))
-    matches = {r['pid'] for r in matching}
-    if query.strip():
+    ranked = select_processes(unique, '', order, len(unique))
+    searching = bool(query.strip())
+    # Filtering an already ranked list preserves the same deterministic order.
+    matching = filter_processes(ranked, query) if searching else ranked
+    matches = {r['pid'] for r in matching} if searching else by_pid
+    if searching:
         shown = {r['pid'] for r in matching[:limit]}
         for row in matching[:limit]:
             current = parents.get(row['pid'])
@@ -52,13 +55,13 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
 
     children = defaultdict(list)
     # Global ranking determines sibling order, never overrides ancestry.
-    for row in select_processes(unique, '', order, len(unique)):
+    for row in ranked:
         pid = row['pid']
         if pid in shown:
             parent = parents.get(pid)
             children[parent if parent in shown else None].append(pid)
 
-    collapsed = set(collapsed) if not query.strip() else set()
+    collapsed = set(collapsed) if not searching else set()
     output = []
     stack = [(pid, 0) for pid in reversed(children[None])]
     while stack and len(output) < limit:
