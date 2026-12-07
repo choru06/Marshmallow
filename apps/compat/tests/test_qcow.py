@@ -115,12 +115,15 @@ class QcowTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertFalse(list(self.root.glob(".mallow-image-*")))
 
-    @unittest.skipUnless(shutil.which("qemu-img"), "qemu-img not installed")
+    @unittest.skipUnless(shutil.which("qemu-img") and shutil.which("qemu-io"), "qemu image tools not installed")
     def test_real_qemu_img_create_and_convert(self):
         source = self.root / "real.qcow2"
         target = self.root / "real-copy.qcow2"
         with patch("apps.compat.vm.os.geteuid", return_value=1000):
             create_disk(str(source), 1)
+            written = subprocess.run(["qemu-io", "-f", "qcow2", "-c", "write -P 0x5a 0 64k", str(source)],
+                                     capture_output=True, timeout=30)
+            self.assertEqual(written.returncode, 0, written.stderr)
             copy_disk(str(source), str(target))
         for path in (source, target):
             with path.open("rb") as stream:
@@ -128,6 +131,9 @@ class QcowTests(unittest.TestCase):
             info = subprocess.run(["qemu-img", "check", "-f", "qcow2", str(path)],
                                   capture_output=True, timeout=30)
             self.assertEqual(info.returncode, 0, info.stderr)
+        comparison = subprocess.run(["qemu-img", "compare", "-f", "qcow2", "-F", "qcow2",
+                                     str(source), str(target)], capture_output=True, timeout=30)
+        self.assertEqual(comparison.returncode, 0, comparison.stderr)
 
     def test_busy_source_and_failed_copy_never_publish(self):
         target = self.root / "backup.qcow2"

@@ -307,6 +307,11 @@ def execute_vm(plan, *, monitor_fd=None):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError as exc:
                     raise CompatError("가상 디스크가 사용 중이거나 잠글 수 없습니다.") from exc
+                if (signature(Path(value), os.fstat(fd)) != plan.identities[index - 1]
+                        or optional_fingerprint(value) != plan.identities[index - 1]):
+                    raise CompatError("디스크 잠금 획득 전에 파일이 변경되었습니다. 다시 계획을 확인해 주세요.")
+                if disk_format(value) == "qcow2":
+                    qcow_size(fd)
             fds.append(fd)
             options.extend(("-add-fd", f"fd={fd},set={number}"))
         if plan.request.firmware == "uefi":
