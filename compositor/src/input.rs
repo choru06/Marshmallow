@@ -53,6 +53,7 @@ impl State {
                 self.on_touch_down(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
+                if self.assist_touch.is_orphaned(event.slot()) { return; }
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 if self.assist_touch.active() {
@@ -74,6 +75,7 @@ impl State {
                 }
             }
             InputEvent::TouchUp { event } => {
+                if self.assist_touch.forget_orphan(event.slot()) { return; }
                 if self.assist_touch.active() {
                     let point = self.assist_touch.last_point();
                     if let Some(card) = self.assist_touch.release(event.slot()) {
@@ -96,7 +98,7 @@ impl State {
                 }
             }
             InputEvent::TouchFrame { .. } => {
-                if self.assist_touch.active() { return; }
+                // Flush prior client events even if a chooser press began in the same frame.
                 if let Some(touch) = self.seat.get_touch() {
                     touch.frame(self);
                 }
@@ -298,6 +300,7 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
         if self.assist_pointer.active() {
             if button_state == ButtonState::Pressed { self.assist_pointer.extra(button); }
             else {
@@ -401,6 +404,7 @@ impl State {
     }
 
     fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
+        self.assist_touch.forget_orphan(slot);
         let Some(touch) = self.seat.get_touch() else {
             return;
         };

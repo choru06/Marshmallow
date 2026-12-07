@@ -729,7 +729,7 @@ impl State {
         }
     }
 
-    /// Source and destination overlays are purely visual; no input is grabbed.
+    /// Source and destination highlights remain available to keyboard users.
     pub fn snap_assist_preview(&self) -> Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)> {
         let selected = &self.valid_snap_assist()?.selected;
         Some((selected.source, selected.target))
@@ -741,10 +741,11 @@ impl State {
 
     /// Shell layers are above the chooser, so their input remains theirs.
     pub fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
+        let card = self.snap_assist_cards().iter().find(|card| snap_assist::contains(card.rect,point))?;
         if self.hit_test(point).is_some_and(|(hit, _, _)| matches!(hit, Hit::Layer(_) | Hit::Lock)) {
             return None;
         }
-        self.snap_assist_cards().iter().find(|card| snap_assist::contains(card.rect,point)).cloned()
+        Some(card.clone())
     }
 
     pub fn accept_assist_card(&mut self, card: Card<Window>) {

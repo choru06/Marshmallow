@@ -205,7 +205,11 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 info!("nested window closed");
                 state.loop_signal.stop();
             }
-            WinitEvent::Focus(false) => state.clear_snap_assist(),
+            WinitEvent::Focus(false) => {
+                state.clear_snap_assist();
+                state.assist_pointer.abandon();
+                state.assist_touch.abandon();
+            }
             WinitEvent::Focus(true) => {}
         })
         .map_err(|err| err.to_string())?;

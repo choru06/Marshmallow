@@ -131,11 +131,12 @@ pub fn cards<T: Clone + Eq>(choices: &[Suggestion<T>], selected: &Suggestion<T>)
 #[derive(Debug)]
 pub struct Pick<K, T> {
     held: Vec<K>,
+    orphaned: Vec<K>,
     card: Option<Card<T>>,
     last_point: Option<smithay::utils::Point<f64,Logical>>,
 }
 impl<K: Copy + Eq,T> Default for Pick<K,T> {
-    fn default() -> Self { Self { held:Vec::new(), card:None, last_point:None } }
+    fn default() -> Self { Self { held:Vec::new(), orphaned:Vec::new(), card:None, last_point:None } }
 }
 impl<K: Copy + Eq,T> Pick<K,T> {
     pub fn active(&self)->bool { !self.held.is_empty() }
@@ -158,7 +159,22 @@ impl<K: Copy + Eq,T> Pick<K,T> {
         if self.held.is_empty() { self.last_point=None; self.card.take() } else { None }
     }
     pub fn cancel(&mut self) { self.card=None; }
-    pub fn reset(&mut self) { self.held.clear(); self.card=None; self.last_point=None; }
+    /// A host focus loss may omit releases. Drain late releases without
+    /// trapping the next legitimate press of the same button/slot.
+    pub fn abandon(&mut self) {
+        for key in self.held.drain(..) {
+            if !self.orphaned.contains(&key) { self.orphaned.push(key); }
+        }
+        self.card=None;
+        self.last_point=None;
+    }
+    pub fn is_orphaned(&self,key:K)->bool { self.orphaned.contains(&key) }
+    pub fn forget_orphan(&mut self,key:K)->bool {
+        let Some(index)=self.orphaned.iter().position(|k| *k==key) else { return false; };
+        self.orphaned.remove(index);
+        true
+    }
+    pub fn reset(&mut self) { self.held.clear(); self.orphaned.clear(); self.card=None; self.last_point=None; }
 }
 
 #[cfg(test)]
@@ -204,6 +220,12 @@ mod tests {
         pick.motion((5.0,5.0).into());
         assert_eq!(pick.release(1),Some(card));
         assert!(!pick.active());
+        pick.begin(1,Card { choice:Suggestion {window:2,side:SnapSide::Left,target:r(0,0,100,100),source:r(0,0,100,100)},rect:r(0,0,100,100),selected:false },(5.0,5.0).into());
+        pick.abandon();
+        assert!(!pick.active());
+        assert!(pick.is_orphaned(1));
+        assert!(pick.forget_orphan(1));
+        assert!(!pick.forget_orphan(1));
     }
 
     #[test]
