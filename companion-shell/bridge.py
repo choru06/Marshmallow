@@ -2087,6 +2087,27 @@ def settings_modules():
             if any(os.path.isfile(os.path.join(root, "applications", mod + ".desktop")) for root in roots)]
 
 
+def plasma_capability_probes():
+    # Independent read-only calls to kglobalaccel and KWin. At login both
+    # services may be slow or not ready; overlap their bounded waits.
+    pending = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        shortcut_future = pool.submit(shortcut_names)
+        pairing_future = pool.submit(pairing_available)
+        try:
+            shortcuts = shortcut_future.result()
+        except (OSError, subprocess.SubprocessError):
+            shortcuts = []
+            pending.append("shortcuts")
+        except ValueError:
+            shortcuts = []
+        pairing = pairing_future.result()
+    # Keep the existing deterministic pending order regardless of completion.
+    if pairing is None:
+        pending.append("pairing")
+    return shortcuts, pairing, pending
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
@@ -2112,14 +2133,7 @@ def capabilities():
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.
     # "pending" lists probes that could not be answered yet, as opposed to a feature
     # that is absent, so the shell can ask again instead of hiding it for the session.
-    pending = []
-    try:
-        shortcuts = shortcut_names()
-    except (OSError, subprocess.SubprocessError):
-        shortcuts = []
-        pending.append("shortcuts")
-    except ValueError:
-        shortcuts = []
+    shortcuts, pairing, pending = plasma_capability_probes()
     # Same XDG rules as settings_modules(): empty means the default, relative entries are ignored.
     roots = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
     roots = [root for root in roots if os.path.isabs(root)]
@@ -2133,9 +2147,6 @@ def capabilities():
         ("lock", bool(shutil.which("loginctl"))),
         *((name, any(os.path.isfile(os.path.join(root, "dbus-1/services/org.kde.LogoutPrompt.service")) for root in roots))
           for name in ("logout", "reboot", "shutdown"))) if ready]
-    pairing = pairing_available()
-    if pairing is None:
-        pending.append("pairing")
     return {"shortcuts": [name for name in SHORTCUTS if name in shortcuts], "homeAction": home, "session": session,
             "capture": capture_available(),
             "modules": modules, "pairing": pairing is True, "notifications": notification_module,

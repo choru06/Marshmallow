@@ -650,6 +650,46 @@ class BridgeProtocolTests(unittest.TestCase):
             self.assertIs(capabilities["pairing"], False)
             self.assertEqual(capabilities["pending"], ["pairing"])
 
+    def test_plasma_capability_probes_overlap_without_changing_pending_order(self):
+        barrier = threading.Barrier(2)
+
+        def shortcuts():
+            barrier.wait(timeout=2)
+            raise subprocess.TimeoutExpired(["busctl"], 4)
+
+        def pairing():
+            barrier.wait(timeout=2)
+            return None
+
+        with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "0"}), \
+                patch.object(bridge, "shortcut_names", side_effect=shortcuts) as first, \
+                patch.object(bridge, "pairing_available", side_effect=pairing) as second, \
+                patch.object(bridge, "capture_available", return_value=False):
+            result = bridge.capabilities()
+        self.assertEqual(result["shortcuts"], [])
+        self.assertFalse(result["pairing"])
+        self.assertEqual(result["pending"], ["shortcuts", "pairing"])
+        first.assert_called_once_with()
+        second.assert_called_once_with()
+
+    def test_plasma_capability_probes_keep_absent_and_pending_distinct(self):
+        for outcome, expected in ((["Overview"], ["Overview"]), ([], []),
+                                  (OSError("missing"), []),
+                                  (subprocess.TimeoutExpired("busctl", 4), []),
+                                  (ValueError("invalid"), [])):
+            for pairing in (True, False, None):
+                with self.subTest(outcome=outcome, pairing=pairing), \
+                        patch.object(bridge, "shortcut_names",
+                                     side_effect=outcome if isinstance(outcome, Exception) else None,
+                                     return_value=outcome), \
+                        patch.object(bridge, "pairing_available", return_value=pairing):
+                    shortcuts, observed, pending = bridge.plasma_capability_probes()
+                self.assertEqual(shortcuts, expected)
+                self.assertIs(observed, pairing)
+                self.assertEqual(pending,
+                                 (["shortcuts"] if isinstance(outcome, (OSError, subprocess.SubprocessError)) else [])
+                                 + (["pairing"] if pairing is None else []))
+
     def test_pairing_probe_distinguishes_a_silent_kwin(self):
         with patch.dict(bridge.os.environ, {"WAYLAND_DISPLAY": "wayland-0", "DBUS_SESSION_BUS_ADDRESS": "unix:x"}), \
                 patch.object(bridge.importlib.util, "find_spec", return_value=object()):
