@@ -182,6 +182,16 @@ class FilesHost(AppHost):
     def rows(self):
         return self._rows
 
+    @Slot(str, result=int)
+    def visibleRowIndex(self, path):
+        """Resolve an exact path in the current filtered and sorted view."""
+        # Do not marshal the entire QVariantList into QML for one index.
+        if path:
+            for index, row in enumerate(self._rows):
+                if row['path'] == path:
+                    return index
+        return -1
+
     @Property(str, notify=snapshotChanged)
     def order(self):
         return self._order
