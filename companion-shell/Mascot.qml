@@ -25,6 +25,27 @@ Item {
     }
     readonly property color ink: "#493239"
     readonly property bool asleep: mood === "sleep"
+    readonly property bool happy: mood === "happy"
+    // Keep the character's own recognizable toasted-milk palette in every
+    // theme; the surrounding shell still uses the user's semantic colors.
+    readonly property bool highContrast: theme.highContrast === true
+    readonly property bool richFinish: !highContrast
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+    readonly property real gloss: finishStrength(theme.glossStrength, 0.6)
+    readonly property real texture: finishStrength(theme.textureStrength, 0.45)
+    function finishStrength(value, fallback) {
+        return typeof value === "number" && Number.isFinite(value)
+            ? Math.max(0, Math.min(100, value)) / 100 : fallback;
+    }
+    readonly property real lift: lively && presentationVisible
+        ? Math.max(0, cheerPhase) * Math.min(10, mascotMotion.travel * 0.6) : 0
+    // A stationary contact shadow gets wider and softer as the body rises.
+    function shadowPose(lift, scaleX) {
+        const altitude = Math.max(0, Math.min(1, lift / 12));
+        return {width: 68 * Math.max(0.85, Math.min(1.12, scaleX)) * (1 + 0.08 * altitude),
+            opacity: 0.55 - 0.30 * altitude};
+    }
+    readonly property var contactPose: shadowPose(lift, bodyScaleX)
     property bool blinking: false
     implicitWidth: 76
     implicitHeight: 60
@@ -105,101 +126,172 @@ Item {
         }
     }
 
+    // The original 76×60 artwork remains proportionate in compact empty
+    // states and larger previews. Scale the entire drawing, not individual
+    // facial coordinates, and keep the bottom contact point anchored.
     Item {
-        id: figure
-        anchors.fill: parent
-        transform: [
-            Translate { y: mascot.lively ? -Math.max(0, mascot.cheerPhase) * Math.min(10, mascotMotion.travel * 0.6) : 0 },
-            Scale {
-                origin.x: figure.width / 2
-                origin.y: figure.height
-                xScale: mascot.bodyScaleX
-                yScale: mascot.bodyScaleY
-            }
-        ]
+        id: artwork
+        objectName: "mascotArtwork"
+        width: 76
+        height: 60
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        transformOrigin: Item.Bottom
+        scale: Math.max(0, Math.min(mascot.width / width, mascot.height / height))
+        Accessible.ignored: true
+
         Rectangle {
+            objectName: "mascotContactShadow"
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
-            width: parent.width - 8
+            width: mascot.contactPose.width
             height: 5
             radius: 2.5
             color: "#E7A0AD"
-            opacity: 0.55
+            opacity: mascot.contactPose.opacity
+            visible: !mascot.highContrast
         }
-        Rectangle {
-            id: bodyShape
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: 2
-            width: parent.width - 4
-            height: parent.height - 6
-            topLeftRadius: height * 0.62
-            topRightRadius: height * 0.62
-            bottomLeftRadius: 14
-            bottomRightRadius: 14
-            color: "#FFF6EE"
-            border.width: 1.5
-            border.color: "#EFC3CB"
-            antialiasing: true
-        }
-        Repeater {
-            model: [-1, 1]
-            Item {
-                id: side
-                required property int modelData
-                x: bodyShape.x + bodyShape.width / 2 + modelData * 13 - 4
-                y: bodyShape.y + bodyShape.height * 0.52
-                // Eye: a dot when open, a short line when closed.
-                Rectangle {
-                    width: mascot.asleep || mascot.blinking ? 9 : 6
-                    height: mascot.asleep || mascot.blinking ? 2 : (mascot.mood === "happy" ? 8 : 7)
-                    x: (8 - width) / 2
-                    y: (8 - height) / 2
-                    radius: Math.min(width, height) / 2
-                    color: mascot.ink
-                    // The lid closes and opens instead of swapping shapes; off with ambient motion.
-                    Behavior on width {
-                        enabled: mascot.decorative
-                        NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+        Item {
+            id: figure
+            objectName: "mascotFigure"
+            anchors.fill: parent
+            transform: [
+                Translate { y: -mascot.lift },
+                Scale {
+                    origin.x: figure.width / 2
+                    origin.y: figure.height
+                    xScale: mascot.bodyScaleX
+                    yScale: mascot.bodyScaleY
+                }
+            ]
+            Rectangle {
+                id: bodyShape
+                objectName: "mascotBody"
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 2
+                width: parent.width - 4
+                height: parent.height - 6
+                topLeftRadius: height * 0.62
+                topRightRadius: height * 0.62
+                bottomLeftRadius: 14
+                bottomRightRadius: 14
+                color: "#FFF6EE"
+                border.width: mascot.highContrast ? 2 : 1.5
+                border.color: mascot.highContrast ? mascot.ink : "#EFC3CB"
+                gradient: mascot.richFinish && (mascot.gloss > 0 || mascot.texture > 0) ? toastedMilk : null
+                Gradient {
+                    id: toastedMilk
+                    GradientStop { position: 0; color: Qt.tint(bodyShape.color, Qt.rgba(1, 1, 1, 0.8 * mascot.gloss)) }
+                    GradientStop { position: 0.48; color: bodyShape.color }
+                    GradientStop { position: 0.76; color: Qt.tint(bodyShape.color, Qt.rgba(0.99, 0.84, 0.80, 0.4 * mascot.texture)) }
+                    GradientStop { position: 1; color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60, 0.50 * mascot.texture)) }
+                }
+                antialiasing: true
+            }
+            Repeater {
+                model: [-1, 1]
+                Item {
+                    id: side
+                    required property int modelData
+                    x: bodyShape.x + bodyShape.width / 2 + modelData * 13 - 4
+                    y: bodyShape.y + bodyShape.height * 0.52
+                    // Eye: a dot when open, a short line when closed.
+                    Rectangle {
+                        id: eye
+                        objectName: side.modelData < 0 ? "mascotLeftEye" : "mascotRightEye"
+                        readonly property real targetWidth: mascot.asleep || mascot.blinking ? 9 : 6
+                        readonly property real targetHeight: mascot.asleep || mascot.blinking ? 2 : (mascot.happy ? 8 : 7)
+                        width: targetWidth
+                        height: targetHeight
+                        x: (8 - width) / 2
+                        y: (8 - height) / 2
+                        radius: Math.min(width, height) / 2
+                        color: mascot.ink
+                        // A small catchlight is visible only in a genuinely open
+                        // eye, never as a white flash across a closed eyelid.
+                        Rectangle {
+                            objectName: side.modelData < 0 ? "mascotLeftCatchlight" : "mascotRightCatchlight"
+                            x: 1
+                            y: 1
+                            width: 2
+                            height: 2
+                            radius: 1
+                            color: "#FFF6EE"
+                            opacity: 0.9 * mascot.gloss
+                            visible: mascot.richFinish && !mascot.asleep && !mascot.blinking
+                                && eye.height >= 5 && opacity > 0
+                        }
+                        // Stop any in-flight blink dimensions when ambient motion
+                        // is disabled, not merely future Behavior animations.
+                        Connections {
+                            target: mascot
+                            function onDecorativeChanged() {
+                                if (!mascot.decorative) {
+                                    eye.width = Qt.binding(() => eye.targetWidth);
+                                    eye.height = Qt.binding(() => eye.targetHeight);
+                                }
+                            }
+                        }
+                        // The lid closes and opens instead of swapping shapes; off with ambient motion.
+                        Behavior on width {
+                            enabled: mascot.decorative
+                            NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+                        }
+                        Behavior on height {
+                            enabled: mascot.decorative
+                            NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+                        }
                     }
-                    Behavior on height {
-                        enabled: mascot.decorative
-                        NumberAnimation { duration: Math.round(mascotMotion.duration("press") * 0.5); easing.type: Easing.OutCubic }
+                    Rectangle {
+                        x: side.modelData * 8 - 2
+                        y: 9
+                        width: 11
+                        height: 6
+                        radius: 3
+                        color: mascot.happy ? "#F19BAF" : "#F5B8C4"
+                        opacity: mascot.highContrast ? 1 : mascot.happy ? 0.95 : mascot.asleep ? 0.55 : 0.8
                     }
                 }
+            }
+            Rectangle {
+                id: mouth
+                objectName: "mascotMouth"
+                anchors.horizontalCenter: bodyShape.horizontalCenter
+                y: bodyShape.y + bodyShape.height * 0.52 + 9
+                width: mascot.happy ? 12 : mascot.asleep ? 4 : 7
+                height: mascot.happy ? 8 : mascot.asleep ? 4 : 3
+                topLeftRadius: mascot.asleep ? 2 : 1.5
+                topRightRadius: topLeftRadius
+                bottomLeftRadius: height
+                bottomRightRadius: height
+                color: mascot.ink
+                antialiasing: true
                 Rectangle {
-                    x: side.modelData * 8 - 2
-                    y: 9
-                    width: 11
-                    height: 6
-                    radius: 3
+                    objectName: "mascotSmileHighlight"
+                    visible: mascot.happy && mascot.richFinish
+                    width: 5
+                    height: 2
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: 1
+                    radius: 1
                     color: "#F5B8C4"
-                    opacity: 0.8
                 }
             }
         }
-        Rectangle {
-            anchors.horizontalCenter: bodyShape.horizontalCenter
-            y: bodyShape.y + bodyShape.height * 0.52 + 9
-            width: mascot.mood === "happy" ? 11 : 7
-            height: mascot.mood === "happy" ? 6 : 3
-            topLeftRadius: 1.5
-            topRightRadius: 1.5
-            bottomLeftRadius: height
-            bottomRightRadius: height
-            color: mascot.ink
+        Text {
+            visible: mascot.asleep
+            x: parent.width - 12
+            // Drifts up with each breath; breathPhase rests at 0 whenever ambient motion is off.
+            y: -2 - (mascot.lively ? mascot.breathPhase * Math.min(3, mascotMotion.travel * 0.2) : 0)
+            text: "z"
+            color: mascot.theme.secondary
+            font.family: mascot.theme.fontFamily
+            font.pixelSize: 14
+            font.weight: Font.Bold
+            opacity: mascot.decorative && mascotMotion.fade ? 1 - mascot.breathPhase * 0.65 : 1
+            Accessible.ignored: true
         }
-    }
-    Text {
-        visible: mascot.asleep
-        x: parent.width - 12
-        // Drifts up with each breath; breathPhase rests at 0 whenever ambient motion is off.
-        y: -2 - (mascot.lively ? mascot.breathPhase * Math.min(3, mascotMotion.travel * 0.2) : 0)
-        text: "z"
-        color: mascot.theme.secondary
-        font.family: mascot.theme.fontFamily
-        font.pixelSize: 14
-        font.weight: Font.Bold
-        opacity: mascot.decorative && mascotMotion.fade ? 1 - mascot.breathPhase * 0.65 : 1
     }
 }
