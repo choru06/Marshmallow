@@ -18,8 +18,12 @@ var TRAILING_KEYS = ["r", "R", "rt", "s", "sw", "sg", "e", "f", "fr", "fa", "fq"
 // The leading consonant (초성) of each Hangul syllable, ignoring everything else:
 // "시스템 설정" → "ᄉᄉᄐᄉᄌ".
 function initials(text) {
+    const source = String(text || "");
+    // Most application metadata has no modern Hangul. Skip the JS loop
+    // when none of the code points that contribute initials are present.
+    if (!/[\u1100-\u1112\uac00-\ud7a3]/.test(source)) return "";
     let result = "";
-    for (const character of String(text || "")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST)
             result += String.fromCharCode(LEADING_FIRST + Math.floor((code - HANGUL_FIRST) / 588));
@@ -39,8 +43,12 @@ function isInitialsQuery(query) {
 // on: "ㄹㅑㄱㄷ래ㅌ" or "략ㄷ랱" → "firefox", "ㅊㅐㅇㄷ" → "code". Other characters
 // are kept. Returns "" when the text contains no Hangul at all.
 function keyboardText(text) {
+    const source = String(text || "").normalize("NFKC");
+    // Test after normalization: compatibility jamo and enclosed Hangul
+    // can become modern syllables or jamo even if the input has none.
+    if (!/[\u1100-\u1112\u1161-\u1175\u11a8-\u11c2\uac00-\ud7a3]/.test(source)) return "";
     let result = "", hangul = false;
-    for (const character of String(text || "").normalize("NFKC")) {
+    for (const character of source) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST) {
             const offset = code - HANGUL_FIRST;
