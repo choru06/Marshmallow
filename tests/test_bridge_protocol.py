@@ -1140,11 +1140,11 @@ class NetworkAddressTests(unittest.TestCase):
         with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
                 patch.object(bridge, "output", return_value=json.dumps(data)) as output:
             self.assertEqual(bridge.main(["network-addresses"]), {"interfaces": [
-                {"name": "enp2s0", "addresses": [
+                {"name": "enp2s0", "linkState": "unknown", "addresses": [
                     {"family": 4, "address": "192.0.2.5", "prefix": 24},
                     {"family": 6, "address": "2001:db8::5", "prefix": 64},
                     {"family": 6, "address": "fe80::1", "prefix": 64}]},
-                {"name": "wg0", "addresses": []}]})
+                {"name": "wg0", "linkState": "unknown", "addresses": []}]})
             output.assert_called_once_with(["ip", "-j", "address", "show", "up"], timeout=3)
 
     def test_network_addresses_distinguish_empty_unsupported_and_failed(self):
@@ -1168,6 +1168,25 @@ class NetworkAddressTests(unittest.TestCase):
                 with self.assertRaises(bridge.BridgeError) as failure:
                     bridge.main(["network-addresses"])
                 self.assertEqual(failure.exception.code, "network-unconfirmed")
+
+
+    def test_network_link_state_is_independent_of_assigned_addresses(self):
+        data = [
+            {"ifname": "eth0", "flags": ["UP", "NO-CARRIER"], "operstate": "DOWN", "addr_info": [
+                {"family": "inet", "local": "192.0.2.5", "prefixlen": 24, "scope": "global"}]},
+            {"ifname": "wlan0", "flags": ["UP", "LOWER_UP"], "operstate": "UP", "addr_info": []},
+            {"ifname": "wg0", "flags": ["UP", "LOWER_UP"], "operstate": "UNKNOWN", "addr_info": []},
+            {"ifname": "vlan0", "flags": ["UP"], "operstate": "LOWERLAYERDOWN", "addr_info": []},
+            {"ifname": "wlan1", "flags": ["UP"], "operstate": "DORMANT", "addr_info": []},
+            {"ifname": "future0", "flags": ["UP"], "operstate": "FUTURE", "addr_info": []},
+        ]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", return_value=json.dumps(data)):
+            rows = bridge.main(["network-addresses"])["interfaces"]
+        self.assertEqual({row["name"]: row.get("linkState") for row in rows}, {
+            "eth0": "down", "wlan0": "up", "wg0": "unknown", "vlan0": "down",
+            "wlan1": "pending", "future0": "unknown"})
+        self.assertEqual(rows[0]["addresses"][0]["address"], "192.0.2.5")
 
 
 if __name__ == "__main__":
