@@ -63,6 +63,20 @@ MallowWindow {
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
+    function toggleViewMode() {
+        // Capture a visible row, not the selected row (which may be far
+        // outside the viewport after scrolling through a large folder).
+        listing.cancelFlick()
+        const index = listing.indexAt(listing.contentX + Math.min(listing.cellWidth, listing.width) / 2,
+                                      listing.contentY + Math.min(listing.cellHeight, listing.height) / 2)
+        const previous = gridMode
+        host.setGridMode(!previous)
+        if (gridMode === previous || index < 0 || index >= listing.count) return
+        // Apply the new cell geometry before anchoring the same model row.
+        // positionViewAtIndex does not change currentIndex or the selection.
+        listing.forceLayout()
+        listing.positionViewAtIndex(index, GridView.Beginning)
+    }
     function changeOrder(order) {
         // A row index can refer to a different file after reordering.
         const path = selectedPath
@@ -359,7 +373,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
-                onClicked: root.host.setGridMode(!root.gridMode)
+                onClicked: root.toggleViewMode()
             }
         }
         MallowSwitch {
