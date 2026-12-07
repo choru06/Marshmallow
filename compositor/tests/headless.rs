@@ -808,7 +808,10 @@ fn nested_overview_search_and_workspace_move() {
     // window receives focus, and the active workspace has not changed.
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "management overview", |c| c.keyboard_focus.is_none());
-    xdo(&["key", "ctrl+m"]);
+    // Click the first card's minus button (1280x800, scale 1).
+    // The same rect is used by rendering and input, not the card body.
+    xdo(&["mousemove", "--window", id, "564", "236"]);
+    xdo(&["click", "1"]);
     thread::sleep(Duration::from_millis(100));
     queue.roundtrip(&mut client).expect("minimize in overview");
     assert!(client.keyboard_focus.is_none());
@@ -830,7 +833,8 @@ fn nested_overview_search_and_workspace_move() {
     // A single close command, even after a delay, must not send xdg close.
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "close overview", |c| c.keyboard_focus.is_none());
-    xdo(&["key", "ctrl+q"]);
+    xdo(&["mousemove", "--window", id, "604", "236"]);
+    xdo(&["click", "1"]);
     thread::sleep(Duration::from_millis(150));
     queue.roundtrip(&mut client).expect("armed close");
     assert!(client.close_requests.is_empty());

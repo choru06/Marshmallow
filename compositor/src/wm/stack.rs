@@ -274,6 +274,21 @@ mod tests {
     }
 
     #[test]
+    fn overview_management_of_hidden_workspace_preserves_active_workspace() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.move_to_workspace(&2, 5));
+        assert!(stack.minimize(&2));
+        assert!(stack.is_minimized(&2));
+        assert!(stack.restore(&2));
+        assert!(!stack.is_minimized(&2));
+        assert_eq!(stack.workspace_of(&2), Some(5));
+        assert_eq!(stack.active_workspace(), 1);
+        assert_eq!(visible(&stack), vec![1, 3]);
+        assert!(stack.switch_workspace(5));
+        assert_eq!(visible(&stack), vec![2]);
+    }
+
+    #[test]
     fn overview_move_preserves_minimized_and_does_not_follow() {
         let mut stack = stack_of(&[1, 2, 3]);
         assert!(stack.minimize(&2));

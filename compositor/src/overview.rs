@@ -250,7 +250,10 @@ impl<T> Overview<T> {
     /// Two distinct presses of the same control are required. Any change
     /// in the result mapping invalidates this index before it can be reused.
     pub fn request_close(&mut self, index: usize) -> Option<CloseDecision> {
-        self.entry(index)?;
+        if self.entry(index).is_none() {
+            self.disarm_close();
+            return None;
+        }
         self.selected = index;
         if self.armed_close.take() == Some(index) {
             Some(CloseDecision::Send)
@@ -893,7 +896,9 @@ mod tests {
         assert_eq!(view.request_close(2), Some(CloseDecision::Arm));
         assert_eq!(view.request_close(2), Some(CloseDecision::Send));
         assert_eq!(view.armed_close, None);
+        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
         assert_eq!(view.request_close(99), None);
+        assert_eq!(view.armed_close, None);
         assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
         view.step(false);
         assert_eq!(view.armed_close, None);
