@@ -384,8 +384,8 @@ def edit_copy(filename, kind, rectangle=None, expected=None):
                         import io
                         width, height = image.size
                         image.thumbnail((320, 320))
-                        clean = Image.new("RGBA", image.size)
-                        clean.paste(image.convert("RGBA"))
+                        clean = image.convert("RGBA")
+                        clean.info.clear()
                         data = io.BytesIO()
                         clean.save(data, format="PNG")
                         if data.tell() > 512 * 1024:
@@ -402,9 +402,11 @@ def edit_copy(filename, kind, rectangle=None, expected=None):
                         else:
                             direction = Image.Transpose.ROTATE_90 if kind == "rotate-left" else Image.Transpose.ROTATE_270
                             edited = image.transpose(direction)
-                        # Preserve pixels and alpha but not the source metadata.
-                        clean = Image.new("RGBA", edited.size)
-                        clean.paste(edited.convert("RGBA"))
+                        # convert returns an independent pixel buffer, even for
+                        # RGBA input. Drop source metadata without allocating
+                        # and copying another full-size image.
+                        clean = edited.convert("RGBA")
+                        clean.info.clear()
                         if kind in ("redact", "outline"):
                             box = mark_rectangle(rectangle, clean.size)
                             if kind == "redact":
