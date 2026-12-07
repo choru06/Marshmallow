@@ -289,7 +289,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(kind, b'IDAT')
         decoded = zlib.decompress(out[pos + 8:pos + 8 + length])
         self.assertEqual(decoded, (b'\0' + bytes((32, 96, 192, 128)) * 1024) * 1024)
-        slow = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 3, 2, 8, 0, 0, 0))
+        slow = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 3, 2, 8, 0, 0, 0, 0))
                 + chunk(b'IDAT', zlib.compress(b'\0abc\x03def')) + chunk(b'IEND', b''))
         with patch('apps.native.files_png_preview.SLOW_FILTER_LIMIT', 2):
             with self.assertRaisesRegex(ValueError, 'filter work limit'):
