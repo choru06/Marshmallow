@@ -99,9 +99,9 @@ class UEFITests(unittest.TestCase):
         path = store.root / (row["id"] + ".json")
         data = json.loads(path.read_text())
         data["version"] = 1
-        for key in ("code_identity", "vars_identity"):
+        for key in ("code_identity", "vars_identity", "tpm_identity"):
             del data[key]
-        for key in ("firmware", "firmware_code", "firmware_vars"):
+        for key in ("firmware", "firmware_code", "firmware_vars", "tpm_state"):
             del data["request"][key]
         path.write_text(json.dumps(data))
         before = path.read_bytes()

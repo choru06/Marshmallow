@@ -129,6 +129,59 @@ class QmlTests(unittest.TestCase):
                 QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_compat_tpm_plan_does_not_start_sidecar(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "engine"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            iso = root / "boot.iso"
+            iso.write_bytes(bytes(4096))
+            code = root / "code.fd"
+            code.write_bytes(bytes(1966080))
+            variables = root / "vars.fd"
+            variables.write_bytes(bytes(131072))
+            variables.chmod(0o600)
+            state = root / "tpm"
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
+                    "apps.native.compat_host.vm_status", return_value={"status": "command-found",
+                        "kvm": "unavailable", "swtpm": "command-found"}), patch(
+                    "apps.native.compat_host.make_vm_plan", side_effect=lambda req: make_vm_plan(
+                        req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False)), patch(
+                    "apps.compat.tpm.os.geteuid", return_value=1000), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertTrue(self.host.createVMTpm(str(state)))
+                settled()
+                self.assertTrue(self.host.prepareVM("", str(iso), 2048, 2, "tcg", False,
+                                                    "uefi", str(code), str(variables), str(state)))
+                settled()
+                self.assertTrue(self.host.vmInfo["plan"]["tpm"]["enabled"])
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertEqual(list(state.iterdir()), [])
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_saved_vm_reopens_and_never_launches_without_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

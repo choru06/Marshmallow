@@ -25,7 +25,7 @@ class TPMTests(unittest.TestCase):
         self.iso.write_bytes(bytes(4096))
         self.code = self.root / "code.fd"
         self.vars = self.root / "vars.fd"
-        self.code.write_bytes(bytes(2 * 1024 * 1024))
+        self.code.write_bytes(bytes(1966080))
         self.vars.write_bytes(bytes(128 * 1024))
         self.vars.chmod(0o600)
 
@@ -86,10 +86,24 @@ class TPMTests(unittest.TestCase):
     def test_failed_sidecar_does_not_yield_socket(self):
         with state_fd(str(self.state)) as (_, snapshot):
             pass
-        with patch("apps.compat.tpm.subprocess.Popen", side_effect=OSError("fixture")):
+        with patch("apps.compat.tpm.os.geteuid", return_value=1000), patch(
+                "apps.compat.tpm.subprocess.Popen", side_effect=OSError("fixture")):
             with self.assertRaises(ValueError):
                 with tpm_session(str(self.binary), str(self.state), snapshot):
                     self.fail("QEMU must not start")
+
+
+    def test_readiness_failure_reaps_owned_child(self):
+        with state_fd(str(self.state)) as (_, snapshot):
+            pass
+        with patch("apps.compat.tpm.os.geteuid", return_value=1000), patch(
+                "apps.compat.tpm.subprocess.Popen") as spawn, patch(
+                "apps.compat.tpm.wait_socket", side_effect=ValueError("not ready")), patch(
+                "apps.compat.tpm.stop_child") as stop:
+            with self.assertRaises(ValueError):
+                with tpm_session(str(self.binary), str(self.state), snapshot):
+                    self.fail("QEMU must not start")
+            stop.assert_called_once_with(spawn.return_value)
 
 
 if __name__ == "__main__":

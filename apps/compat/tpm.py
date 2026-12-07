@@ -139,14 +139,10 @@ def tpm_session(binary, state, expected, binary_expected=None):
                     cwd=f"/proc/self/fd/{fd}", pass_fds=(fd,), shell=False,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 wait_socket(process, socket)
+                yield str(socket)
             except OSError as exc:
                 raise CompatError("swtpm을 시작하지 못했습니다.") from exc
             finally:
-                # If startup fails, reap the owned child before removing socket.
-                if process is not None and not socket.is_socket():
-                    stop_child(process)
-            try:
-                yield str(socket)
-            finally:
+                # Includes failure after the socket appeared but before readiness.
                 if process is not None:
                     stop_child(process)
