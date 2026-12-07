@@ -10,6 +10,9 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
+    property string refreshSelectionPath: ""
+    readonly property bool automaticRefreshBlocked: previewDialog.visible || nameDialog.visible || moveDialog.visible
+    onAutomaticRefreshBlockedChanged: host.setAutoRefreshBlocked(automaticRefreshBlocked)
     readonly property bool thumbnailsEnabled: root.visible && listing.visible && gridMode
         && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
     function scheduleThumbnails() {
@@ -326,6 +329,18 @@ MallowWindow {
         function onSnapshotChanged() {
             listing.currentIndex = -1
             root.scheduleThumbnails()
+        }
+        function onAutoRefreshApplying() {
+            const path = root.selectedPath
+            root.refreshSelectionPath = root.host.retainsRefreshSelection(path) ? path : ""
+        }
+        function onAutoRefreshApplied() {
+            listing.forceLayout()
+            const path = root.refreshSelectionPath
+            const index = path ? root.host.rows.findIndex(row => row.path === path) : -1
+            listing.currentIndex = index
+            if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+            root.refreshSelectionPath = ""
         }
         function onActiveTabChanged() {
             root.closeTools()
