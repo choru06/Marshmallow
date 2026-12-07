@@ -152,10 +152,10 @@ class SnapshotTests(unittest.TestCase):
         self.assert_noop_preserves(name, raw)
         changed = raw.replace(b'"Mint"', b'"Cream"', 1)
         self.path.write_bytes(changed)
-        with self.assertRaisesRegex(ValueError, 'size outside limit'):
-            self.store.preview(name, ['appearance'])
-        self.assertEqual(self.path.read_bytes(), changed)
-        self.assertEqual(len(self.store.list()), 1)
+        preview = self.store.preview(name, ['appearance'])
+        self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(len(self.store.list()), 2)
 
     def test_noop_still_rejects_stale_token_and_invalid_selected_values(self):
         name = self.store.create()
@@ -171,13 +171,24 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid selected field'):
             self.store.preview(invalid, ['accessibility'])
 
-    def test_untouched_precision_loss_refused(self):
+    def test_untouched_precision_and_format_preserved(self):
         name = self.store.create()
         raw = b'{"schemaVersion":5,"flavour":"Cream","unknown":0.1234567890123456789}'
         self.path.write_bytes(raw)
-        with self.assertRaisesRegex(ValueError, 'precision'):
-            self.store.preview(name, ['appearance'])
-        self.assertEqual(self.path.read_bytes(), raw)
+        preview = self.store.preview(name, ['appearance'])
+        self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw.replace(b'"Cream"', b'"Mint"'))
+
+
+    def test_missing_field_and_escaped_key_preserve_nested_values(self):
+        name = self.store.create()
+        raw = br' { "schemaVersion":5, "fl\u0061vour" : "Cream", "unknown":{"flavour":"Cream","list":[1e-400, "}", ","]} } ' + b'\n'
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance', 'accessibility'])
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        self.store.restore(name, ['appearance', 'accessibility'], preview['token'])
+        expected = raw.replace(b'"Cream"', b'"Mint"', 1).replace(b'} \n', b',"reducedMotion":true,"textScale":1.1} \n')
+        self.assertEqual(self.path.read_bytes(), expected)
 
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)

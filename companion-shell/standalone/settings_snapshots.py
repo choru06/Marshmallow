@@ -3,7 +3,6 @@
 """Offline, explicit settings snapshots and selective restoration."""
 import argparse
 from contextlib import contextmanager
-from decimal import Decimal
 import hashlib
 import hmac
 import json
@@ -61,6 +60,39 @@ def parse(raw):
     if not isinstance(value, dict) or type(value.get('schemaVersion')) is not int or value['schemaVersion'] != SCHEMA:
         raise ValueError('only schemaVersion 5 is supported')
     return value
+
+
+def _replace_fields(raw, changed, saved):
+    """Replace only selected top-level values in already validated JSON."""
+    text = raw.decode('utf-8')
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r'[ \t\r\n]*')
+    def skip(index):
+        return whitespace.match(text, index).end()
+
+    index = skip(skip(0) + 1)
+    start = 0
+    parts = []
+    pending = set(changed)
+    while text[index] != '}':
+        key, end = decoder.raw_decode(text, index)
+        value_start = skip(skip(end) + 1)
+        _, value_end = decoder.raw_decode(text, value_start)
+        if key in pending:
+            parts.extend((text[start:value_start], json.dumps(saved[key], ensure_ascii=True, allow_nan=False)))
+            start = value_end
+            pending.remove(key)
+        index = skip(value_end)
+        if text[index] == '}':
+            break
+        index = skip(index + 1)
+    parts.append(text[start:index])
+    # schemaVersion guarantees a nonempty object. Append missing selected
+    # fields before its closing brace, without rewriting existing members.
+    for key in sorted(pending):
+        parts.extend((',', json.dumps(key), ':', json.dumps(saved[key], ensure_ascii=True, allow_nan=False)))
+    parts.append(text[index:])
+    return ''.join(parts).encode('utf-8')
 
 
 def _valid(key, value):
@@ -218,7 +250,6 @@ class Store:
                     raise ValueError('invalid selected field: ' + key)
                 if key not in current or type(current[key]) != type(saved[key]) or current[key] != saved[key]:
                     changed.append(key)
-                    current[key] = saved[key]
         token = hashlib.sha256(json.dumps([name, sorted(groups), hashlib.sha256(raw).hexdigest(),
                                            hashlib.sha256(source).hexdigest()]).encode('ascii')).hexdigest()
         plan = {'changed': sorted(changed), 'token': token}
@@ -226,13 +257,8 @@ class Store:
             # A no-op publishes nothing. Do not reject original bytes just
             # because re-encoding would expand them or round a number.
             return plan, raw, stamp, raw
-        payload = json.dumps(current, ensure_ascii=True, allow_nan=False, indent=2).encode('ascii') + b'\n'
+        payload = _replace_fields(raw, changed, saved)
         parse(payload)
-        # Do not silently round untouched JSON numbers through Python floats.
-        exact_before = json.loads(raw, parse_float=Decimal)
-        exact_after = json.loads(payload, parse_float=Decimal)
-        if any(key not in changed and value != exact_after[key] for key, value in exact_before.items()):
-            raise ValueError('untouched setting would lose numeric precision')
         return plan, raw, stamp, payload
 
     def preview(self, name, groups):
