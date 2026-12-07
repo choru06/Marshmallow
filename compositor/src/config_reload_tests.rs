@@ -90,13 +90,11 @@ fn regular_config_symlinks_remain_supported() {
 
 #[test]
 fn fifo_config_does_not_wait_for_a_writer() {
+    use smithay::reexports::rustix::fs::{mkfifoat, Mode, CWD};
+
     let file = ConfigFile::new(b"");
     let fifo = file.directory.join("pipe.toml");
-    smithay::reexports::rustix::fs::mkfifo(
-        &fifo,
-        smithay::reexports::rustix::fs::Mode::RUSR
-            | smithay::reexports::rustix::fs::Mode::WUSR,
-    ).unwrap();
+    mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let _ = sender.send(load(&fifo));

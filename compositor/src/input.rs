@@ -368,7 +368,7 @@ mod activation_tests {
         let mut app = server.connect();
         let target = server.window(&mut app, 300, 200);
         server.state.activate_window(&source.window);
-        server.state.on_key(38.into(), KeyState::Pressed, 1);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
         server.roundtrip(&mut launcher);
         let serial = launcher.data.keyboard_keys.last().expect("delivered key press").0;
         let token = token_for(&mut server, &mut launcher, serial, None);
@@ -413,7 +413,7 @@ mod activation_tests {
         let mut client = server.connect();
         let target = server.window(&mut client, 300, 200);
         let source = server.window(&mut client, 300, 200);
-        server.state.on_key(38.into(), KeyState::Pressed, 1);
+        server.state.on_key(38u32.into(), KeyState::Pressed, 1);
         server.roundtrip(&mut client);
         let serial = client.data.keyboard_keys.last().expect("delivered key").0;
         let token = token_for(&mut server, &mut client, serial, Some(&source.surface));

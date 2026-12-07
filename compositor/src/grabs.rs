@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn final_resize_anchor_survives_older_commits_across_serial_wrap() {
-        let initial = Rectangle::from_loc_and_size((30, 40), (300, 200));
+        let initial = Rectangle::new((30, 40).into(), (300, 200).into());
         let edges = Edges { left: true, ..Edges::default() };
         let mut progress = ResizeState::WaitingForLastCommit {
             edges, initial, started: (u32::MAX - 2).into(), finished: 2.into(),
@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_newer_configure_commit_also_finishes_the_resize_anchor() {
-        let initial = Rectangle::from_loc_and_size((30, 40), (300, 200));
+        let initial = Rectangle::new((30, 40).into(), (300, 200).into());
         let edges = Edges { top: true, ..Edges::default() };
         let mut progress = ResizeState::WaitingForLastCommit {
             edges, initial, started: 10.into(), finished: 20.into(),
