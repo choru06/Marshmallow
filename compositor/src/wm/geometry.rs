@@ -1090,6 +1090,46 @@ pub fn strip_drop_target(sides: &[SnapSide], width: i32, source: usize, center: 
     Some(target)
 }
 
+/// Compositor-only feedback for a validated insertion. The ghost is an
+/// outline of the dragged cell, not a copy of its client surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StripDragPreview {
+    pub ghost: Rectangle<i32, Logical>,
+    pub marker: Option<Rectangle<i32, Logical>>,
+}
+
+pub fn strip_drag_preview(area: Rectangle<i32, Logical>, sides: &[SnapSide], source: usize, target: usize, offset: i32, center: f64) -> Option<StripDragPreview> {
+    let (before, after) = strip_scroll_bounds(sides, area.size.w)?;
+    if source >= sides.len() || target >= sides.len() || !center.is_finite()
+        || offset > before || offset < -after || area.size.h <= 0 { return None; }
+    let tile = snap_rect(area, sides[source], SizeLimits::default())?;
+    let left = i64::from(area.loc.x);
+    let right = left + i64::from(area.size.w);
+    i32::try_from(right).ok()?;
+    i32::try_from(i64::from(area.loc.y) + i64::from(area.size.h)).ok()?;
+    // center is output-local, prior to the temporary scroll translation.
+    let ghost_left = (center - f64::from(tile.size.w) / 2.0).round();
+    let ghost_right = ghost_left + f64::from(tile.size.w);
+    let x = (ghost_left + left as f64).max(left as f64).min(right as f64) as i64;
+    let end = (ghost_right + left as f64).max(left as f64).min(right as f64) as i64;
+    if end <= x { return None; }
+    let ghost = Rectangle::new((i32::try_from(x).ok()?, area.loc.y).into(),
+        (i32::try_from(end - x).ok()?, area.size.h).into());
+    let marker = if source == target { None } else {
+        // An insertion to the right lands after the target's old cell;
+        // to the left, before it. Use the same rounded scroll as rendering.
+        let target_rect = snap_rect(area, sides[target], SizeLimits::default())?;
+        let edge = i64::from(target_rect.loc.x) + i64::from(offset)
+            + if target > source { i64::from(target_rect.size.w) } else { 0 };
+        let thickness = i64::from(area.size.w.min(6));
+        let x = (edge - thickness / 2).clamp(left, right - thickness);
+        let inset = (area.size.h / 4).min(12);
+        Some(Rectangle::new((i32::try_from(x).ok()?, area.loc.y.checked_add(inset)?).into(),
+            (i32::try_from(thickness).ok()?, area.size.h - 2 * inset).into()))
+    };
+    Some(StripDragPreview { ghost, marker })
+}
+
 pub fn strip_insert_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, target: usize, columns: u8, scroll: i32) -> Option<Vec<SnapSide>> {
     let old_scroll = strip_scroll_origin(sides.first().copied());
     if viewport_strip_plan(area, limits, weights, source, columns, old_scroll)?.as_slice() != sides
@@ -1670,6 +1710,41 @@ mod tests {
         }
         assert!(resize.choice(f64::NAN, edge).is_none());
         assert!(strip_resize_plan(area, &limits, &weights, &sides, 0, 2, (100.0, 100.0).into()).is_none());
+    }
+
+    #[test]
+    fn strip_drag_preview_marks_exact_insertion_side_and_clips_to_usable_area() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
+        let sides = viewport_strip_plan(area, &limits, &weights, 1, 2, 200).unwrap();
+        let right = strip_drag_preview(area, &sides, 1, 2, -200, 800.0).unwrap();
+        assert_eq!(right.ghost, rect(510, 20, 450, 600));
+        assert_eq!(right.marker, Some(rect(954, 32, 6, 576)));
+        let left = strip_drag_preview(area, &sides, 1, 0, 200, 100.0).unwrap();
+        assert_eq!(left.ghost, rect(-40, 20, 350, 600));
+        assert_eq!(left.marker, Some(rect(-40, 32, 6, 576)));
+        let no_op = strip_drag_preview(area, &sides, 1, 1, 0, 500.0).unwrap();
+        assert_eq!(no_op.marker, None);
+        assert!(strip_drag_preview(area, &sides, 1, 4, 0, 500.0).is_none());
+        assert!(strip_drag_preview(area, &sides, 1, 0, 201, 500.0).is_none());
+        assert!(strip_drag_preview(area, &sides, 1, 0, 0, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn strip_drag_preview_tracks_scrolled_boundary_instead_of_final_layout() {
+        let area = rect(0, 0, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
+        let sides = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        for offset in [-200, -300, -400, -500] {
+            let target = strip_drop_target(&sides, 1000, 0, 1000.0 - f64::from(offset)).unwrap();
+            assert_eq!(target, 1 + usize::from(offset <= -300));
+            let preview = strip_drag_preview(area, &sides, 0, target, offset, 800.0).unwrap();
+            let gap = (target as i32 + 1) * 500 + offset;
+            assert_eq!(preview.marker.unwrap().loc.x, (gap - 3).clamp(0, 994));
+            assert_eq!(preview.ghost, rect(550, 0, 450, 600));
+        }
     }
 
     #[test]
