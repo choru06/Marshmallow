@@ -32,6 +32,14 @@ use crate::{
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
+/// A discarded contact cannot leak a late release into the next client.
+/// A fresh down event with the same identifier begins a new transaction.
+fn consume_discarded<T: PartialEq>(discarded: &mut Vec<T>, id: T, pressed: bool) -> bool {
+    let Some(index) = discarded.iter().position(|old| old == &id) else { return false; };
+    discarded.swap_remove(index);
+    !pressed
+}
+
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.validate_overview();
@@ -53,6 +61,7 @@ impl State {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 let slot = event.slot();
+                self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
                     if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
                         self.overview_touch_press = Some((slot, OverviewPress::new(self.overview_hit(location), location)));
@@ -67,6 +76,7 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
+                if self.discarded_overview_touches.contains(&event.slot()) { return; }
                 if self.overview_touches.contains(&event.slot()) {
                     if let Some((slot, mut press)) = self.overview_touch_press.filter(|(slot, _)| *slot == event.slot()) {
                         press.advance(location, self.overview_hit(location));
@@ -89,6 +99,7 @@ impl State {
                 }
             }
             InputEvent::TouchUp { event } => {
+                if consume_discarded(&mut self.discarded_overview_touches, event.slot(), false) { return; }
                 if self.overview_touches.contains(&event.slot()) {
                     self.overview_touches.retain(|slot| *slot != event.slot());
                     if let Some((_, press)) = self.overview_touch_press.take().filter(|(slot, _)| *slot == event.slot()) {
@@ -114,6 +125,7 @@ impl State {
             }
             InputEvent::TouchCancel { .. } => {
                 self.overview_touches.clear();
+                self.discarded_overview_touches.clear();
                 self.cancel_overview_press();
                 if let Some(touch) = self.seat.get_touch() {
                     touch.cancel(self);
@@ -125,10 +137,39 @@ impl State {
         }
     }
 
+    /// Winit drops synthetic keyboard events on focus change. Release the
+    /// internal XKB state before restoring Overview's client focus, and
+    /// retain ownership of any consumed pointer/touch releases that arrive late.
+    pub fn host_focus_lost(&mut self) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            for key in keyboard.pressed_keys() {
+                self.on_key(key, KeyState::Released, time);
+            }
+        }
+        self.suppressed_keys.clear();
+        for button in self.overview_buttons.drain(..) {
+            if !self.discarded_overview_buttons.contains(&button) {
+                self.discarded_overview_buttons.push(button);
+            }
+        }
+        for slot in self.overview_touches.drain(..) {
+            if !self.discarded_overview_touches.contains(&slot) {
+                self.discarded_overview_touches.push(slot);
+            }
+        }
+        self.close_overview();
+    }
+
     fn on_key(&mut self, keycode: smithay::input::keyboard::Keycode, key_state: KeyState, time: u32) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
+        // A release after host focus reset must not be forwarded a second time.
+        if key_state == KeyState::Released && !keyboard.pressed_keys().contains(&keycode) {
+            self.suppressed_keys.retain(|key| *key != keycode);
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
@@ -334,6 +375,9 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if consume_discarded(&mut self.discarded_overview_buttons, button, button_state == ButtonState::Pressed) {
+            return;
+        }
         if button_state == ButtonState::Released && self.overview_buttons.contains(&button) {
             self.overview_buttons.retain(|b| *b != button);
             if let Some((_, mut press)) = self.overview_pointer_press.take().filter(|(b, _)| *b == button) {
@@ -446,5 +490,21 @@ impl State {
                 time,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::consume_discarded;
+
+    #[test]
+    fn discarded_contact_release_is_consumed_but_fresh_press_is_not() {
+        let mut discarded = vec![1u32, 2, 3];
+        assert!(consume_discarded(&mut discarded, 2, false));
+        assert!(!consume_discarded(&mut discarded, 2, false));
+        assert!(!consume_discarded(&mut discarded, 1, true));
+        assert!(!discarded.contains(&1));
+        assert!(discarded.contains(&3));
+        assert!(!consume_discarded(&mut discarded, 9, false));
     }
 }

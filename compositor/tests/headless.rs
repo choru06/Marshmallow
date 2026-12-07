@@ -174,6 +174,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    keyboard_keys: Vec<u32>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -261,6 +262,7 @@ impl Dispatch<WlKeyboard, ()> for Client {
         match event {
             wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface),
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
+            wl_keyboard::Event::Key { key, .. } => state.keyboard_keys.push(key),
             _ => {}
         }
     }
@@ -696,6 +698,79 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
     assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
     assert_ne!(image.pixel(50, 100), [255, 0, 0, 255], "hidden window must not be mapped");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Drive the real winit input path on a private Xvfb display, not the
+/// virtual-keyboard protocol (which intentionally bypasses local bindings).
+/// Run explicitly with xvfb-run and xdotool; never inject input into a user's
+/// live desktop during the ordinary cargo test suite.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_search_and_workspace_move() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "Blender Character");
+    map_toplevel(&mut queue, &mut client, &first, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "first focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    let second = create_toplevel(&client, &qh, "Krita Painting");
+    map_toplevel(&mut queue, &mut client, &second, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "second focus", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success(), "nested window not found");
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested X11 window");
+    assert!(ids.next().is_none(), "test must use a private display");
+    let xdo = |args: &[&str]| {
+        let status = Command::new("xdotool").args(args).status().expect("xdotool");
+        assert!(status.success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    xdo(&["key", "--clearmodifiers", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview removes keyboard focus", |c| c.keyboard_focus.is_none());
+    client.keyboard_keys.clear();
+
+    // Move the search result while browsing across workspaces. Verify the
+    // compositor's actual protocol membership, not just its pure model.
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    xdo(&["key", "ctrl+shift+3"]);
+    wait_until(&mut queue, &mut client, "overview move exits and restores focus", |c|
+        c.keyboard_focus.as_ref() == Some(&second.surface));
+    wait_until(&mut queue, &mut client, "membership changed", |c|
+        c.membership_rows.values().any(|&workspace| workspace == 3));
+    assert_eq!(client.membership_rows.values().filter(|&&workspace| workspace == 3).count(), 1);
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "second overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "3"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "select moved window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "third overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "no-such-window"]);
+    xdo(&["key", "Return"]);
+    // Roundtrips after a short input-settle period prove the empty query
+    // did not activate a window or switch to an empty workspace.
+    thread::sleep(Duration::from_millis(150));
+    queue.roundtrip(&mut client).expect("empty search roundtrip");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape", "Escape"]);
+    wait_until(&mut queue, &mut client, "cancel search and overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Ordinary input resumes after closing; no text typed in the modal
+    // reached the client. Modifier events alone may have been forwarded.
+    const KEY_A: u32 = 30;
+    const KEY_B: u32 = 48;
+    assert!(!client.keyboard_keys.contains(&KEY_B), "search text leaked to a client");
+    xdo(&["key", "a"]);
+    wait_until(&mut queue, &mut client, "normal client key", |c| c.keyboard_keys.contains(&KEY_A));
 }
 
 #[test]

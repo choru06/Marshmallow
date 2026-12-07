@@ -300,10 +300,11 @@ impl<T: PartialEq> Overview<T> {
         if self.metadata[i] == new { return false; }
         self.metadata[i] = new;
         if self.search.is_some() {
-            let previous = self.indices.clone();
-            let old_selection = self.selected;
+            let selected_entry = self.indices.get(self.selected).copied();
             self.rebuild_indices();
-            if self.indices == previous { self.selected = old_selection; }
+            if let Some(index) = selected_entry.and_then(|entry| self.indices.iter().position(|i| *i == entry)) {
+                self.selected = index;
+            }
         }
         true
     }
@@ -838,6 +839,27 @@ mod tests {
         assert!(view.search.is_none());
         assert_eq!(view.entry(0).unwrap().window, 2);
         assert_eq!(view.active_workspace, 1);
+    }
+
+    #[test]
+    fn title_updates_keep_selected_window_identity_when_results_shift() {
+        let mut view = Overview::new(entries([1, 2, 3], 1), 1).unwrap();
+        view.set_metadata(0, "Other", "");
+        view.set_metadata(1, "Scene B", "");
+        view.set_metadata(2, "Scene C", "");
+        view.toggle_search();
+        for ch in "scene".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        view.step(false);
+        assert_eq!(view.entry(view.selected).unwrap().window, 3);
+        assert!(view.refresh_metadata(&1, "Scene A", ""));
+        assert_eq!(view.selected, 2);
+        assert_eq!(view.entry(view.selected).unwrap().window, 3);
+        assert!(view.refresh_metadata(&2, "Other", ""));
+        assert_eq!(view.selected, 1);
+        assert_eq!(view.entry(view.selected).unwrap().window, 3);
+        assert!(view.refresh_metadata(&3, "Other", ""));
+        assert_eq!(view.selected, 0);
+        assert_eq!(view.entry(view.selected).unwrap().window, 1);
     }
 
     #[test]
