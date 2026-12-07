@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: MIT
+import json
+import socket
+import threading
+import unittest
+
+from apps.compat.qmp import QMPClient, QMPError, open_channel, monitor_options
+
+
+class QMPTests(unittest.TestCase):
+    def fixture(self, handler):
+        client, listener = open_channel()
+        self.addCleanup(client.close)
+        self.addCleanup(listener.close)
+        errors = []
+        def server():
+            try:
+                with listener.accept()[0] as peer, peer.makefile("rb") as stream:
+                    peer.settimeout(2)
+                    peer.sendall(b'{"QMP":{"version":{},"capabilities":[]}}\r\n')
+                    def receive():
+                        return json.loads(stream.readline())
+                    def reply(request, value):
+                        peer.sendall(json.dumps({"return": value, "id": request["id"]}).encode() + b"\r\n")
+                    hello = receive()
+                    self.assertEqual(hello["execute"], "qmp_capabilities")
+                    reply(hello, {})
+                    handler(peer, receive, reply)
+            except BaseException as exc:
+                errors.append(exc)
+        thread = threading.Thread(target=server, daemon=True)
+        thread.start()
+        def finish():
+            client.close()
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            if errors:
+                raise errors[0]
+        self.addCleanup(finish)
+        return QMPClient(client, timeout=0.5)
+
+    def test_only_inherited_unix_listener_and_fixed_monitor(self):
+        client, listener = open_channel()
+        with client, listener:
+            self.assertEqual(monitor_options(listener.fileno()),
+                ("-chardev", f"socket,id=mallowqmp,fd={listener.fileno()},server=on,wait=off",
+                 "-mon", "chardev=mallowqmp,mode=control"))
+            with self.assertRaises(ValueError):
+                monitor_options(client.fileno())
+
+    def test_handshake_events_and_allowed_operations(self):
+        def handle(peer, receive, reply):
+            for expected, value in (("query-status", {"running": True, "status": "running"}),
+                                    ("stop", {}), ("query-status", {"running": False, "status": "paused"}),
+                                    ("cont", {}), ("query-status", {"running": True, "status": "running"}),
+                                    ("system_powerdown", {})):
+                req = receive()
+                self.assertEqual(req["execute"], expected)
+                peer.sendall(b'{"event":"RESUME"}\r\n')
+                reply(req, value)
+        qmp = self.fixture(handle)
+        self.assertEqual(qmp.action("status")["status"], "running")
+        self.assertEqual(qmp.action("pause")["status"], "paused")
+        self.assertEqual(qmp.action("resume")["status"], "running")
+        self.assertEqual(qmp.action("shutdown"), {"status": "shutdown-requested"})
+
+    def test_arbitrary_command_rejected_before_io(self):
+        client, listener = open_channel()
+        with client, listener:
+            qmp = QMPClient(client)
+            with self.assertRaises(ValueError):
+                qmp.action("human-monitor-command")
+
+    def test_wrong_response_id_invalidates_channel(self):
+        def handle(peer, receive, reply):
+            receive()
+            peer.sendall(b'{"return":{},"id":999}\r\n')
+        qmp = self.fixture(handle)
+        with self.assertRaises(QMPError):
+            qmp.action("status")
+        self.assertTrue(qmp.closed)
+        with self.assertRaises(QMPError):
+            qmp.action("pause")
+
+    def test_qmp_error_no_retry(self):
+        def handle(peer, receive, reply):
+            req = receive()
+            peer.sendall(json.dumps({"error":{"class":"GenericError","desc":"fixture"},"id":req["id"]}).encode()+b"\r\n")
+        qmp = self.fixture(handle)
+        with self.assertRaises(QMPError):
+            qmp.action("pause")
+        self.assertTrue(qmp.closed)
+
+    def test_oversized_message_and_timeout(self):
+        for send in (True, False):
+            client, listener = open_channel()
+            with client, listener, listener.accept()[0] as peer:
+                qmp = QMPClient(client, timeout=0.05)
+                if send:
+                    peer.sendall(b"x" * 65537)
+                with self.assertRaises(QMPError):
+                    qmp.action("status")
+                self.assertTrue(qmp.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()
