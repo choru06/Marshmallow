@@ -244,6 +244,34 @@ test("fit never exceeds either bound, uses nearest pixel rounding and respects n
                         if (!up) assert.ok(result.width <= w && result.height <= h);
                     }
 });
+test("pixel summary counts rounded dimensions, not the requested axis scale", () => {
+    for (const [w,h,result,source,output,relative] of [
+        [1920,1080,math.scaleSize(1920,1080,50),2073600,518400,"25%"],
+        [1920,1080,math.scaleSize(1920,1080,125),2073600,3240000,"156.25%"],
+        [3,5,math.scaleSize(3,5,50),15,6,"40%"],
+        [3840,2160,math.fitSize(3840,2160,1024,1024,false),8294400,589824,"7.11%"],
+        [1920,1080,math.centerCrop(1920,1080,1,1),2073600,1166400,"56.25%"],
+        [10000000,10000000,math.resize(10000000,10000000,10000000,"width"),100000000000000,100000000000000,"100%"],
+        [10000000,10000000,math.resize(10000000,10000000,1,"width"),100000000000000,1,"<0.01%"],
+        [10000000,10000000,{ok:true,width:9999999,height:10000000},100000000000000,99999990000000,"<100%"],
+        [9999999,10000000,{ok:true,width:10000000,height:10000000},99999990000000,100000000000000,">100%"]
+    ]) {
+        const info = math.pixelSummary(w,h,result);
+        assert.equal(info.sourcePixels,source);
+        assert.equal(info.outputPixels,output);
+        assert.equal(info.relative,relative);
+    }
+    assert.equal(math.pixelSummary("１９２０","1,080",math.scaleSize(1920,1080,50)).text,"518,400 px · 원본 25%");
+});
+test("pixel summary rejects invalid source and invalid result", () => {
+    const valid = {ok:true,width:1,height:1};
+    for (const invalid of [0,-1,1.5,10000001,"",null,Infinity])
+        assert.equal(math.pixelSummary(invalid,1,valid),null);
+    for (const invalid of [null,{}, {ok:false,width:1,height:1},
+        {ok:true,width:0,height:1},{ok:true,width:1,height:10000001},{ok:true,width:"1",height:1}])
+        assert.equal(math.pixelSummary(1,1,invalid),null);
+});
+
 test("percentage, change and discount are distinct operations", () => {
     assert.equal(math.percent(200, 25, "part").value, 50);
     assert.equal(math.percent(200, 250, "change").value, 25);
