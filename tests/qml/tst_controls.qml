@@ -183,9 +183,10 @@ Item {
             verify(!card.copyAddress("enp2s0", "192.0.2.8", 4, 24));
             fresh.networkInfoExpanded = true;
             reply({ok: true, value: snapshot});
-            tryVerify(() => !request.running);
+            // Reopening during a pending read automatically requests a fresh
+            // snapshot, without ever showing the previous visit's addresses.
+            tryVerify(() => request.running && card.acceptReply);
             verify(card.rows === null);
-            verify(card.refresh());
             reply({ok: false, error: "network-unavailable"});
             tryVerify(() => !request.running);
             verify(card.rows === null);
