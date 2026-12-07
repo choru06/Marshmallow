@@ -56,6 +56,7 @@ pub struct Scene<'a> {
     pub lock: Option<Option<&'a LockSurface>>,
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
+    pub native_cursor: Option<(Point<i32, Logical>, &'a CursorPaint)>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub snap_preview: Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>,
 }
@@ -158,6 +159,42 @@ impl PreviewPaint {
     }
 }
 
+/// Minimal high-contrast software cursor for native output without a host
+/// cursor. Named icons share this arrow until theme/hardware cursor support.
+pub struct CursorPaint {
+    ids: [Id; 32],
+}
+
+impl Default for CursorPaint {
+    fn default() -> Self {
+        Self { ids: std::array::from_fn(|_| Id::new()) }
+    }
+}
+
+impl CursorPaint {
+    fn elements<R: Renderer + ImportAll>(&self, loc: Point<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    where R::TextureId: 'static
+    {
+        let mut elements = Vec::with_capacity(32);
+        // Front-to-back white inset, then black outline for each row.
+        // Separate stable ids preserve damage tracking when the arrow moves.
+        for (row, width) in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 7, 7, 6, 6].into_iter().enumerate() {
+            let y = row as i32;
+            let outer = Rectangle::new((loc.x, loc.y + y).into(), (width, 1).into());
+            if row > 1 && row < 15 && width > 2 {
+                let inner = Rectangle::new((loc.x + 1, loc.y + y).into(), (width - 2, 1).into());
+                let geometry = preview_physical_rect(inner, scale);
+                elements.push(SolidColorRenderElement::new(self.ids[row * 2].clone(), geometry,
+                    CommitCounter::default(), Color32F::new(1.0, 1.0, 1.0, 1.0), Kind::Cursor).into());
+            }
+            let geometry = preview_physical_rect(outer, scale);
+            elements.push(SolidColorRenderElement::new(self.ids[row * 2 + 1].clone(), geometry,
+                CommitCounter::default(), Color32F::new(0.0, 0.0, 0.0, 1.0), Kind::Cursor).into());
+        }
+        elements
+    }
+}
+
 fn surface_tree<R>(
     renderer: &mut R,
     surface: &WlSurface,
@@ -241,6 +278,9 @@ where
         return elements;
     }
 
+    if let Some((location, paint)) = scene.native_cursor {
+        elements.extend(paint.elements::<R>(location, scale));
+    }
     if let Some((surface, location)) = scene.cursor {
         elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }

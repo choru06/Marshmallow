@@ -149,6 +149,7 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    pub native_cursor_paint: crate::render::CursorPaint,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -338,6 +339,7 @@ impl State {
             needs_redraw: true,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            native_cursor_paint: crate::render::CursorPaint::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,

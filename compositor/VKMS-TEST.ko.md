@@ -93,3 +93,33 @@ cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
   leased_output_presents_wayland_commits -- --ignored --exact
 ```
 실제 장치에서 시험해야 하는 항목: 초기 modeset, 색상 및 방향, frame completion, lease 반환 및 host revocation. GBM allocator, libseat/libinput, native VT session 및 multi-output은 아직 구현되지 않았습니다.
+
+## 독립 libseat 세션 (실험적, opt-in)
+
+호스트 Wayland/X11 및 DRM Lease 없이 동작하는 단일 출력 native KMS 경로입니다. 기본 빌드에는 추가 시스템 라이브러리가 필요하지 않도록 `native-session` 기능을 명시적으로 활성화해야 합니다.
+
+Ubuntu/Debian 빌드 의존성: `libseat-dev libinput-dev` (기존 compositor 의존성에 추가).
+```sh
+cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
+```
+
+**전용 활성 VT/테스트 장치에서만 실행하십시오.** 현재 사용 중인 그래픽 세션이나 장치의 활성 CRTC/plane/connector는 변경하지 않고 거부합니다. 이 제한으로 fbcon 등이 이미 출력에 연결된 일반 VT에서도 시작을 거부할 수 있습니다. 세션 관리자의 정상적인 장치 접근 권한이 필요하며 root 실행이나 DRM master 강제 획득을 권장하지 않습니다.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --render-node /dev/dri/renderD128 --native-output /dev/dri/card0 DP-1 \
+  --input-device /dev/input/event3 --input-device /dev/input/event5
+```
+장치 경로와 connector 이름은 예시이며 실제 장치에 맞게 확인하십시오. 명시적으로 지정된 evdev 장치만 libseat를 통해 libinput에 등록합니다. 키보드, 상대/절대 마우스, 스크롤, 터치가 기존 Wayland 입력 경로에 연결됩니다. 명명된 커서는 현재 단순한 소프트웨어 화살표로 표시됩니다. 자동 장치 탐색/핫플러그, 제스처 및 하드웨어 커서는 미지원입니다.
+
+libseat PauseSession/권한 회수 시 신규 commit 및 입력 전달을 중단하고 종료합니다. 기존 scanout을 재개하지 않으며 자동 VT 복귀는 지원하지 않습니다. 정상 종료에서는 output disable과 장치 반환을 시도합니다. 초기 및 정상 종료를 포함해 실제 물리 장치 검증이 필요합니다.
+
+```sh
+MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \
+MARSHMALLOW_TEST_NATIVE_CONNECTOR=DP-1 \
+MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/renderD128 \
+cargo test --locked --features native-session --manifest-path compositor/Cargo.toml --test headless \
+  native_output_presents_wayland_commits -- --ignored --exact
+```
+
+기본 CI는 두 빌드 구성과 CLI 검증을 수행하고 실제 장치 시험은 skip합니다. 이 단계에서 GBM allocator, multi-output, session resume, automatic hotplug 및 물리 입력/VT 회귀 시험은 미완료입니다.

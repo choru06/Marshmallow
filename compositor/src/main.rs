@@ -10,6 +10,8 @@ mod drm_probe;
 mod grabs;
 mod handlers;
 mod input;
+#[cfg(feature = "native-session")]
+mod native_session;
 mod render;
 mod shell;
 mod spawn;
@@ -112,6 +114,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<State> = Display::new()?;
 
     let mut winit_events = None;
+    #[cfg(feature = "native-session")]
+    let mut native_events = None;
     let (backend, output) = match options.backend {
         BackendKind::Winit => {
             let (backend, events, output) = backend::winit::init(options.size)?;
@@ -119,6 +123,21 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
+            if let Some((path, connector)) = &options.native_output {
+                #[cfg(not(feature = "native-session"))]
+                {
+                    let _ = (path, connector);
+                    return Err("native output requires a build with --features native-session".into());
+                }
+                #[cfg(feature = "native-session")]
+                {
+                    let (session, notifier) = native_session::open()?;
+                    let input = native_session::input(&session, &options.input_devices)?;
+                    let (backend, output) = backend::headless::init_native(&session, path, connector, options.render_node.as_deref())?;
+                    native_events = Some((session, notifier, input));
+                    (Backend::Headless(backend), output)
+                }
+            } else {
             let (backend, output) = match (&options.lease_output, &options.vkms_output) {
                 (Some((socket, connector)), None) => backend::headless::init_leased(socket, connector, options.render_node.as_deref())?,
                 (None, Some((path, connector))) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref(), options.vkms_direct)?,
@@ -126,6 +145,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 (Some(_), Some(_)) => return Err("conflicting KMS outputs".into()),
             };
             (Backend::Headless(backend), output)
+            }
         }
     };
 
@@ -142,6 +162,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,
         None => backend::headless::register(&mut state, &handle)?,
+    }
+
+    #[cfg(feature = "native-session")]
+    if let Some((session, notifier, input)) = native_events {
+        native_session::register(&handle, session, notifier, input)?;
     }
 
     if let Some(after) = options.exit_after {

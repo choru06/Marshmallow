@@ -15,6 +15,10 @@ description = "Marshmallow desktop's own Wayland compositor (stage 0: nested win
 name = "marshmallow-compositor"
 path = "src/main.rs"
 
+[features]
+default = []
+native-session = ["smithay/backend_session_libseat", "smithay/backend_libinput"]
+
 [dependencies]
 png = "0.17"
 serde = { version = "1", features = ["derive"] }

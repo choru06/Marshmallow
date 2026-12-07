@@ -13,6 +13,8 @@ usage: marshmallow-compositor [options]
   --size WxH                 output size in logical pixels (default 1280x800)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
+  --native-output PATH CONNECTOR  libseat native KMS (requires native-session feature)
+  --input-device PATH        explicit evdev input path for native session (repeatable)
   --headless-gles            render headless scenes with offscreen EGL/GLES
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
   --render-node PATH         select an exact EGL DRM render node (requires --headless-gles)
@@ -42,6 +44,8 @@ pub struct Options {
     pub size: (i32, i32),
     pub vkms_output: Option<(PathBuf, String)>,
     pub lease_output: Option<(PathBuf, String)>,
+    pub native_output: Option<(PathBuf, String)>,
+    pub input_devices: Vec<PathBuf>,
     pub headless_gles: bool,
     pub vkms_direct: bool,
     pub render_node: Option<PathBuf>,
@@ -61,6 +65,8 @@ impl Default for Options {
             size: (1280, 800),
             vkms_output: None,
             lease_output: None,
+            native_output: None,
+            input_devices: Vec::new(),
             headless_gles: false,
             vkms_direct: false,
             render_node: None,
@@ -149,6 +155,8 @@ where
             "--size" => options.size = size(&value(&arg)?)?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
             "--headless-gles" => options.headless_gles = true,
             "--vkms-direct" => options.vkms_direct = true,
             "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
@@ -179,6 +187,19 @@ where
         {
             return Err("--lease-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute host socket; cannot combine with VKMS".into());
         }
+    }
+    if let Some((path, connector)) = &options.native_output {
+        if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
+            || options.render_node.is_none() || options.vkms_output.is_some() || options.lease_output.is_some()
+            || options.vkms_direct || !path.is_absolute() || connector.is_empty()
+        {
+            return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device; cannot combine with VKMS or lease".into());
+        }
+    } else if !options.input_devices.is_empty() {
+        return Err("--input-device requires --native-output".into());
+    }
+    if options.input_devices.iter().any(|path| !path.is_absolute()) {
+        return Err("--input-device requires an absolute evdev path".into());
     }
     Ok(Command::Run(options))
 }
@@ -251,6 +272,23 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn native_session_is_explicit_and_exclusive() {
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128"];
+        let mut args = base.to_vec();
+        args.extend(["--native-output", "/dev/dri/card0", "DP-1", "--input-device", "/dev/input/event1", "--input-device", "/dev/input/event2"]);
+        let options = run(&args).unwrap();
+        assert_eq!(options.input_devices.len(), 2);
+        assert_eq!(options.native_output, Some((PathBuf::from("/dev/dri/card0"), "DP-1".into())));
+        assert!(run(&["--native-output", "/dev/dri/card0", "DP-1"]).is_err());
+        assert!(run(&["--input-device", "/dev/input/event1"]).is_err());
+        args.extend(["--lease-output", "/run/user/1000/wayland-0", "DP-1"]);
+        assert!(run(&args).is_err());
+        let mut invalid = base.to_vec();
+        invalid.extend(["--native-output", "/dev/dri/card0", "DP-1", "--input-device", "event1"]);
+        assert!(run(&invalid).is_err());
     }
 
     #[test]

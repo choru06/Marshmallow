@@ -53,9 +53,14 @@ pub enum Backend {
 }
 
 impl Backend {
+    pub fn is_native_output(&self) -> bool {
+        matches!(self, Self::Headless(backend) if backend.is_native())
+    }
+
     pub fn seat_name(&self) -> &'static str {
         match self {
             Self::Winit(_) => "winit",
+            Self::Headless(backend) if backend.is_native() => "native-kms",
             Self::Headless(backend) if backend.is_leased() => "drm-lease",
             Self::Headless(backend) if backend.is_kms() => "vkms",
             Self::Headless(backend) if backend.is_gles() => "headless-gles",
@@ -93,6 +98,9 @@ macro_rules! scene {
                 .is_locked()
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
+            native_cursor: if $state.backend.is_native_output() && matches!($state.cursor_status, CursorImageStatus::Named(_)) {
+                $state.seat.get_pointer().map(|pointer| (pointer.current_location().to_i32_round(), &$state.native_cursor_paint))
+            } else { None },
             dnd_icon: None,
             snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
         }

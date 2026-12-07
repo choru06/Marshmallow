@@ -900,3 +900,43 @@ fn leased_output_presents_wayland_commits() {
     assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
     compositor.wait();
 }
+
+#[cfg(not(feature = "native-session"))]
+#[test]
+fn native_output_requires_opt_in_build_feature() {
+    let output = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        .args(["--backend", "headless", "--no-autostart", "--headless-gles",
+            "--render-node", "/nonexistent/render", "--native-output", "/nonexistent/card", "DP-1"])
+        .output().expect("run compositor");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires a build with --features native-session"));
+}
+
+#[cfg(feature = "native-session")]
+#[test]
+#[ignore = "requires an active dedicated native libseat session and unused DRM device"]
+fn native_output_presents_wayland_commits() {
+    let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
+    let connector = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTOR").expect("set native connector");
+    let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set GPU render node");
+    let compositor = Compositor::start(&["--native-output", &device, &connector, "--headless-gles",
+        "--render-node", &render, "--exit-after", "8"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let presentation = Client::global(&client.presentation, "wp_presentation");
+    let window = create_toplevel(&client, &qh, "native output");
+    map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_ff_00_00);
+    for (index, color) in [0xff_00_ff_00, 0xff_00_00_ff, 0xff_ff_00_00].into_iter().enumerate() {
+        let buffer = client.buffer(&qh, 320, 240, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, 320, 240);
+        let _callback = window.surface.frame(&qh, ());
+        let _feedback = presentation.feedback(&window.surface, &qh, ());
+        window.surface.commit();
+        wait_until(&mut queue, &mut client, "native output completion", |c| {
+            c.frame_callbacks == index + 1 && c.presentation_sequences.len() == index + 1
+        });
+    }
+    assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    compositor.wait();
+}

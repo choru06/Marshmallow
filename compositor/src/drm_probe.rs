@@ -385,13 +385,13 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         for &handle in resources.crtcs() {
             let info = device.get_crtc(handle)?;
             if info.mode().is_some() || info.framebuffer().is_some() {
-                return Err(invalid("VKMS must have no active CRTC"));
+                return Err(invalid("KMS device must have no active CRTC"));
             }
         }
         for handle in device.plane_handles()? {
             let info = device.get_plane(handle)?;
             if info.crtc().is_some() || info.framebuffer().is_some() {
-                return Err(invalid("VKMS must have no active plane"));
+                return Err(invalid("KMS device must have no active plane"));
             }
         }
     }
@@ -406,7 +406,7 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         };
         if let Some(crtc) = current {
             if verify {
-                return Err(invalid("VKMS must have no attached connector"));
+                return Err(invalid("KMS device must have no attached connector"));
             }
             occupied.push(crtc);
         }
@@ -598,6 +598,8 @@ pub struct VkmsOutput {
     pending: Option<PendingFlip>,
     poisoned: bool,
     lease: Option<LeaseSession>,
+    #[cfg(feature = "native-session")]
+    seat_device: Option<crate::native_session::SeatDevice>,
 }
 
 impl VkmsOutput {
@@ -608,17 +610,24 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
-        Self::open_device(device, name, None, None)
+        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None)
     }
 
     pub fn open_leased(socket: &Path, name: &str) -> Result<Self, String> {
         let (lease, file, connector_id) = LeaseSession::acquire(socket, name)?;
         let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|err| err.to_string())?;
         smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|err| err.to_string())?;
-        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease)).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
     }
 
-    fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>) -> io::Result<Self> {
+    #[cfg(feature = "native-session")]
+    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str) -> Result<Self, String> {
+        let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
+        Self::open_device(ProbeDevice(file), name, None, None, Some(guard)).map_err(|err| err.to_string())
+    }
+
+    fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
+        #[cfg(feature = "native-session")] seat_device: Option<crate::native_session::SeatDevice>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
         let plan = select_output(&device, name, true, connector_id)?;
         if let Some(id) = connector_id {
@@ -640,6 +649,8 @@ impl VkmsOutput {
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, lease,
+            #[cfg(feature = "native-session")]
+            seat_device,
         };
         for slot in &mut output.buffers {
             *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
@@ -656,6 +667,27 @@ impl VkmsOutput {
         })();
         result.and(output.device.destroy_property_blob(blob_id))?;
         Ok(output)
+    }
+
+    pub fn is_native(&self) -> bool {
+        #[cfg(feature = "native-session")]
+        { self.seat_device.is_some() }
+        #[cfg(not(feature = "native-session"))]
+        { false }
+    }
+
+    fn session_active(&self) -> bool {
+        #[cfg(feature = "native-session")]
+        if let Some(device) = &self.seat_device {
+            return device.is_active();
+        }
+        true
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn pause_native(&mut self) {
+        self.poisoned = true;
+        self.disable = None;
     }
 
     pub fn is_leased(&self) -> bool {
@@ -705,8 +737,8 @@ impl VkmsOutput {
     /// The compositor may render only into the non-displayed buffer when
     /// no flip is pending. Both buffers belong to KMS during a queued flip.
     pub fn back_index(&self) -> io::Result<usize> {
-        if self.poisoned {
-            return Err(io::Error::other("VKMS output has failed; refusing buffer reuse"));
+        if self.poisoned || !self.session_active() {
+            return Err(io::Error::other("KMS output failed or session inactive; refusing buffer reuse"));
         }
         if self.pending.is_some() {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "page flip already pending"));
@@ -775,6 +807,7 @@ impl VkmsOutput {
     /// Only called from the readable DRM fd source. O_NONBLOCK protects
     /// against spurious readiness; drain all events from each kernel read.
     pub fn receive_completion(&mut self) -> io::Result<Option<FlipCompletion>> {
+        if !self.session_active() { return Err(io::Error::other("native session inactive")); }
         let result = self.receive_inner();
         if result.is_err() {
             self.poisoned = true;
@@ -823,7 +856,7 @@ impl VkmsOutput {
 
 impl Drop for VkmsOutput {
     fn drop(&mut self) {
-        if self.lease.is_some() && self.disable.is_none() && self.poisoned {
+        if !self.session_active() || ((self.lease.is_some() || self.is_native()) && self.disable.is_none() && self.poisoned) {
             return;
         }
         if let Some(disable) = self.disable.take() {

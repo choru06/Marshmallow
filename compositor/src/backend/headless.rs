@@ -55,6 +55,17 @@ impl HeadlessBackend {
         self.vkms.is_some()
     }
 
+    pub fn is_native(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::is_native)
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn pause_native(&mut self) {
+        if let Some(output) = &mut self.vkms {
+            output.pause_native();
+        }
+    }
+
     pub fn is_leased(&self) -> bool {
         self.vkms.as_ref().is_some_and(VkmsOutput::is_leased)
     }
@@ -230,6 +241,13 @@ pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -
     init_output(size, refresh, Some(output), true, render_node, true)
 }
 
+#[cfg(feature = "native-session")]
+pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
+    let output = VkmsOutput::open_native(session, path, connector)?;
+    let (size, refresh) = output.mode();
+    init_output(size, refresh, Some(output), true, render_node, true)
+}
+
 fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
@@ -258,13 +276,14 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
         refresh,
     };
     let leased = vkms.as_ref().is_some_and(VkmsOutput::is_leased);
+    let native = vkms.as_ref().is_some_and(VkmsOutput::is_native);
     let output = Output::new(
-        if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned(),
+        if native { "NATIVE-1" } else if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Marshmallow".into(),
-            model: if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
+            model: if native { "Native KMS direct DMA-BUF" } else if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
                 (_, _, true) => "VKMS direct DMA-BUF",
                 (true, true, false) => "VKMS GLES readback",
                 (true, false, false) => "VKMS CPU scanout",
