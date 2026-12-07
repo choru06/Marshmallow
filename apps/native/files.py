@@ -72,12 +72,18 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities}
 
 
-def filter_rows(rows, query, show_hidden, order='name'):
+def index_names(rows):
+    """Cache the search key by exact filename without changing the rows."""
+    return {row['name']: _key(row['name']) for row in rows}
+
+
+def filter_rows(rows, query, show_hidden, order='name', *, name_keys=None):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
     needle = _key(query)
+    name_key = _key if name_keys is None else name_keys.__getitem__
     visible = [row for row in rows if (show_hidden or not row['hidden'])
-               and (not needle or needle in _key(row['name']))]
+               and (not needle or needle in name_key(row['name']))]
     if order == 'name':
         # The scan already returns folder-first name order.
         return visible
