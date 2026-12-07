@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 목차의 67개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 72개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -163,6 +163,20 @@
 | [독립 seat](NATIVE-SEAT-DEVICE-LIFETIME.ko.md) | #471 actual source, dup flag 및 pipe FD lifetime, libseat/device unavailable | native feature/MSRV 및 실제 VT/pause/DRM/input |
 
 다음 우선순위: (1) #475와 #468의 파일 작업 상태/탭/복사·이동·휴지통 통합, filesystem별 실제 최적화 및 metadata 계약. (2) #471과 #460의 권한 owner 및 session pause, physical KMS/GBM/hotplug 통합. (3) #467 viewport 밀도/직접 페이지 탐색 및 gesture physics, popup/subsurface/lock. (4) #476 ProcessHost generation 캐시와 #431 종료 보호의 실제 최신 상태, 큰 process tree의 비용 및 stale row/token. (5) #462/#474 launcher 검색/preview 및 #465 파일 종류 검증, 다중 scope freshness. (6) Wine lifecycle/clipboard sleep·lock 및 실제 앱 호환성. (7) Damage History의 actual pixel correctness, shader sampling/blur/HDR 및 실제 GPU/encoder stage timing. 이번 환경에는 cargo/libseat/DRM/evdev 및 물리 GPU가 없어 실제 통합/장치 검증은 별도 gate로 유지한다.
+
+## 2.11. 14차 연구: 휴지통 복구·썸네일·프로세스·제스처·효과 damage
+
+main a976818e 및 #455 open 확인. #514는 #475 이후 최신 탐색 탭 통합 후보, #484와 #486은 휴지통 대체 저장소, #486→#495→#505는 표준 형식/GUI/일괄 이동 stack. #490→#509 썸네일, #485→#492→#512 viewport swipe 및 #476의 최신 cache generation 변경을 반영한다.
+
+| 연구 | 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [휴지통 복구](TRASH-RECOVERY-STATE-FIXTURE.ko.md) | 실제 child 중단 5지점, 원본/휴지통 payload 중 하나 및 inode 보존; info-only 모호성 | 한 저장소 통합, orphan/충돌/실제 power-loss |
+| [썸네일·탭](THUMBNAIL-TAB-SOURCE-VERIFICATION.ko.md) | 실제 두 Python blob 일치, 14/14, PNG URL 87742 bytes | Qt/Blender/host worker 및 읽기/쓰기 identity |
+| [프로세스 캐시](PROCESS-CACHE-IDENTITY-FIXTURE.ko.md) | #476 원본 정적 검토, 실제 공백/괄호 comm과 starttime, child pidfd exit | #431 통합/신원·권한·Qt notify 및 실제 성능 |
+| [swipe cadence](VIEWPORT-GESTURE-SAMPLING-RESEARCH.ko.md) | 동일 -1410px/40ms 합성 입력에서 cadence별 settle page 2/2/2/1 | 실제 libinput timestamp, time-based smoothing 비교 |
+| [blur halo](BLUR-DAMAGE-HALO-FIXTURE.ko.md) | 실제 SciPy 128² filter, dirty-only 612 mismatch, radius+halo bitwise 일치 | 실제 GPU sampling/효과 graph 및 lock generation |
+
+다음 우선순위: (1) #483 GBM modifier negotiation, #491 udev/hotplug, #502 VT resume 및 #511 stale event drain의 최신 stack 통합/실제 장치 lifetime. (2) #513 cgroup/PSI 진단의 실제 scope/ancestor 및 resource budget. (3) #503 Wine backup/restore와 #480 고정 엔진, #487 DXVK/VKD3D 검사 및 실제 사용자 환경 보호. (4) #490/#509 Blender thumbnail/visible queue 및 #514/#505 파일 작업 통합, 자연 정렬 #515의 Unicode/숫자 비교. (5) #506/#508 clipboard worker 및 #510 Portal 병렬 진단의 실제 bounded IO/latency. (6) #493/#494 메모 검색 batch 및 restore JSON budget, #498 통합 검색 공정성. (7) 실제 shader/VT/Qt/Wayland/IME/접근성 및 전체 CI. 기존 12~13차 미검증 gate는 그대로 유지한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
