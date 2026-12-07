@@ -44,6 +44,8 @@ pub struct CloseFrame {
 /// beyond the captured content; small windows retain at least one pixel.
 pub fn close_rect(rect: Rectangle<i32, Logical>, progress: f32) -> Option<Rectangle<i32, Logical>> {
     if !progress.is_finite() || !snapshot_size_allowed(rect.size) { return None; }
+    rect.loc.x.checked_add(rect.size.w)?;
+    rect.loc.y.checked_add(rect.size.h)?;
     let factor = 1.0 - 0.12 * f64::from(progress.clamp(0.0, 1.0));
     let w = (f64::from(rect.size.w) * factor).round().max(1.0) as i32;
     let h = (f64::from(rect.size.h) * factor).round().max(1.0) as i32;

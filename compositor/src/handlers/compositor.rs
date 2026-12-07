@@ -87,13 +87,12 @@ impl CompositorHandler for State {
         let removing = with_states(surface, |data| {
             matches!(data.cached_state.get::<SurfaceAttributes>().current().buffer.as_ref(), Some(BufferAssignment::Removed))
         });
-        if removing {
-            if let Some(window) = self.window_for_surface(surface) {
-                self.prepare_close_snapshot(&window);
-            }
-        } else {
-            // A newer client commit, including a subsurface, makes an
-            // explicit close capture stale.
+        let snapshot_window = removing.then(|| self.window_for_surface(surface)).flatten();
+        if let Some(window) = snapshot_window {
+            self.prepare_close_snapshot(&window);
+        } else if self.prepared_close.is_some() {
+            // A newer client commit, including a subsurface detach, makes
+            // an explicit close capture stale.
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) { root = parent; }
             self.discard_prepared_close(&root);

@@ -334,6 +334,7 @@ impl State {
         if self.config.window_animation_ms == 0 || self.lock.is_locked()
             || self.stack.auto_layout_enabled() || self.top_fullscreen_window().is_some()
             || !self.stack.is_visible(window) || is_viewport_tile(window)
+            || has_state(window, xdg_toplevel::State::Fullscreen)
             || !surface.is_alive()
             || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
         { return; }
@@ -350,6 +351,8 @@ impl State {
         let workspace = self.stack.active_workspace();
         let usable = self.usable_area();
         let scale = self.output.current_scale().fractional_scale();
+        let alpha = self.window_fades.iter().find(|fade| &fade.window == window && self.window_fade_valid(fade))
+            .map_or(1.0, |fade| fade.transition.alpha());
         // At most one prepared capture; release it before allocating a new one.
         self.prepared_close = None;
         let texture = match &mut self.backend {
@@ -358,7 +361,7 @@ impl State {
         };
         let Ok(texture) = texture else { return; };
         self.prepared_close = Some(PreparedClose {
-            id, frame: crate::snapshot::CloseFrame { texture, rect, alpha: 1.0 },
+            id, frame: crate::snapshot::CloseFrame { texture, rect, alpha },
             workspace, output, usable, scale, captured: std::time::Instant::now(),
         });
     }
@@ -369,7 +372,7 @@ impl State {
         }
     }
 
-    fn start_closed_animation(&mut self, window: &Window, alpha: f32) {
+    fn start_closed_animation(&mut self, window: &Window, alpha: Option<f32>) {
         let Some(id) = window.wl_surface().map(|surface| surface.id()) else { return; };
         if !self.prepared_close.as_ref().is_some_and(|p| p.id == id) { return; }
         let Some(mut prepared) = self.prepared_close.take() else { return; };
@@ -378,7 +381,7 @@ impl State {
             || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
         { return; }
         let Some(progress) = crate::wm::animation::OpacityTransition::new(0.0, 1.0, self.config.window_animation_ms) else { return; };
-        prepared.frame.alpha = alpha;
+        if let Some(alpha) = alpha { prepared.frame.alpha = alpha; }
         self.closed_animations.push(ClosedAnimation { prepared, progress, tick: std::time::Instant::now() });
         self.needs_redraw = true;
     }
@@ -530,7 +533,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
-        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
+        let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
@@ -553,7 +556,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
-        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
+        let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
