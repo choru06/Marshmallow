@@ -71,7 +71,9 @@ fn distance(x: f64, y: f64, w: f64, h: f64, radius: f64) -> f64 {
     let r = radius.min(w * 0.5).min(h * 0.5);
     let qx = (x - w * 0.5).abs() - (w * 0.5 - r);
     let qy = (y - h * 0.5).abs() - (h * 0.5 - r);
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    // Most texels lie along a straight edge or in the interior.
+    if qx <= 0.0 || qy <= 0.0 { qx.max(qy) - r }
+    else { qx.hypot(qy) - r }
 }
 
 fn raster(key: Key) -> Option<(Vec<u8>, i32, i32)> {
@@ -93,7 +95,7 @@ fn raster(key: Key) -> Option<(Vec<u8>, i32, i32)> {
             let outer = coverage(d);
             let inner = coverage(d + border).min(outer);
             // Compact smooth shadow falloff; not a live backdrop blur.
-            let shadow = if style.shadow {
+            let shadow = if style.shadow && outer < 1.0 {
                 let t = (distance(x, y - 3.0, w, h, radius).max(0.0) / 9.0).clamp(0.0, 1.0);
                 0.42 * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - outer)
             } else { 0.0 };
@@ -119,12 +121,14 @@ struct Plate {
 /// Six cards, nine tabs, search, drag, pager, empty, twelve management
 /// buttons. Position is absent from the cache key.
 pub struct Skins {
-    slots: RefCell<[Option<Plate>; SLOT_COUNT]>,
+    // Two variants per slot: normal/selected or normal/armed. LRU is
+    // bounded, so rapid keyboard focus changes reuse both textures.
+    slots: RefCell<[[Option<Plate>; 2]; SLOT_COUNT]>,
 }
 
 impl Default for Skins {
     fn default() -> Self {
-        Self { slots: RefCell::new(std::array::from_fn(|_| None)) }
+        Self { slots: RefCell::new(std::array::from_fn(|_| [None, None])) }
     }
 }
 
@@ -133,14 +137,17 @@ impl Skins {
         f: impl FnOnce(&MemoryRenderBuffer, (i32, i32)) -> T) -> Option<T> {
         let key = Key { width: rect.size.w, height: rect.size.h, scale: scale.clamp(1, 4), style };
         let mut slots = self.slots.borrow_mut();
-        let entry = slots.get_mut(slot)?;
-        if !entry.as_ref().is_some_and(|plate| plate.key == key) {
+        let entries = slots.get_mut(slot)?;
+        if let Some(index) = entries.iter().position(|entry| entry.as_ref().is_some_and(|plate| plate.key == key)) {
+            entries.swap(0, index);
+        } else {
             let (pixels, w, h) = raster(key)?;
             let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888,
                 (w, h), 1, Transform::Normal, None);
-            *entry = Some(Plate { key, raster_size: (w, h), buffer });
+            entries[1] = entries[0].take();
+            entries[0] = Some(Plate { key, raster_size: (w, h), buffer });
         }
-        entry.as_ref().map(|plate| f(&plate.buffer, plate.raster_size))
+        entries[0].as_ref().map(|plate| f(&plate.buffer, plate.raster_size))
     }
 }
 
@@ -178,9 +185,14 @@ mod tests {
         let style = Style::flat(Color32F::BLACK, 6);
         let rect = Rectangle::new((0, 0).into(), (50, 30).into());
         let moved = Rectangle::new((100, 200).into(), rect.size);
-        let first = skins.with_buffer(0, rect, style, 2, |buffer, _| buffer as *const _).unwrap();
-        let second = skins.with_buffer(0, moved, style, 2, |buffer, _| buffer as *const _).unwrap();
-        assert_eq!(first, second);
+        skins.with_buffer(0, rect, style, 2, |_, _| ()).unwrap();
+        let other = Style::flat(Color32F::new(1.0, 1.0, 1.0, 1.0), 6);
+        skins.with_buffer(0, rect, other, 2, |_, _| ()).unwrap();
+        skins.with_buffer(0, moved, style, 2, |_, _| ()).unwrap();
+        let slots = skins.slots.borrow();
+        assert_eq!(slots[0][0].as_ref().unwrap().key.style, style);
+        assert_eq!(slots[0][1].as_ref().unwrap().key.style, other);
+        drop(slots);
         assert!(skins.with_buffer(SLOT_COUNT, rect, style, 2, |_, _| ()).is_none());
         assert!(skins.with_buffer(0, Rectangle::new((0, 0).into(), (0, 30).into()), style, 2, |_, _| ()).is_none());
     }

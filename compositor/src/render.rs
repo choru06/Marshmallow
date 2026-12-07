@@ -685,7 +685,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let (border, color) = if view.drag.is_some_and(|drag| drag.index == *index) {
             (232 + slot, Color32F::new(0.48, 0.86, 0.74, 1.0))
         } else if active { (slot * 3 + 1, selected) } else { (slot * 3, muted) };
-        let style = crate::overview_skin::Style::new(card_bg, color, 12, if active || dragging { 3 } else { 1 }, true);
+        let style = crate::overview_skin::Style::new(card_bg, color, 12.min(inset * 2), if active || dragging { 3 } else { 1 }, true);
         if !append_skin(renderer, &mut elements, paint, slot, *card, style, scale, opacity) {
             gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, opacity, card_bg);
             gallery_solid(&mut elements, &paint.ids[border], *card, scale, opacity, color);
@@ -798,7 +798,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
                 let (id, tone) = if drag.target.is_some() { (249, Color32F::new(0.48, 0.86, 0.74, 1.0)) }
                     else { (248, selected) };
                 if !append_skin(renderer, &mut elements, paint, 16, rect,
-                    crate::overview_skin::Style::new(card_bg, tone, 8, 2, true), scale, opacity) {
+                    crate::overview_skin::Style::new(card_bg, tone, 8.min(inset * 2), 2, true), scale, opacity) {
                     gallery_solid(&mut elements, &paint.ids[247], inner, scale, opacity, card_bg);
                     gallery_solid(&mut elements, &paint.ids[id], rect, scale, opacity, tone);
                 }
@@ -1173,6 +1173,47 @@ mod tests {
             assert!((-200..=800).contains(&transform.origin.x));
             assert!((100..=400).contains(&transform.origin.y));
         }
+    }
+
+    #[test]
+    fn pixman_rounded_skin_keeps_center_opaque_and_reuses_selection_variants() {
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+            reexports::pixman::Image};
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let paint = OverviewPaint::default();
+        let size: Size<i32, Physical> = (160, 100).into();
+        let rect = Rectangle::new((20, 20).into(), (100, 60).into());
+        let scale = Scale::from(1.0);
+        let normal = crate::overview_skin::Style::flat(Color32F::BLACK, 12);
+        let selected = crate::overview_skin::Style::new(Color32F::BLACK,
+            Color32F::new(1.0, 0.5, 0.2, 1.0), 12, 2, false);
+        let mut first = Vec::new();
+        assert!(append_skin(&mut renderer, &mut first, &paint, 0, rect, normal, scale, 1.0));
+        let mut second = Vec::new();
+        assert!(append_skin(&mut renderer, &mut second, &paint, 0, rect, selected, scale, 1.0));
+        assert_ne!(first[0].id(), second[0].id());
+        let moved = Rectangle::new((25, 20).into(), rect.size);
+        let mut third = Vec::new();
+        assert!(append_skin(&mut renderer, &mut third, &paint, 0, moved, normal, scale, 0.5));
+        assert_eq!(first[0].id(), third[0].id());
+        assert_eq!(third[0].alpha(), 0.5);
+        assert_eq!(third[0].geometry(scale), preview_physical_rect(moved, scale));
+
+        let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
+            size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
+        let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+        let mut fb = renderer.bind(&mut target).unwrap();
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
+        assert!(tracker.render_output(&mut renderer, &mut fb, 0, &first, white).unwrap().damage.is_some());
+        let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+        let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let at = |x: i32, y: i32| &pixels[((y * size.w + x) * 4) as usize..((y * size.w + x) * 4 + 4) as usize];
+        assert_eq!(at(20, 20), &[255, 255, 255, 255]);
+        assert_eq!(at(70, 50), &[0, 0, 0, 255]);
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 0 && p[0] < 255));
+        assert!(tracker.render_output(&mut renderer, &mut fb, 1, &second, white).unwrap().damage.is_some());
+        assert!(tracker.render_output(&mut renderer, &mut fb, 1, &third, white).unwrap().damage.is_some());
     }
 
     #[test]
