@@ -359,19 +359,27 @@ class QmlTests(unittest.TestCase):
             settled()
             self.assertIn("연결", self.host.openMessage)
             self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
-            gate = Event()
+            gate, started = Event(), Event()
             def delayed(*args):
-                gate.wait(2)
+                started.set()
+                if not gate.wait(10):
+                    raise RuntimeError("test open was not released")
                 return validate_open(*args)
             with patch('apps.native.files_host.validate_open', side_effect=delayed):
                 try:
                     self.assertTrue(self.host.openEntry(str(document)))
+                    self.assertTrue(started.wait(3))
+                    self.assertTrue(self.host.busy)
+                    self.assertEqual(opened, [str(document)] * 2)
                     self.host.filterFiles("b.desktop", False)
+                    self.assertEqual(self.host.searchQuery, "b.desktop")
+                    self.assertEqual([row["path"] for row in self.host.rows], [str(blocked)])
+                    # Making the old path visible again must not revive it.
+                    self.host.filterFiles("", False)
                 finally:
                     gate.set()
                 settled()
             self.assertEqual(opened, [str(document)] * 2)
-            self.host.filterFiles("", False)
             document.write_text("changed")
             self.click("fileEntry0")
             self.click("filesOpen")

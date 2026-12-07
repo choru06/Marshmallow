@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
+from .files_open_request import OpenDispatch
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
@@ -36,7 +37,8 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
-        self._open_target = ''
+        self._open_dispatch = OpenDispatch()
+        self.snapshotChanged.connect(self._open_dispatch.cancel)
         self._open_message = ''
         self._open_url = QDesktopServices.openUrl
         try:
@@ -295,7 +297,7 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
-            self._open_target = ''
+            self._open_dispatch.cancel()
             self._set_open_message('')
             self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
@@ -318,7 +320,7 @@ class FilesHost(AppHost):
         expected = self._tab.snapshot.get('identities', {}).get(path)
         if expected is None:
             return False
-        self._open_target = path
+        self._open_dispatch.begin(self._tab, path)
         self._action = 'open-file'
         self._future = self._pool.submit(validate_open, path, expected)
         self._set_open_message('파일을 확인하는 중…')
@@ -327,9 +329,8 @@ class FilesHost(AppHost):
         return True
 
     def _finish_open(self, future):
-        target, self._open_target = self._open_target, ''
-        if self._closed or not target or not any(row['path'] == target and row.get('canOpen') is True
-                                                for row in self._rows):
+        target = self._open_dispatch.consume(self._tab, self._rows)
+        if self._closed or not target:
             return
         try:
             if future.result() != target:
@@ -529,6 +530,7 @@ class FilesHost(AppHost):
     def closeBrowser(self):
         if not self._closed:
             self._closed = True
+            self._open_dispatch.cancel()
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
