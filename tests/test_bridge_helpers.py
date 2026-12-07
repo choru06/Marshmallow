@@ -707,6 +707,80 @@ esac
                 self.assertEqual(reply["error"], "wifi-connect-failed")
                 self.assertIn("Wi-Fi", reply["message"])
 
+    def test_bluetooth_list_reads_paired_and_connected_concurrently(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_bt_parallel", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+
+        def response(args, **kwargs):
+            self.assertEqual(args[:2], ["bluetoothctl", "devices"])
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError as error:
+                raise subprocess.TimeoutExpired(args, 2) from error
+            if args[-1] == "Paired":
+                return "Device 00:11:22:aa:bb:cc 헤드폰\nDevice 00:11:22:33:44:55 Audio\n"
+            self.assertEqual(args[-1], "Connected")
+            return "Device 00:11:22:AA:BB:CC 헤드폰\nDevice 00:11:22:33:44:77 Unpaired\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response) as run:
+            self.assertEqual(bridge.bt_devices(), [
+                {"address": "00:11:22:AA:BB:CC", "name": "헤드폰", "connected": True},
+                {"address": "00:11:22:33:44:55", "name": "Audio", "connected": False}])
+        self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_list_failure_does_not_publish_partial_rows(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        for failed in ("Paired", "Connected"):
+            with self.subTest(failed=failed):
+                def response(args, **kwargs):
+                    if args[-1] == failed:
+                        raise subprocess.TimeoutExpired(args, 4)
+                    return "Device 00:11:22:33:44:55 Audio\n"
+
+                with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                        patch.object(bridge, "output", side_effect=response) as run:
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.bt_devices()
+                self.assertEqual(error.exception.code, "bt-list-failed")
+                self.assertCountEqual([call.args[0][-1] for call in run.call_args_list], ["Paired", "Connected"])
+
+    def test_bluetooth_mutation_verifies_before_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_bt_verify", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        address = "00:11:22:33:44:55"
+        verified = False
+        calls = []
+
+        def response(args, **kwargs):
+            nonlocal verified
+            calls.append(args[1:])
+            if args[1] == "connect":
+                self.assertEqual(kwargs["timeout"], 20)
+                return ""
+            if args[1] == "info":
+                verified = True
+                return "  Connected: yes\n"
+            self.assertTrue(verified)
+            if args[1] == "show":
+                return "  Powered: yes\n"
+            self.assertEqual(args[1], "devices")
+            return "Device " + address + " Audio\n"
+
+        with patch.object(bridge.shutil, "which", return_value="/bin/bluetoothctl"), \
+                patch.object(bridge, "output", side_effect=response):
+            self.assertEqual(bridge.change_bt_connection("connect", address), {
+                "bluetooth": {"enabled": True},
+                "btDevices": [{"address": address, "name": "Audio", "connected": True}]})
+        self.assertEqual(calls[:2], [["connect", address], ["info", address]])
+        self.assertCountEqual(calls[2:], [["show"], ["devices", "Paired"], ["devices", "Connected"]])
+
     def test_bluetooth_lists_paired_devices_and_verifies_connect_and_disconnect(self):
         address = "00:11:22:AA:BB:CC"
         tools = {"bluetoothctl": r"""
@@ -732,7 +806,7 @@ esac
         for args in (("bt-list",), ("bt-list", "")):
             reply, calls = self.bridge(tools, *args)
             self.assertEqual(reply, {"ok": True, "value": {"btDevices": [headphones, *others]}})
-            self.assertEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
+            self.assertCountEqual(calls, ["bluetoothctl devices Paired", "bluetoothctl devices Connected"])
         for verb, connected in (("connect", True), ("disconnect", False)):
             with self.subTest(verb=verb):
                 reply, calls = self.bridge(tools, f"bt-{verb}", address)

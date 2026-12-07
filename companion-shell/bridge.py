@@ -483,8 +483,13 @@ def bt_devices():
     if not shutil.which("bluetoothctl"):
         return []
     try:
-        paired = bluetooth_addresses("Paired")
-        connected = bluetooth_addresses("Connected")
+        # Both are independent, read-only BlueZ observations, as in wifi_list.
+        # Keep the existing per-command timeout and reject incomplete results.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            paired_read = pool.submit(bluetooth_addresses, "Paired")
+            connected_read = pool.submit(bluetooth_addresses, "Connected")
+            paired = paired_read.result()
+            connected = connected_read.result()
     except (OSError, subprocess.SubprocessError) as error:
         raise BridgeError("bt-list-failed", "페어링된 블루투스 기기를 읽지 못했습니다.") from error
     return [{"address": address, "name": paired[address], "connected": address in connected}
