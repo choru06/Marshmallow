@@ -396,12 +396,12 @@ Item {
             compare(card.visibleHistory.length, 3);
             const mode = findChild(card, "clipboardLiteralSearch");
             tryVerify(() => mode.width >= 48 && mode.height >= 48);
+            Quickshell.clipboardText = "current";
             mode.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             verify(mode.Accessible.checked);
             compare(card.visibleHistory.join(","), "Render A");
             compare(card.searchIndex, null);
-            Quickshell.clipboardText = "current";
             compare(Quickshell.clipboardText, "current");
             field.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Escape);
