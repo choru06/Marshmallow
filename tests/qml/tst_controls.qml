@@ -3084,7 +3084,7 @@ Item {
             compare(pipewire.defaultSink, 5, "preference is not the observed default");
             verify(pipewire.outputSelectionBusy);
             verify(!button("audioOutput_6").enabled);
-            verify(!button("volumeSlider").enabled);
+            verify(!findChild(controls, "volumeSlider").enabled);
             verify(!button("muteToggle").enabled);
             verify(picker.activeFocus, "focus returns to the picker while waiting");
             pipewire.sink = hdmi;

@@ -2888,6 +2888,9 @@ Item {
                                         if (node) controls.outputState.selectSink(node);
                                         return;
                                     }
+                                    // A native delegate may still be in the paint tree after
+                                    // provider loss; never reinterpret its identity as a bridge ID.
+                                    if (modelData.revision !== undefined) return;
                                     outputPicker.expanded = false;
                                     if (modelData.id !== controls.activeSinkId)
                                         controls.stateModel.runAction("set-sink", String(modelData.id));
