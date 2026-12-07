@@ -1,0 +1,233 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
+import Marshmallow.Kit 1.0
+
+MallowWindow {
+    id: root
+    title: qsTr("마시멜로 디스크 공간")
+    width: 980
+    height: 720
+    minimumHeight: 520
+    readonly property var result: host.diskResult
+    readonly property bool hasResult: !!result.path
+    property bool largest: false
+    readonly property var rows: hasResult ? (largest ? result.files : result.children) : []
+    readonly property var reasons: ({
+        "cancelled": qsTr("사용자 중단"), "entry-limit": qsTr("항목 한도"),
+        "time-limit": qsTr("시간 한도")
+    })
+
+    function bytes(value) {
+        let v = Math.max(0, Number(value) || 0)
+        const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+        let i = 0
+        while (v >= 1024 && i < units.length-1) { v /= 1024; i += 1 }
+        return v.toFixed(i ? 1 : 0) + " " + units[i]
+    }
+    function detail() {
+        if (!hasResult) return ""
+        const c = result.counters
+        return qsTr("%1개 조사 · 오류 %2 · 깊이 제한 %3\n링크 %4 · 다른 장치 %5 · 중복 %6 · 특수 파일 %7 제외")
+            .arg(c.entries).arg(c.errors).arg(c.depth).arg(c.links).arg(c.mounts).arg(c.duplicates).arg(c.special)
+    }
+    NativeDialogs.FolderDialog {
+        id: folderDialog
+        title: qsTr("분석할 로컬 폴더 선택")
+        onAccepted: root.host.scanDisk(selectedFolder)
+    }
+    Shortcut {
+        sequence: StandardKey.Open
+        enabled: !root.host.diskBusy && !folderDialog.visible
+        onActivated: folderDialog.open()
+    }
+    Shortcut {
+        sequence: "F5"
+        enabled: !root.host.diskBusy && !folderDialog.visible && root.hasResult
+        onActivated: root.host.refreshDisk()
+    }
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 6
+        RowLayout {
+            Layout.fillWidth: true
+            MallowLabel {
+                theme: root.theme
+                heading: true
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: qsTr("디스크 공간")
+                wrapMode: Text.NoWrap
+                elide: Text.ElideRight
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "diskOpen"
+                text: qsTr("폴더")
+                primary: true
+                enabled: !root.host.diskBusy
+                onClicked: folderDialog.open()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "diskCancel"
+                text: root.host.diskBusy ? qsTr("중단") : qsTr("갱신")
+                enabled: root.host.diskBusy || root.hasResult
+                onClicked: root.host.diskBusy ? root.host.cancelDisk() : root.host.refreshDisk()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "diskParent"
+                text: "↑"
+                Accessible.name: qsTr("상위 폴더 분석")
+                enabled: root.hasResult && root.result.hasParent && !root.host.diskBusy
+                onClicked: root.host.parentDisk()
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "diskPath"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: root.hasResult ? root.result.path : qsTr("분석할 폴더를 선택하세요.")
+                wrapMode: Text.NoWrap
+                elide: Text.ElideMiddle
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            objectName: "diskStatus"
+            visible: text.length > 0
+            text: root.host.diskStatus || (root.hasResult && !root.result.complete
+                ? qsTr("부분 결과 · %1").arg(root.reasons[root.result.reason] || qsTr("접근 오류 또는 깊이 제한")) : "")
+            maximumLineCount: 2
+            elide: Text.ElideRight
+        }
+        MallowCard {
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.hasResult
+            implicitHeight: summary.implicitHeight+16
+            ColumnLayout {
+                id: summary
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 4
+                MallowLabel {
+                    theme: root.theme
+                    heading: true
+                    Layout.fillWidth: true
+                    text: qsTr("할당량 %1 · 논리 크기 %2").arg(root.bytes(root.result.allocated)).arg(root.bytes(root.result.logical))
+                }
+                DiskBreakdown {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    rows: root.result.children || []
+                    total: root.result.allocated || 0
+                    formatBytes: root.bytes
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    font.pixelSize: root.theme.caption
+                    text: root.detail()
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: root.theme
+                objectName: "diskChildren"
+                Layout.fillWidth: true
+                text: qsTr("하위 항목")
+                primary: !root.largest
+                onClicked: { root.largest = false; list.positionViewAtBeginning() }
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "diskLargest"
+                Layout.fillWidth: true
+                text: qsTr("대용량 파일")
+                primary: root.largest
+                onClicked: { root.largest = true; list.positionViewAtBeginning() }
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.hasResult
+            text: qsTr("할당량 기준 상위 %1개 · %2").arg(root.rows.length)
+                .arg(root.largest ? qsTr("전체 하위 파일") : qsTr("직접 하위 항목"))
+            font.pixelSize: root.theme.caption
+        }
+        ListView {
+            id: list
+            objectName: "diskRows"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 100
+            clip: true
+            model: root.rows
+            spacing: 4
+            reuseItems: true
+            ScrollBar.vertical: ScrollBar {}
+            delegate: MallowButton {
+                id: entry
+                required property var modelData
+                required property int index
+                objectName: "diskRow" + index
+                theme: root.theme
+                width: list.width
+                height: Math.max(66, implicitHeight)
+                text: root.largest ? modelData.path : modelData.name
+                Accessible.name: (modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일: ")) + text
+                    + " · " + root.bytes(modelData.allocated)
+                enabled: !root.host.diskBusy && modelData.directory && !root.largest
+                contentItem: ColumnLayout {
+                    spacing: 3
+                    Text {
+                        Layout.fillWidth: true
+                        text: (entry.modelData.directory ? "▸ " : "") + entry.text
+                        textFormat: Text.PlainText
+                        color: root.theme.ink
+                        font.pixelSize: root.theme.body
+                        elide: Text.ElideMiddle
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("%1 할당 · %2 논리").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
+                        textFormat: Text.PlainText
+                        color: root.theme.muted
+                        font.pixelSize: root.theme.caption
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 5
+                        color: root.theme.view
+                        radius: 2
+                        Rectangle {
+                            height: parent.height
+                            width: parent.width * (root.result.allocated > 0 ? Math.min(1, entry.modelData.allocated / root.result.allocated) : 0)
+                            color: root.theme.accent
+                            radius: 2
+                        }
+                    }
+                }
+                onClicked: root.host.drillDisk(index)
+            }
+        }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            font.pixelSize: root.theme.caption
+            text: qsTr("읽기 전용 · 실제 볼륨 사용량과 다를 수 있습니다.")
+        }
+    }
+}

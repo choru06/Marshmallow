@@ -51,6 +51,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_disk"):
+            self.host.close_disk()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -1389,6 +1391,41 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("noteTrashed"))
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_disk_scan_drill_and_largest_files(self):
+        from PySide6.QtCore import QUrl
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            sub = path / "sub"
+            sub.mkdir()
+            (sub / "big.bin").write_bytes(b"x" * 8192)
+            self.load("disk")
+            self.window.resize(980, 720)
+            def settle():
+                for _ in range(100):
+                    if not self.host.diskBusy:
+                        break
+                    QTest.qWait(30)
+                self.assertFalse(self.host.diskBusy)
+                QTest.qWait(80)
+            self.assertFalse(self.host.scanDisk(QUrl("https://example.invalid/")))
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            settle()
+            self.assertEqual(self.host.diskResult["logical"], 8192)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskLargest")
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.click("diskChildren")
+            self.click("diskRow0")
+            settle()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.click("diskParent")
+            settle()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertEqual(self.item("diskRows").property("count"), 1)
+            self.assertFalse(self.warnings, self.warnings)
 
     def test_notes(self):
         self.load("notes")
