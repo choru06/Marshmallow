@@ -9,6 +9,16 @@ Item {
         id: batteryComponent
         Shell.BatteryStatus { nativeEnabled: false }
     }
+    QtObject {
+        id: palette
+        property color ink: "#222222"
+        property color berry: "#b23c55"
+        property bool highContrast: false
+    }
+    Component {
+        id: indicatorComponent
+        Shell.BatteryIndicator { theme: palette; width: implicitWidth; height: implicitHeight }
+    }
     TestCase {
         id: tests
         name: "BatteryStatus"
@@ -42,6 +52,36 @@ Item {
             tryCompare(notices, "count", 2);
             compare(notices.signalArguments[1][0], "critical");
             verify(battery.critical);
+        }
+        function test_indicator_tracks_charge_power_and_provider_loss() {
+            const icon = createTemporaryObject(indicatorComponent, root);
+            verify(icon !== null);
+            icon.reading = Qt.binding(() => battery.reading);
+            const fill = findChild(icon, "batteryLevelFill");
+            const plug = findChild(icon, "batteryPowerPlug");
+            verify(!icon.visible);
+            battery.daemonReading = row(0);
+            verify(icon.visible);
+            compare(fill.width, 0);
+            verify(!plug.visible);
+            compare(icon.tone, palette.berry);
+            battery.daemonReading = row(50);
+            compare(fill.width, 6);
+            compare(icon.tone, palette.ink);
+            battery.daemonReading = row(50, true);
+            compare(fill.width, 6);
+            verify(plug.visible);
+            battery.daemonReading = Object.assign(row(100, true), {state:"full"});
+            compare(fill.width, 12);
+            verify(plug.visible);
+            palette.highContrast = true;
+            compare(fill.width, 12);
+            compare(icon.width, 26);
+            palette.highContrast = false;
+            battery.daemonReading = null;
+            verify(!icon.visible);
+            compare(fill.width, 0);
+            verify(!plug.visible);
         }
         function test_spoken_summary_follows_the_reading() {
             compare(battery.spokenSummary, "");

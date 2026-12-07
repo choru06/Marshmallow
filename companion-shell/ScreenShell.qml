@@ -2418,13 +2418,16 @@ Scope {
                         || "배터리 " + scene.batteryState.percent + "%, "
                             + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
                                 : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
-                    ShellGlyph {
+                    BatteryIndicator {
+                        objectName: "statusBatteryIndicator"
                         theme: scene.theme
-                        tone: scene.charging ? scene.theme.berry : scene.theme.ink
-                        source: Fluent.urlFor("battery")
-                        Accessible.ignored: true
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 18
+                        reading: scene.batteryState ? {
+                            present: scene.batteryState.present,
+                            plugged: scene.batteryState.plugged,
+                            percent: scene.batteryState.percent
+                        } : null
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""

@@ -49,6 +49,14 @@ function presentation(value) {
     return result;
 }
 
+// Shape conveys charge and external power independently of the palette.
+// Unknown is not empty; the caller hides the entire indicator.
+function indicator(value) {
+    if (!valid(value)) return null;
+    return {fraction: value.percent / 100, plugged: value.plugged,
+        low: !value.plugged && value.percent <= 20};
+}
+
 function initial() { return {stage: 0, plugged: null}; }
 
 // One discharge cycle, not one warning per screen or per percentage update.

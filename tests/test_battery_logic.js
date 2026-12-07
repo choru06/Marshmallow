@@ -114,3 +114,18 @@ test("spoken summary is one sentence a screen reader can read", () => {
     ];
     for (const [value, expected] of entries) assert.equal(policy.spokenSummary(value), expected);
 });
+
+test("battery indicator reflects actual level and power connection without relying on color", () => {
+    for (const percent of [0,1,5,20,21,50,99,100]) {
+        assert.deepEqual(plain(policy.indicator(row(percent))), {fraction:percent/100,plugged:false,low:percent<=20});
+        assert.deepEqual(plain(policy.indicator(row(percent,true))), {fraction:percent/100,plugged:true,low:false});
+    }
+    for (const state of ["charging","full","pending-charge",undefined])
+        assert.equal(policy.indicator({...row(80,true),state}).plugged,true);
+});
+test("battery indicator never paints an unknown reading as an empty battery", () => {
+    for (const value of [null,undefined,row(-1),row(101),row(NaN),row(1.5),row("50"),{present:false,plugged:true,percent:50},{present:true,plugged:1,percent:50}])
+        assert.equal(policy.indicator(value),null);
+    assert.equal(policy.indicator(policy.reading(row(50),null)),null);
+    assert.deepEqual(plain(policy.indicator(policy.reading(row(50,true),undefined))),{fraction:0.5,plugged:true,low:false});
+});
