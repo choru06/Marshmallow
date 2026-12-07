@@ -152,6 +152,32 @@ mod tests {
         assert_eq!(g.next_visible(3,None,visible),None);
     }
     #[test]
+    fn group_hidden_batch_coexists_with_stack_desktop_and_individual_restore() {
+        use crate::wm::stack::{DesktopChange, Stack};
+        let mut stack=Stack::default();
+        let mut g=Groups::default();
+        for item in 1..=5 { stack.push(item); }
+        g.link(1,&1,&2); g.link(1,&1,&3);
+        // Member 1 was individually minimized before the group action.
+        assert!(stack.minimize(&1));
+        let visible: Vec<_>=stack.visible_bottom_to_top()
+            .filter(|w| g.group_of(&2).unwrap().members.contains(w)).copied().collect();
+        assert_eq!(visible,vec![2,3]);
+        for w in &visible { assert!(stack.minimize(w)); }
+        g.record_hidden(&2,&visible);
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Hidden(vec![4,5]));
+        // Explicitly restoring 2 supersedes its group-owned hidden entry.
+        g.forget_hidden(&2);
+        assert!(stack.restore(&2));
+        for w in g.take_latest_hidden(1) { assert!(stack.restore(&w)); }
+        assert!(stack.is_minimized(&1));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![2,3]);
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Restored(vec![4,5]));
+        assert!(stack.is_minimized(&1));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4,5,2,3]);
+    }
+
+    #[test]
     fn capacity_does_not_evict_groups_or_members() {
         let mut g=Groups::default();
         for i in 0..MAX_GROUPS { assert!(g.link(1,&(i*2),&(i*2+1))); }
