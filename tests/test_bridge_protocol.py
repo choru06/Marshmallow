@@ -1189,5 +1189,54 @@ class NetworkAddressTests(unittest.TestCase):
         self.assertEqual(rows[0]["addresses"][0]["address"], "192.0.2.5")
 
 
+class NetworkRoutingTests(unittest.TestCase):
+    def test_default_routes_include_direct_and_multiple_gateways(self):
+        v4 = [{"dst": "default", "gateway": "192.0.2.1", "dev": "eth0", "metric": 100},
+              {"dst": "default", "dev": "wg0"}]
+        v6 = [{"dst": "default", "metric": 50, "nexthops": [
+            {"gateway": "fe80::1", "dev": "eth0"}, {"gateway": "2001:db8::1", "dev": "eth1"}]}]
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[json.dumps(v4), json.dumps(v6)]) as output, \
+                patch.object(bridge, "network_dns_servers", return_value=["127.0.0.53"]):
+            result = bridge.main(["network-routing"])
+        self.assertEqual(result, {"ipv4": [
+            {"device": "eth0", "gateway": "192.0.2.1", "metric": 100},
+            {"device": "wg0", "gateway": None, "metric": None}], "ipv6": [
+            {"device": "eth0", "gateway": "fe80::1", "metric": 50},
+            {"device": "eth1", "gateway": "2001:db8::1", "metric": 50}], "dns": ["127.0.0.53"]})
+        self.assertEqual([call.args[0] for call in output.call_args_list], [
+            ["ip", "-j", "-4", "route", "show", "table", "main", "default"],
+            ["ip", "-j", "-6", "route", "show", "table", "main", "default"]])
+
+    def test_routing_sources_fail_independently(self):
+        with patch.object(bridge.shutil, "which", return_value="/usr/bin/ip"), \
+                patch.object(bridge, "output", side_effect=[subprocess.TimeoutExpired("ip", 1), "[]"]), \
+                patch.object(bridge, "network_dns_servers", return_value=None):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": [], "dns": None})
+        with patch.object(bridge.shutil, "which", return_value=None), \
+                patch.object(bridge, "network_dns_servers", return_value=["192.0.2.53"]):
+            self.assertEqual(bridge.main(["network-routing"]), {"ipv4": None, "ipv6": None, "dns": ["192.0.2.53"]})
+
+    def test_unsupported_route_is_not_reported_as_direct(self):
+        for row in ({"dst": "default", "nhid": 7, "dev": "eth0"},
+                    {"dst": "default", "type": "blackhole"},
+                    {"dst": "default", "gateway": "::1", "dev": "eth0"}):
+            with self.subTest(row=row), patch.object(bridge, "output", return_value=json.dumps([row])):
+                self.assertIsNone(bridge.network_default_routes(4))
+
+    def test_dns_reads_only_nameservers_and_distinguishes_empty_invalid_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "resolv.conf"
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("search private.example\noptions edns0\n# comment\n")
+            self.assertEqual(bridge.network_dns_servers(path), [])
+            path.write_text("nameserver 127.0.0.53 # stub\nnameserver 2001:0db8::53\nnameserver fe80::53%eth0\n")
+            self.assertEqual(bridge.network_dns_servers(path), ["127.0.0.53", "2001:db8::53", "fe80::53%eth0"])
+            path.write_text("nameserver not-an-address\n")
+            self.assertIsNone(bridge.network_dns_servers(path))
+            path.write_text("#" * 65537)
+            self.assertIsNone(bridge.network_dns_servers(path))
+
+
 if __name__ == "__main__":
     unittest.main()
