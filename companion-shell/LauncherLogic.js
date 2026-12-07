@@ -160,9 +160,10 @@ function recoverKoreanApps(index, query, category) {
     const whole = [], words = [];
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
-        if (record.koreanName && oneTypo(spelling, record.koreanName))
+        if (record.koreanName && oneTypo(spelling, record.koreanName)) {
             whole.push({entry: record.entry, tier: 18});
-        else if (record.koreanWords.some(word => oneTypo(spelling, word)))
+            if (whole.length === 5) break;
+        } else if (words.length < 5 && record.koreanWords.some(word => oneTypo(spelling, word)))
             words.push({entry: record.entry, tier: 19});
     }
     return whole.concat(words).slice(0, 5);
@@ -216,6 +217,7 @@ function recoverNameForms(index, query, category) {
             || !/^[a-z0-9가-힣\u1100-\u1112]+$/.test(compact) || !/[a-z가-힣]/.test(compact))
         return [];
     const mixed = /^[가-힣\u1100-\u1112]+$/.test(compact) && /[\u1100-\u1112]/.test(compact);
+    const acronymQuery = /^[a-z]{3,8}$/.test(query);
     const groups = [[], [], []];
     for (const record of index) {
         if (category && !record.categories.includes(category)) continue;
@@ -223,8 +225,12 @@ function recoverNameForms(index, query, category) {
         if (mixed) tier = mixedNameTier(record.compactName, compact);
         else if (record.compactName === compact) tier = 0;
         else if (record.compactName.startsWith(compact)) tier = 1;
-        else if (/^[a-z]{3,8}$/.test(query) && record.acronym === query) tier = 2;
-        if (tier >= 0) groups[tier].push({entry: record.entry, tier: 15 + tier});
+        else if (acronymQuery && record.acronym === query) tier = 2;
+        // Only the first five in stable index order can reach the result.
+        if (tier >= 0 && groups[tier].length < 5) {
+            groups[tier].push({entry: record.entry, tier: 15 + tier});
+            if (groups[0].length === 5) break;
+        }
     }
     return [].concat.apply([], groups).slice(0, 5);
 }

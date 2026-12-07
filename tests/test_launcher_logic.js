@@ -687,3 +687,17 @@ test('browse results survive query-cache churn and are reset with the catalog', 
     const fresh = logic.createRanker(logic.buildIndex([{id: 'fresh', name: 'New'}]));
     assert.deepEqual(ids(Array.from(fresh('', ''), result => result.entry)), ['fresh']);
 });
+
+test('name recovery stops scanning once five highest-priority matches are found', () => {
+    const index = logic.buildIndex(Array.from({length: 1000}, (_, i) => ({
+        id: String(i), name: 'Visual Studio Code'
+    })));
+    let reads = 0;
+    for (const record of index) {
+        const name = record.compactName;
+        Object.defineProperty(record, 'compactName', {get() { ++reads; return name; }});
+    }
+    const result = logic.recoverNameForms(index, 'visualstudiocode', '');
+    assert.equal(result.length, 5);
+    assert.equal(reads, 5);
+});
