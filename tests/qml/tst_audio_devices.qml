@@ -449,6 +449,38 @@ Item {
             second.destroy();
         }
 
+        function test_app_volume_search_keeps_live_rows_and_blocks_hidden_edits() {
+            live();
+            Pipewire.nodes = {values: root.everything.map(node => node === root.unboundPlayer ? root.boundPlayer : node)};
+            const panel = createTemporaryObject(panelComponent, root);
+            const search = findChild(panel,"appVolumeSearch");
+            const firefox = findChild(panel,"appVolumeLevel_60");
+            const mpv = findChild(panel,"appVolumeLevel_61");
+            const mute = findChild(panel,"appVolumeMute_61");
+            tryVerify(() => search.visible && search.height >= 48);
+            search.text = "ＦＩＲＥＦＯＸ 노래";
+            tryVerify(() => firefox.visible && !mpv.visible);
+            compare(findChild(panel,"appVolumeSearchCount").text,"검색 결과 1개 / 2개");
+            verify(!mpv.enabled && !mute.enabled);
+            mpv.settled(90);
+            mute.clicked();
+            compare(mpvAudio.volume,0.3);
+            verify(!mpvAudio.muted);
+            firefox.settled(60);
+            compare(playerAudio.volume,0.6);
+            search.text = "없는 앱";
+            verify(findChild(panel,"appVolumeSearchCount").text.includes("없습니다"));
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(search.text,"");
+            tryVerify(() => firefox.visible && mpv.visible);
+            compare(findChild(panel,"appVolumeLevel_60"),firefox,"filtering retains the slider");
+            compare(findChild(panel,"appVolumeLevel_61"),mpv);
+            search.text = "mpv";
+            tryVerify(() => !firefox.visible && mpv.visible);
+            search.text = "";
+            tryVerify(() => firefox.visible && mpv.visible);
+        }
         function test_app_volume_rows() {
             live();
             const panel = createTemporaryObject(panelComponent, root);

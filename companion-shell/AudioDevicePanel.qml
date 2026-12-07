@@ -26,6 +26,12 @@ ColumnLayout {
     readonly property var micNode: audio.defaultSource && audio.defaultSource.audio ? audio.defaultSource : null
     readonly property int micPercent: Logic.percent(micNode)
     readonly property bool micMuted: !!micNode && micNode.audio.muted === true
+    readonly property var shownStreams: Logic.filterStreams(audio.streams, streamSearch.text)
+    function streamShown(node) { return Logic.liveNode(shownStreams, node); }
+    function setStreamVolume(node, amount) {
+        if (!visible || !enabled || streamSearch.inputMethodComposing || !streamShown(node)) return false;
+        return audio.setNodeVolume(node, amount);
+    }
 
     // Arrow keys walk a device list; focus that would be lost stays in the list.
     function focusRow(repeater, index) {
@@ -317,8 +323,53 @@ ColumnLayout {
         visible: audio.ready && audio.streams.length === 0
         text: "지금 소리를 내는 앱이 없습니다."
     }
+    RowLayout {
+        Layout.fillWidth: true
+        visible: audio.ready && (audio.streams.length > 1 || streamSearch.text.length > 0 || streamSearch.activeFocus)
+        spacing: 6
+        ToolField {
+            id: streamSearch
+            objectName: "appVolumeSearch"
+            theme: panel.theme
+            Layout.minimumWidth: 48
+            maximumLength: 120
+            label: qsTr("앱 또는 미디어 이름 검색")
+            placeholderText: qsTr("앱 음량 검색")
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                clear();
+                event.accepted = true;
+            }
+        }
+        TouchButton {
+            objectName: "appVolumeSearchClear"
+            theme: panel.theme
+            Layout.preferredWidth: 48
+            baseHeight: 48
+            plain: true
+            symbol: "dismiss"
+            label: qsTr("앱 음량 검색 지우기")
+            visible: streamSearch.text.length > 0
+            onClicked: {
+                streamSearch.forceActiveFocus(Qt.TabFocusReason);
+                if (streamSearch.inputMethodComposing) Qt.inputMethod.reset();
+                streamSearch.clear();
+            }
+        }
+    }
+    ToolLabel {
+        objectName: "appVolumeSearchCount"
+        theme: panel.theme
+        Layout.fillWidth: true
+        visible: audio.ready && streamSearch.text.trim() !== "" && audio.streams.length > 0
+        text: panel.shownStreams.length ? qsTr("검색 결과 %1개 / %2개").arg(panel.shownStreams.length).arg(audio.streams.length)
+            : qsTr("조건에 맞는 앱이 없습니다.")
+        Accessible.role: Accessible.AlertMessage
+    }
     Repeater {
         id: streamList
+        // Filtering hides rows without replacing the surviving sliders or
+        // their pending level echoes. PipeWire object identity stays intact.
         model: audio.streams
         RowLayout {
             id: stream
@@ -329,6 +380,7 @@ ColumnLayout {
             readonly property string icon: panel.iconFor(modelData)
             readonly property Item levelBar: appLevel
             objectName: "appVolume_" + modelData.id
+            visible: panel.streamShown(modelData)
             Layout.fillWidth: true
             spacing: 6
             Item {
@@ -360,17 +412,17 @@ ColumnLayout {
                 theme: panel.theme
                 Layout.fillWidth: true
                 adaptiveLabel: true
-                enabled: stream.percent >= 0 && audio.canAdjustNode(stream.modelData)
+                enabled: stream.visible && !streamSearch.inputMethodComposing && stream.percent >= 0 && audio.canAdjustNode(stream.modelData)
                 targetKey: stream.modelData
                 label: stream.name
                 symbol: ""
                 level: Math.max(0, stream.percent)
                 Accessible.name: stream.name + " 음량"
-                onSettled: amount => audio.setNodeVolume(stream.modelData, amount)
+                onSettled: amount => panel.setStreamVolume(stream.modelData, amount)
             }
             MuteButton {
                 objectName: "appVolumeMute_" + stream.modelData.id
-                enabled: stream.percent >= 0 && audio.canAdjustNode(targetNode)
+                enabled: stream.visible && !streamSearch.inputMethodComposing && stream.percent >= 0 && audio.canAdjustNode(targetNode)
                 muted: !!stream.modelData.audio && stream.modelData.audio.muted === true
                 target: stream.name
                 targetNode: stream.modelData
@@ -383,6 +435,7 @@ ColumnLayout {
                 const next = streamList.itemAt(Math.min(index, streamList.count - 1));
                 const bar = next ? next.levelBar : null;
                 if (bar && bar.visible && bar.enabled) bar.forceActiveFocus(Qt.TabFocusReason);
+                else if (streamSearch.visible) streamSearch.forceActiveFocus(Qt.TabFocusReason);
                 else if (panel.fallbackFocus && panel.fallbackFocus.visible) panel.fallbackFocus.forceActiveFocus(Qt.TabFocusReason);
             });
         }
