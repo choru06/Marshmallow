@@ -535,3 +535,14 @@ python3 -B tests/test_shell_latency.py
 출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
 이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
 오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.
+
+## 그래픽 품질에 따른 반복 재질 디테일
+
+니트의 실, 종이 섬유, 꿀의 벌집, 마시멜로 기공 및 스티치 효과는 동일한 가장자리 배치 계산을 사용한다. 균형 품질은 상세 품질 대비 간격 1.6배, 개수 상한 1/2을 적용한다. 직선 가장자리가 짧으면 생략하고, 큰 화면에서는 제한된 개수를 전체 가장자리에 고르게 배치한다. 기본 광택·확산광, 중앙 대비 마스크, 색, 강도, 입력 영역은 유지한다. 간소화 품질은 기존대로 재질 Canvas를 숨긴다.
+
+```sh
+node --test tests/test_edge_detail.js
+python3 -B tests/shell_components.py --require-runtime --suite themes --suite material_paint
+```
+
+실제 픽셀 품질 및 GPU 시간은 동일한 재질, 화면, 배율, 모션으로 별도 비교한다. 합성 경로 호출 감소를 실제 FPS 향상과 동일시하지 않는다.

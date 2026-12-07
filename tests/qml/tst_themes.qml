@@ -390,6 +390,32 @@ Item {
             tryVerify(() => grabImage(surface).equals(baseline), 1000,
                       "semantic solid fills still suppress the finish");
         }
+        function test_quality_changes_edge_density_without_affecting_the_centre() {
+            config.applyOptions(config.normalized({animationsEnabled:false,graphicsQuality:"balanced"}));
+            const surface = createTemporaryObject(specimenComponent,root,{
+                width:420,height:150,radius:24,color:"#EAC7D6",
+                materialOverride:"knit",decorationOverride:"none",
+                effectLayersOverride:["stitches"],effectStrengthOverride:100,
+                glossOverride:0,textureOverride:100});
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            wait(50);
+            const finish = findChild(surface,"materialFinish");
+            verify(finish !== null && finish.visible);
+            const balanced = grabImage(surface);
+            fuzzyCompare(balanced.pixel(210,75),"#EAC7D6",0.005);
+            config.applyOptions({graphicsQuality:"detail"});
+            tryCompare(finish,"detailed",true);
+            tryVerify(() => !grabImage(surface).equals(balanced),1000);
+            fuzzyCompare(grabImage(surface).pixel(210,75),"#EAC7D6",0.005);
+            config.applyOptions({graphicsQuality:"balanced"});
+            tryCompare(finish,"detailed",false);
+            tryVerify(() => grabImage(surface).equals(balanced),1000);
+            surface.textureOverride = 0;
+            surface.effectStrengthOverride = 0;
+            tryVerify(() => !grabImage(surface).equals(balanced),1000);
+            fuzzyCompare(grabImage(surface).pixel(210,75),"#EAC7D6",0.005);
+        }
         function test_disabled_finish_channels_clear_cached_pixels_independently() {
             config.applyOptions(config.normalized({animationsEnabled:false,graphicsQuality:"balanced"}));
             const surface = createTemporaryObject(specimenComponent,root,{
