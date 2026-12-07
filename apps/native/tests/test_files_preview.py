@@ -62,3 +62,33 @@ class PreviewTests(unittest.TestCase):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
         self.assertEqual(preview_kind('x.blend'), '')
+
+    def test_channel_png_exact_samples_and_odd_width(self):
+        import struct
+        import zlib
+        from apps.native.files_preview import channel_png
+        pixels = bytes((1, 2, 3, 0, 255, 128, 64, 255, 30, 40, 50, 60,
+                        7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18))
+        for index, channel in enumerate(("r", "g", "b", "a")):
+            png = channel_png(pixels, 3, 2, channel)
+            self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
+            offset, payload = 8, b''
+            while offset < len(png):
+                length, kind = struct.unpack_from(">I4s", png, offset)
+                data = png[offset + 8:offset + 8 + length]
+                crc, = struct.unpack_from(">I", png, offset + 8 + length)
+                self.assertEqual(crc, zlib.crc32(kind + data))
+                if kind == b'IHDR':
+                    self.assertEqual(struct.unpack(">IIBBBBB", data), (3, 2, 8, 0, 0, 0, 0))
+                elif kind == b'IDAT':
+                    payload += data
+                offset += length + 12
+            samples = pixels[index::4]
+            self.assertEqual(zlib.decompress(payload), b'\0' + samples[:3] + b'\0' + samples[3:])
+
+    def test_channel_png_rejects_invalid_requests(self):
+        from apps.native.files_preview import channel_png
+        for pixels, width, height, mode in ((b'', 0, 1, 'r'), (b'', 1025, 1, 'a'),
+                                            (b'abc', 1, 1, 'r'), (b'abcd', 1, 1, 'x')):
+            with self.assertRaises(ValueError):
+                channel_png(pixels, width, height, mode)
