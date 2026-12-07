@@ -6,7 +6,6 @@ import os
 from datetime import datetime
 from pathlib import Path
 import re
-import unicodedata
 
 ROOT = Path(__file__).resolve().parents[2]
 FLAVOURS = ("Strawberry", "Cream", "Lavender", "Mint")
@@ -14,6 +13,16 @@ HEX = re.compile(r"#[0-9a-fA-F]{6}\Z")
 ROLES = ("window", "view", "card", "tint", "accent", "ink", "muted")
 MAX_INPUT = 128
 MAX_DEPTH = 24
+# Normalize only supported width variants and spacing, never superscript,
+# circled or styled digits: NFKC would silently turn 2² into 22.
+INPUT_TRANSLATION = str.maketrans({
+    **{chr(code + 0xFEE0): chr(code) for code in range(0x21, 0x7F)},
+    "×": "*", "÷": "/", "−": "-",
+    "\u00a0": " ", "\u2000": " ", "\u2001": " ", "\u2002": " ",
+    "\u2003": " ", "\u2004": " ", "\u2005": " ", "\u2006": " ",
+    "\u2007": " ", "\u2008": " ", "\u2009": " ", "\u200a": " ",
+    "\u202f": " ", "\u205f": " ", "\u3000": " ",
+})
 # Validate complete thousands groups before removing commas.
 TOKEN = re.compile(r"\s*(?:((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?|([+*/()%\-]))", re.ASCII)
 
@@ -281,7 +290,7 @@ def calculate(expression):
 
     if not isinstance(expression, str) or len(expression) > MAX_INPUT:
         return error("식은 128자까지 입력할 수 있습니다.")
-    source = unicodedata.normalize("NFKC", expression).translate(str.maketrans("×÷−", "*/-")).strip()
+    source = expression.translate(INPUT_TRANSLATION).strip()
     if not source or len(source) > MAX_INPUT:
         return error("계산할 식을 입력하세요.")
     tokens = []
