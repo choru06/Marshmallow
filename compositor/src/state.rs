@@ -153,7 +153,7 @@ pub struct State {
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
     pub overview_exit: Option<crate::render::OverviewExit>,
-    /// True only during a synchronous user-initiated minimize/restore in Overview.
+    /// True only during a synchronous Overview stack edit or activation.
     pub overview_editing: bool,
     pub overview_paint: crate::render::OverviewPaint,
     pub overview_buttons: Vec<u32>,

@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
-            libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0 xvfb xauth xdotool
+            libgl1-mesa-dri libegl-mesa0 libxkbcommon-x11-0 xvfb xauth xdotool x11-utils
       - name: Drive real nested Overview via XTEST
         run: |
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 WINIT_X11_SCALE_FACTOR=1 MM_NESTED_TEST=1 \

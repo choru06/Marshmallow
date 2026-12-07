@@ -175,6 +175,7 @@ struct Client {
     membership_can_move: bool,
 
     keyboard_focus: Option<WlSurface>,
+    keyboard_enters: Vec<WlSurface>,
     keyboard_keys: Vec<u32>,
     close_requests: Vec<XdgToplevel>,
     frame_callbacks: Vec<(u32, u32)>,
@@ -271,7 +272,10 @@ impl Dispatch<WlSeat, ()> for Client {
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(state: &mut Self, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         match event {
-            wl_keyboard::Event::Enter { surface, .. } => state.keyboard_focus = Some(surface),
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_enters.push(surface.clone());
+                state.keyboard_focus = Some(surface);
+            }
             wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             wl_keyboard::Event::Key { key, .. } => state.keyboard_keys.push(key),
             _ => {}
@@ -722,6 +726,10 @@ fn minimized_window_stays_hidden_after_fullscreen_request() {
 #[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
 fn nested_overview_search_and_workspace_move() {
     assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    let display = std::env::var("DISPLAY").expect("private Xvfb display");
+    assert!(display.starts_with(':'), "nested test requires a local private X11 display");
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
     let compositor = Compositor::start(&["--backend", "winit"]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
@@ -777,8 +785,10 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "second overview", |c| c.keyboard_focus.is_none());
     xdo(&["key", "3"]);
+    client.keyboard_enters.clear();
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "select moved window", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.keyboard_enters, vec![first.surface.clone()], "intermediate workspace focus leaked");
 
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "third overview", |c| c.keyboard_focus.is_none());
@@ -815,6 +825,26 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "a"]);
     wait_until(&mut queue, &mut client, "normal client key", |c| c.keyboard_keys.contains(&KEY_A));
 
+    // Lose host X11 focus while holding Super, then release it outside
+    // the nested window. Refocusing must not reopen Overview or leave a
+    // stuck modifier that turns ordinary keys into compositor shortcuts.
+    let root_info = Command::new("xwininfo").arg("-root").output().expect("xwininfo");
+    assert!(root_info.status.success());
+    let root_info = String::from_utf8(root_info.stdout).expect("root window info");
+    let root = root_info.lines().find_map(|line| line.trim().strip_prefix("xwininfo: Window id: ")
+        .and_then(|rest| rest.split_whitespace().next())).expect("X11 root id");
+    xdo(&["keydown", "Super_L"]);
+    xdo(&["key", "Tab"]);
+    wait_until(&mut queue, &mut client, "overview with held modifier", |c| c.keyboard_focus.is_none());
+    xdo(&["windowfocus", "--sync", root]);
+    wait_until(&mut queue, &mut client, "host focus loss cancels overview", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    xdo(&["keyup", "Super_L"]);
+    xdo(&["windowfocus", "--sync", id]);
+    client.keyboard_keys.clear();
+    xdo(&["key", "a"]);
+    wait_until(&mut queue, &mut client, "ordinary key after host refocus", |c| c.keyboard_keys.contains(&KEY_A));
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&first.surface));
+
     // Actual mouse drag on the nested output. With the private 1280x800
     // scale-1 window, the sole card is centered and workspace 1 occupies
     // the first tab/minimap. A move must not switch the active workspace (3).
@@ -842,6 +872,19 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "return to workspace 1", |c|
         c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Selecting a different window on the same workspace must emit just
+    // one enter, not briefly re-enter the previously focused client.
+    for (query, expected) in [("krita", &second.surface), ("blender", &first.surface)] {
+        xdo(&["key", "Super_L+Tab"]);
+        wait_until(&mut queue, &mut client, "transactional activation overview", |c| c.keyboard_focus.is_none());
+        client.keyboard_enters.clear();
+        xdo(&["key", "ctrl+f"]);
+        xdo(&["type", "--delay", "25", query]);
+        xdo(&["key", "Return"]);
+        wait_until(&mut queue, &mut client, "transactional selected focus", |c| c.keyboard_focus.as_ref() == Some(expected));
+        assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(expected));
+    }
 
     // Minimize without leaving the modal, then Escape: the other visible
     // window receives focus, and the active workspace has not changed.

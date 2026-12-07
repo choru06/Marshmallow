@@ -803,8 +803,12 @@ impl State {
         if self.stack.workspace_of(&entry.window) != Some(entry.workspace)
             || self.stack.is_minimized(&entry.window) != entry.minimized
         { return; }
-        self.close_overview();
+        // Keep real keyboard/pointer focus detached until the final stack
+        // mutation is complete. Closing first briefly re-enters the old app.
+        self.overview_editing = true;
         self.move_window_to_workspace(&entry.window, workspace);
+        self.overview_editing = false;
+        self.close_overview();
     }
 
     pub fn step_overview(&mut self, reverse: bool, page: bool) {
@@ -960,20 +964,33 @@ impl State {
             Hit::Workspace(workspace) => self.browse_overview(workspace),
             Hit::EnterWorkspace => {
                 let workspace = self.overview.as_ref().filter(|view| view.entry(0).is_none() && view.search.is_none()).map(|view| view.workspace);
-                self.close_overview();
-                if let Some(workspace) = workspace { self.switch_workspace(workspace); }
+                let snapshot = self.capture_overview_exit();
+                if let Some(workspace) = workspace {
+                    self.overview_editing = true;
+                    let switched = self.switch_workspace(workspace);
+                    self.overview_editing = false;
+                    self.close_overview();
+                    if switched { self.start_overview_exit(snapshot); }
+                } else {
+                    self.close_overview();
+                }
             }
             Hit::Window(index) => {
                 let entry = self.overview.as_ref().and_then(|view| view.entry(index)).cloned();
                 let cards = self.capture_overview_exit();
-                self.close_overview();
-                if let Some(entry) = entry {
-                    if self.stack.workspace_of(&entry.window) == Some(entry.workspace)
-                        && self.stack.is_minimized(&entry.window) == entry.minimized {
-                        self.activate_window(&entry.window);
-                        self.refresh_workspace_pointer();
-                        if self.stack.is_visible(&entry.window) { self.start_overview_exit(cards); }
-                    }
+                if let Some(entry) = entry.filter(|entry|
+                    self.stack.workspace_of(&entry.window) == Some(entry.workspace)
+                        && self.stack.is_minimized(&entry.window) == entry.minimized) {
+                    // switch_workspace may first select another topmost
+                    // window, then activate_window raises the chosen one.
+                    // Neither intermediate focus is sent to a client.
+                    self.overview_editing = true;
+                    self.activate_window(&entry.window);
+                    self.overview_editing = false;
+                    self.close_overview();
+                    if self.stack.is_visible(&entry.window) { self.start_overview_exit(cards); }
+                } else {
+                    self.close_overview();
                 }
             }
         }
