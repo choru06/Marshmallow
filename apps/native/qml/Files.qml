@@ -170,6 +170,7 @@ MallowWindow {
                         onWidthChanged: if (visible) requestPaint()
                         onHeightChanged: if (visible) requestPaint()
                         onVisibleChanged: if (visible) requestPaint()
+                        onAvailableChanged: if (available && visible) requestPaint()
                         onPaint: {
                             const ctx = getContext("2d")
                             const tile = 12
