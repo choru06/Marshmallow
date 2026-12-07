@@ -85,6 +85,36 @@ Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 �
 
 `catalog recipe APP_ID`로 설정과 리비전을 조회하고 `catalog configure APP_ID --revision REVISION --graphics native-first --hud fps --dxvk-fps 40`으로 명시적으로 설정한다. DLL load order, Wine debug, DXVK HUD 및 최신 DXVK FPS 제한 설정을 자식 프로세스에 전달한다. 기존 v1 등록을 읽고 변경할 때만 v2로 저장하며, 실제 DXVK 사용/호환성/전력 개선은 미검증이다. [레시피 계약](MALLOW-COMPAT-RECIPES.ko.md) 참조.
 
+## 실행 엔진 확장과 파일별 경로 조회 (Phase 0.7)
+
+기존 Wine·Waydroid·Flatpak·Snap·Steam·AppImage 경로와 명시적 실행 계약을 유지하며 설치된 엔진에 다음 경로를 추가한다. 추가 런타임은 기본 번들에 포함하지 않고 필요한 경우에만 사용한다.
+
+| 엔진 | 대상 | 실행 계약 및 제한 |
+| --- | --- | --- |
+| java | 실행 가능한 JAR | `java -jar`; Main-Class 및 JRE 버전·의존성 필요 |
+| dotnet | framework-dependent 앱 DLL | `dotnet exec`; 호환 Linux .NET runtime과 runtimeconfig/dependencies 필요. 일반 DLL이나 Windows 전용 UI 지원 보장 없음 |
+| mono | 관리형 EXE | `mono`; Mono API 호환 앱만 가능, 일반 Win32 EXE는 Wine 선택 |
+| python | .py/.pyw | `python3`; 설치된 의존성 사용, pip/venv 자동 생성 없음 |
+| node | .js/.mjs/.cjs | `node`; 브라우저 전용 JS 및 npm 의존성 자동 설치 없음 |
+| dosbox | .exe/.com | `dosbox FILE`; DOS 전용, 엔진이 파일의 상위 디렉터리를 게스트에 마운트할 수 있음. 신뢰하는 별도 게임 폴더에서 사용 |
+| scummvm | 사용자가 설정한 게임 target | `scummvm TARGET`; 게임 데이터·설정 및 지원 엔진 필요, 일반 EXE 에뮬레이션 아님 |
+| box64 | x86_64 Linux ELF (확장자 무관) | `box64 FILE`; 호스트/CPU·라이브러리 조건 필요, PE/APK/AppImage를 Box64에 직접 넘기지 않음 |
+
+    python3 -B -m apps.compat routes "/path/to/app.exe"
+    python3 -B -m apps.compat plan auto "/path/to/app.jar"
+    python3 -B -m apps.compat plan dotnet "/path/to/app.dll"
+    python3 -B -m apps.compat plan mono "/path/to/managed.exe"
+    python3 -B -m apps.compat plan dosbox "/path/to/game.com"
+    python3 -B -m apps.compat plan scummvm configured-target
+    python3 -B -m apps.compat plan box64 "/path/to/linux-x86_64-app"
+    python3 -B -m apps.compat catalog add "Java 앱" java "/path/to/app.jar"
+
+`routes`는 기존 bounded inspector의 파일 헤더 힌트, 확장자 기반 후보, PATH 명령 탐지, 설치/실행 구분과 Wine prefix 필요 여부를 JSON으로 보여 준다. 후보는 성공 가능성 순위나 실제 파일 유효성 판단이 아니다. `.exe`에 Wine·Mono·DOSBox가 표시되어도 기본 auto는 Wine 그대로이며, Mono·DOSBox는 사용자가 명시적으로 고른다. JAR만 auto 대상에 추가한다. DLL, 스크립트, DOS 파일, Box64는 명시적 선택만 허용한다. 명령이 없거나 실행에 실패해도 다른 엔진으로 자동 실행하지 않는다. 새 파일 기반 앱도 기존 canonical path/identity 재검증과 등록 계약을 따른다. 등록된 앱은 의존 DLL/JAR/게임 데이터 전체의 해시 또는 런타임 버전까지 고정하지 않는다.
+
+실제 엔진 바이너리를 번들하거나 설치/업데이트하지 않으며, 외부 엔진의 자체 설정·다운로드·파일 접근을 격리하지 않는다. DOSBox의 경로는 따옴표 및 제어 문자를 거절하고 임의 guest command 옵션을 받지 않는다. ScummVM은 보수적인 target 이름만 받으며 설치 상태를 조회하지 않는다. Box64는 ELF/CPU 헤더 힌트만 확인하고 실제 ABI·동적 링커·호스트 지원·GPU는 검증하지 않는다. FEX/QEMU/Distrobox/Bottles 등은 아직 adapter 미구현이다. CLI와 catalog 범위이며 런처 GUI와 MIME 통합, 엔진별 실제 앱 시험은 별도 단계다.
+
+upstream 실행 계약: [Java](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html) · [.NET](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet) · [Mono](https://www.mono-project.com/docs/advanced/runtime/) · [DOSBox](https://manpages.debian.org/bookworm/dosbox/dosbox.1.en.html) · [ScummVM](https://docs.scummvm.org/en/v2026.3.0/advanced_topics/command_line.html) · [Box64](https://github.com/ptitSeb/box64).
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

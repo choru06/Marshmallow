@@ -9,15 +9,14 @@ import re
 import stat
 import uuid
 
-from .core import CompatError, make_plan, validate_plan_identity
+from .core import CompatError, FILE_ENGINES, make_plan, validate_plan_identity
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
 MAX_APPS = 4096
-FILE_ENGINES = {"wine", "appimage"}
-ENGINES = FILE_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam"}
+ENGINES = FILE_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam", "scummvm"}
 
 
 def default_root():

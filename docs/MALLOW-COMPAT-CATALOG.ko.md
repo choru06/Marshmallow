@@ -36,3 +36,7 @@ XDG_DATA_HOME/marshmallow-compat-apps (기본 ~/.local/share) 전용 폴더, 070
 ## Phase 0.6 레시피 확장
 
 기존 immutable v1 레코드 읽기를 유지하며 명시적인 설정 변경만 v2로 원자적으로 교체한다. revision 비교 및 협력 writer 잠금, 실행 계획의 레코드 identity 검증을 추가한다. [Wine 레시피 계약](MALLOW-COMPAT-RECIPES.ko.md)을 참조한다.
+
+## Phase 0.7 실행 엔진 확장
+
+Java JAR, .NET 앱 DLL, Mono EXE, Python/Node.js 스크립트, DOSBox 파일 및 Box64 ELF를 기존 파일 identity 등록 대상으로 추가한다. ScummVM은 exact target 문자열로 등록하며 엔진 명령 탐지 및 실행 시 재검증을 따른다. 기존 Wine/설치 경계 및 v1/v2 레코드 형식은 바꾸지 않는다. [확장 실행 엔진과 routes 계약](MALLOW-COMPAT.ko.md#실행-엔진-확장과-파일별-경로-조회-phase-07) 참조.

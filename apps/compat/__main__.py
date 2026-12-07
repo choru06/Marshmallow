@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,prefix,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,budget,inspect,routes,inventory,catalog,prefix,plan,run}."""
 import argparse
 import json
 import sys
 
-from .core import CompatError, RUNTIMES, execute, make_plan, probe
+from .core import CompatError, RUNTIMES, execute, make_plan, probe, routes
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
@@ -24,6 +24,7 @@ def main(argv=None):
     inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"])
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
+    sub.add_parser("routes", help="read-only file routing candidates and engine presence").add_argument("target")
     prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
     prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
     prefix_sub.add_parser("list")
@@ -68,6 +69,9 @@ def main(argv=None):
             readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
             result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "routes":
+            print(json.dumps(routes(args.target), ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))

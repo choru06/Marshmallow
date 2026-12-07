@@ -36,22 +36,41 @@ RUNTIMES = {
     "snap": Runtime("snap", "Installed Snap application"),
     "steam": Runtime("steam", "Steam app; Steam selects native/Proton"),
     "appimage": Runtime("", "Executable local AppImage"),
+    "java": Runtime("java", "Executable Java JAR"),
+    "dotnet": Runtime("dotnet", "Framework-dependent .NET application DLL"),
+    "mono": Runtime("mono", "Mono-compatible managed EXE"),
+    "python": Runtime("python3", "Explicit Python 3 script"),
+    "node": Runtime("node", "Explicit Node.js script"),
+    "dosbox": Runtime("dosbox", "Legacy DOS EXE/COM"),
+    "scummvm": Runtime("scummvm", "Configured ScummVM target"),
+    "box64": Runtime("box64", "x86_64 Linux ELF via CPU translation"),
 }
+# The last argument of each file launch plan is its canonical target;
+# the catalog uses the same registry to persist target identity.
+FILE_RUNTIME_ARGS = {
+    "java": ({".jar"}, ("-jar",)),
+    "dotnet": ({".dll"}, ("exec",)),
+    "mono": ({".exe"}, ()),
+    "python": ({".py", ".pyw"}, ()),
+    "node": ({".js", ".mjs", ".cjs"}, ()),
+    "dosbox": ({".exe", ".com"}, ()),
+}
+FILE_ENGINES = {"wine", "appimage", "box64"} | set(FILE_RUNTIME_ARGS)
 OPTIONAL = {
     "bottles": "bottles",
     "gamescope": "gamescope",
     "distrobox": "distrobox",
     "qemu": "qemu-system-x86_64",
     "rdp": "sdl-freerdp3",
-    "box64": "box64",
     "fex": "FEXInterpreter",
 }
 SUFFIXES = {".exe": "wine", ".msi": "wine", ".apk": "apk",
-            ".appimage": "appimage"}
+            ".appimage": "appimage", ".jar": "java"}
 PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 FLATPAK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.[A-Za-z_][A-Za-z0-9_-]*")
 SNAP = re.compile(r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)?")
 STEAM = re.compile(r"[1-9][0-9]{0,9}")
+SCUMMVM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 
 
 @dataclass(frozen=True)
@@ -77,17 +96,18 @@ def command(name, lookup):
     return value
 
 
+def command_status(name, lookup):
+    value = lookup(name)
+    return "command-found" if isinstance(value, str) and os.path.isabs(value) else "command-missing"
+
+
 def probe(lookup=shutil.which):
     """Check PATH only; never start a session, service, or installer."""
-    def status(name):
-        value = lookup(name)
-        return "command-found" if isinstance(value, str) and os.path.isabs(value) else "command-missing"
-
     return {
-        "engines": {key: {"status": status(spec.command) if spec.command else "file-required",
+        "engines": {key: {"status": command_status(spec.command, lookup) if spec.command else "file-required",
                           "description": spec.description}
                     for key, spec in RUNTIMES.items()},
-        "future": {key: {"status": status(name), "adapter": "not-implemented"}
+        "future": {key: {"status": command_status(name, lookup), "adapter": "not-implemented"}
                    for key, name in OPTIONAL.items()},
         "verification": "presence-only",
     }
@@ -101,7 +121,7 @@ def checked_file(value, suffixes):
         info = path.stat()
     except (OSError, RuntimeError, ValueError) as exc:
         raise CompatError("선택한 파일을 읽을 수 없습니다.") from exc
-    if not stat.S_ISREG(info.st_mode) or path.suffix.lower() not in suffixes:
+    if not stat.S_ISREG(info.st_mode) or (suffixes is not None and path.suffix.lower() not in suffixes):
         raise CompatError("지원되는 확장자의 일반 파일을 선택해 주세요.")
     if not os.access(path, os.R_OK):
         raise CompatError("선택한 파일에 읽기 권한이 없습니다.")
@@ -182,6 +202,34 @@ def validate_plan_identity(plan):
         checked_prefix(dict(plan.environment).get("WINEPREFIX"))
 
 
+def routes(target, lookup=shutil.which):
+    """Read-only routing hints; never choose a fallback or invoke an engine."""
+    from .inspect import inspect_file
+
+    path = checked_file(target, None)
+    suffix = path.suffix.lower()
+    evidence = inspect_file(str(path))
+    automatic = SUFFIXES.get(suffix)
+    engines = [automatic] if automatic else []
+    for engine, (suffixes, _) in FILE_RUNTIME_ARGS.items():
+        if suffix in suffixes and engine not in engines:
+            engines.append(engine)
+    if evidence["format"] == "elf" and evidence["architecture"] == "x86_64":
+        engines.append("box64")
+    candidates = []
+    for engine in engines:
+        spec = RUNTIMES[engine]
+        candidates.append({
+            "engine": engine,
+            "operation": "install" if engine == "apk" or (engine == "wine" and suffix == ".msi") else "launch",
+            "status": command_status(spec.command, lookup) if spec.command else "file-required",
+            "requires_prefix": engine == "wine",
+        })
+    return {"auto_engine": automatic, "inspection": evidence, "candidates": candidates,
+            "verification": "hints-only",
+            "warning": "확장자·헤더·명령 존재 여부만 참고하세요. 호환성은 미검증이며 다른 엔진으로 자동 재실행하지 않습니다."}
+
+
 def make_plan(engine, target, prefix=None, lookup=shutil.which):
     """Plan an explicit target; never download, initialize, install, or spawn."""
     if sys.platform != "linux":
@@ -208,6 +256,31 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
         path = checked_file(target, {".appimage"})
         checked_appimage(path)
         return guarded_plan(engine, "launch", (str(path),))
+    if engine in FILE_RUNTIME_ARGS:
+        suffixes, options = FILE_RUNTIME_ARGS[engine]
+        path = checked_file(target, suffixes)
+        # DOSBox interprets paths inside its guest command language. Do not
+        # permit quote/control-character paths to become guest commands.
+        if engine == "dosbox" and any(ch == '"' or ord(ch) < 32 or ord(ch) == 127 for ch in str(path)):
+            raise CompatError("DOSBox에는 따옴표나 제어 문자가 없는 파일 경로를 선택해 주세요.")
+        return guarded_plan(engine, "launch",
+                            (command(RUNTIMES[engine].command, lookup), *options, str(path)), target=path)
+    if engine == "box64":
+        from .inspect import inspect_file
+
+        path = checked_file(target, None)
+        before = optional_fingerprint(path)
+        evidence = inspect_file(str(path))
+        if evidence["format"] != "elf" or evidence["architecture"] != "x86_64":
+            raise CompatError("Box64에는 x86_64 Linux ELF 파일이 필요합니다.")
+        plan = guarded_plan(engine, "launch", (command("box64", lookup), str(path)), target=path)
+        if before is None or not any(p == str(path) and not directory and fp == before
+                                     for p, directory, fp in plan.identities):
+            raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
+        return plan
+    if engine == "scummvm":
+        return guarded_plan(engine, "launch",
+                            (command("scummvm", lookup), valid_id(SCUMMVM, target)))
     if engine == "android":
         return guarded_plan(engine, "launch", (command("waydroid", lookup), "app", "launch", valid_id(PACKAGE, target)))
     if engine == "flatpak":
