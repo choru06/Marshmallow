@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read KDE session data. All state-changing commands originate from a UI gesture."""
-from collections import Counter
+from collections import Counter, deque
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import fcntl
@@ -1097,40 +1098,55 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
             return 0
         return size
 
-    def directory(fd, name, expected, depth, seen_files):
-        nonlocal partial
-        if depth > 24:
-            partial = True
-            return 0
-        child = None
-        try:
-            child = os.open(name, flags, dir_fd=fd)
-            actual = os.fstat(child)
-            identity = (actual.st_dev, actual.st_ino)
-            if identity != (expected.st_dev, expected.st_ino) or identity in seen_dirs:
+    def directory(name, expected, group):
+        # Keep only the current iterator open. A queued directory is reopened
+        # from the pinned home FD, revalidating every ancestor before scanning.
+        nonlocal scanned, partial
+        pending = deque([((name, expected.st_dev, expected.st_ino),)])
+        while pending:
+            if time.monotonic() >= deadline:
                 partial = True
-                return 0
-            seen_dirs.add(identity)
-            size = 0
-            for nested, info in entries(child):
-                if info.st_dev != device:
+                return
+            chain = pending.popleft()
+            fd = None
+            try:
+                fd = os.dup(root)
+                for part, dev, ino in chain:
+                    child = os.open(part, flags, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                    actual = os.fstat(fd)
+                    if (actual.st_dev, actual.st_ino) != (dev, ino):
+                        raise ValueError("Changed directory")
+                identity = (actual.st_dev, actual.st_ino)
+                if identity in seen_dirs:
+                    partial = True
                     continue
-                if stat.S_ISREG(info.st_mode):
-                    size += allocated(info, seen_files)
-                elif stat.S_ISDIR(info.st_mode):
-                    size += directory(child, nested, info, depth + 1, seen_files)
-                if stopped:
-                    break
-            if size > 2**53 - 1:
+                seen_dirs.add(identity)
+                with os.scandir(fd) as stream:
+                    for entry in stream:
+                        # Lookahead does not inspect metadata or spend budget.
+                        yield True
+                        scanned += 1
+                        try:
+                            info = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            partial = True
+                            continue
+                        if info.st_dev != device:
+                            continue
+                        if stat.S_ISREG(info.st_mode):
+                            group["bytes"] += allocated(info, group["seen"])
+                        elif stat.S_ISDIR(info.st_mode):
+                            if len(chain) >= 24:
+                                partial = True
+                                continue
+                            pending.append(chain + ((entry.name, info.st_dev, info.st_ino),))
+            except (OSError, ValueError):
                 partial = True
-                return 0
-            return size
-        except OSError:
-            partial = True
-            return 0
-        finally:
-            if child is not None:
-                os.close(child)
+            finally:
+                if fd is not None:
+                    os.close(fd)
 
     try:
         resolved = home.resolve(strict=True)
@@ -1156,14 +1172,42 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                         partial = True
                         continue
                     groups.append((name, info))
-            for name, info in groups:
+            # Round-robin over resumable group scans. Limit live cursors to
+            # 32 (one directory FD and iterator each); for very many groups,
+            # reserve a proportional share for each remaining batch.
+            for offset in range(0, len(groups), 32):
                 if stopped or scanned >= max_entries or time.monotonic() >= deadline:
                     partial = True
                     break
-                size = directory(root, name, info, 1, set())
-                if size > 0:
-                    rows.append({"kind": "folder", "name": name, "bytes": size,
-                                 "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
+                batch = groups[offset:offset + 32]
+                remaining = len(groups) - offset
+                budget_end = scanned + ((max_entries - scanned) * len(batch) + remaining - 1) // remaining
+                states = []
+                with ExitStack() as stack:
+                    active = deque()
+                    for name, info in batch:
+                        if time.monotonic() >= deadline:
+                            partial = True
+                            break
+                        group = {"bytes": 0, "seen": set()}
+                        states.append((name, info, group))
+                        cursor = directory(name, info, group)
+                        stack.callback(cursor.close)
+                        if next(cursor, False):
+                            active.append(cursor)
+                    while active and scanned < budget_end and time.monotonic() < deadline:
+                        cursor = active.popleft()
+                        if next(cursor, False):
+                            active.append(cursor)
+                    if active:
+                        partial = True
+                for name, info, group in states:
+                    size = group["bytes"]
+                    if 0 < size <= 2**53 - 1:
+                        rows.append({"kind": "folder", "name": name, "bytes": size,
+                                     "openToken": storage_group_token(resolved, root_info, "folder", name, info)})
+                    elif size > 2**53 - 1:
+                        partial = True
             if 0 < direct <= 2**53 - 1:
                 rows.append({"kind": "files", "name": "", "bytes": direct,
                              "openToken": storage_group_token(resolved, root_info, "files", "", root_info)})
