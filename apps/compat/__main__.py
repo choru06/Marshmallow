@@ -27,7 +27,7 @@ def main(argv=None):
     prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
     prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
     prefix_sub.add_parser("list")
-    for action in ("create", "detail", "plan-init", "init", "engine"):
+    for action in ("create", "detail", "plan-init", "init", "engine", "version"):
         prefix_sub.add_parser(action).add_argument("name")
     bind = prefix_sub.add_parser("bind", help="bind an installed Wine bundle to an empty managed prefix")
     bind.add_argument("name")
@@ -92,6 +92,8 @@ def main(argv=None):
                 result = manager.bind(args.name, args.bin_dir)
             elif action == "engine":
                 result = manager.engine(args.name)
+            elif action == "version":
+                result = manager.version(args.name)
             else:
                 result = manager.initialize(args.name)
             print(json.dumps(result, ensure_ascii=False, indent=2))

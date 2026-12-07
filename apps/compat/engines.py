@@ -12,6 +12,7 @@ from .identity import optional_fingerprint
 
 COMMANDS = ("wine", "wineboot", "wineserver")
 MAX_RECORD = 16384
+MARKER = ".mallow-engine-required"
 
 
 def capture_bundle(value):
@@ -81,18 +82,34 @@ class EngineBinding:
                 "verification": "entrypoint-identities-only", "version": None}
 
 
-def read_binding(root_fd, root, name, prefix_path):
+def marker_present(prefix_fd):
+    try:
+        info = os.stat(MARKER, dir_fd=prefix_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size != 0):
+        raise CompatError("Wine 엔진 필수 연결 표시가 손상되었습니다.")
+    return True
+
+
+def read_binding(root_fd, root, name, prefix_path, prefix_fd):
+    required = marker_present(prefix_fd)
     filename = record_name(name)
     path = Path(root) / filename
     try:
         child = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                         dir_fd=root_fd)
     except FileNotFoundError:
+        if required:
+            raise CompatError("Wine 엔진 연결 정보가 없습니다. 시스템 엔진으로 전환하지 않습니다.")
         return None
     except OSError as exc:
         raise CompatError("Wine 엔진 연결 정보를 열 수 없습니다.") from exc
     try:
         with os.fdopen(child, "rb") as stream:
+            if not required:
+                raise CompatError("Wine 엔진 필수 연결 표시가 없습니다.")
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
@@ -126,7 +143,9 @@ def read_binding(root_fd, root, name, prefix_path):
         raise CompatError("Wine 엔진 연결 정보를 읽을 수 없습니다.") from exc
 
 
-def publish_binding(root_fd, root, name, prefix_path, bin_dir):
+def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir):
+    if marker_present(prefix_fd) or read_binding(root_fd, root, name, prefix_path, prefix_fd) is not None:
+        raise CompatError("Wine 엔진이 이미 연결되었거나 연결 정보가 손상되었습니다.")
     folder, entries = capture_bundle(bin_dir)
     prefix_fp = optional_fingerprint(prefix_path, True)
     if prefix_fp is None:
@@ -139,6 +158,15 @@ def publish_binding(root_fd, root, name, prefix_path, bin_dir):
     temp = ".tmp-engine-" + uuid.uuid4().hex
     created = False
     try:
+        # Publish the fail-closed marker first. An interrupted binding
+        # deliberately leaves an unusable empty prefix rather than fallback.
+        marker = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                         0o600, dir_fd=prefix_fd)
+        try:
+            os.fsync(marker)
+        finally:
+            os.close(marker)
+        os.fsync(prefix_fd)
         child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                         0o600, dir_fd=root_fd)
         created = True
@@ -150,7 +178,7 @@ def publish_binding(root_fd, root, name, prefix_path, bin_dir):
         os.unlink(temp, dir_fd=root_fd)
         created = False
         os.fsync(root_fd)
-        binding = read_binding(root_fd, root, name, prefix_path)
+        binding = read_binding(root_fd, root, name, prefix_path, prefix_fd)
         if binding is None:
             raise CompatError("Wine 엔진 연결 정보를 다시 확인해 주세요.")
         return binding

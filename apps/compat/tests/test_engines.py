@@ -56,7 +56,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["bin_dir"], str(self.bin))
         self.assertEqual(self.manager.detail("work")["state"], "empty")
         self.assertEqual(self.manager.engine("work")["engine"], "explicit-bundle")
-        self.assertEqual(list(self.path.iterdir()), [])
+        self.assertEqual([p.name for p in self.path.iterdir()], [".mallow-engine-required"])
         self.assertEqual((self.root / ".engine-work.json").stat().st_mode & 0o777, 0o600)
 
     def test_missing_or_unsafe_bundle(self):
@@ -146,6 +146,46 @@ class EngineTests(unittest.TestCase):
             with self.assertRaises(CompatError):
                 execute(plan)
             run.assert_not_called()
+
+    def test_missing_binding_refuses_fresh_plan_and_init(self):
+        self.bind()
+        (self.root / ".engine-work.json").unlink()
+        with self.assertRaises(CompatError):
+            self.plan()
+        with self.assertRaises(CompatError):
+            self.manager.plan_init("work")
+        with self.assertRaises(CompatError):
+            self.manager.engine("work")
+
+    def test_missing_marker_refuses_binding(self):
+        self.bind()
+        (self.path / ".mallow-engine-required").unlink()
+        with self.assertRaises(CompatError):
+            self.plan()
+
+    def test_failed_publish_stays_fail_closed(self):
+        with patch("apps.compat.engines.os.link", side_effect=OSError("failure")):
+            with self.assertRaises(CompatError):
+                self.bind()
+        self.assertTrue((self.path / ".mallow-engine-required").exists())
+        with self.assertRaises(CompatError):
+            self.manager.plan_init("work")
+
+    def test_version_query_scoped_and_bounded(self):
+        self.bind()
+        calls = []
+        def runner(argv, **kw):
+            calls.append((argv, kw))
+            return "ok", "wine-10.0 (Staging)\n"
+        result = self.manager.version("work", runner=runner)
+        self.assertEqual(result["version"], "wine-10.0 (Staging)")
+        self.assertEqual(result["verification"], "reported-version-only")
+        self.assertEqual(calls[0][0], (str(self.bin / "wine"), "--version"))
+        self.assertEqual(calls[0][1]["timeout"], 4)
+        self.assertEqual(calls[0][1]["limit"], 4096)
+        self.assertEqual(calls[0][1]["env"]["WINESERVER"], str(self.bin / "wineserver"))
+        for status, output in (("ok", "wine-10.0\nunexpected"), ("timeout", "")):
+            self.assertIsNone(self.manager.version("work", runner=lambda *a, **k: (status, output))["version"])
 
     def test_prefix_replacement_and_malformed_record(self):
         self.bind()

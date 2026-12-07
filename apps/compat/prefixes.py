@@ -11,7 +11,7 @@ import subprocess
 
 from .core import CompatError, command, guarded_plan, validate_plan_identity
 from .inventory import bounded_query
-from .engines import read_binding, publish_binding
+from .engines import MARKER, read_binding, publish_binding
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 MAX_ENTRIES = 4096
@@ -43,7 +43,7 @@ def private_directory(fd):
 def prefix_state(fd):
     """Empty or layout hints only. Never claims that Wine is ready or idle."""
     with os.scandir(fd) as items:
-        if next(items, None) is None:
+        if not any(item.name != MARKER for item in items):
             return "empty"
     for name, kind in MARKERS.items():
         try:
@@ -189,7 +189,7 @@ class PrefixManager:
                 if prefix_state(fd) != "empty":
                     raise CompatError("비어 있는 새 환경에만 엔진을 연결할 수 있습니다.")
                 path = self.checked_path(root_fd, fd, name)
-                binding = publish_binding(root_fd, self.root, name, path, bin_dir)
+                binding = publish_binding(root_fd, self.root, name, path, fd, bin_dir)
                 return {"name": name, **binding.public()}
 
     def engine(self, name):
@@ -199,15 +199,48 @@ class PrefixManager:
                 raise CompatError("Wine 관리 환경이 없습니다.")
             with self.open_prefix(root_fd, name) as fd:
                 path = self.checked_path(root_fd, fd, name)
-                binding = read_binding(root_fd, self.root, name, path)
+                binding = read_binding(root_fd, self.root, name, path, fd)
                 return {"name": name, **(binding.public() if binding else {
                     "engine": "system-path", "verification": "not-queried", "version": None})}
+
+    def version(self, name, runner=bounded_query):
+        """Explicit bounded version query, not proof of a coherent ABI."""
+        valid_name(name)
+        if os.geteuid() == 0:
+            raise CompatError("관리자(root) 계정에서는 Wine 버전을 조회하지 않습니다.")
+        with self.open_root() as root_fd:
+            if root_fd is None:
+                raise CompatError("Wine 관리 환경이 없습니다.")
+            with self.open_prefix(root_fd, name) as fd:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise CompatError("Wine 환경 작업이 진행 중입니다.") from exc
+                path = self.checked_path(root_fd, fd, name)
+                binding = read_binding(root_fd, self.root, name, path, fd)
+                binary = binding.binary("wine") if binding else command("wine", self.lookup)
+                plan = guarded_plan("wine", "query-version", (binary, "--version"),
+                                    (("WINEPREFIX", path),), prefix=path)
+                if binding:
+                    plan = binding.decorate(plan)
+                validate_plan_identity(plan)
+                env = wine_environment(path, plan.wine_engine_dir)
+                env.update(dict(plan.environment))
+                status, output = runner(plan.argv, timeout=4, limit=4096, env=env)
+                validate_plan_identity(plan)
+                if self.checked_path(root_fd, fd, name) != path:
+                    raise CompatError("Wine 환경이 변경되었습니다.")
+                version = output.strip(" \r\n") if status == "ok" else None
+                if status == "ok" and not re.fullmatch(r"wine-[0-9][A-Za-z0-9._+~() /-]{0,155}", version):
+                    status, version = "unrecognized-version", None
+                return {"name": name, "status": status, "version": version,
+                        "verification": "reported-version-only"}
 
     def build_init_plan(self, root_fd, fd, name):
         if prefix_state(fd) != "empty":
             raise CompatError("비어 있는 새 환경만 초기화할 수 있습니다. 기존 데이터는 변경하지 않습니다.")
         path = self.checked_path(root_fd, fd, name)
-        binding = read_binding(root_fd, self.root, name, path)
+        binding = read_binding(root_fd, self.root, name, path, fd)
         binary = binding.binary("wineboot") if binding else command("wineboot", self.lookup)
         plan = guarded_plan("wine", "initialize-prefix", (binary, "--init"),
                             (("WINEPREFIX", path),), prefix=path)
@@ -278,7 +311,7 @@ class PrefixManager:
                     return {"name": name, "status": "layout-not-confirmed",
                             "verification": "not-queried", "safe_to_backup": False}
                 path = self.checked_path(root_fd, fd, name)
-                binding = read_binding(root_fd, self.root, name, path)
+                binding = read_binding(root_fd, self.root, name, path, fd)
                 binary = binding.binary("wineserver") if binding else command("wineserver", self.lookup)
                 plan = guarded_plan("wine", "wait-server", (binary, "--wait"),
                                     (("WINEPREFIX", path),), prefix=path)
@@ -326,7 +359,7 @@ def managed_binding(value):
             path = manager.checked_path(root_fd, fd, name)
             if path != value:
                 raise CompatError("Wine 관리 환경이 변경되었습니다.")
-            return read_binding(root_fd, manager.root, name, path)
+            return read_binding(root_fd, manager.root, name, path, fd)
 
 
 @contextmanager
@@ -354,7 +387,7 @@ def managed_launch_guard(value, expected_engine_dir=None):
                 raise CompatError("Wine 관리 환경이 변경되었습니다.")
             if prefix_state(fd) != "layout-present":
                 raise CompatError("관리 환경의 초기화 상태를 확인해 주세요. 빈 환경은 prefix init으로 초기화합니다.")
-            binding = read_binding(root_fd, manager.root, name, value)
+            binding = read_binding(root_fd, manager.root, name, value, fd)
             if (binding.folder if binding else None) != expected_engine_dir:
                 raise CompatError("Wine 엔진 선택이 변경되었습니다. 다시 실행 계획을 만들어 주세요.")
             yield True
