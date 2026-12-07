@@ -42,7 +42,7 @@ MallowConfirmDialog {
             MallowLabel {
                 theme: dialog.theme
                 Layout.fillWidth: true
-                text: qsTr("BIOS 기반 x86-64 PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. 보안 격리는 보장하지 않습니다.")
+                text: qsTr("x86-64 BIOS/UEFI PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. TPM 및 Secure Boot는 아직 지원하지 않습니다.")
                 wrapMode: Text.Wrap
             }
             ColumnLayout {
@@ -94,6 +94,9 @@ MallowConfirmDialog {
                         memory.text = String(request.memory_mib)
                         cpus.text = String(request.vcpus)
                         accelerator.currentIndex = request.accelerator === "kvm" ? 1 : 0
+                        firmware.currentIndex = request.firmware === "uefi" ? 1 : 0
+                        code.text = request.firmware_code || ""
+                        variables.text = request.firmware_vars || ""
                         writable.checked = false
                         profileName.text = ""
                     }
@@ -201,6 +204,56 @@ MallowConfirmDialog {
                     model: ["tcg", "kvm"]
                     Accessible.name: qsTr("가상화 가속 방식")
                 }
+                ComboBox {
+                    id: firmware
+                    objectName: "compatVMFirmware"
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: dialog.theme.target
+                    model: ["bios", "uefi"]
+                    Accessible.name: qsTr("부팅 펌웨어")
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: firmware.currentText === "uefi"
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("신뢰하는 배포판의 일치하는 OVMF CODE/VARS 쌍을 지정하세요. VARS는 VM별로 분리해야 합니다. 기존 BIOS 디스크의 UEFI 부팅은 보장하지 않습니다.")
+                        wrapMode: Text.Wrap
+                    }
+                    MallowField {
+                        id: code
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("OVMF CODE .fd 절대 경로")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowField {
+                        id: variables
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("VM 전용 VARS .fd 절대 경로")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowField {
+                        id: template
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("새 VARS의 원본 템플릿 .fd")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowButton {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("새 VM 전용 NVRAM 복사")
+                        enabled: !dialog.host.busy && variables.text.length > 0 && template.text.length > 0
+                            && !variables.inputMethodComposing && !template.inputMethodComposing
+                        onClicked: dialog.host.createVMVars(template.text, variables.text)
+                    }
+                }
                 MallowField {
                     id: profileName
                     objectName: "compatVMProfileName"
@@ -218,7 +271,9 @@ MallowConfirmDialog {
                     enabled: planButton.enabled && profileName.text.trim().length > 0
                         && !profileName.inputMethodComposing
                     onClicked: dialog.host.saveVMProfile(profileName.text, disk.text, iso.text,
-                        Number(memory.text), Number(cpus.text), accelerator.currentText, writable.checked)
+                        Number(memory.text), Number(cpus.text), accelerator.currentText, writable.checked,
+                        firmware.currentText, firmware.currentText === "uefi" ? code.text : "",
+                        firmware.currentText === "uefi" ? variables.text : "")
                 }
                 MallowButton {
                     id: planButton
@@ -230,11 +285,15 @@ MallowConfirmDialog {
                         && (accelerator.currentText === "tcg" || dialog.info.kvm === "api-available")
                         && (disk.text.length > 0 || iso.text.length > 0)
                         && (disk.text.length > 0 ? writable.checked : !writable.checked)
+                        && (firmware.currentText !== "uefi" || (code.text.length > 0 && variables.text.length > 0
+                            && !code.inputMethodComposing && !variables.inputMethodComposing))
                         && memory.acceptableInput && cpus.acceptableInput
                         && !disk.inputMethodComposing && !iso.inputMethodComposing
                         && !memory.inputMethodComposing && !cpus.inputMethodComposing
                     onClicked: dialog.host.prepareVM(disk.text, iso.text, Number(memory.text),
-                                                   Number(cpus.text), accelerator.currentText, writable.checked)
+                                                   Number(cpus.text), accelerator.currentText, writable.checked,
+                                                   firmware.currentText, firmware.currentText === "uefi" ? code.text : "",
+                                                   firmware.currentText === "uefi" ? variables.text : "")
                 }
             }
             MallowLabel {

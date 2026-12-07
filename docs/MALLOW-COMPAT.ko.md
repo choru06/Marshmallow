@@ -188,6 +188,10 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 정상 게스트 쓰기로 변경되는 RAW mtime/ctime은 영구 프로필의 비교에서 제외하고 경로/장치/inode/소유권/모드/크기를 유지한다. ISO는 전체 fingerprint를 비교한다. 모든 실행은 새 전체 fingerprint의 기존 VMPlan을 작성하며 GUI 1회 승인 및 supervisor 재검사를 유지한다. 프로필은 설정의 편의 저장소이지 실행 권한이 아니다. 승인한 계획 이후 프로필 삭제는 별도 실행 취소가 아니며 미디어 변경 검증은 유지한다. ISO 분리 및 리소스 변경은 새 프로필 저장으로 가능하며 원본 프로필/미디어는 보존한다. 기존 부팅한 디스크는 수정 없이 저장 프로필에서 재실행할 수 있다. UEFI/TPM, QCOW2, VM lifecycle 관리 및 게스트 앱 통합은 별도 단계이다.
 
+## UEFI/OVMF 부팅 (Phase 0.17)
+
+BIOS 기본값과 기존 v1 프로필을 유지한다. 선택적 `--firmware uefi --firmware-code /절대/CODE.fd --firmware-vars /절대/VM_VARS.fd`는 Q35와 두 개의 명시적 raw pflash 노드를 사용한다. CODE는 읽기 전용, VARS는 사용자 전용 0600 단일 링크 파일로 쓰기 가능하다. 2/4MiB 합계 및 플래시 정렬은 형식 힌트이며 진짜 OVMF 쌍 또는 Secure Boot를 검증하지 않는다. `vm create-vars TEMPLATE.fd DEST.fd`는 신뢰하는 배포판 템플릿을 배타적으로 복사하며 덮어쓰지 않는다. 파일 FD pin, 실행 전 전체 fingerprint 및 협력 NVRAM 잠금을 적용한다. v2 프로필은 CODE 전체 identity 및 NVRAM 안정 identity를 보존하고 정상 게스트 변수 쓰기를 허용한다. v1 BIOS 프로필을 읽기 전용 호환 방식으로 지원한다. GUI에서도 펌웨어 선택 및 NVRAM 복사를 제공한다. swtpm 명령 존재는 진단하되 TPM 장치 연결은 미구현이며 Secure Boot 및 Windows 11 호환성을 보장하지 않는다. 펌웨어 패키지와 일치하는 CODE/VARS 조합은 사용자가 신뢰하는 배포판에서 준비한다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

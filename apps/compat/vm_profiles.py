@@ -11,6 +11,7 @@ import uuid
 from .catalog import Catalog, MAX_RECORD, MAX_APPS, name_value, strict_object, default_root
 from .core import CompatError
 from .vm import VMRequest, make_vm_plan, safe_path
+from .firmware import flash_path
 
 
 def profile_root():
@@ -35,7 +36,12 @@ def evidence(plan):
         i += 1
     if plan.request.iso:
         iso = list(plan.identities[i])
-    return disk, iso
+        i += 1
+    code = variables = None
+    if plan.request.firmware == "uefi":
+        code = list(plan.identities[i])
+        variables = list(plan.identities[i + 1][:6])
+    return disk, iso, code, variables
 
 
 def check_identity(value, path, size):
@@ -46,9 +52,11 @@ def check_identity(value, path, size):
 
 
 def check_record(record, profile_id):
-    if (not isinstance(record, dict)
-            or set(record) != {"version", "id", "name", "request", "disk_identity", "iso_identity"}
-            or type(record["version"]) is not int or record["version"] != 1
+    fields = {"version", "id", "name", "request", "disk_identity", "iso_identity"}
+    if isinstance(record, dict) and record.get("version") == 2:
+        fields |= {"code_identity", "vars_identity"}
+    if (not isinstance(record, dict) or set(record) != fields
+            or type(record["version"]) is not int or record["version"] not in (1, 2)
             or record["id"] != profile_id):
         raise CompatError("가상 머신 등록 형식을 확인해 주세요.")
     profile_name(record["name"])
@@ -69,6 +77,18 @@ def check_record(record, profile_id):
         safe_path(req.disk, ".raw")
     if req.iso:
         safe_path(req.iso, ".iso")
+    if (req.firmware not in ("bios", "uefi")
+            or not isinstance(req.firmware_code, str) or not isinstance(req.firmware_vars, str)
+            or (req.firmware == "bios" and (req.firmware_code or req.firmware_vars))
+            or (req.firmware == "uefi" and (record["version"] != 2
+                or not req.firmware_code or not req.firmware_vars))):
+        raise CompatError("저장한 펌웨어 설정이 올바르지 않습니다.")
+    if record["version"] == 2 and (not check_identity(record["code_identity"], req.firmware_code, 8)
+                                   or not check_identity(record["vars_identity"], req.firmware_vars, 6)):
+        raise CompatError("저장한 펌웨어 식별 정보를 확인해 주세요.")
+    if req.firmware == "uefi":
+        flash_path(req.firmware_code)
+        flash_path(req.firmware_vars)
     return record
 
 
@@ -108,7 +128,8 @@ class VMProfiles:
 
     @staticmethod
     def public(record):
-        return {"id": record["id"], "name": record["name"], "request": record["request"]}
+        return {"id": record["id"], "name": record["name"],
+                "request": asdict(VMRequest(**record["request"]))}
 
     def list(self):
         fd = self.storage.open_dir()
@@ -129,11 +150,12 @@ class VMProfiles:
     def add(self, name, request):
         name = profile_name(name)
         plan = self.planner(request)
-        disk, iso = evidence(plan)
+        disk, iso, code, variables = evidence(plan)
         profile_id = uuid.uuid4().hex
-        record = check_record({"version": 1, "id": profile_id, "name": name,
+        record = check_record({"version": 2, "id": profile_id, "name": name,
                                "request": asdict(plan.request), "disk_identity": disk,
-                               "iso_identity": iso}, profile_id)
+                               "iso_identity": iso, "code_identity": code,
+                               "vars_identity": variables}, profile_id)
         raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
         if len(raw) > MAX_RECORD:
             raise CompatError("가상 머신 등록 정보가 너무 큽니다.")
@@ -177,8 +199,9 @@ class VMProfiles:
             plan = self.planner(VMRequest(**record["request"]))
             if self.read(fd, profile_id) != record:
                 raise CompatError("가상 머신 설정이 변경되었습니다.")
-            disk, iso = evidence(plan)
-            if disk != record["disk_identity"] or iso != record["iso_identity"]:
+            disk, iso, code, variables = evidence(plan)
+            if (disk != record["disk_identity"] or iso != record["iso_identity"]
+                    or code != record.get("code_identity") or variables != record.get("vars_identity")):
                 raise CompatError("등록한 가상 디스크 또는 ISO가 변경되었습니다. 확인 후 새로 등록해 주세요.")
             return plan
         finally:

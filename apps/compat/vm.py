@@ -19,6 +19,7 @@ import unicodedata
 from .core import CompatError, command, command_status
 from .identity import optional_fingerprint
 from .resources import read_host_memory, assess_budget
+from .firmware import flash_fd, check_pair
 
 MAX_PAYLOAD = 65536
 MAX_DISK = 2 * 1024**4
@@ -41,6 +42,9 @@ def vm_status(lookup=shutil.which, machine=None, kvm_check=kvm_available):
     return {"command": "qemu-system-x86_64", "status": command_status("qemu-system-x86_64", lookup),
             "host_architecture": arch, "guest_architecture": "x86_64",
             "kvm": "api-available" if arch in ("x86_64", "amd64") and kvm_check() else "unavailable",
+            "swtpm": command_status("swtpm", lookup),
+            "firmware_modes": ["bios", "uefi"],
+            "tpm_adapter": "not-implemented",
             "verification": "presence-and-api-only",
             "warning": "QEMU GTK, CPU 가상화, 게스트 부팅 및 그래픽 호환성은 실행 전 보장되지 않습니다."}
 
@@ -53,6 +57,9 @@ class VMRequest:
     vcpus: int
     accelerator: str
     writable: bool
+    firmware: str = "bios"
+    firmware_code: str = ""
+    firmware_vars: str = ""
 
 
 @dataclass(frozen=True)
@@ -160,6 +167,11 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
             or not isinstance(request.disk, str) or not isinstance(request.iso, str)
             or not (request.disk or request.iso) or bool(request.disk) != request.writable):
         raise CompatError("RAM 512~16384 MiB, CPU 1~16개, 미디어 및 디스크 쓰기 승인을 확인해 주세요.")
+    if (request.firmware not in ("bios", "uefi")
+            or not isinstance(request.firmware_code, str) or not isinstance(request.firmware_vars, str)
+            or (request.firmware == "bios" and (request.firmware_code or request.firmware_vars))
+            or (request.firmware == "uefi" and not (request.firmware_code and request.firmware_vars))):
+        raise CompatError("BIOS 또는 UEFI CODE/VARS 쌍을 명시적으로 선택해 주세요.")
     status = vm_status(lookup, machine, kvm_check)
     if request.accelerator == "kvm" and status["kvm"] != "api-available":
         raise CompatError("이 호스트에서 KVM API를 사용할 수 없습니다. TCG를 명시적으로 선택할 수 있습니다.")
@@ -167,7 +179,9 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     binary_fp = optional_fingerprint(binary)
     if binary_fp is None:
         raise CompatError("QEMU 실행 파일을 확인할 수 없습니다.")
-    argv = [binary, "-no-user-config", "-nodefaults", "-machine", "pc,usb=off",
+    board = ("q35,usb=off,pflash0=fwcode,pflash1=fwvars"
+             if request.firmware == "uefi" else "pc,usb=off")
+    argv = [binary, "-no-user-config", "-nodefaults", "-machine", board,
             "-accel", request.accelerator, "-m", str(request.memory_mib), "-smp", str(request.vcpus),
             "-nic", "none", "-display", "gtk,gl=off", "-device", "VGA",
             "-monitor", "none", "-serial", "none", "-parallel", "none"]
@@ -184,6 +198,14 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
             identities.append(fp)
         argv += ["-blockdev", block_node("iso", 2, True),
                  "-device", "ide-cd,drive=iso,bus=ide.1,unit=0"]
+    if request.firmware == "uefi":
+        with flash_fd(request.firmware_code) as (_, code), flash_fd(request.firmware_vars, True) as (_, variables):
+            check_pair(code, variables)
+            if any(fp[1:3] in (code[1:3], variables[1:3]) for fp in identities):
+                raise CompatError("UEFI 파일과 다른 미디어를 구분해 주세요.")
+            identities.extend((code, variables))
+        argv += ["-blockdev", block_node("fwcode", 3, True),
+                 "-blockdev", block_node("fwvars", 4, False)]
     argv += ["-boot", "order=c,once=d,menu=on" if request.disk and request.iso
              else "order=c,menu=on" if request.disk else "order=d,menu=on"]
     return VMPlan(request, tuple(argv), tuple(identities))
@@ -212,6 +234,18 @@ def execute_vm(plan):
                     raise CompatError("가상 디스크가 사용 중이거나 잠글 수 없습니다.") from exc
             fds.append(fd)
             options.extend(("-add-fd", f"fd={fd},set={number}"))
+        if plan.request.firmware == "uefi":
+            for value, writable, number in ((plan.request.firmware_code, False, 3),
+                                            (plan.request.firmware_vars, True, 4)):
+                fd, _ = stack.enter_context(flash_fd(value, writable, plan.identities[index]))
+                index += 1
+                if writable:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as exc:
+                        raise CompatError("NVRAM이 사용 중이거나 잠글 수 없습니다.") from exc
+                fds.append(fd)
+                options.extend(("-add-fd", f"fd={fd},set={number}"))
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
             raise CompatError("QEMU 실행 파일이 변경되었습니다.")
         try:

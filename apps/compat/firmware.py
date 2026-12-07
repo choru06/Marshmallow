@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT
+"""Explicit OVMF split flash media; no firmware downloads or key enrollment."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import stat
+import unicodedata
+import uuid
+
+from .core import CompatError
+from .identity import optional_fingerprint
+
+MAX_FLASH = 4 * 1024 * 1024
+
+
+def flash_path(value):
+    if (not isinstance(value, str) or not os.path.isabs(value) or len(value) > 4096
+            or Path(value).suffix.lower() != ".fd"
+            or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in value)):
+        raise CompatError("UEFI .fd 파일의 절대 경로를 지정해 주세요.")
+    return Path(value)
+
+
+def signature(path, info):
+    return (str(path), info.st_dev, info.st_ino, info.st_uid, info.st_mode,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def flash_fd(value, writable=False, expected=None):
+    path = flash_path(value)
+    pin = fd = None
+    try:
+        if path.resolve(strict=True) != path:
+            raise CompatError("UEFI 파일의 심볼릭 링크는 지원하지 않습니다.")
+        pin = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        info = os.fstat(pin)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or info.st_mode & 0o022 or not 65536 <= info.st_size < MAX_FLASH
+                or info.st_size % 4096):
+            raise CompatError("정규 사용자/시스템 소유 UEFI 플래시 파일이 필요합니다.")
+        if writable and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600
+                         or info.st_nlink != 1):
+            raise CompatError("VM 전용 0600 NVRAM 파일이 필요합니다.")
+        evidence = signature(path, info)
+        if expected is not None and expected != evidence:
+            raise CompatError("UEFI 플래시 파일이 승인 후 변경되었습니다.")
+        fd = os.open(f"/proc/self/fd/{pin}", (os.O_RDWR if writable else os.O_RDONLY)
+                     | os.O_NONBLOCK | os.O_CLOEXEC)
+        if signature(path, os.fstat(fd)) != evidence or optional_fingerprint(path) != evidence:
+            raise CompatError("UEFI 플래시 파일이 변경되었습니다.")
+        yield fd, evidence
+    except (OSError, RuntimeError) as exc:
+        raise CompatError("UEFI 플래시 파일을 열 수 없습니다.") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if pin is not None:
+            os.close(pin)
+
+
+def check_pair(code, variables):
+    if code[1:3] == variables[1:3] or code[5] + variables[5] not in (2 * 1024**2, 4 * 1024**2):
+        raise CompatError("서로 다른 일치하는 2MiB/4MiB OVMF CODE/VARS 쌍을 선택해 주세요.")
+
+
+def create_vars(template, destination):
+    if os.geteuid() == 0:
+        raise CompatError("관리자(root) 계정에서는 NVRAM을 생성하지 않습니다.")
+    target = flash_path(destination)
+    directory = None
+    temp = ".mallow-vars-" + uuid.uuid4().hex
+    created = False
+    try:
+        if target.parent.resolve(strict=True) != target.parent:
+            raise CompatError("정규 대상 폴더가 필요합니다.")
+        directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with flash_fd(template) as (source, evidence):
+            data = os.pread(source, MAX_FLASH, 0)
+            if len(data) != evidence[5] or signature(Path(template), os.fstat(source)) != evidence:
+                raise CompatError("NVRAM 템플릿이 변경되었습니다.")
+            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            0o600, dir_fd=directory)
+            created = True
+            with os.fdopen(child, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temp, target.name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            os.unlink(temp, dir_fd=directory)
+            created = False
+            os.fsync(directory)
+    except (OSError, RuntimeError) as exc:
+        raise CompatError("새 NVRAM을 생성하지 못했습니다. 기존 파일은 덮어쓰지 않습니다.") from exc
+    finally:
+        if directory is not None:
+            if created:
+                try:
+                    os.unlink(temp, dir_fd=directory)
+                except OSError:
+                    pass
+            os.close(directory)
+    return {"path": str(target), "size_bytes": len(data), "verification": "template-copy-only"}

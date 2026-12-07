@@ -14,6 +14,7 @@ from .recipes import DEBUG, GRAPHICS, HUD
 from .setup import setup_report
 from .vm import VMRequest, create_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
+from .firmware import create_vars
 
 
 def main(argv=None):
@@ -27,6 +28,9 @@ def main(argv=None):
     disk = vm_sub.add_parser("create-disk", help="create a new sparse RAW file, never overwrite")
     disk.add_argument("path")
     disk.add_argument("--size-gib", type=int, required=True)
+    nvram = vm_sub.add_parser("create-vars", help="copy a trusted OVMF VARS template without overwrite")
+    nvram.add_argument("template")
+    nvram.add_argument("destination")
     vm_sub.add_parser("list", help="list saved VM profiles")
     for action in ("plan-saved", "run-saved", "remove"):
         vm_sub.add_parser(action).add_argument("profile_id")
@@ -40,6 +44,9 @@ def main(argv=None):
         guest.add_argument("--vcpus", type=int, default=2)
         guest.add_argument("--accelerator", choices=("tcg", "kvm"), required=True)
         guest.add_argument("--write-disk", action="store_true", help="explicitly allow guest writes to RAW disk")
+        guest.add_argument("--firmware", choices=("bios", "uefi"), default="bios")
+        guest.add_argument("--firmware-code", default="")
+        guest.add_argument("--firmware-vars", default="")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
@@ -92,6 +99,8 @@ def main(argv=None):
                 result = vm_status()
             elif args.vm_action == "create-disk":
                 result = create_disk(args.path, args.size_gib)
+            elif args.vm_action == "create-vars":
+                result = create_vars(args.template, args.destination)
             elif args.vm_action == "list":
                 result = VMProfiles().list()
             elif args.vm_action == "remove":
@@ -101,7 +110,8 @@ def main(argv=None):
                     plan = VMProfiles().plan(args.profile_id)
                 else:
                     request = VMRequest(args.disk, args.iso, args.memory_mib,
-                                        args.vcpus, args.accelerator, args.write_disk)
+                                        args.vcpus, args.accelerator, args.write_disk,
+                                        args.firmware, args.firmware_code, args.firmware_vars)
                     if args.vm_action == "save":
                         print(json.dumps(VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
                         return 0
