@@ -203,6 +203,35 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), expected)
         self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
 
+    def test_restore_output_at_size_limit(self):
+        self.write(dict(self.original, flavour='Cream'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - 1 - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        expected = raw.replace(b'"Mint"', b'"Cream"', 1)
+        self.assertEqual(len(expected), snapshots.LIMIT)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_output_over_size_limit_preserves_original(self):
+        self.write(dict(self.original, flavour='Lavender'))
+        name = self.store.create()
+        raw = b'{"schemaVersion":5,"flavour":"Mint","memo":""}'
+        raw = raw[:-2] + b'a' * (snapshots.LIMIT - len(raw)) + raw[-2:]
+        self.path.write_bytes(raw)
+        stamp = snapshots._stamp(self.path.stat())
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.preview(name, ['appearance'])
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
+            self.store.restore(name, ['appearance'], '0' * 64)
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(snapshots._stamp(self.path.stat()), stamp)
+        self.assertEqual([row['id'] for row in self.store.list()], [name])
+
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)
         env = {**os.environ, 'XDG_CONFIG_HOME': str(self.config), 'XDG_RUNTIME_DIR': str(self.runtime)}
