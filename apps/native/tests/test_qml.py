@@ -182,6 +182,70 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_open_explicit_local_url_and_stale_target(self):
+        from unittest.mock import patch
+        from threading import Event
+        from apps.native.files_open import validate_open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            document = path / "a 한글 # %.txt"
+            document.write_text("hello")
+            blocked = path / "b.desktop"
+            blocked.write_text("[Desktop Entry]")
+            self.load("files", files_home=path)
+            self.window.resize(320, 700)
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.click("fileEntry0")
+            self.assertEqual(opened, [])
+            self.click("filesOpen")
+            settled()
+            self.assertEqual(opened, [str(document)])
+            self.assertIn("전달", self.host.openMessage)
+            self.shortcut(Qt.Key.Key_O)
+            settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.click("fileEntry1")
+            self.assertFalse(self.item("filesOpen").property("enabled"))
+            self.assertFalse(self.host.openEntry(str(blocked)))
+            self.click("fileEntry0")
+            self.host._open_url = lambda url: False
+            self.click("filesOpen")
+            settled()
+            self.assertIn("연결", self.host.openMessage)
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+            gate = Event()
+            def delayed(*args):
+                gate.wait(2)
+                return validate_open(*args)
+            with patch('apps.native.files_host.validate_open', side_effect=delayed):
+                try:
+                    self.assertTrue(self.host.openEntry(str(document)))
+                    self.host.filterFiles("b.desktop", False)
+                finally:
+                    gate.set()
+                settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.host.filterFiles("", False)
+            document.write_text("changed")
+            self.click("fileEntry0")
+            self.click("filesOpen")
+            settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.assertIn("새로고침", self.host.openMessage)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):
         from threading import Event
         from unittest.mock import patch
