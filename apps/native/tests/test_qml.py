@@ -805,6 +805,48 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_rejects_replacement_after_worker_decode(self):
+        from unittest.mock import patch
+        from apps.native.files_image_preview import load_preview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = root / "scene.txt"
+            document.write_text("old")
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+
+            def decode_then_replace(path, expected):
+                result = load_preview(path, expected)
+                replacement = root / "replacement"
+                replacement.write_text("new")
+                replacement.replace(document)
+                return result
+
+            with patch("apps.native.files_host.load_preview", side_effect=decode_then_replace):
+                self.assertTrue(self.host.requestPreview(str(document)))
+                until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("text", self.host.preview)
+            self.host.cancelPreview()
+            self.assertEqual(self.host.preview, {})
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy)
+            self.assertTrue(self.host.requestPreview(str(document)))
+            until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.host.preview["text"], "new")
+            self.host.cancelPreview()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
