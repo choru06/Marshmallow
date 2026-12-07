@@ -71,6 +71,7 @@ class FilesHost(AppHost):
         self._thumbnail_job = None
         self._thumbnail_epoch = 0
         self._thumbnail_paused = True
+        self._preserve_refresh_thumbnails = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
         # A cancelled preview may still be reading or decoding. Never queue
         # folder navigation behind it; each lane admits only one in-flight job.
@@ -85,7 +86,7 @@ class FilesHost(AppHost):
         self._thumbnail_poll = QTimer(self)
         self._thumbnail_poll.setInterval(40)
         self._thumbnail_poll.timeout.connect(self._finish_thumbnail)
-        self.snapshotChanged.connect(self.suspendThumbnails)
+        self.snapshotChanged.connect(self._thumbnail_snapshot_changed)
         self.viewChanged.connect(self.suspendThumbnails)
         self.busyChanged.connect(self._thumbnail_busy_changed)
         # Watch only the active folder. No recursive watches or periodic scans.
@@ -331,12 +332,17 @@ class FilesHost(AppHost):
             self.autoRefreshApplying.emit()
         finally:
             self._refresh_candidate = None
-        if result is not self._tab.snapshot:
+        changed = result is not self._tab.snapshot
+        if changed:
             self._tab.commit(result, 'refresh')
             self._mutation_serial += 1
             self._rows = self._tab.visible_rows(self._order)
         self._tab.error = error
-        self.snapshotChanged.emit()
+        self._preserve_refresh_thumbnails = changed and not error
+        try:
+            self.snapshotChanged.emit()
+        finally:
+            self._preserve_refresh_thumbnails = False
         self.autoRefreshApplied.emit()
 
     def _finish_auto_refresh(self):
@@ -773,6 +779,17 @@ class FilesHost(AppHost):
         had_visible = bool(self._thumbnail_window.visible)
         self._thumbnail_window.reset()
         if had_visible:
+            self._thumbnail_changed()
+
+    def _thumbnail_snapshot_changed(self):
+        if not self._preserve_refresh_thumbnails:
+            self.suspendThumbnails()
+            return
+        # The viewport may move when rows are inserted. Retain only already
+        # visible, still-current identities; wait for the next viewport range
+        # before starting another job.
+        self._thumbnail_paused = True
+        if self._thumbnail_window.retain_current(self._tab.snapshot.get('identities', {})):
             self._thumbnail_changed()
 
     def _thumbnail_busy_changed(self):
