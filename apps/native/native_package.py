@@ -8,7 +8,13 @@ from pathlib import Path
 
 from .task_launcher import desktop_entry
 
-REQUIRED = frozenset({
+COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
+    '__init__.py', '__main__.py', 'core.py', 'inspect.py', 'identity.py',
+    'catalog.py', 'inventory.py', 'prefixes.py', 'recipes.py', 'resources.py',
+))
+
+REQUIRED = COMPAT_RUNTIME | frozenset({
+    'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
@@ -40,7 +46,7 @@ def native_sources(root):
     root = Path(root)
     native = root / 'apps/native'
     qml = native / 'qml'
-    for folder in (root/'apps', native, qml, root/'source'):
+    for folder in (root/'apps', native, qml, root/'source', root/'apps/compat'):
         _directory(folder)
     files = {}
 
@@ -66,6 +72,8 @@ def native_sources(root):
             elif child.suffix in ('.qml', '.js') or child.name == 'qmldir':
                 add(child)
     add(root/'source/design.json')
+    for relative in sorted(COMPAT_RUNTIME):
+        add(root / relative)
     missing = REQUIRED - files.keys()
     if missing:
         raise ValueError('missing native runtime files: ' + ', '.join(sorted(missing)))

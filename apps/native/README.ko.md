@@ -39,6 +39,8 @@ python -m apps.native files
 python -m unittest discover -s apps/native/tests -p 'test_core.py' -v
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -m unittest discover -s apps/native/tests -p 'test_qml.py' -v
 ```
+선택한 프로그램 파일은 **호환 엔진 확인** 또는 Ctrl+Shift+O로 Mallow Compat 후보를 조회합니다. 알려진 프로그램 확장자, 확장자 없는 파일, 실행 권한이 있는 일반 파일에 별도 버튼을 제공하며 조회 자체는 기존 폴더 작업 스레드에서 수행합니다. 헤더/CPU 힌트, 기본 CLI 경로, 엔진 명령 발견 여부, 설치/실행 구분과 Wine 환경 필요 여부를 표시합니다. 파일 identity를 조회 전후 다시 검사하며 링크·특수 파일·변경 파일을 거절합니다. 모달을 닫거나 검색 조건을 바꾸면 결과를 폐기합니다. 실행·설치·파일 연결 변경은 하지 않으며 실제 구동은 명시적 Mallow Compat CLI를 사용합니다. [호환 계층](../../docs/MALLOW-COMPAT.ko.md) 참조.
+
 실제 Wayland/물리 터치/IME/스크린리더/분수 배율/전체 기존 CI는 별도 검증. QML 모듈 `Marshmallow.Kit 1.0`은 일반 Qt Quick Controls 기반; 외부 앱은 import path에 `apps/native/qml`을 추가하고 theme 계약을 주입한다. Python host는 참조 구현이며 공통 motion.js의 controls 레시피에서 버튼 눌림·복귀 시간, 곡선, 스케일, 이동 깊이를 해석한다. 모션 파일을 읽지 못하면 공간 모션 없이 작동한다. C++ 배포/설치, 네이티브 표면은 기존 MaterialDecoration의 정적 재질·장식 텍스처를 재사용한다. 준비된 surface-glass 셰이더와 QtQuick.Effects로 유리 윤곽과 앱 소유 배경만의 국소 블러를 사용한다. 시스템 전체 데스크톱·다른 창·실제 컴포지터 배경은 캡처하거나 흐리지 않는다. GPU 미지원/고대비/투명도 줄이기/간소화 또는 배터리 정책에서는 안전 폴백한다. 갤러리 탭·메모/휴지통 목록·좁은 화면의 탐색/편집 전환은 MallowPageMotion으로 공통 시트 레시피의 X/Y/스케일/페이드 트랙을 사용한다. 기존 객체를 보존하며 모션 정책 변경 시 즉시 정착한다. MallowPageMotion은 셸 MotionStyle/MotionTransition/KineticDriver 자체를 재사용하여 빠른 반전 시 현재 포즈와 속도를 인계한다. 좁은 화면에서는 이전 슬롯의 퇴장도 그리되 입력/접근성 소유권은 즉시 새 슬롯으로 이동한다. 갤러리 탭도 실제 이전 페이지를 퇴장 완료까지 그리며, 입력과 접근성은 즉시 선택된 페이지로 이동한다. 스크롤 높이는 전환 중 큰 페이지를 유지하고 종료 시 선택 페이지로 복귀한다. 스위치의 직접 드래그는 Qt 위치를 따르고 확정 전환은 공통 settle 곡선으로 정착한다. 버튼과 탭의 압력 트랙은 MallowPressMotion을 공유한다. 확인 대화상자는 Qt의 모달 수명과 공통 컨트롤러의 진입/퇴장을 결합한다. 움직임 줄이기에서는 대화상자 수명을 즉시 전환한다.
 
 ## 모듈 API (`MallowKit` 1.0 개발 후보 — `qmldir` 15개 등록 + `MallowKeys.js`)

@@ -8,6 +8,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
+from .files_compat import inspect_compat
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
@@ -23,6 +24,7 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    compatChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -35,6 +37,8 @@ class FilesHost(AppHost):
         self._action = ''
         self._open_target = ''
         self._open_message = ''
+        self._compat = {}
+        self._compat_target = ''
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -89,7 +93,7 @@ class FilesHost(AppHost):
             self.viewChanged.emit()
 
     def _can_change_tabs(self):
-        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
+        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted or self._compat_target)
 
     def _activate_tab(self):
         # Re-filter the cached snapshot; there is no new directory scan.
@@ -218,6 +222,7 @@ class FilesHost(AppHost):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        self.cancelCompat()
         self._set_open_message('')
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
@@ -231,6 +236,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'compat-file':
+            self._finish_compat(future)
+            self.busyChanged.emit()
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
@@ -282,6 +291,7 @@ class FilesHost(AppHost):
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
             self._open_target = ''
+            self.cancelCompat()
             self._set_open_message('')
             self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
@@ -331,6 +341,50 @@ class FilesHost(AppHost):
             accepted = False
         self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
                                '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
+
+    @Property('QVariantMap', notify=compatChanged)
+    def compatInfo(self):
+        return self._compat
+
+    @Slot(str, result=bool)
+    def requestCompat(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview or self._compat_target:
+            return False
+        if not any(row['path'] == path and row.get('canCompat') is True for row in self._rows):
+            return False
+        expected = self._tab.snapshot.get('identities', {}).get(path)
+        if expected is None:
+            return False
+        self._compat_target = path
+        self._compat = {'loading': True, 'name': Path(path).name}
+        self._action = 'compat-file'
+        self._future = self._pool.submit(inspect_compat, path, expected)
+        self.compatChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_compat(self, future):
+        target = self._compat_target
+        if self._closed or not target or not any(
+                row['path'] == target and row.get('canCompat') is True for row in self._rows):
+            self.cancelCompat()
+            return
+        try:
+            result = future.result()
+        except (OSError, ValueError, RuntimeError):
+            self._compat = {'error': '파일이 변경됐거나 읽을 수 없습니다. 새로고침 후 다시 확인하세요.',
+                            'name': Path(target).name}
+        else:
+            self._compat = dict(result, name=Path(target).name)
+        self.compatChanged.emit()
+
+    @Slot()
+    def cancelCompat(self):
+        self._compat_target = ''
+        if self._compat:
+            self._compat = {}
+            self.compatChanged.emit()
 
     @Slot(str, result=bool)
     def sortFiles(self, order):
@@ -410,6 +464,7 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
+            self.cancelCompat()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
 

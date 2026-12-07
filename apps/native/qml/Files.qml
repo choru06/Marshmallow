@@ -10,7 +10,7 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -50,12 +50,18 @@ MallowWindow {
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible && !showingCompactPlaces
+    readonly property bool canCompat: selectedFile && listing.currentItem.modelData.canCompat === true
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !compatDialog.visible && !showingCompactPlaces
     function showPreview() {
         if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
+    }
+    function showCompat() {
+        if (canCompat && host.requestCompat(selectedPath))
+            compatDialog.open()
     }
     function activateCurrent(previewFile) {
         if (!listing.currentItem || host.busy) return
@@ -151,6 +157,16 @@ MallowWindow {
             }
         }
     }
+    FilesCompatDialog {
+        id: compatDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
+        onClosed: {
+            root.host.cancelCompat()
+            if (root.visible) listing.forceActiveFocus()
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -189,6 +205,7 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+Shift+O"; enabled: root.canCompat; onActivated: root.showCompat() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
@@ -703,6 +720,17 @@ MallowWindow {
             Accessible.name: text
             Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
             onClicked: root.host.openEntry(root.selectedPath)
+        }
+        MallowButton {
+            objectName: "filesCompat"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.selectedFile
+            enabled: root.canCompat
+            text: qsTr("호환 엔진 확인")
+            Accessible.name: text
+            Accessible.description: qsTr("Ctrl+Shift+O · 실행하지 않고 호환 경로 확인")
+            onClicked: root.showCompat()
         }
         MallowLabel {
             objectName: "filesOpenStatus"

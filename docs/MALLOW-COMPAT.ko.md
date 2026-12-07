@@ -142,6 +142,10 @@ Bottles·Distrobox는 정확한 환경과 프로그램을 명시하는 두 부�
 
 upstream: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html) · [FEX](https://github.com/FEX-Emu/FEX) · [Bottles CLI](https://docs.usebottles.com/advanced/cli) · [Distrobox enter](https://distrobox.it/usage/distrobox-enter/).
 
+## 파일 관리자에서 호환 경로 확인 (Phase 0.9)
+
+`python3 -B -m apps.native files`에서 프로그램 파일을 선택한 뒤 **호환 엔진 확인** 또는 Ctrl+Shift+O로 `routes`의 후보를 조회한다. 기존 문서 열기/미리보기와 별도 경로이며, 설치 여부 대신 명령 발견 여부를 정확히 표시한다. 알려진 프로그램 확장자, 확장자 없는 파일 및 실행 권한이 있는 일반 파일을 metadata 기준으로 표시한다. 선택 요청에서만 bounded inspector를 호출한다. 파일 identity 재검사, 닫기/검색 변경 시 늦은 결과 폐기, 기본 문서 열기 정책을 유지한다. 이 모달은 실행·설치 또는 명령 복사/실행을 하지 않는다. 실제 실행은 기존 명시적 CLI로 한다. standalone native bundle에는 필요한 compat Python runtime만 포함하고 테스트·캐시는 제외한다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터
