@@ -230,12 +230,15 @@ pub struct OverviewPaint {
     // Fixed per-workspace slots: background, minimized badge, and two
     // identities per projected window (normal/selected).
     minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
+    // Separate stable IDs for glyphs, minimize/restore, and armed close.
+    control_ids: [[Id; 24]; crate::overview::PAGE_SIZE],
 }
 
 impl Default for OverviewPaint {
     fn default() -> Self {
         Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(),
-            minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
+            minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
+            control_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
     }
 }
 
@@ -425,6 +428,41 @@ fn append_minimap<R: Renderer + ImportAll + ImportMem>(
     }
 }
 
+fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
+    elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint, slot: usize,
+    controls: crate::overview::CardControls, minimized: bool, armed: bool, scale: Scale<f64>,
+) where R::TextureId: 'static {
+    let ids = &paint.control_ids[slot];
+    let ink = Color32F::new(0.98, 0.95, 0.98, 1.0);
+    let dark = Color32F::new(0.23, 0.19, 0.27, 1.0);
+    let close = controls.close;
+    let (cx, cy) = (close.loc.x + 16, close.loc.y + 16);
+    // A small vector X, drawn in front of its opaque button background.
+    for (n, step) in (-3i32..=3).enumerate() {
+        let a = Rectangle::new((cx + step * 2 - 1, cy + step * 2 - 1).into(), (2, 2).into());
+        gallery_solid(elements, &ids[n], a, scale, ink);
+        if step != 0 {
+            let b = Rectangle::new((cx + step * 2 - 1, cy - step * 2 - 1).into(), (2, 2).into());
+            gallery_solid(elements, &ids[7 + n], b, scale, ink);
+        }
+    }
+    gallery_solid(elements, &ids[if armed { 15 } else { 14 }], close, scale,
+        if armed { Color32F::new(0.70, 0.20, 0.25, 1.0) } else { dark });
+
+    let rect = controls.minimize;
+    let (x, y) = (rect.loc.x + 9, rect.loc.y + 9);
+    if minimized {
+        // Restore: outlined square; distinct ID from the minus glyph.
+        for (n, (dx, dy, w, h)) in [(0, 0, 14, 2), (0, 12, 14, 2), (0, 2, 2, 10), (12, 2, 2, 10)].into_iter().enumerate() {
+            gallery_solid(elements, &ids[17 + n], Rectangle::new((x + dx, y + dy).into(), (w, h).into()), scale, ink);
+        }
+    } else {
+        gallery_solid(elements, &ids[16], Rectangle::new((x, y + 6).into(), (14, 2).into()), scale, ink);
+    }
+    gallery_solid(elements, &ids[if minimized { 22 } else { 21 }], rect, scale,
+        if minimized { Color32F::new(0.36, 0.30, 0.20, 1.0) } else { dark });
+}
+
 fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>,
@@ -442,15 +480,20 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
         let inner = card_inner(*card, inset);
         let mut thumbnail = inner;
+        let entry = view.entry(*index)?;
+        let dragging = view.drag.is_some_and(|drag| drag.index == *index);
+        let armed = view.armed_close == Some(*index);
+        if let Some(controls) = crate::overview::card_controls(*card) {
+            append_card_controls(&mut elements, paint, slot, controls, entry.minimized, armed, scale);
+        }
         if inner.size.h >= 48 {
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
             if let Some(label) = view.label(*index) {
+                let label = if armed { format!("Close? X again / Esc: {label}") } else { label };
                 append_label(renderer, &mut elements, paint, slot, &label, label_rect, scale);
             }
             thumbnail.size.h -= 26;
         }
-        let entry = view.entry(*index)?;
-        let dragging = view.drag.is_some_and(|drag| drag.index == *index);
         // Leave a highlighted placeholder at the source during a drag.
         // The single copy of its actual content is drawn in the floating card.
         if !dragging {

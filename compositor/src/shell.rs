@@ -410,8 +410,10 @@ impl State {
             return;
         }
         debug!(?target, "keyboard focus");
+        let keep_overview = self.overview_editing && self.overview.is_some()
+            && !self.lock.is_locked() && !matches!(&target, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)));
         self.focus = target.clone();
-        self.close_overview();
+        if !keep_overview { self.close_overview(); }
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
         }
@@ -434,8 +436,10 @@ impl State {
         let surface = target.map(|target| match target {
             FocusTarget::Lock(surface) | FocusTarget::Layer(surface) | FocusTarget::Window(surface) => surface,
         });
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        if !keep_overview {
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+            }
         }
     }
 

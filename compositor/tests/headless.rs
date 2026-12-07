@@ -175,6 +175,7 @@ struct Client {
 
     keyboard_focus: Option<WlSurface>,
     keyboard_keys: Vec<u32>,
+    close_requests: Vec<XdgToplevel>,
     /// Last xdg_surface configure serial not yet acknowledged.
     xdg_configure: Option<(XdgSurface, u32)>,
     toplevel_size: Option<(i32, i32)>,
@@ -285,7 +286,10 @@ impl Dispatch<XdgSurface, ()> for Client {
 }
 
 impl Dispatch<XdgToplevel, ()> for Client {
-    fn event(state: &mut Self, _: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(state: &mut Self, toplevel: &XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if matches!(&event, xdg_toplevel::Event::Close) {
+            state.close_requests.push(toplevel.clone());
+        }
         if let xdg_toplevel::Event::Configure { width, height, states } = event {
             state.toplevel_size = Some((width, height));
             state.toplevel_states = states
@@ -799,6 +803,45 @@ fn nested_overview_search_and_workspace_move() {
     xdo(&["key", "Return"]);
     wait_until(&mut queue, &mut client, "return to workspace 1", |c|
         c.workspace_committed == ["marshmallow:1"] && c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // Minimize without leaving the modal, then Escape: the other visible
+    // window receives focus, and the active workspace has not changed.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "management overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+m"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("minimize in overview");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape"]);
+    wait_until(&mut queue, &mut client, "minimize focuses other window", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "restore overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "blender"]);
+    xdo(&["key", "ctrl+m"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("restore in overview");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Escape", "Escape"]);
+    wait_until(&mut queue, &mut client, "restored focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+
+    // A single close command, even after a delay, must not send xdg close.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "close overview", |c| c.keyboard_focus.is_none());
+    xdo(&["key", "ctrl+q"]);
+    thread::sleep(Duration::from_millis(150));
+    queue.roundtrip(&mut client).expect("armed close");
+    assert!(client.close_requests.is_empty());
+    xdo(&["key", "Escape"]);
+    queue.roundtrip(&mut client).expect("cancel armed close");
+    assert!(client.close_requests.is_empty());
+    xdo(&["key", "ctrl+q"]);
+    xdo(&["key", "ctrl+q"]);
+    wait_until(&mut queue, &mut client, "confirmed graceful close", |c| !c.close_requests.is_empty());
+    assert_eq!(client.close_requests, vec![first.toplevel.clone()]);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
 }
 
 #[test]

@@ -40,6 +40,7 @@ pub enum Action {
     OverviewDirection(crate::overview::Direction),
     OverviewCancel,
     OverviewSearch,
+    OverviewManage(crate::overview::Manage),
     OverviewSearchEdit(crate::overview::SearchEdit),
     Snap(SnapSide),
     RestoreFloating,

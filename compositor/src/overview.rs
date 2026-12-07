@@ -23,6 +23,31 @@ pub enum Hit {
     Workspace(u8),
     EnterWorkspace,
     Search,
+    Manage(usize, Manage),
+}
+
+/// Explicit management controls, separate from the activation/drag region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manage { ToggleMinimized, Close }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseDecision { Arm, Send }
+
+#[derive(Clone, Copy, Debug)]
+pub struct CardControls {
+    pub minimize: Rectangle<i32, Logical>,
+    pub close: Rectangle<i32, Logical>,
+}
+
+/// Both input and rendering use these exact logical rectangles. On compact
+/// cards, omit the buttons rather than overlap each other or the title.
+pub fn card_controls(card: Rectangle<i32, Logical>) -> Option<CardControls> {
+    if card.size.w < 104 || card.size.h < 88 { return None; }
+    let right = card.loc.x.checked_add(card.size.w)?;
+    let y = card.loc.y.checked_add(8)?;
+    let close = Rectangle::new((right.checked_sub(40)?, y).into(), (32, 32).into());
+    let minimize = Rectangle::new((right.checked_sub(80)?, y).into(), (32, 32).into());
+    Some(CardControls { minimize, close })
 }
 
 // Movement is measured in logical pixels, independently of output scale.
@@ -160,6 +185,7 @@ pub struct Overview<T> {
     pub search: Option<String>,
     pub selected: usize,
     pub drag: Option<DragVisual>,
+    pub armed_close: Option<usize>,
     reveal_started: Option<Instant>,
     pub reveal: f64,
 }
@@ -168,7 +194,7 @@ impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
         let metadata = vec![WindowText::default(); entries.len()];
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, reveal_started: None, reveal: 1.0 };
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, armed_close: None, reveal_started: None, reveal: 1.0 };
         view.rebuild_indices();
         Some(view)
     }
@@ -198,6 +224,7 @@ impl<T> Overview<T> {
     fn rebuild_indices(&mut self) {
         self.indices.clear();
         self.drag = None;
+        self.armed_close = None;
         let query = self.search.as_ref().map(|q| q.to_lowercase());
         for minimized in [false, true] {
             self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)| {
@@ -219,6 +246,21 @@ impl<T> Overview<T> {
     }
 
     pub fn result_count(&self) -> usize { self.indices.len() }
+
+    /// Two distinct presses of the same control are required. Any change
+    /// in the result mapping invalidates this index before it can be reused.
+    pub fn request_close(&mut self, index: usize) -> Option<CloseDecision> {
+        self.entry(index)?;
+        self.selected = index;
+        if self.armed_close.take() == Some(index) {
+            Some(CloseDecision::Send)
+        } else {
+            self.armed_close = Some(index);
+            Some(CloseDecision::Arm)
+        }
+    }
+
+    pub fn disarm_close(&mut self) -> bool { self.armed_close.take().is_some() }
 
     pub fn toggle_search(&mut self) {
         self.search = if self.search.is_some() { None } else { Some(String::new()) };
@@ -262,6 +304,7 @@ impl<T> Overview<T> {
 
     pub fn step(&mut self, reverse: bool) {
         self.drag = None;
+        self.disarm_close();
         let len = self.indices.len();
         if len == 0 { return; }
         self.selected = if reverse {
@@ -273,6 +316,7 @@ impl<T> Overview<T> {
 
     pub fn step_page(&mut self, reverse: bool) {
         self.drag = None;
+        self.disarm_close();
         let page = self.page();
         let pages = self.pages();
         let target = if reverse { page.saturating_sub(1) } else { (page + 1).min(pages - 1) };
@@ -310,6 +354,7 @@ impl<T: PartialEq> Overview<T> {
         let new = WindowText::new(title, app_id);
         if self.metadata[i] == new { return false; }
         self.metadata[i] = new;
+        self.disarm_close();
         if self.search.is_some() {
             let selected_entry = self.indices.get(self.selected).copied();
             self.rebuild_indices();
@@ -389,7 +434,13 @@ impl Layout {
         if self.previous.is_some_and(|r| contains(r, point)) { return Hit::Previous; }
         if self.next.is_some_and(|r| contains(r, point)) { return Hit::Next; }
         self.cards.iter().find(|(_, rect)| contains(*rect, point))
-            .map_or(Hit::Dismiss, |(index, _)| Hit::Window(*index))
+            .map_or(Hit::Dismiss, |(index, card)| {
+                if let Some(controls) = card_controls(*card) {
+                    if contains(controls.close, point) { return Hit::Manage(*index, Manage::Close); }
+                    if contains(controls.minimize, point) { return Hit::Manage(*index, Manage::ToggleMinimized); }
+                }
+                Hit::Window(*index)
+            })
     }
 }
 
@@ -493,6 +544,10 @@ impl State {
     }
 
     pub fn cancel_overview_or_search(&mut self) {
+        if self.disarm_overview_close() {
+            self.cancel_overview_press();
+            return;
+        }
         if self.overview.as_ref().is_some_and(|view| view.search.is_some()) {
             self.toggle_overview_search();
         } else { self.close_overview(); }
@@ -577,6 +632,22 @@ impl State {
         }
     }
 
+    fn disarm_overview_close(&mut self) -> bool {
+        let changed = self.overview.as_mut().is_some_and(Overview::disarm_close);
+        if changed { self.needs_redraw = true; }
+        changed
+    }
+
+    pub fn begin_overview_press(&mut self, point: Point<f64, Logical>) -> Press {
+        self.validate_overview();
+        let hit = self.overview_hit(point);
+        if !matches!(hit, Hit::Manage(index, Manage::Close)
+            if self.overview.as_ref().is_some_and(|view| view.armed_close == Some(index))) {
+            self.disarm_overview_close();
+        }
+        Press::new(hit, point)
+    }
+
     pub fn overview_hit(&self, point: Point<f64, Logical>) -> Hit {
         self.overview.as_ref().and_then(|view| view.layout(self.output_geometry()))
             .map_or(Hit::Dismiss, |layout| layout.hit(point))
@@ -601,6 +672,7 @@ impl State {
         self.overview_pointer_press = None;
         self.overview_touch_press = None;
         self.set_overview_drag(None);
+        self.disarm_overview_close();
     }
 
     pub fn release_overview_press(&mut self, press: Press) {
@@ -610,12 +682,13 @@ impl State {
         match press.release(workspace) {
             Some(Release::Activate(hit)) => self.apply_overview_hit(hit),
             Some(Release::Move { index, workspace }) => self.move_overview_window(index, workspace),
-            None => {}
+            None => { self.disarm_overview_close(); }
         }
     }
 
     pub fn move_selected_overview_window(&mut self, workspace: u8) {
         self.validate_overview();
+        self.disarm_overview_close();
         if let Some(index) = self.overview.as_ref().map(|view| view.selected) {
             self.move_overview_window(index, workspace);
         }
@@ -652,6 +725,7 @@ impl State {
 
     pub fn navigate_overview(&mut self, direction: Direction) {
         self.validate_overview();
+        self.disarm_overview_close();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
             let next = view.layout(area).and_then(|layout| layout.neighbor(view.selected, direction));
@@ -675,6 +749,7 @@ impl State {
 
     pub fn browse_overview(&mut self, workspace: u8) {
         self.validate_overview();
+        self.disarm_overview_close();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
             let prior = (view.workspace, view.selected, view.drag, view.search.clone());
@@ -695,9 +770,86 @@ impl State {
         }
     }
 
+    pub fn manage_selected_overview_window(&mut self, action: Manage) {
+        self.validate_overview();
+        if let Some(index) = self.overview.as_ref().map(|view| view.selected) {
+            self.manage_overview_window(index, action);
+        }
+    }
+
+    fn manage_overview_window(&mut self, index: usize, action: Manage) {
+        self.validate_overview();
+        let Some(entry) = self.overview.as_ref().and_then(|view| view.entry(index)).cloned() else { return; };
+        if self.stack.workspace_of(&entry.window) != Some(entry.workspace)
+            || self.stack.is_minimized(&entry.window) != entry.minimized { return; }
+
+        // Keyboard commands must cancel any outstanding pointer transaction.
+        // Keep its consumed identifiers until the corresponding release.
+        self.overview_pointer_press = None;
+        self.overview_touch_press = None;
+        self.set_overview_drag(None);
+
+        if action == Manage::Close {
+            // A confirmation must be visible; do not arm a close on a
+            // compact card without a close button and explanatory label.
+            let area = self.output_geometry();
+            if !self.overview.as_ref().and_then(|view| view.layout(area))
+                .is_some_and(|layout| layout.cards.iter().any(|(i, card)| *i == index && card_controls(*card).is_some())) { return; }
+            let decision = self.overview.as_mut().and_then(|view| view.request_close(index));
+            self.needs_redraw = true;
+            if decision == Some(CloseDecision::Send) {
+                // A graceful xdg request only: never kill a client or close
+                // another window, and leave the desktop available for save prompts.
+                let toplevel = entry.window.toplevel().cloned();
+                self.close_overview();
+                if let Some(toplevel) = toplevel { toplevel.send_close(); }
+            }
+            return;
+        }
+
+        self.disarm_overview_close();
+        // Minimize/restore may change the logical focus. Suppress only the
+        // normal client focus transfer during this synchronous local edit;
+        // lock/layer focus retains priority in update_focus.
+        self.overview_editing = true;
+        if entry.minimized { self.restore(&entry.window); }
+        else { self.minimize(&entry.window); }
+        self.overview_editing = false;
+
+        // Rebuild from authoritative stacking/membership after the mutation,
+        // rather than patching a filtered numeric index. Preserve the query,
+        // browsed workspace, and selected window identity if still present.
+        let Some(old) = self.overview.take() else { return; };
+        let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
+            window: window.clone(), workspace, minimized
+        }).collect();
+        let Some(mut view) = Overview::new(entries, self.stack.active_workspace()) else {
+            // No client window remains; restore ordinary focus via close.
+            self.overview = Some(old);
+            self.close_overview();
+            return;
+        };
+        view.workspace = old.workspace;
+        view.search = old.search;
+        for n in 0..view.entries.len() {
+            let (title, app_id) = crate::shell::title_and_app_id(&view.entries[n].window);
+            view.set_metadata(n, &title, &app_id);
+        }
+        view.rebuild_indices();
+        if let Some(selected) = view.indices.iter().position(|&n| view.entries[n].window == entry.window) {
+            view.selected = selected;
+        }
+        self.overview = Some(view);
+        self.validate_overview();
+        self.needs_redraw = true;
+        self.refresh_workspace_pointer();
+    }
+
     pub fn apply_overview_hit(&mut self, hit: Hit) {
         self.validate_overview();
+        if !matches!(hit, Hit::Manage(_, Manage::Close)) { self.disarm_overview_close(); }
         match hit {
+            Hit::Manage(index, action) => self.manage_overview_window(index, action),
             Hit::Previous => self.step_overview(true, true),
             Hit::Next => self.step_overview(false, true),
             Hit::Dismiss => self.close_overview(),
@@ -731,6 +883,60 @@ mod tests {
 
     fn entries(items: impl IntoIterator<Item = u32>, workspace: u8) -> Vec<Entry<u32>> {
         items.into_iter().map(|window| Entry { window, workspace, minimized: false }).collect()
+    }
+
+    #[test]
+    fn close_requires_same_target_twice_and_navigation_disarms() {
+        let mut view = Overview::new(entries([1, 2, 3], 1), 1).unwrap();
+        assert_eq!(view.request_close(1), Some(CloseDecision::Arm));
+        assert_eq!(view.selected, 1);
+        assert_eq!(view.request_close(2), Some(CloseDecision::Arm));
+        assert_eq!(view.request_close(2), Some(CloseDecision::Send));
+        assert_eq!(view.armed_close, None);
+        assert_eq!(view.request_close(99), None);
+        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
+        view.step(false);
+        assert_eq!(view.armed_close, None);
+        assert_eq!(view.request_close(1), Some(CloseDecision::Arm));
+        view.toggle_search();
+        assert_eq!(view.armed_close, None);
+        assert_eq!(view.request_close(0), Some(CloseDecision::Arm));
+        assert!(view.refresh_metadata(&1, "changed", ""));
+        assert_eq!(view.armed_close, None);
+    }
+
+    #[test]
+    fn card_controls_do_not_overlap_title_or_card_drag_hit() {
+        for (w, h) in [(104, 88), (300, 240), (1200, 800)] {
+            let card = Rectangle::new((-19, 23).into(), (w, h).into());
+            let controls = card_controls(card).unwrap();
+            assert!(controls.minimize.loc.x + controls.minimize.size.w < controls.close.loc.x);
+            assert!(controls.close.loc.x + controls.close.size.w <= card.loc.x + w);
+            assert!(controls.close.loc.y + controls.close.size.h < card.loc.y + h - 24);
+            let mut l = layout(Rectangle::new((0, 0).into(), (1280, 800).into()), 0, 1, false).unwrap();
+            l.workspaces.clear(); l.search = None; l.cards = vec![(0, card)];
+            assert_eq!(l.hit(controls.close.loc.to_f64()), Hit::Manage(0, Manage::Close));
+            assert_eq!(l.hit(controls.minimize.loc.to_f64()), Hit::Manage(0, Manage::ToggleMinimized));
+            assert_eq!(l.hit(card.loc.to_f64()), Hit::Window(0));
+        }
+        assert!(card_controls(Rectangle::new((0, 0).into(), (103, 88).into())).is_none());
+        assert!(card_controls(Rectangle::new((0, 0).into(), (104, 87).into())).is_none());
+    }
+
+    #[test]
+    fn close_and_minimize_controls_cannot_be_dragged_or_cross_released() {
+        for action in [Manage::Close, Manage::ToggleMinimized] {
+            let hit = Hit::Manage(1, action);
+            let mut press = Press::new(hit, (50.0, 50.0).into());
+            assert_eq!(press.release(1), Some(Release::Activate(hit)));
+            press.advance((90.0, 10.0).into(), Hit::Workspace(2));
+            assert_eq!(press.release(1), None);
+            press.advance((50.0, 50.0).into(), hit);
+            assert_eq!(press.release(1), None);
+            let mut press = Press::new(Hit::Window(1), (50.0, 50.0).into());
+            press.advance((51.0, 50.0).into(), hit);
+            assert_eq!(press.release(1), None);
+        }
     }
 
     #[test]

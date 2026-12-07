@@ -22,7 +22,7 @@ use tracing::{debug, info};
 use crate::{
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
-    overview::Press as OverviewPress,
+    overview::Manage,
     shell::Hit,
     spawn,
     state::State,
@@ -64,7 +64,7 @@ impl State {
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
                     if self.overview.is_some() && self.overview_touches.is_empty() && self.overview_buttons.is_empty() {
-                        self.overview_touch_press = Some((slot, OverviewPress::new(self.overview_hit(location), location)));
+                        self.overview_touch_press = Some((slot, self.begin_overview_press(location)));
                     } else {
                         self.cancel_overview_press(); // multi-touch or mixed input cancels the transaction
                     }
@@ -195,6 +195,10 @@ impl State {
                     binding.map(|b| b.action.clone())
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
+                } else if modifiers.ctrl && !modifiers.alt && !modifiers.logo && !modifiers.shift && has("m") {
+                    Some(Action::OverviewManage(Manage::ToggleMinimized))
+                } else if modifiers.ctrl && !modifiers.alt && !modifiers.logo && !modifiers.shift && has("q") {
+                    Some(Action::OverviewManage(Manage::Close))
                 } else if modifiers.ctrl && has("f") {
                     Some(Action::OverviewSearch)
                 } else if searching && has("BackSpace") {
@@ -309,6 +313,7 @@ impl State {
             Action::OverviewDirection(direction) => self.navigate_overview(direction),
             Action::OverviewCancel => self.cancel_overview_or_search(),
             Action::OverviewSearch => self.toggle_overview_search(),
+            Action::OverviewManage(action) => self.manage_selected_overview_window(action),
             Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
@@ -391,7 +396,7 @@ impl State {
             if button_state == ButtonState::Pressed {
                 if self.overview.is_some() && self.overview_buttons.is_empty() && self.overview_touches.is_empty() && button == BTN_LEFT {
                     let location = pointer.current_location();
-                    self.overview_pointer_press = Some((button, OverviewPress::new(self.overview_hit(location), location)));
+                    self.overview_pointer_press = Some((button, self.begin_overview_press(location)));
                 } else {
                     self.cancel_overview_press();
                 }
