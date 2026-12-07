@@ -20,11 +20,14 @@ def _name_key(value):
     # Alternating text and ASCII digit runs keep comparisons type-safe.
     # Compare significant digits by length and text, avoiding integer limits.
     parts = re.split(r'([0-9]+)', _key(value))
+    padding = []
     for index in range(1, len(parts), 2):
         digits = parts[index]
         significant = digits.lstrip('0') or '0'
-        parts[index] = (len(significant), significant, len(digits))
-    return tuple(parts), value
+        parts[index] = (len(significant), significant)
+        padding.append(len(digits))
+    # Padding is only a tie-break after comparing every numeric segment.
+    return tuple(parts), tuple(padding), value
 
 
 def _utf8(value):

@@ -99,3 +99,15 @@ class FilesTests(unittest.TestCase):
             for order in ('name', 'size', 'modified'):
                 self.assertEqual([r['name'] for r in filter_rows(rows, '', False, order)], expected)
             self.assertEqual([r['name'] for r in filter_rows(rows, '이미지', True)], ['.이미지3.txt', *expected[2:]])
+
+    def test_multiple_numeric_segments_before_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = ['shot1_take2.txt', 'shot01_take2.txt',
+                        'shot001_take2.txt', 'shot1_take10.txt', 'shot2_take1.txt']
+            for name in reversed(expected):
+                file = Path(tmp) / name
+                file.touch()
+                os.utime(file, (100, 100))
+            rows = scan_directory(tmp)['rows']
+            for order in ('name', 'size', 'modified'):
+                self.assertEqual([r['name'] for r in filter_rows(rows, '', False, order)], expected)
