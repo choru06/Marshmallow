@@ -107,13 +107,13 @@ ColumnLayout {
     onCompletedSignatureChanged: checkClearConfirmation()
     onCanClearChanged: checkClearConfirmation()
     onVisibleChanged: if (!visible) {
-        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation(false);
         if (searchOpen) closeSearch(false);
         if (ordering) closeOrder(false);
     }
     function checkClearConfirmation() {
         if (clearBar && clearBar.confirming && (!canClear || !tasks.sameCompleted(clearTarget)))
-            clearBar.cancelConfirmation();
+            clearBar.cancelConfirmation(false);
     }
     function askClear(action) {
         if (!canClear || !visible || clearBar.confirming) return;

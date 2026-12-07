@@ -90,7 +90,7 @@ Group {
             filter.forceActiveFocus(Qt.TabFocusReason);
     }
     function cancelClear() {
-        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
+        if (clearBar && clearBar.confirming) clearBar.cancelConfirmation(false);
         clearSnapshot = null;
     }
     onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }

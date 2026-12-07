@@ -994,6 +994,29 @@ Item {
             verify(!firstScreen.clearCompleted(updated));
             verify(!firstScreen.clearCompleted([]));
         }
+        function test_external_completed_change_preserves_task_draft_focus() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled);
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            entry.forceActiveFocus(Qt.TabFocusReason);
+            entry.text = "작성 중인 새 할 일";
+            verify(secondScreen.toggle("b"));
+            tryVerify(() => !bar.confirming);
+            verify(entry.activeFocus);
+            compare(entry.text, "작성 중인 새 할 일");
+            compare(tasks.clearTarget.length, 0);
+            bar.accept();
+            compare(tasks.state.items.length, 2);
+            finishWrites();
+            compare(config.tasks.length, 2);
+        }
+
         function test_clear_completed_confirmation_and_failure_retry() {
             config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
                 tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
