@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Marshmallow.Kit 1.0
 import "Marshmallow/Kit/MallowKeys.js" as Activation
+import "ProcessUsage.js" as Usage
 
 MallowWindow {
     id: root
@@ -16,6 +17,7 @@ MallowWindow {
     readonly property string selectedName: selectedProcess.name || ""
     readonly property bool selectedStopAllowed: selectedProcess.stopAllowed === true
     readonly property bool selectedGpuAllowed: selectedProcess.gpuDetailAllowed === true
+    readonly property var totalMemoryBytes: (host.resources.memory || {}).totalBytes
     property bool liveRefresh: false
     readonly property bool liveRunning: liveTimer.running
     Component.onCompleted: host.refreshProcesses()
@@ -248,6 +250,8 @@ MallowWindow {
                 required property int index
                 objectName: "processRow" + modelData.pid
                 width: ListView.view.width
+                readonly property real cpuFraction: Usage.cpuFraction(modelData.cpuPercent)
+                readonly property real memoryFraction: Usage.memoryFraction(modelData.rssBytes, root.totalMemoryBytes)
                 readonly property bool contextOnly: root.host.treeMode && modelData.contextOnly === true
                 readonly property int depth: root.host.treeMode ? (modelData.treeDepth || 0) : 0
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
@@ -296,6 +300,35 @@ MallowWindow {
                         text: "PID " + item.modelData.pid + " · " + root.stateName(item.modelData.state)
                             + " · " + (item.modelData.rssBytes / 1048576).toFixed(1) + " MiB"
                             + " · CPU " + root.cpuText(item.modelData.cpuPercent)
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        // The text above is authoritative. These paint-only tracks
+                        // use a fixed scale, no animations or extra sampling.
+                        Repeater {
+                            model: [item.memoryFraction, item.cpuFraction]
+                            delegate: Rectangle {
+                                required property real modelData
+                                required property int index
+                                objectName: (index === 0 ? "processMemoryTrack" : "processCpuTrack") + item.modelData.pid
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 5
+                                radius: height / 2
+                                color: modelData >= 0 ? root.theme.view : "transparent"
+                                border.width: modelData >= 0 ? 1 : 0
+                                border.color: root.theme.muted
+                                Accessible.ignored: true
+                                Rectangle {
+                                    x: 1; y: 1
+                                    width: Math.max(0, parent.width - 2) * Math.max(0, parent.modelData)
+                                    height: parent.height - 2
+                                    radius: height / 2
+                                    color: root.theme.accent
+                                    visible: width > 0
+                                }
+                            }
+                        }
                     }
                     MallowLabel {
                         theme: root.theme
@@ -364,7 +397,7 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("CPU: 논리 코어 1개 = 100%. 공유 메모리는 중복 계산될 수 있습니다.")
+            text: qsTr("막대: RAM 대비 RSS(왼쪽) · CPU 1코어=100%(오른쪽, 초과 시 가득 표시). 미확인은 막대 없음. 공유 메모리는 중복 계산될 수 있습니다.")
         }
     }
 }

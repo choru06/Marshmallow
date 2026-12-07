@@ -832,6 +832,44 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("selectedGpuDetail").property("enabled"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_usage_tracks_keep_unknown_distinct_and_cpu_uncapped(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "R", "rssBytes": 2**29, "cpuPercent": 250.0},
+            {"pid": 43, "name": "Worker", "state": "S", "rssBytes": 0, "cpuPercent": 0.0},
+            {"pid": 44, "name": "New", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        state = {"resources": {"memory": {"totalBytes": 2**30}}}
+
+        def reader():
+            return {"rows": rows, "skipped": 0, "limited": False, **state}
+
+        def settled():
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+
+        self.load("processes", process_reader=reader)
+        self.window.resize(640, 1000)
+        settled()
+        blender = self.item("processRow42")
+        self.assertEqual(blender.property("cpuFraction"), 1)
+        self.assertEqual(blender.property("memoryFraction"), 0.5)
+        self.assertEqual(self.item("processRow43").property("cpuFraction"), 0)
+        self.assertEqual(self.item("processRow43").property("memoryFraction"), 0)
+        self.assertEqual(self.item("processRow44").property("cpuFraction"), -1)
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        self.click("sortCpu")
+        self.assertEqual(self.host.rows[0]["cpuPercent"], 250.0)
+        state["resources"] = {}
+        self.host.refreshProcesses()
+        settled()
+        self.assertEqual(self.item("processRow42").property("memoryFraction"), -1)
+        self.assertEqual(self.item("processRow42").property("cpuFraction"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_resource_view(self):
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,
