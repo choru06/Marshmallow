@@ -350,6 +350,8 @@ function normalize(data, design) {
         lockProvider: choice(data.lockProvider, lockProviders, "swaylock"),
         focusMinutes: Math.round(bounded(data.focusMinutes, 25, 5, 120)),
         breakMinutes: Math.round(bounded(data.breakMinutes, 5, 1, 30)),
+        // Local auditory preference, never imported or exported by look profiles.
+        timerCompletionSound: flag(data.timerCompletionSound, false),
         autoPowerMode: flag(data.autoPowerMode, false),
         // A security policy is private, not part of exported appearance presets.
         autoLockMinutes: choice(data.autoLockMinutes, [0, 5, 10, 15, 30], 0),

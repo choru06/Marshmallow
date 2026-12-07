@@ -44,6 +44,9 @@ Item {
         property var surfaceMaterials: ({})
         property int surfaceRoundness: 16
         property int shadowStrength: 100
+        property int glossStrength: 60
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
         function fontAxes(weight) { return {}; }
         function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
         function surfaceColor(blur, role) { return paper; }
@@ -98,6 +101,9 @@ Item {
             root.height = 600;
             testTheme.motionEnabled = true;
             testTheme.reducedMotion = false;
+            testTheme.glossStrength = 60;
+            testTheme.highContrast = false;
+            testTheme.graphicsQuality = "balanced";
             testTheme.touchGesturesEnabled = true;
             testTheme.dockAutoHide = true;
             testTheme.motionBase = "house";
@@ -560,6 +566,35 @@ Item {
             release(touch);
             compare(scene.page, "");
             tryCompare(part("dock"), "swipeOffset", 0);
+        }
+        function test_dock_arrival_light_obeys_reveal_and_preferences() {
+            scene.dismissDock();
+            wait(120);
+            const rim = part("dockArrivalRim");
+            compare(rim.visible, false);
+            testTheme.durationLimit = 1200;
+            testTheme.motionOverrides = {dockFactor: 2};
+            scene.revealDock(false, true);
+            tryVerify(() => rim.visible && rim.progress > 0.1 && rim.progress < 0.9);
+            const body = part("dockBody");
+            compare(rim.parent, body);
+            verify(rim.opacity > 0 && rim.opacity <= 0.48);
+            compare(rim.width, body.width - 2);
+            compare(rim.height, body.height - 2);
+            compare(rim.enabled, false);
+            testTheme.highContrast = true;
+            compare(rim.visible, false);
+            testTheme.highContrast = false;
+            testTheme.graphicsQuality = "simple";
+            compare(rim.visible, false);
+            testTheme.graphicsQuality = "balanced";
+            testTheme.glossStrength = 0;
+            compare(rim.visible, false);
+            testTheme.glossStrength = 60;
+            testTheme.reducedMotion = true;
+            compare(rim.visible, false);
+            compare(body.scale, 1);
+            compare(body.opacity, 1);
         }
         function test_changing_recipe_during_opening_finishes_at_rest() {
             scene.dismissDock();

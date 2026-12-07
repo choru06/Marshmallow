@@ -28,6 +28,7 @@
 | `src/wm/stack.rs`, `src/wm/geometry.rs` | 마시멜로의 떠 있는 창 규칙(이 문서와 docs/COMPOSITOR.ko.md) |
 | `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
+| `src/wm/geometry.rs`, `src/config.rs` (사용자 정의 스냅 영역) | 마시멜로의 기존 스냅 정책 및 상대 좌표 명세. [Microsoft PowerToys FancyZones 공개 사용 문서](https://learn.microsoft.com/en-us/windows/powertoys/fancyzones)의 사용자 지정 영역 개념을 참고; 외부 코드 복사 없음. |
 
 ## 입력·수명·설정 개선의 근거
 

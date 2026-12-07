@@ -1,10 +1,12 @@
 """Conservative, bounded document-open validation for the native file browser."""
 import codecs
 import os
+import re
 import stat
 from pathlib import Path
 
 from .files_preview import file_identity
+from .files_blend_compressed import validate_compressed_blend
 
 PREFIX_LIMIT = 4096
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.csv', '.log', '.obj'})
@@ -19,9 +21,13 @@ SIGNATURES = {
 OPEN_SUFFIXES = TEXT_SUFFIXES | ZIP_SUFFIXES | SIGNATURES.keys() | {'.webp', '.wav', '.mp4', '.mov'}
 
 
+# The same control and bidi code points as the original per-character check.
+UNSAFE_PATH = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+
+
 def open_candidate(path, mode):
     return (isinstance(path, str) and os.path.isabs(path)
-            and not any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in path)
+            and UNSAFE_PATH.search(path) is None
             and stat.S_ISREG(mode) and not mode & 0o111
             and Path(path).suffix.casefold() in OPEN_SUFFIXES)
 
@@ -59,7 +65,11 @@ def validate_open(path, expected):
             if file_identity(os.fstat(fd)) != expected:
                 raise ValueError('file changed')
             data = os.read(fd, PREFIX_LIMIT)
-            if not supported_prefix(Path(path).suffix.casefold(), data, before.st_size > len(data)):
+            suffix = Path(path).suffix.casefold()
+            if suffix == '.blend' and not data.startswith(b'BLENDER'):
+                validate_compressed_blend(lambda offset, count: os.pread(fd, count, offset),
+                                          before.st_size, data[:4])
+            elif not supported_prefix(suffix, data, before.st_size > len(data)):
                 raise ValueError('unsupported document prefix')
             if (file_identity(os.fstat(fd)) != expected
                     or file_identity(os.lstat(path)) != expected):
@@ -68,4 +78,14 @@ def validate_open(path, expected):
             os.close(fd)
     finally:
         os.close(pinned)
+    return path
+
+
+def verify_open_dispatch(path, expected, validated_path):
+    """Recheck the exact approved document immediately before URL dispatch."""
+    if validated_path != path:
+        raise ValueError('unexpected open target')
+    info = os.lstat(path)
+    if not open_candidate(path, info.st_mode) or file_identity(info) != expected:
+        raise ValueError('file changed or unsupported')
     return path

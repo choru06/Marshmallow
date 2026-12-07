@@ -61,6 +61,8 @@ Item {
             appearance.selectedSection = "appearance";
             studio.mode = "recipes";
             studio.hexOpen = false;
+            studio.pairingOpen = false;
+            studio.pairingPreview = "recommended";
             scroll.width = 780;
             scroll.height = 780;
             scroll.scrollToTop();
@@ -140,6 +142,120 @@ Item {
             compare(config.motionStrength, 0);
             compare(card.chosen, true);
         }
+        function test_material_motion_pair_preview_and_explicit_apply() {
+            config.applyOptions(config.normalized({material:"jelly", motionDessert:"mochi",
+                motionBase:"fluent", speed:0.7, motionStrength:0.4, motionDistance:8,
+                motionOverrides:{stretch:1.5}, reducedMotion:true, animationsEnabled:false}));
+            studio.pairingOpen = false;
+            const toggle = focusControl("themeMotionPairToggle");
+            keyClick(Qt.Key_Space);
+            tryCompare(studio, "pairingOpen", true);
+            const sample = findChild(studio,"liveThemePreview").sampleTheme;
+            const specimen = focusControl("themeMotionPairSpecimen");
+            compare(studio.motionPair.dessert,"jelly");
+            compare(sample.motionDessert,"jelly");
+            compare(sample.motionBase,"fluent");
+            verify(sample.reducedMotion);
+            verify(!sample.motionEnabled);
+            verify(specimen.height >= 48);
+            keyClick(Qt.Key_Space);
+            compare(store.writeCount,0);
+            studio.pairingPreview = "current";
+            compare(sample.motionDessert,"mochi");
+            studio.pairingPreview = "recommended";
+            compare(sample.motionDessert,"jelly");
+            const apply = focusControl("themeMotionPairApply");
+            keyClick(Qt.Key_Space);
+            compare(config.motionDessert,"mochi");
+            compare(config.editingOptions.motionDessert,"jelly");
+            compare(studio.pairPending,true);
+            store.failSave();
+            tryCompare(studio,"pairPending",false);
+            compare(config.editingOptions.motionDessert,"mochi");
+            verify(apply.enabled);
+            apply.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            flush();
+            compare(config.motionDessert,"jelly");
+            compare(config.material,"jelly");
+            compare(config.motionBase,"fluent");
+            compare(config.speed,0.7);
+            compare(config.motionStrength,0.4);
+            compare(config.motionDistance,8);
+            compare(config.motionOverrides.stretch,1.5);
+            verify(config.reducedMotion);
+            verify(!config.animationsEnabled);
+            verify(!apply.enabled);
+            studio.pairingOpen = false;
+            verify(!sample.motionEnabled);
+        }
+        function test_motion_pair_uses_live_press_recipe_without_saving() {
+            config.applyOptions(config.normalized({material:"jelly", motionDessert:"sorbet",
+                motionBase:"house", animationsEnabled:true, reducedMotion:false,
+                motionStrength:1, motionDistance:12, pressResponse:"squish"}));
+            studio.pairingOpen = true;
+            studio.pairingPreview = "current";
+            const specimen = focusControl("themeMotionPairSpecimen");
+            const face = specimen.background;
+            const size = Qt.size(specimen.width, specimen.height);
+            verify(face.animatePress);
+            const sorbetAmount = face.responseAmount;
+            studio.pairingPreview = "recommended";
+            tryVerify(() => face.responseAmount > sorbetAmount);
+            mousePress(specimen);
+            tryVerify(() => face.effectivePressure > 0.1);
+            mouseRelease(specimen);
+            compare(Qt.size(specimen.width, specimen.height), size);
+            compare(store.writeCount,0);
+            compare(config.motionDessert,"sorbet");
+            config.applyOptions(config.normalized({material:"jelly",motionDessert:"sorbet",
+                animationsEnabled:true,reducedMotion:true}));
+            tryCompare(face,"animatePress",false);
+            compare(face.responseScaleX,1);
+            compare(face.responseScaleY,1);
+            studio.pairingOpen = false;
+        }
+        function test_pair_recommends_control_override_without_changing_recipe() {
+            studio.pairingOpen = true;
+            verify(config.applyThemeRecipe("custard-pudding"));
+            flush();
+            compare(config.motionDessert,"marshmallow");
+            compare(studio.motionPair.dessert,"pudding");
+            verify(config.setSurfaceMaterial("control","honey"));
+            flush();
+            compare(studio.motionPair.material,"honey");
+            compare(studio.motionPair.dessert,"caramel");
+            compare(config.motionDessert,"marshmallow");
+            studio.pairingOpen = false;
+        }
+        function test_material_motion_pair_preserves_local_sound_preference() {
+            config.applyOptions(config.normalized({material:"jelly",motionDessert:"mochi",
+                animationsEnabled:false,reducedMotion:true,timerCompletionSound:true}));
+            studio.pairingOpen = true;
+            verify(studio.applyMotionPair());
+            flush();
+            compare(config.motionDessert,"jelly");
+            compare(config.timerCompletionSound,true);
+            verify(config.reducedMotion);
+            verify(!config.animationsEnabled);
+            verify(config.applyThemeRecipe("cloud-marshmallow"));
+            flush();
+            compare(config.motionDessert,"jelly");
+            compare(config.timerCompletionSound,true);
+            compare(config.material,"marshmallow");
+            compare(studio.motionPair.dessert,"marshmallow");
+            const surface = createTemporaryObject(specimenComponent,root,{
+                effectLayersOverride:["sugar"],effectStrengthOverride:100,
+                textureOverride:100,glossOverride:0});
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            wait(30);
+            const combined = grabImage(surface);
+            fuzzyCompare(combined.pixel(130,75),config.surfaceColor(false),0.005);
+            surface.effectStrengthOverride = 0;
+            tryVerify(() => !grabImage(surface).equals(combined),1000);
+            fuzzyCompare(grabImage(surface).pixel(130,75),config.surfaceColor(false),0.005);
+        }
         function test_recipe_failure_reverts_preview_and_can_retry() {
             config.applyThemeRecipe("soda-glass");
             compare(config.activeThemeRecipe, "soda-glass");
@@ -188,6 +304,91 @@ Item {
             surface.preserveContentColor = true;
             verify(waitForRendering(surface));
             verify(grabImage(surface).equals(images[0]), "explicit solid fills suppress all finish paint");
+        }
+        function test_crystal_finish_quality_and_strength_keep_the_centre_clear() {
+            for (const dark of [false,true]) {
+                config.applyOptions(config.normalized({appearanceMode:dark?"dark":"light",
+                    animationsEnabled:false,graphicsQuality:"balanced"}));
+                const baseColor = dark ? "#403047" : "#EAC7D6";
+                const surface = createTemporaryObject(specimenComponent,root,{
+                    width:420,color:baseColor,materialOverride:"milk",decorationOverride:"none",
+                    effectLayersOverride:["sugar"],effectStrengthOverride:0,
+                    glossOverride:0,textureOverride:0});
+                verify(surface !== null);
+                verify(waitForRendering(surface));
+                wait(30);
+                const plain = grabImage(surface);
+                surface.effectStrengthOverride = 100;
+                tryVerify(() => !grabImage(surface).equals(plain),1000);
+                const balanced = grabImage(surface);
+                fuzzyCompare(balanced.pixel(210,75),baseColor,0.005);
+                for (let i=0;i<3;i++) {
+                    wait(25);
+                    verify(grabImage(surface).equals(balanced),"static crystal positions");
+                }
+                config.applyOptions({graphicsQuality:"detail"});
+                tryVerify(() => !grabImage(surface).equals(balanced),1000);
+                fuzzyCompare(grabImage(surface).pixel(210,75),baseColor,0.005);
+                surface.effectStrengthOverride = 0;
+                tryVerify(() => grabImage(surface).equals(plain),1000);
+                surface.materialOverride = "sorbet";
+                surface.textureOverride = 100;
+                tryVerify(() => !grabImage(surface).equals(plain),1000);
+                fuzzyCompare(grabImage(surface).pixel(210,75),baseColor,0.005);
+                surface.textureOverride = 0;
+                tryVerify(() => grabImage(surface).equals(plain),1000);
+                surface.destroy();
+                wait(0);
+            }
+        }
+        function test_marshmallow_diffuse_volume_data() {
+            return [
+                {tag: "light_panel", tone: "#c7b4bb", width: 260, height: 150, radius: 28},
+                {tag: "dark_panel", tone: "#554555", width: 260, height: 150, radius: 28},
+                {tag: "light_control", tone: "#c7b4bb", width: 64, height: 48, radius: 24},
+                {tag: "dark_control", tone: "#554555", width: 64, height: 48, radius: 24}
+            ];
+        }
+        function test_marshmallow_diffuse_volume(data) {
+            const surface = createTemporaryObject(specimenComponent, root, {
+                width: data.width, height: data.height, radius: data.radius, color: data.tone,
+                materialOverride: "marshmallow", decorationOverride: "none", effectLayersOverride: [],
+                glossOverride: 0, textureOverride: 0
+            });
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            const x = Math.floor(data.width / 2), y = Math.floor(data.height / 2);
+            const baseline = grabImage(surface);
+            function luma(tone) { return tone.r * 0.2126 + tone.g * 0.7152 + tone.b * 0.0722; }
+            fuzzyCompare(baseline.pixel(x, 3), surface.color, 0.005);
+            fuzzyCompare(baseline.pixel(x, y), surface.color, 0.005);
+
+            // The matte recipe must have a padded lip with zero gloss.
+            surface.textureOverride = 72;
+            tryVerify(() => luma(grabImage(surface).pixel(x, 3)) > luma(surface.color) + 0.01, 1000,
+                      "diffuse upper rim is lit without gloss");
+            const matte = grabImage(surface);
+            verify(luma(matte.pixel(x, data.height - 4)) < luma(surface.color) - 0.01,
+                   "the lower rim has directional occlusion");
+            fuzzyCompare(matte.pixel(x, y), surface.color, 0.005);
+
+            // Gloss is independent of grain; both at zero restore the plain fill.
+            surface.textureOverride = 0;
+            surface.glossOverride = 100;
+            tryVerify(() => luma(grabImage(surface).pixel(x, 3)) > luma(surface.color) + 0.01
+                      && Qt.colorEqual(grabImage(surface).pixel(x, data.height - 4), surface.color), 1000,
+                      "gloss-only finish lights the upper edge without grain shading");
+            fuzzyCompare(grabImage(surface).pixel(x, y), surface.color, 0.005);
+            surface.glossOverride = 0;
+            tryVerify(() => grabImage(surface).equals(baseline), 1000,
+                      "zero strengths clear the cached finish");
+
+            surface.glossOverride = 24;
+            surface.textureOverride = 72;
+            tryVerify(() => !grabImage(surface).equals(baseline), 1000);
+            surface.preserveContentColor = true;
+            tryVerify(() => grabImage(surface).equals(baseline), 1000,
+                      "semantic solid fills still suppress the finish");
         }
         function test_every_topping_changes_the_edge_and_can_be_removed() {
             const surface = createTemporaryObject(specimenComponent, root, {

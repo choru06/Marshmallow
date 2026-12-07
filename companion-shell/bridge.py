@@ -118,9 +118,15 @@ def windows():
             seen.add(ident)
             result.append({"id": ident, "title": title, "icon": icon})
         if result:
-            for row in result:
-                if not row["icon"]:
-                    row["appId"] = window_app_id(row["id"])
+            missing = [row for row in result if not row["icon"]]
+            if len(missing) == 1:
+                missing[0]["appId"] = window_app_id(missing[0]["id"])
+            elif missing:
+                # Independent read-only lookups. Bound simultaneous busctl
+                # children and associate each reply with its original UUID.
+                with ThreadPoolExecutor(max_workers=min(4, len(missing))) as pool:
+                    for row, app_id in zip(missing, pool.map(window_app_id, (row["id"] for row in missing))):
+                        row["appId"] = app_id
             return sorted(result, key=lambda item: item["title"].casefold())
     return []
 
@@ -1909,6 +1915,8 @@ def startup_catalog(api, *, selected=None):
     # the same visibility/executable rules as the settings catalog.
     wanted = None if selected is None else set(selected)
     apps = {}
+    if wanted == set():
+        return apps
     for app in api.AppInfo.get_all():
         key = app.get_id()
         if not startup_valid_id(key) or (wanted is not None and key not in wanted):
@@ -1917,6 +1925,10 @@ def startup_catalog(api, *, selected=None):
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
+                # Keep searching for missing/ineligible IDs, but once every
+                # selected app has passed validation no other row can matter.
+                if wanted is not None and len(apps) == len(wanted):
+                    break
     return apps
 
 
@@ -1928,10 +1940,14 @@ def startup_label(app, key):
 
 
 def startup_snapshot(ids, apps):
-    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
-    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
-            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
-            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+    # A snapshot uses one sanitized label per app for both sorting and display.
+    labels = {key: startup_label(app, key) for key, app in apps.items()}
+    selected = set(ids)
+    candidates = sorted((key for key in apps if key not in selected),
+                        key=lambda key: (labels[key].casefold(), key))
+    return {"selected": [{"id": key, "label": labels.get(key, key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": labels[key]} for key in candidates[:300]],
+            "truncated": len(candidates) > 300}
 
 
 def startup_save(config, ids):
@@ -2090,13 +2106,25 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
-        # Share only this read-only observation. Execution paths resolve and
-        # validate the current session again when the user confirms an action.
-        context = local_session()
-        locker = standalone_locker(session_probe=lambda: context)
-        allowed = capability_power_actions(context, include_suspend=managed)
+        # Independent read-only probes can overlap. Keep the portal's Gio
+        # connection on the caller thread, and retain the session dependency
+        # chain (one context, managed permission before suspend checks).
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            managed_read = pool.submit(managed_session_request, "probe")
+
+            def read_session():
+                context = local_session()
+                managed = managed_read.result()
+                locker = standalone_locker(session_probe=lambda: context)
+                allowed = capability_power_actions(context, include_suspend=managed)
+                return managed, locker, allowed
+
+            session_read = pool.submit(read_session)
+            pairing_read = pool.submit(pairing_available) if kwin else None
+            capture = capture_available()
+            managed, locker, allowed = session_read.result()
+            pairing = pairing_read.result() if pairing_read is not None else False
+        # Actual actions still resolve and validate the session at confirmation.
         session = (["lock"] if locker else []) + (["logout"] if managed else [])
         # The Marshmallow lock (LockRouter.qml) needs the same managed-session
         # suspend permission, without swaylock.
@@ -2106,7 +2134,7 @@ def capabilities():
             session.append("suspend")
         session.extend(action for action in allowed if action != "suspend")
         return {"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": native_suspend,
-                "capture": capture_available(),
+                "capture": capture,
                 "modules": [], "pairing": pairing is True, "notifications": False,
                 "windowState": False, "pending": ["pairing"] if pairing is None else []}
     # At login this can run before kglobalaccel or KWin's scripting answer on the bus.

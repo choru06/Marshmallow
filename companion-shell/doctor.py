@@ -3,6 +3,7 @@
 """Read-only session prerequisites; never start the shell or activate a service."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
@@ -223,13 +224,28 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         services = (SERVICES[0],)
         if environ.get("MARSHMALLOW_LOCKER", "") in ("", "kwin"):
             services += (("screensaver", "화면 잠금 서비스", "org.freedesktop.ScreenSaver", False),)
+    # These checks only observe service ownership and do not depend on each
+    # other. Keep their existing timeouts, but avoid adding the waits together.
+    service_names = [service for _, _, service, _ in services]
+    if portal_capture and module_available("gi"):
+        service_names.append("org.freedesktop.portal.Desktop")
+    owners = {}
+    if commands["busctl"] and service_names:
+        if len(service_names) == 1:
+            service = service_names[0]
+            owners[service] = service_owner(commands["busctl"], service)
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                pending = {service: pool.submit(service_owner, commands["busctl"], service)
+                           for service in service_names}
+                owners = {service: future.result() for service, future in pending.items()}
     for key, label, service, required in services:
         required = required and kind == "plasma"
         if not commands["busctl"]:
             add("service-" + key, "현재 세션", label, "skip", "busctl이 없어 확인하지 못했습니다.",
                 "busctl을 준비한 뒤 다시 점검하세요.")
             continue
-        owner = service_owner(commands["busctl"], service)
+        owner = owners[service]
         add("service-" + key, "현재 세션", label,
             "pass" if owner is True else "fail" if required else "warn",
             "현재 사용자 버스에 연결돼 있습니다." if owner is True else
@@ -259,7 +275,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
 
     for key, title, names, hint in tools:
         if key == "capture" and portal_capture:
-            available = module_available("gi") and commands["busctl"] and service_owner(commands["busctl"], "org.freedesktop.portal.Desktop") is True
+            available = owners.get("org.freedesktop.portal.Desktop") is True
             add("feature-capture", "선택 기능", title, "skip" if available else "warn",
                 "Portal 소유자와 PyGObject 확인 · 인터페이스 버전은 capture-check로 확인하세요." if available
                 else "Portal 소유자 또는 PyGObject를 확인하지 못했습니다.", hint)
