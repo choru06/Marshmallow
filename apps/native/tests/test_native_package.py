@@ -42,6 +42,7 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('apps/compat/setup.py', files)
         self.assertIn('apps/native/qml/CompatSetupDialog.qml', files)
         self.assertIn('apps/compat/vm.py', files)
+        self.assertIn('apps/compat/vm_profiles.py', files)
         self.assertIn('apps/native/compat_vm.py', files)
         self.assertIn('apps/native/qml/CompatVMDialog.qml', files)
         self.assertIn('apps/native/qml/CompatDiscoveryDialog.qml', files)

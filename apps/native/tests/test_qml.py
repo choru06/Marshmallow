@@ -80,6 +80,60 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_saved_vm_reopens_and_never_launches_without_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.vm import make_vm_plan
+        from apps.compat.vm_profiles import VMProfiles
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "qemu"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            disk = root / "guest.raw"
+            disk.write_bytes(bytes(1024 * 1024))
+            disk.chmod(0o600)
+            store = VMProfiles(root / "profiles", planner=lambda req: make_vm_plan(
+                req, lookup=lambda _: str(binary), machine="x86_64", kvm_check=lambda: False))
+            self.load("compat", compat_store=Catalog(root / "registry"))
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.VMProfiles", return_value=store), patch(
+                    "apps.native.compat_host.vm_status", return_value={
+                        "status": "command-found", "kvm": "unavailable"}), patch(
+                    "apps.native.compat_host.start_vm") as start:
+                self.click("compatVM")
+                settled()
+                self.assertEqual(self.host.vmInfo["profiles"], [])
+                self.assertTrue(self.host.saveVMProfile("Guest", str(disk), "", 2048, 2, "tcg", True))
+                settled()
+                profile_id = self.host.vmInfo["profiles"][0]["id"]
+                with disk.open("r+b") as stream:
+                    stream.write(b"guest write")
+                self.assertTrue(self.host.prepareSavedVM(profile_id))
+                settled()
+                self.assertEqual(self.host.vmInfo["plan"]["request"]["disk"], str(disk))
+                start.assert_not_called()
+                self.host.cancelVM()
+                self.assertFalse(self.host.confirmVM())
+                self.assertTrue(self.host.removeVMProfile(profile_id))
+                settled()
+                self.assertEqual(self.host.vmInfo["profiles"], [])
+                self.assertTrue(disk.exists())
+                start.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_vm_plan_cancel_and_single_use_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog
@@ -105,7 +159,9 @@ class QmlTests(unittest.TestCase):
 
             settled()
             status = {"status": "command-found", "kvm": "unavailable"}
+            from apps.compat.vm_profiles import VMProfiles
             with patch("apps.native.compat_host.vm_status", return_value=status), patch(
+                    "apps.native.compat_host.VMProfiles", return_value=VMProfiles(root / "profiles")), patch(
                     "apps.native.compat_host.make_vm_plan",
                     side_effect=lambda request: make_vm_plan(request, lookup=lambda _: str(binary),
                         machine="x86_64", kvm_check=lambda: False)), patch(

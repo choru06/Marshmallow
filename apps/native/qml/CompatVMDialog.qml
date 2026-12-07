@@ -10,6 +10,7 @@ MallowConfirmDialog {
     readonly property var plan: info.plan || ({})
     readonly property bool hasPlan: !!plan.request
     property string selectedProfileId: ""
+    readonly property var selectedProfile: (info.profiles || []).find(row => row.id === selectedProfileId) || null
     objectName: "compatVMDialog"
     width: Math.min(680, parent.width - 24)
     height: Math.min(660, parent.height - 24)
@@ -19,6 +20,7 @@ MallowConfirmDialog {
     confirmationVisible: hasPlan && !host.busy && !host.running
     onOpened: {
         selectedProfileId = ""
+        profiles.currentIndex = -1
         host.diagnoseVM()
     }
     onAccepted: host.confirmVM()
@@ -64,10 +66,6 @@ MallowConfirmDialog {
                     displayText: currentIndex < 0 ? qsTr("저장한 설정 선택") : currentText
                     Accessible.name: qsTr("저장한 가상 머신 선택")
                     onActivated: dialog.selectedProfileId = currentValue
-                    onModelChanged: {
-                        currentIndex = -1
-                        dialog.selectedProfileId = ""
-                    }
                 }
                 MallowLabel {
                     theme: dialog.theme
@@ -81,15 +79,36 @@ MallowConfirmDialog {
                     theme: dialog.theme
                     Layout.fillWidth: true
                     text: qsTr("저장한 설정 실행 계획")
-                    enabled: !dialog.host.busy && !dialog.host.running && dialog.selectedProfileId !== ""
+                    enabled: !dialog.host.busy && !dialog.host.running && !!dialog.selectedProfile
                     onClicked: dialog.host.prepareSavedVM(dialog.selectedProfileId)
                 }
                 MallowButton {
                     theme: dialog.theme
                     Layout.fillWidth: true
+                    text: qsTr("새 설정으로 불러오기")
+                    enabled: !dialog.host.busy && !!dialog.selectedProfile
+                    onClicked: {
+                        const request = dialog.selectedProfile.request
+                        disk.text = request.disk
+                        iso.text = request.iso
+                        memory.text = String(request.memory_mib)
+                        cpus.text = String(request.vcpus)
+                        accelerator.currentIndex = request.accelerator === "kvm" ? 1 : 0
+                        writable.checked = false
+                        profileName.text = ""
+                    }
+                }
+                MallowButton {
+                    theme: dialog.theme
+                    Layout.fillWidth: true
                     text: qsTr("선택한 설정 등록 해제 (미디어 보존)")
-                    enabled: !dialog.host.busy && dialog.selectedProfileId !== ""
-                    onClicked: dialog.host.removeVMProfile(dialog.selectedProfileId)
+                    enabled: !dialog.host.busy && !!dialog.selectedProfile
+                    onClicked: {
+                        if (dialog.host.removeVMProfile(dialog.selectedProfileId)) {
+                            dialog.selectedProfileId = ""
+                            profiles.currentIndex = -1
+                        }
+                    }
                 }
                 MallowLabel {
                     theme: dialog.theme
