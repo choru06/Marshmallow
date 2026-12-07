@@ -74,3 +74,13 @@ def validate_open(path, expected):
     finally:
         os.close(pinned)
     return path
+
+
+def verify_open_dispatch(path, expected, validated_path):
+    """Recheck the exact approved document immediately before URL dispatch."""
+    if validated_path != path:
+        raise ValueError('unexpected open target')
+    info = os.lstat(path)
+    if not open_candidate(path, info.st_mode) or file_identity(info) != expected:
+        raise ValueError('file changed or unsupported')
+    return path
