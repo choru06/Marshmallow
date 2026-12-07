@@ -574,19 +574,15 @@ pub fn viewport_weighted_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLim
     { return None; }
     if limits.is_empty() { return Some(Vec::new()); }
     if focus >= limits.len() { return None; }
-    let equal = [DEFAULT_VIEWPORT_WEIGHT; MAX_AUTO_WINDOWS];
     for columns in (1..=preferred_columns).rev() {
-        if let Some(plan) = viewport_exact_plan(usable, limits, weights, focus, columns) {
-            return Some(plan);
-        }
-        if let Some(plan) = viewport_exact_plan(usable, limits, &equal[..limits.len()], focus, columns) {
+        if let Some(plan) = viewport_exact_plan(usable, limits, weights, focus, columns, None) {
             return Some(plan);
         }
     }
     None
 }
 
-fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], focus: usize, columns: u8) -> Option<Vec<SnapSide>> {
+fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], focus: usize, columns: u8, strict_page: Option<usize>) -> Option<Vec<SnapSide>> {
     if limits.len() != weights.len() || limits.len() > MAX_AUTO_WINDOWS
         || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns)
         || focus >= limits.len()
@@ -595,23 +591,36 @@ fn viewport_exact_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], w
     let per_page = usize::from(columns);
     let mut plan = Vec::with_capacity(limits.len());
     for (page, group) in weights.chunks(per_page).enumerate() {
-        let equal = group.iter().all(|weight| *weight == group[0]);
-        let total: u8 = group.iter().sum();
-        let mut prefix = 0;
-        for (column, &weight) in group.iter().enumerate() {
-            let index = page * per_page + column;
-            let view = ViewportCell {
-                page_delta: page as i8 - (focus / per_page) as i8,
-                cell: GridCell::new(column as u8, group.len() as u8, 0, 1)?,
-                weighted: (!equal).then_some(WeightedSpan { start: prefix, end: prefix + weight, total }),
-            };
-            prefix += weight;
-            let side = SnapSide::Viewport(view);
-            snap_rect(usable, side, limits[index])?;
-            plan.push(side);
-        }
+        let delta = page as i8 - (focus / per_page) as i8;
+        let page_limits = &limits[page * per_page..page * per_page + group.len()];
+        let fallback = [DEFAULT_VIEWPORT_WEIGHT; MAX_VIEWPORT_COLUMNS as usize];
+        let cells = viewport_page_cells(usable, page_limits, group, delta)
+            .or_else(|| {
+                if strict_page == Some(page) { None }
+                else { viewport_page_cells(usable, page_limits, &fallback[..group.len()], delta) }
+            })?;
+        plan.extend(cells);
     }
     Some(plan)
+}
+
+fn viewport_page_cells(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], delta: i8) -> Option<Vec<SnapSide>> {
+    let equal = weights.iter().all(|weight| *weight == weights[0]);
+    let total: u8 = weights.iter().sum();
+    let mut prefix = 0;
+    let mut cells = Vec::with_capacity(weights.len());
+    for (column, (&weight, &limit)) in weights.iter().zip(limits).enumerate() {
+        let view = ViewportCell {
+            page_delta: delta,
+            cell: GridCell::new(column as u8, weights.len() as u8, 0, 1)?,
+            weighted: (!equal).then_some(WeightedSpan { start: prefix, end: prefix + weight, total }),
+        };
+        prefix += weight;
+        let side = SnapSide::Viewport(view);
+        snap_rect(usable, side, limit)?;
+        cells.push(side);
+    }
+    Some(cells)
 }
 
 /// Validate a manual width adjustment against every client's size hints at
@@ -643,7 +652,7 @@ pub fn viewport_width_change(
     let plan = if change == ViewportWidthChange::Reset {
         viewport_weighted_plan(usable, limits, &proposed, source, columns)?
     } else {
-        viewport_exact_plan(usable, limits, &proposed, source, columns)?
+        viewport_exact_plan(usable, limits, &proposed, source, columns, Some(source / usize::from(columns)))?
     };
     // A reset may restore a remembered preference even for a solo tile,
     // but a grow/shrink must actually change its allocated width.
@@ -1183,6 +1192,26 @@ mod tests {
             }
             assert_eq!(x, area.loc.x + area.size.w);
         }
+    }
+
+    #[test]
+    fn weighted_fallback_is_local_to_the_constrained_page() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let minimum = SizeLimits { min: (490, 0).into(), max: (0, 0).into() };
+        let limits = [normal, minimum, normal, normal];
+        let weights = [5, 4, 8, 4];
+        let plan = viewport_weighted_plan(area, &limits, &weights, 2, 2).unwrap();
+        assert_eq!(snap_rect(area, plan[0], normal).unwrap().size.w, 500);
+        assert_eq!(snap_rect(area, plan[1], minimum).unwrap().size.w, 500);
+        assert_eq!(snap_rect(area, plan[2], normal).unwrap().size.w, 666);
+        let (weight, adjusted) = viewport_width_change(area, &limits, &weights, &plan, 2, ViewportWidthChange::Shrink).unwrap();
+        assert_eq!(weight, 7);
+        assert_eq!(&adjusted[..2], &plan[..2]);
+        assert_eq!(snap_rect(area, adjusted[2], normal).unwrap().size.w, 636);
+        let relaxed = viewport_weighted_plan(area, &[normal; 4], &weights, 2, 2).unwrap();
+        assert_eq!(snap_rect(area, relaxed[0], normal).unwrap().size.w, 555);
+        assert_eq!(&relaxed[2..], &plan[2..]);
     }
 
     #[test]
