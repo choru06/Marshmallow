@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Dialogs as NativeDialogs
 import QtMultimedia
+import "VideoReview.js" as Review
 import Marshmallow.Kit 1.0
 
 MallowWindow {
@@ -25,9 +26,52 @@ MallowWindow {
     readonly property bool loaded: currentIndex >= 0
     readonly property var speeds: [0.5, 0.75, 1, 1.25, 1.5, 2]
     property int speedIndex: 2
+    property double loopStart: -1
+    property double loopEnd: -1
+    property bool loopPending: false
+    property int subtitleDelay: 0
+    readonly property bool loopActive: loaded && player.seekable && Review.validLoop(loopStart, loopEnd, player.duration)
     readonly property string currentName: loaded && currentIndex < queue.length ? queue[currentIndex].name : ""
 
+    function clearLoop() {
+        loopStart = -1
+        loopEnd = -1
+        loopPending = false
+        loopTimeout.stop()
+    }
+    function markStart() {
+        if (!loaded || !player.seekable || !Review.validPosition(player.position, player.duration)) return
+        clearLoop()
+        loopStart = player.position
+        statusText = ""
+    }
+    function markEnd() {
+        if (!loaded || !player.seekable || !Review.validLoop(loopStart, player.position, player.duration)) {
+            statusText = qsTr("B는 A보다 0.5초 이상 뒤에 지정하세요.")
+            return
+        }
+        loopEnd = player.position
+        statusText = ""
+        restartLoop(false)
+    }
+    function restartLoop(resume) {
+        if (!loopActive || loopPending) return
+        loopPending = true
+        loopTimeout.restart()
+        player.position = loopStart
+        if (resume) player.play()
+    }
+    function seekTo(position) {
+        if (!loaded || !player.seekable) return
+        const target = Math.round(Math.max(0, Math.min(player.duration, position)))
+        if (loopActive && Review.outside(target, loopStart, loopEnd, player.duration)) clearLoop()
+        player.position = target
+    }
+    function changeSubtitleDelay(delta) {
+        if (subtitleName.length) subtitleDelay = Review.changeDelay(subtitleDelay, delta)
+    }
     function resetSubtitles() {
+        subtitleDelay = 0
         host.clearSubtitles()
         subtitleName = ""
         subtitleRevision += 1
@@ -35,6 +79,7 @@ MallowWindow {
     }
     function unload() {
         generation += 1
+        clearLoop()
         currentIndex = -1
         player.stop()
         player.source = ""
@@ -45,6 +90,7 @@ MallowWindow {
         const result = host.videoSource(index)
         if (!result.ok) { statusText = result.error; return false }
         generation += 1
+        clearLoop()
         player.stop()
         player.source = ""
         output.clearOutput()
@@ -73,15 +119,18 @@ MallowWindow {
         if (player.playing) player.pause()
         else if (player.mediaStatus === MediaPlayer.InvalidMedia) playIndex(currentIndex)
         else if (player.mediaStatus === MediaPlayer.EndOfMedia) {
+            if (loopActive) { restartLoop(true); return }
             generation += 1
             statusText = ""
             if (player.seekable) player.position = 0
             player.play()
-        } else player.play()
+        } else {
+            if (loopActive && Review.outside(player.position, loopStart, loopEnd, player.duration)) restartLoop(false)
+            player.play()
+        }
     }
     function seek(delta) {
-        if (loaded && player.seekable)
-            player.position = Math.max(0, Math.min(player.duration, player.position + delta))
+        seekTo(player.position + delta)
     }
     function toggleFull() {
         if (full) {
@@ -102,6 +151,7 @@ MallowWindow {
         const result = host.openSubtitles(url)
         if (!result.ok) { statusText = result.error; return false }
         player.activeSubtitleTrack = -1
+        subtitleDelay = 0
         subtitleName = result.value
         subtitleRevision += 1
         statusText = ""
@@ -116,6 +166,23 @@ MallowWindow {
         if (count) player.activeSubtitleTrack = player.activeSubtitleTrack + 1 < count ? player.activeSubtitleTrack + 1 : -1
     }
     onClosing: unload()
+
+    Timer {
+        id: loopClock
+        interval: 50
+        repeat: true
+        running: root.loopActive && player.playing && !root.loopPending
+        onTriggered: if (Review.outside(player.position, root.loopStart, root.loopEnd, player.duration)) root.restartLoop(false)
+    }
+    Timer {
+        id: loopTimeout
+        interval: 1500
+        onTriggered: {
+            if (!root.loopPending) return
+            root.clearLoop()
+            root.statusText = qsTr("구간 이동을 확인하지 못해 반복을 해제했습니다.")
+        }
+    }
 
     NativeDialogs.FileDialog {
         id: openDialog
@@ -138,7 +205,17 @@ MallowWindow {
         audioOutput: AudioOutput { id: audio; volume: 0.6 }
         videoOutput: output
         playbackRate: root.speeds[root.speedIndex]
+        onPositionChanged: {
+            if (root.loopPending && root.loopActive && Review.validPosition(position, duration)
+                    && !Review.outside(position, root.loopStart, root.loopEnd, duration)) {
+                root.loopPending = false
+                loopTimeout.stop()
+            }
+        }
+        onSeekableChanged: if (!seekable) root.clearLoop()
+        onDurationChanged: if (root.loopEnd >= 0 && !Review.validLoop(root.loopStart, root.loopEnd, duration)) root.clearLoop()
         onErrorOccurred: (error, message) => {
+            root.clearLoop()
             if (root.loaded) root.statusText = qsTr("재생하지 못했습니다: %1").arg(message)
         }
         onMediaStatusChanged: {
@@ -146,30 +223,170 @@ MallowWindow {
             const token = root.generation
             Qt.callLater(() => {
                 if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
+                if (root.loopActive) { root.restartLoop(true); return }
                 if (root.currentIndex + 1 < root.queue.length) root.playIndex(root.currentIndex + 1)
                 else root.statusText = qsTr("재생 목록이 끝났습니다.")
             })
         }
     }
 
+    Dialog {
+        id: reviewDialog
+        objectName: "videoReviewDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 16)
+        height: Math.min(480, parent.height - 16)
+        padding: 10
+        title: qsTr("재생 검토 도구")
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        onClosed: if (root.visible) reviewButton.forceActiveFocus()
+        background: Rectangle {
+            color: root.theme.window
+            radius: root.theme.radius
+            border.color: root.theme.tint
+        }
+        header: MallowLabel {
+            theme: root.theme
+            heading: true
+            padding: 10
+            text: reviewDialog.title
+        }
+        contentItem: ScrollView {
+            id: reviewScroll
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: reviewScroll.availableWidth
+                spacing: 6
+                MallowLabel {
+                    theme: root.theme
+                    heading: true
+                    Layout.fillWidth: true
+                    text: qsTr("A–B 구간 반복")
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("현재 %1 · A %2 · B %3").arg(root.timeText(player.position))
+                        .arg(root.loopStart < 0 ? "—" : root.timeText(root.loopStart))
+                        .arg(root.loopEnd < 0 ? "—" : root.timeText(root.loopEnd))
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoMarkA"
+                        Layout.fillWidth: true
+                        text: qsTr("A 지정")
+                        enabled: root.loaded && player.seekable
+                        onClicked: root.markStart()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoMarkB"
+                        Layout.fillWidth: true
+                        text: qsTr("B 지정")
+                        enabled: root.loaded && player.seekable && root.loopStart >= 0
+                        onClicked: root.markEnd()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoClearLoop"
+                        Layout.fillWidth: true
+                        text: qsTr("해제")
+                        enabled: root.loopStart >= 0
+                        onClicked: root.clearLoop()
+                    }
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: root.statusText.length > 0
+                    text: root.statusText
+                    textFormat: Text.PlainText
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    heading: true
+                    text: qsTr("외부 자막 싱크")
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: root.subtitleName.length ? qsTr("%1초 · 양수는 늦게 표시").arg((root.subtitleDelay / 1000).toFixed(1))
+                        : qsTr("외부 SRT 자막을 먼저 여세요.")
+                    objectName: "videoSubtitleDelayText"
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoDelayEarlier"
+                        text: "−0.5s"
+                        Layout.fillWidth: true
+                        enabled: !!root.subtitleName.length && root.subtitleDelay > -10000
+                        Accessible.name: qsTr("자막 0.5초 앞당기기")
+                        onClicked: root.changeSubtitleDelay(-500)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoDelayReset"
+                        text: qsTr("초기화")
+                        Layout.fillWidth: true
+                        enabled: !!root.subtitleName.length && root.subtitleDelay !== 0
+                        onClicked: root.subtitleDelay = 0
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoDelayLater"
+                        text: "+0.5s"
+                        Layout.fillWidth: true
+                        enabled: !!root.subtitleName.length && root.subtitleDelay < 10000
+                        Accessible.name: qsTr("자막 0.5초 늦추기")
+                        onClicked: root.changeSubtitleDelay(500)
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "videoAudioTrack"
+                    Layout.fillWidth: true
+                    enabled: root.loaded && player.audioTracks.length > 1
+                    text: player.audioTracks.length ? qsTr("오디오 %1 / %2")
+                        .arg(player.activeAudioTrack + 1).arg(player.audioTracks.length) : qsTr("오디오 트랙 없음")
+                    Accessible.name: qsTr("오디오 트랙 전환: %1").arg(text)
+                    onClicked: player.activeAudioTrack = (player.activeAudioTrack + 1) % player.audioTracks.length
+                }
+            }
+        }
+        footer: MallowButton {
+            theme: root.theme
+            text: qsTr("닫기")
+            objectName: "videoCloseReview"
+            onClicked: reviewDialog.close()
+        }
+    }
+
     Shortcut {
         sequence: StandardKey.Open
-        enabled: !openDialog.visible && !subtitleDialog.visible
+        enabled: !openDialog.visible && !subtitleDialog.visible && !reviewDialog.visible
         onActivated: openDialog.open()
     }
     Shortcut {
         sequence: "K"
-        enabled: !openDialog.visible && !subtitleDialog.visible
+        enabled: !openDialog.visible && !subtitleDialog.visible && !reviewDialog.visible
         onActivated: root.togglePlay()
     }
     Shortcut {
         sequence: "F"
-        enabled: !openDialog.visible && !subtitleDialog.visible
+        enabled: !openDialog.visible && !subtitleDialog.visible && !reviewDialog.visible
         onActivated: root.toggleFull()
     }
     Shortcut {
         sequence: "Escape"
-        enabled: root.full && !openDialog.visible && !subtitleDialog.visible
+        enabled: root.full && !openDialog.visible && !subtitleDialog.visible && !reviewDialog.visible
         onActivated: root.toggleFull()
     }
 
@@ -259,7 +476,7 @@ MallowWindow {
                         wrapMode: Text.Wrap
                         text: {
                             const revision = root.subtitleRevision
-                            return root.subtitleName.length ? root.host.subtitleAt(player.position) : ""
+                            return root.subtitleName.length ? root.host.subtitleAt(Review.subtitlePosition(player.position, root.subtitleDelay)) : ""
                         }
                         Accessible.name: text
                     }
@@ -324,6 +541,13 @@ MallowWindow {
             maximumLineCount: 2
             elide: Text.ElideRight
         }
+        MallowLabel {
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.loopStart >= 0
+            text: qsTr("A %1 · B %2").arg(root.timeText(root.loopStart)).arg(root.loopActive ? root.timeText(root.loopEnd) : qsTr("미지정"))
+            objectName: "videoLoopSummary"
+        }
         RowLayout {
             Layout.fillWidth: true
             MallowLabel {
@@ -340,7 +564,7 @@ MallowWindow {
                 from: 0
                 to: Math.max(1, player.duration)
                 value: player.position
-                onMoved: if (enabled) player.position = Math.round(value)
+                onMoved: if (enabled) root.seekTo(value)
                 Accessible.name: qsTr("재생 위치")
             }
             MallowLabel {
@@ -409,7 +633,7 @@ MallowWindow {
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: root.width >= 640 ? 4 : 2
+            columns: root.width >= 760 ? 5 : 2
             columnSpacing: 4
             rowSpacing: 4
             MallowButton {
@@ -439,6 +663,16 @@ MallowWindow {
                 text: qsTr("SRT 열기")
                 enabled: root.loaded
                 onClicked: { subtitleDialog.targetGeneration = root.generation; subtitleDialog.open() }
+            }
+            MallowButton {
+                theme: root.theme
+                id: reviewButton
+                objectName: "videoReview"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 48
+                text: qsTr("검토 도구")
+                enabled: root.loaded
+                onClicked: reviewDialog.open()
             }
             RowLayout {
                 Layout.fillWidth: true
