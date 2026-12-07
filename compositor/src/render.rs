@@ -515,6 +515,27 @@ mod tests {
     }
 
     #[test]
+    fn strip_live_ghost_keeps_unclipped_origin_across_fractional_scales() {
+        use crate::wm::geometry::{strip_drag_preview, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
+        let area = Rectangle::new((-40, 20).into(), (1001, 601).into());
+        let limits = [SizeLimits::default(); 3];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 3], 0, 2, 0).unwrap();
+        let preview = strip_drag_preview(area, &sides, 0, 0, 0, 100.0).unwrap();
+        assert_eq!(preview.ghost_origin.x, -190);
+        assert_eq!(preview.ghost.loc.x, -40);
+        assert_eq!(preview.ghost.size.w, 350);
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = Scale::from(factor);
+            let unclipped = Rectangle::new(preview.ghost_origin, (500, 601).into());
+            let surface = preview_physical_rect(unclipped, scale);
+            let crop = preview_physical_rect(preview.ghost, scale);
+            assert!(surface.loc.x < crop.loc.x);
+            assert_eq!(surface.loc.x + surface.size.w, crop.loc.x + crop.size.w);
+            assert_eq!(surface.size.h, crop.size.h);
+        }
+    }
+
+    #[test]
     fn strip_drag_marker_and_ghost_use_separate_damage_ids_at_fractional_scales() {
         use crate::wm::geometry::{strip_drag_preview, strip_drop_target, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
         let area = Rectangle::new((-40, 20).into(), (1001, 601).into());

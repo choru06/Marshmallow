@@ -1128,7 +1128,9 @@ pub fn strip_drag_preview(area: Rectangle<i32, Logical>, sides: &[SnapSide], sou
         Some(Rectangle::new((i32::try_from(x).ok()?, area.loc.y.checked_add(inset)?).into(),
             (i32::try_from(thickness).ok()?, area.size.h - 2 * inset).into()))
     };
-    let ghost_origin = (i32::try_from((ghost_left + left as f64) as i64).ok()?, area.loc.y).into();
+    let origin_x = i32::try_from((ghost_left + left as f64) as i64).ok()?;
+    origin_x.checked_add(tile.size.w)?;
+    let ghost_origin = (origin_x, area.loc.y).into();
     Some(StripDragPreview { ghost, ghost_origin, marker })
 }
 
@@ -1740,9 +1742,11 @@ mod tests {
         assert_eq!(target, 2);
         let right = strip_drag_preview(area, &sides, 1, target, -300, 950.0).unwrap();
         assert_eq!(right.ghost, rect(660, 20, 300, 600));
+        assert_eq!(right.ghost_origin, (660, 20).into());
         assert_eq!(right.marker, Some(rect(954, 32, 6, 576)));
         let left = strip_drag_preview(area, &sides, 1, 0, 200, 100.0).unwrap();
         assert_eq!(left.ghost, rect(-40, 20, 350, 600));
+        assert_eq!(left.ghost_origin, (-190, 20).into());
         assert_eq!(left.marker, Some(rect(-40, 32, 6, 576)));
         let no_op = strip_drag_preview(area, &sides, 1, 1, 0, 500.0).unwrap();
         assert_eq!(no_op.marker, None);
