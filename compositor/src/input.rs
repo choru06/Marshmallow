@@ -20,6 +20,7 @@ use smithay::{
 use tracing::{debug, info};
 
 use crate::{
+    backend::Backend,
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
     shell::Hit,
@@ -48,15 +49,15 @@ impl State {
             }
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
             InputEvent::TouchDown { event } => {
-                let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = self.touch_location::<B>(&event);
                 self.on_touch_down(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = self.touch_location::<B>(&event);
                 let slot = event.slot();
-                if !self.touch_contacts.contains(slot) {
+                if !location.x.is_finite() || !location.y.is_finite()
+                    || !self.touch_contacts.update(slot, (location, event.time_msec()))
+                {
                     return;
                 }
                 if self.touch_contacts.blocked() {
@@ -89,15 +90,31 @@ impl State {
                     );
                 }
             }
-            InputEvent::TouchFrame { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.frame(self);
-                }
-            }
+            InputEvent::TouchFrame { .. } => self.frame_touch(),
             InputEvent::TouchCancel { .. } => self.cancel_touch_contacts(true),
             // Relative motion, gestures, tablets and switches arrive with the
             // libinput backend in stage 1/2.
             _ => {}
+        }
+    }
+
+    fn touch_location<B: InputBackend>(&self, event: &impl AbsolutePositionEvent<B>) -> Point<f64, Logical> {
+        let output = self.output_geometry();
+        if matches!(&self.backend, Backend::Winit(_)) {
+            // Smithay 0.7 winit normalizes touch Y using window WIDTH.
+            // Raw coordinates are host physical pixels; divide both by the
+            // actual output scale instead of the broken normalized values.
+            return nested_touch_position(event.x(), event.y(), self.output.current_scale().fractional_scale())
+                + output.loc.to_f64();
+        }
+        event.position_transformed(output.size) + output.loc.to_f64()
+    }
+
+    pub fn frame_touch(&mut self) {
+        if !self.touch_contacts.blocked() {
+            if let Some(touch) = self.seat.get_touch() {
+                touch.frame(self);
+            }
         }
     }
 
@@ -328,9 +345,12 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if !location.x.is_finite() || !location.y.is_finite() {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let first = self.touch_contacts.empty();
-        if !self.touch_contacts.down(slot, serial) {
+        if !self.touch_contacts.down(slot, serial, (location, time)) {
             return;
         }
         let hit = self.hit_test(location);
@@ -343,5 +363,25 @@ impl State {
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
         touch.down(self, under, &DownEvent { slot, location, serial, time });
+    }
+}
+
+// No aspect-ratio dependency: 200 physical pixels at 2x is 100 logical px.
+fn nested_touch_position(x: f64, y: f64, scale: f64) -> Point<f64, Logical> {
+    (x / scale, y / scale).into()
+}
+
+#[cfg(test)]
+mod touch_coordinate_tests {
+    use super::*;
+
+    #[test]
+    fn nested_touch_uses_the_same_scale_on_both_axes() {
+        // Bottom-right of a 1920x1080 landscape host at 1.5x.
+        assert_eq!(nested_touch_position(1917.0, 1077.0, 1.5), (1278.0, 718.0).into());
+        // Bottom-right of an 800x1200 portrait host at 1.25x.
+        assert_eq!(nested_touch_position(795.0, 1195.0, 1.25), (636.0, 956.0).into());
+        // Out-of-window positions are not clipped into a false snap target.
+        assert_eq!(nested_touch_position(-5.0, 1210.0, 1.25), (-4.0, 968.0).into());
     }
 }

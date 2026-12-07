@@ -147,7 +147,11 @@ pub struct State {
     pub needs_redraw: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub touch_window: Option<crate::grabs::TouchWindowGrab>,
-    pub touch_contacts: crate::touch_sequence::Contacts<smithay::backend::input::TouchSlot, smithay::utils::Serial>,
+    pub touch_contacts: crate::touch_sequence::Contacts<
+        smithay::backend::input::TouchSlot,
+        smithay::utils::Serial,
+        (smithay::utils::Point<f64, smithay::utils::Logical>, u32),
+    >,
     pub snap_preview_paint: crate::render::PreviewPaint,
 
     // Smithay protocol states that handler traits need access to

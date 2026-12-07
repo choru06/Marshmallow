@@ -8,6 +8,7 @@ use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
         egl::EGLDevice,
+        input::InputEvent,
         renderer::{
             damage::OutputDamageTracker, element::RenderElementStates, gles::GlesRenderer, ImportDma,
             ImportMemWl,
@@ -195,7 +196,16 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
                 state.output.set_preferred(mode);
                 state.output_layout_changed();
             }
-            WinitEvent::Input(event) => state.process_input_event(event),
+            WinitEvent::Input(event) => {
+                // Smithay 0.7's winit backend has no TouchFrameEvent. Each
+                // host touch event is a complete batch for Wayland clients.
+                let touch_frame = matches!(&event, InputEvent::TouchDown { .. }
+                    | InputEvent::TouchMotion { .. } | InputEvent::TouchUp { .. });
+                state.process_input_event(event);
+                if touch_frame {
+                    state.frame_touch();
+                }
+            }
             WinitEvent::Redraw => {
                 if matches!(&state.backend, Backend::Winit(backend) if backend.drawable) {
                     state.render_frame();

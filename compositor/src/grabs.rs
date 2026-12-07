@@ -18,7 +18,7 @@ use smithay::{
             GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
             RelativeMotionEvent,
         },
-        touch::{GrabStartData as TouchGrabStartData, TouchDownGrab},
+        touch::{GrabStartData as TouchGrabStartData, MotionEvent as TouchMotionEvent, TouchDownGrab},
         Seat,
     },
     reexports::{
@@ -26,7 +26,7 @@ use smithay::{
         wayland_server::{protocol::wl_surface::WlSurface, Resource},
     },
     utils::{Logical, Point, Rectangle, Serial},
-    wayland::{compositor::with_states, seat::WaylandFocus},
+    wayland::{compositor::{get_parent, with_states}, seat::WaylandFocus},
 };
 
 use crate::{
@@ -517,7 +517,13 @@ impl State {
         {
             return None;
         }
-        Some(start)
+        // The original contact must belong to this toplevel's surface tree,
+        // not merely to another window of the same Wayland client.
+        let mut root = focus.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        (root == *surface).then_some(start)
     }
 
     pub fn start_touch_window(
@@ -531,7 +537,6 @@ impl State {
         let Some(start) = self.client_touch_start(seat, toplevel.wl_surface(), serial) else {
             return;
         };
-        let Some(touch) = seat.get_touch() else { return; };
         // Only the currently focused visible window may take over the stream.
         if self.focused_window().as_ref() != Some(&window) {
             return;
@@ -566,7 +571,7 @@ impl State {
         };
         // Cancel the client's implicit touch stream exactly once. From now on
         // physical slots are consumed by the compositor until all are lifted.
-        touch.cancel(self);
+        self.cancel_client_touch_stream();
         self.touch_contacts.suppress();
         self.touch_window = Some(TouchWindowGrab {
             window,
@@ -674,13 +679,30 @@ impl State {
         }
     }
 
+    fn cancel_client_touch_stream(&mut self) {
+        let Some(touch) = self.seat.get_touch() else { return; };
+        if self.touch_contacts.blocked() {
+            return;
+        }
+        // Smithay 0.7 TouchInternal::cancel skips slots whose last event was
+        // already framed. Queue one stationary motion at each real last
+        // position before cancelling an implicit grab, so the cancel reaches
+        // the client even after a frame. Do not synthesize a release or frame:
+        // the cancel invalidates this pending batch.
+        if touch.with_grab(|_, grab| grab.is::<TouchDownGrab<State>>()).unwrap_or(false) {
+            let samples: Vec<_> = self.touch_contacts.samples().collect();
+            for (slot, (location, time)) in samples {
+                touch.motion(self, None, &TouchMotionEvent { slot, location, time });
+            }
+        }
+        touch.cancel(self);
+    }
+
     /// At lock/unlock, drain held contacts; on device/host cancellation, the
     /// physical sequence ended and its slots can be reused immediately.
     pub fn cancel_touch_contacts(&mut self, reset: bool) {
         self.finish_touch_window(false);
-        if let Some(touch) = self.seat.get_touch() {
-            touch.cancel(self);
-        }
+        self.cancel_client_touch_stream();
         if reset {
             self.touch_contacts.reset();
         } else {
