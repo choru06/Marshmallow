@@ -64,6 +64,18 @@ def compare(baseline, candidate, runs):
     return {"metadata": left, "metrics": metrics}
 
 
+def evaluate_target(metrics, target):
+    if not valid_ms(target) or not metrics:
+        raise ValueError("invalid speedup target or empty metrics")
+    below = []
+    for name, metric in metrics.items():
+        for percentile in ("p50", "p95"):
+            # Compare raw sample summaries, not rounded display ratios.
+            if metric["baseline"][percentile] / metric["candidate"][percentile] < target:
+                below.append(name + "." + percentile)
+    return {"speedup": target, "met": not below, "belowTarget": below}
+
+
 def revision(root):
     if not (root / "companion-shell/shell.qml").is_file():
         raise ValueError("missing shell in " + str(root))
@@ -96,7 +108,11 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--poll-ms", type=int, default=20)
+    parser.add_argument("--target-speedup", type=float, default=100.0)
+    parser.add_argument("--require-target", action="store_true", help="fail if any measured P50/P95 misses the target")
     args = parser.parse_args(argv)
+    if not valid_ms(args.target_speedup):
+        parser.error("target-speedup must be finite and positive")
     if not 2 <= args.runs <= 20 or not 2 <= args.repeats <= 100 or not 10 <= args.poll_ms <= 1000:
         parser.error("runs 2–20, repeats 2–100, poll-ms 10–1000")
     roots = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
@@ -118,11 +134,14 @@ def main(argv=None):
         if any(revision(root) != result["revisions"][key] for key, root in roots.items()):
             raise ValueError("checkout changed during measurement")
         result.update(compare(reports["baseline"], reports["candidate"], args.runs))
+        result["target"] = evaluate_target(result["metrics"], args.target_speedup)
         result["complete"] = True
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result["error"] = str(exc)
     print("MM-COMPARISON " + json.dumps(result, separators=(",", ":"), allow_nan=False))
-    return 0 if result["complete"] else 1
+    if not result["complete"]:
+        return 1
+    return 2 if args.require_target and not result["target"]["met"] else 0
 
 
 if __name__ == "__main__":

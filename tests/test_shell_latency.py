@@ -53,6 +53,20 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["repeat.apps"]["p95Speedup"], 2)
         self.assertEqual(result["metrics"]["repeat.apps"]["baseline"]["samples"], [100, 200, 120, 240])
 
+    def test_target_uses_unrounded_ratios_and_both_percentiles(self):
+        metrics = {"startupIpc": {"baseline": {"p50": 100, "p95": 99.9999},
+                                  "candidate": {"p50": 1, "p95": 1},
+                                  "p50Speedup": 100, "p95Speedup": 100}}
+        self.assertEqual(benchmark.evaluate_target(metrics, 100),
+                         {"speedup": 100, "met": False, "belowTarget": ["startupIpc.p95"]})
+        metrics["startupIpc"]["baseline"]["p95"] = 100
+        self.assertTrue(benchmark.evaluate_target(metrics, 100)["met"])
+        for target in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                benchmark.evaluate_target(metrics, target)
+        with self.assertRaises(ValueError):
+            benchmark.evaluate_target({}, 100)
+
     def test_refuses_missing_or_mismatched_samples(self):
         for key, value in (("readinessEndpoint", "pageLoadState"), ("pollIntervalMs", 100),
                            ("complete", False), ("startupIpcMs", 0), ("skipped", True)):
