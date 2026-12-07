@@ -25,6 +25,22 @@ class SearchCacheTests(unittest.TestCase):
             self.assertEqual(sum(call.args == (body,) for call in normalize.call_args_list), 1)
         self.assertEqual(self.store.get(note["id"])["body"], body)
 
+    def test_body_reads_are_batched_and_warm_cache_skips_sql(self):
+        for i in range(35):
+            self.store.save("", 0, "title", "needle" if i % 2 else "other")
+        self.store.save("", 0, "needle", "title match")
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        try:
+            first = self.store.list("needle")
+            self.assertEqual(len(first), 18)
+            self.assertEqual(sum(s.startswith("SELECT id,body FROM notes") for s in statements), 3)
+            statements.clear()
+            self.assertEqual(self.store.list("needle"), first)
+            self.assertFalse(any(s.startswith("SELECT id,body FROM notes") for s in statements))
+        finally:
+            self.store.db.set_trace_callback(None)
+
     def test_commits_invalidate_cache_even_with_same_revision(self):
         note = self.store.save("", 0, "title", "old needle")
         self.assertEqual(len(self.store.list("needle")), 1)

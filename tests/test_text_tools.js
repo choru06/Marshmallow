@@ -106,4 +106,24 @@ test("ASCII text avoids Unicode grapheme classification", () => {
         assert.ok(calls > 0);
     } finally { tools.isExtend = original; }
 });
+test("ZWJ joins only pictographic sequences, not ordinary text", () => {
+    for (const [text, expected] of [
+        ["a\u200db", 2], ["한\u200d글", 2], ["😀\u200da", 2],
+        ["a\u200d😀", 2], ["\u200d😀", 2], ["😀\u200d\u200d😀", 2],
+        ["😀\u200d\u0301😀", 2], ["😀\u0301\u200d😀", 1],
+        ["👩🏻‍💻", 1], ["🏳️‍🌈", 1], ["❤️‍🔥", 1], ["©\u200d™", 1],
+        ["🇰\u200d🇷", 2], ["1️⃣\u200d😀", 2], ["😀\u200d한", 2]
+    ]) {
+        assert.deepEqual(stats(text), [expected, expected, 1, 1, Buffer.byteLength(text)], JSON.stringify(text));
+    }
+});
+test("intervening marks stop adjacent Hangul and regional indicator rules", () => {
+    for (const [text, expected] of [
+        ["ᄒ\u0301ᅡ", 2], ["하\u0301ᆫ", 2], ["가\u0301ᆨ", 2],
+        ["🇰\u0301🇷", 2], ["🇰🇷\u0301🇯🇵", 2], ["🇰🇷🇯🇵🇺", 3],
+        ["한", 1], ["각", 1], ["각ᅡ", 2]
+    ]) {
+        assert.deepEqual(stats(text), [expected, expected, 1, 1, Buffer.byteLength(text)], JSON.stringify(text));
+    }
+});
 console.log(`${count} text tool tests passed`);

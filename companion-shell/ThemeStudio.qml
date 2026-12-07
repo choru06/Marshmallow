@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "AppearanceColors.js" as AppearanceColors
 import "ThemeCatalog.js" as ThemeCatalog
 import "SettingsSchema.js" as SettingsSchema
+import "motion.js" as Motion
 
 ColumnLayout {
     id: studio
@@ -33,6 +34,21 @@ ColumnLayout {
     readonly property var displayedRecipes: filteredRecipes.length > galleryLimit ? filteredRecipes.slice(0, galleryLimit) : filteredRecipes
     readonly property bool hasTranslucentSurface: !options.reduceTransparency && [options.material].concat(Object.values(options.surfaceMaterials || {}))
         .some(material => material === "glass" || material === "translucent")
+    property bool pairingOpen: false
+    property string pairingPreview: "recommended"
+    readonly property var motionPair: ThemeCatalog.motionPair(options)
+    readonly property string specimenDessert: pairingPreview === "current" ? theme.motionDessert : motionPair.dessert
+    readonly property bool pairPending: options.motionDessert !== theme.motionDessert
+    function dessertLabel(id) {
+        const entry = Motion.desserts.find(item => item.id === id);
+        return entry ? entry.label : id;
+    }
+    function applyMotionPair() {
+        // Only the dessert modifier changes; user timing, custom curves,
+        // reduced motion, sound preferences and the appearance remain intact.
+        if (!pairingOpen || !theme.settingsWritable || options.motionDessert === motionPair.dessert) return false;
+        return theme.applyDessert(motionPair.dessert);
+    }
     property bool saveOpen: false
     property bool hexOpen: false
     readonly property bool canSaveLook: options.customProfiles.length < 8
@@ -295,6 +311,8 @@ ColumnLayout {
                 objectName: "liveThemePreview"
                 theme: studio.theme
                 values: studio.options
+                motionSpecimen: studio.pairingOpen && studio.visible
+                specimenDessert: studio.specimenDessert
                 Layout.fillWidth: true
                 Layout.preferredWidth: 260
                 Layout.preferredHeight: 172
@@ -420,6 +438,83 @@ ColumnLayout {
                             onClicked: studio.saveLook()
                         }
                     }
+                }
+            }
+        }
+    }
+
+    Group {
+        theme: studio.theme
+        Layout.fillWidth: true
+        ListRow {
+            id: pairingRow
+            objectName: "themeMotionPairToggle"
+            theme: studio.theme
+            text: "재질과 움직임 맞추기"
+            note: studio.catalogueName(studio.theme.materialCatalog, studio.motionPair.material)
+                + " · 추천 " + studio.dessertLabel(studio.motionPair.dessert)
+            divider: studio.pairingOpen
+            Accessible.description: note + (studio.pairingOpen ? ", 접기" : ", 펼치기")
+            onClicked: studio.pairingOpen = !studio.pairingOpen
+        }
+        Loader {
+            id: pairingLoader
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 12
+            active: studio.pairingOpen
+            visible: active
+            sourceComponent: ColumnLayout {
+                spacing: 10
+                Caption {
+                    text: studio.motionPair.note + ". 실제 컨트롤 재질을 기준으로 골랐어요."
+                }
+                Segmented {
+                    objectName: "themeMotionPairComparison"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    label: "비교할 움직임"
+                    options: [["current", "현재"], ["recommended", "추천"]]
+                    current: studio.pairingPreview
+                    onChosen: value => studio.pairingPreview = value
+                }
+                Caption {
+                    objectName: "themeMotionPairSpecimenLabel"
+                    text: studio.dessertLabel(studio.specimenDessert)
+                        + (livePreview.sampleTheme.reducedMotion || !livePreview.sampleTheme.motionEnabled
+                            ? " · 움직임 제한 적용 중" : "")
+                }
+                TouchButton {
+                    objectName: "themeMotionPairSpecimen"
+                    theme: livePreview.sampleTheme
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 48
+                    baseHeight: 56
+                    curve: livePreview.sampleTheme.surfaceRoundness
+                    text: "직접 눌러 보기"
+                    Accessible.description: "선택한 움직임과 재질 견본. 설정을 바꾸지 않습니다."
+                    // Deliberately no clicked action, sound, or automatic replay.
+                }
+                Caption {
+                    objectName: "themeMotionPairStatus"
+                    text: studio.pairPending ? "움직임 저장 중 · " + studio.dessertLabel(studio.options.motionDessert)
+                        : studio.options.motionDessert === studio.motionPair.dessert ? "추천 움직임이 적용되어 있어요."
+                        : "현재 " + studio.dessertLabel(studio.options.motionDessert) + " · 추천 "
+                            + studio.dessertLabel(studio.motionPair.dessert)
+                }
+                TouchButton {
+                    objectName: "themeMotionPairApply"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    text: "추천 움직임 적용"
+                    label: studio.dessertLabel(studio.motionPair.dessert) + " 움직임 적용"
+                    enabled: studio.theme.settingsWritable === true
+                        && studio.options.motionDessert !== studio.motionPair.dessert
+                    onClicked: studio.applyMotionPair()
+                }
+                Caption {
+                    text: "색과 재질, 속도, 직접 조절한 곡선, 접근성 설정은 그대로 유지합니다."
                 }
             }
         }

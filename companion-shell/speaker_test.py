@@ -21,6 +21,47 @@ DEADLINE = 4.0
 REAP_TIMEOUT = 0.2
 MODES = ("left", "right", "both")
 
+# Original, rounded two- or three-note phrases, under 0.6 seconds.
+PHRASES = {
+    "timer": ((0.0, 523.25, 0.24), (0.14, 659.25, 0.30)),
+    "focus": ((0.0, 392.00, 0.24), (0.13, 523.25, 0.27), (0.28, 659.25, 0.30)),
+    "break": ((0.0, 659.25, 0.23), (0.14, 523.25, 0.30)),
+}
+
+
+def earcon(kind):
+    if kind not in PHRASES:
+        raise ValueError("invalid completion kind")
+    phrase = PHRASES[kind]
+    frames = math.ceil(max(start + length for start, _, length in phrase) * RATE)
+    data = bytearray(frames * 4)
+    for frame in range(frames):
+        t = frame / RATE
+        value = 0.0
+        for start, frequency, length in phrase:
+            age = t - start
+            if not 0 <= age < length:
+                continue
+            a = min(1.0, age / 0.025, (length - age) / 0.055)
+            envelope = math.sin(a * math.pi / 2) ** 2 * math.exp(-3.5 * age)
+            angle = 2 * math.pi * frequency * age
+            value += envelope * (0.88 * math.sin(angle) + 0.12 * math.sin(2 * angle))
+        sample = round(1500 * value)
+        struct.pack_into("=hh", data, frame * 4, sample, sample)
+    return data
+
+
+def earcon_command(serial, kind):
+    if kind not in PHRASES:
+        raise ValueError("invalid completion kind")
+    argv = command(serial, "both")
+    at = argv.index("--properties") + 1
+    props = json.loads(argv[at])
+    props.update({"application.name": "Marshmallow", "media.name": "Timer completion",
+                  "media.role": "Notification"})
+    argv[at] = json.dumps(props, separators=(",", ":"))
+    return argv
+
 
 def tone(mode):
     if mode not in MODES:
@@ -100,6 +141,8 @@ def main(argv):
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
     try:
+        if len(argv) == 3 and argv[1] == "earcon":
+            return 0 if play(earcon_command(argv[0], argv[2]), earcon(argv[2]), sys.stdin.fileno()) else 1
         if len(argv) != 2:
             raise ValueError("serial and channel required")
         serial, mode = argv

@@ -23,6 +23,9 @@ equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: fals
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
 equal(defaults.autoPowerMode, false);
+equal(defaults.timerCompletionSound, false);
+equal(schema.normalize({timerCompletionSound:true}).timerCompletionSound, true);
+equal(schema.normalize({timerCompletionSound:"true"}).timerCompletionSound, false);
 equal(schema.normalize({autoPowerMode:true}).autoPowerMode, true);
 for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({autoPowerMode:invalid}).autoPowerMode, false);
 equal(schema.profileKeys.includes("autoPowerMode"), false);

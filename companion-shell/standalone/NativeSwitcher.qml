@@ -349,6 +349,34 @@ Scope {
                         Accessible.name: text
                     }
 
+                    // A quiet position cue in the existing header gap. It
+                    // describes the frozen MRU selection, not scroll position.
+                    // It disappears if the header or selection is unavailable.
+                    Rectangle {
+                        id: positionRail
+                        objectName: "nativeSwitcherPositionRail"
+                        x: panel.pad
+                        y: panel.pad + header.height + (panel.metrics.headerGap - height) / 2
+                        width: Math.max(0, panel.width - 2 * panel.pad)
+                        height: 3
+                        radius: height / 2
+                        color: switcher.theme.tint
+                        readonly property var marker: Layout.selectionMarker(width, switcher.rows.length,
+                            switcher.currentIndex, strip.effectiveLayoutDirection === Qt.RightToLeft)
+                        visible: header.visible && panel.metrics.headerGap >= height
+                            && strip.contentWidth > strip.width && marker.width > 0
+                        enabled: false
+                        Accessible.ignored: true
+                        Rectangle {
+                            objectName: "nativeSwitcherPositionMarker"
+                            x: positionRail.marker.x
+                            width: positionRail.marker.width
+                            height: parent.height
+                            radius: height / 2
+                            color: switcher.theme.berry
+                        }
+                    }
+
                     ListView {
                         id: strip
                         objectName: "nativeSwitcherStrip"
@@ -396,20 +424,28 @@ Scope {
                             Accessible.selected: selected
                             Accessible.onPressAction: if (switcher.selectRow(card.modelData)) switcher.commit()
 
-                            // The chosen card lifts slightly; the same motion tokens, no fade.
+                            // The selection itself is immediate; only the
+                            // decorative body relaxes inside its fixed hit slot.
+                            // Never grow into an adjacent card or clipped edge.
                             property bool snappingLift: false
-                            property real lift: selected && motion.spatial ? 1 : 0
+                            readonly property bool elasticSelection: motion.spatial && switcher.shown
+                                && switcher.theme.highContrast !== true
+                            readonly property real targetLift: selected && elasticSelection ? 1 : 0
+                            property real lift: targetLift
+                            readonly property real paintScale: elasticSelection
+                                ? 0.96 + 0.04 * Math.max(0, Math.min(1, lift)) : 1
+                            function snapLift() {
+                                snappingLift = true;
+                                lift = Qt.binding(() => targetLift);
+                                snappingLift = false;
+                            }
+                            onElasticSelectionChanged: snapLift()
                             Connections {
                                 target: motion
-                                function onSignatureChanged() {
-                                    card.snappingLift = true;
-                                    card.lift = Qt.binding(() => card.selected && motion.spatial ? 1 : 0);
-                                    selectionRing.opacity = Qt.binding(() => card.selected ? 1 : 0);
-                                    card.snappingLift = false;
-                                }
+                                function onSignatureChanged() { card.snapLift(); }
                             }
                             Behavior on lift {
-                                enabled: motion.spatial && !card.snappingLift
+                                enabled: card.elasticSelection && !card.snappingLift
                                 NumberAnimation {
                                     duration: motion.duration("press")
                                     easing.type: motion.easing("settle")
@@ -423,26 +459,24 @@ Scope {
                                 pressed: tap.pressed
                                 hovered: hover.hovered
                                 selected: card.selected
-                                keyboardFocus: card.selected
+                                // This scope owns a single selection ring;
+                                // PressSurface's outer keyboard ring would clip.
+                                keyboardFocus: false
                                 curve: 20
-                                scale: motion.spatial ? 1 + 0.03 * card.lift : 1
+                                scale: card.paintScale
                             }
                             Rectangle {
                                 id: selectionRing
-                                anchors.fill: face
-                                scale: face.scale
-                                radius: 20
+                                objectName: "nativeSwitcherSelectionRing"
+                                anchors.fill: parent
+                                anchors.margins: 2
+                                radius: Math.max(0, Math.min(18, width / 2, height / 2))
                                 color: "transparent"
-                                border.width: 2
+                                border.width: switcher.theme.highContrast ? 3 : 2
                                 border.color: switcher.theme.berry
-                                opacity: card.selected ? 1 : 0
-                                Behavior on opacity {
-                                    enabled: motion.spatial && motion.fade && !card.snappingLift
-                                    NumberAnimation {
-                                        duration: motion.duration("fade")
-                                        easing.type: Easing.OutCubic
-                                    }
-                                }
+                                visible: card.selected
+                                enabled: false
+                                Accessible.ignored: true
                                 antialiasing: true
                             }
                             Column {

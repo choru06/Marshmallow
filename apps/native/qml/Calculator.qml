@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "CalculatorFormat.js" as CalculatorFormat
 
 MallowWindow {
     id: root
@@ -205,7 +206,7 @@ MallowWindow {
                             heading: true
                             // A result is the main content, not another section heading.
                             font.pixelSize: Math.max(root.theme.section, Math.round(root.theme.body * 2))
-                            text: root.answer || "—"
+                            text: CalculatorFormat.displayAnswer(root.answer) || "—"
                             horizontalAlignment: Text.AlignRight
                             wrapMode: Text.WrapAnywhere
                             Layout.fillWidth: true
