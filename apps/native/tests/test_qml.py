@@ -745,6 +745,9 @@ class QmlTests(unittest.TestCase):
             first = self.host.rows
             self.assertEqual(self.host.rows, first)
             self.assertEqual(tree.call_count, 1)
+            observed = []
+            self.host.resourcesChanged.connect(
+                lambda: observed.append(self.host.rows[0]["selectionToken"]))
             self.host.refreshProcesses()
             for _ in range(100):
                 if not self.host.busy:
@@ -753,6 +756,7 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.busy)
             self.assertNotEqual(self.host.rows[0]["selectionToken"], first[0]["selectionToken"])
             self.assertEqual(tree.call_count, 2)
+            self.assertEqual(observed, [self.host.rows[0]["selectionToken"]])
 
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
