@@ -956,9 +956,9 @@ pub fn viewport_strip_width_change(usable: Rectangle<i32, Logical>, limits: &[Si
     Some((next, plan))
 }
 
-/// Resize only the focused strip tile, retaining the scroll origin and
-/// every other tile's width. The right edge follows the pointer as far as
-/// the client's hints, viewport and representable width permit.
+/// Resize only the focused strip tile, holding the opposite edge fixed
+/// and retaining every other tile's width. A left-edge drag may shift the
+/// scroll origin to keep the opposite edge and following tiles stationary.
 #[derive(Debug)]
 pub struct StripResizePlan {
     area: Rectangle<i32, Logical>,
@@ -967,7 +967,9 @@ pub struct StripResizePlan {
     source: usize,
     columns: u8,
     scroll: i32,
-    left: i32,
+    fixed_edge: i32,
+    left_edge: bool,
+    original_width: i32,
     low: u32,
     high: u32,
 }
@@ -989,9 +991,14 @@ impl StripResizePlan {
         lo
     }
 
+    fn edge_at(&self, weight: u32) -> i64 {
+        let width = i64::from(self.width_at(weight));
+        i64::from(self.fixed_edge) + if self.left_edge { -width } else { width }
+    }
+
     pub fn choice(&self, wanted: f64, current: i32) -> Option<(i32, u32, Vec<SnapSide>)> {
         if !wanted.is_finite() { return None; }
-        let wanted = (wanted - f64::from(self.left))
+        let wanted = (if self.left_edge { f64::from(self.fixed_edge) - wanted } else { wanted - f64::from(self.fixed_edge) })
             .clamp(f64::from(self.width_at(self.low)), f64::from(self.width_at(self.high)));
         let crossing = self.lower_bound(wanted.ceil() as i64);
         let original = self.weights[self.source];
@@ -1000,15 +1007,18 @@ impl StripResizePlan {
                 let wa = self.width_at(*a);
                 let wb = self.width_at(*b);
                 (f64::from(wa) - wanted).abs().total_cmp(&(f64::from(wb) - wanted).abs())
-                    .then_with(|| (i64::from(self.left) + i64::from(wa) != i64::from(current))
-                        .cmp(&(i64::from(self.left) + i64::from(wb) != i64::from(current))))
+                    .then_with(|| (self.edge_at(*a) != i64::from(current))
+                        .cmp(&(self.edge_at(*b) != i64::from(current))))
                     .then_with(|| (*a != original).cmp(&(*b != original)))
             })?;
         let mut proposed = self.weights.clone();
         proposed[self.source] = weight;
-        let plan = viewport_strip_plan(self.area, &self.limits, &proposed, self.source, self.columns, self.scroll)?;
-        if strip_scroll_origin(plan.first().copied()) != self.scroll { return None; }
-        let x = self.left.checked_add(self.width_at(weight))?;
+        let scroll = if self.left_edge {
+            i32::try_from(i64::from(self.scroll) + i64::from(self.width_at(weight)) - i64::from(self.original_width)).ok()?
+        } else { self.scroll };
+        let plan = viewport_strip_plan(self.area, &self.limits, &proposed, self.source, self.columns, scroll)?;
+        if strip_scroll_origin(plan.first().copied()) != scroll { return None; }
+        let x = i32::try_from(self.edge_at(weight)).ok()?;
         Some((x, weight, plan))
     }
 }
@@ -1019,22 +1029,35 @@ pub fn strip_resize_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], w
     let side = *sides.get(source)?;
     if !ViewportClip::for_side_at_offset(area, Some(side), 0).allows_point(point) { return None; }
     let rect = snap_rect(area, side, *limits.get(source)?)?;
-    let edge = rect.loc.x.checked_add(rect.size.w)?;
-    if (point.x - f64::from(edge)).abs() > 24.0 { return None; }
+    let right = rect.loc.x.checked_add(rect.size.w)?;
+    let left_distance = (point.x - f64::from(rect.loc.x)).abs();
+    let right_distance = (point.x - f64::from(right)).abs();
+    if left_distance.min(right_distance) > 24.0 { return None; }
+    let left_edge = left_distance < right_distance;
+    let (edge, fixed_edge) = if left_edge { (rect.loc.x, right) } else { (right, rect.loc.x) };
     let mut plan = StripResizePlan { area, limits: limits.to_vec(), weights: weights.to_vec(),
-        source, columns, scroll, left: rect.loc.x, low: MIN_VIEWPORT_WEIGHT, high: MAX_VIEWPORT_WEIGHT };
-    // When already scrolled, shrinking must not move the viewport origin
-    // at the trailing edge. Growing must keep the focused tile fully visible.
-    let min_width = if scroll > 0 { (i64::from(rect.size.w) - i64::from(remaining)).max(1) } else { 1 };
-    let max_width = i64::from(area.loc.x) + i64::from(area.size.w) - i64::from(rect.loc.x);
-    // Also preserve the bounded total strip length and absolute right edge.
+        source, columns, scroll, fixed_edge, left_edge, original_width: rect.size.w,
+        low: MIN_VIEWPORT_WEIGHT, high: MAX_VIEWPORT_WEIGHT };
     let total = sides.iter().try_fold(0i64, |sum, side| {
         let SnapSide::Viewport(cell) = side else { return None; };
         Some(sum + i64::from(cell.strip?.width))
     })?;
     let other = total - i64::from(rect.size.w);
-    let max_width = max_width.min(i64::from(i32::MAX) - other)
-        .min(i64::from(i32::MAX) - i64::from(area.loc.x) + i64::from(scroll) - other);
+    let (min_width, max_width) = if left_edge {
+        // A strip shorter than the output has no scroll freedom, so its
+        // opposite edge cannot remain fixed during a left-edge resize.
+        if total < i64::from(area.size.w) { return None; }
+        let min = (i64::from(rect.size.w) - i64::from(scroll)).max(1);
+        let max = (i64::from(right) - i64::from(area.loc.x))
+            .min(i64::from(area.loc.x) - i64::from(i32::MIN) - i64::from(scroll) + i64::from(rect.size.w));
+        (min, max)
+    } else {
+        let min = if scroll > 0 { (i64::from(rect.size.w) - i64::from(remaining)).max(1) } else { 1 };
+        let max = (i64::from(area.loc.x) + i64::from(area.size.w) - i64::from(rect.loc.x))
+            .min(i64::from(i32::MAX) - i64::from(area.loc.x) + i64::from(scroll) - other);
+        (min, max)
+    };
+    let max_width = max_width.min(i64::from(i32::MAX) - other);
     let lo = plan.lower_bound(min_width);
     let hi = plan.lower_bound(max_width + 1).checked_sub(1)?;
     if lo > hi || hi > plan.high || lo < plan.low || !(lo..=hi).contains(&weights[source]) { return None; }
@@ -1647,6 +1670,32 @@ mod tests {
         }
         assert!(resize.choice(f64::NAN, edge).is_none());
         assert!(strip_resize_plan(area, &limits, &weights, &sides, 0, 2, (100.0, 100.0).into()).is_none());
+    }
+
+    #[test]
+    fn strip_left_resize_keeps_right_edge_and_following_tiles_fixed() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
+        let sides = viewport_strip_plan(area, &limits, &weights, 1, 2, 200).unwrap();
+        let (edge, resize) = strip_resize_plan(area, &limits, &weights, &sides, 1, 2, (260.0, 100.0).into()).unwrap();
+        assert_eq!(edge, 260);
+        let fixed = snap_rect(area, sides[1], limits[1]).unwrap();
+        for wanted in -40..=460 {
+            let (x, _, plan) = resize.choice(f64::from(wanted), edge).unwrap();
+            assert_eq!(x, wanted);
+            let tile = snap_rect(area, plan[1], limits[1]).unwrap();
+            assert_eq!(tile.loc.x, wanted);
+            assert_eq!(tile.loc.x + tile.size.w, fixed.loc.x + fixed.size.w);
+            for index in [2, 3] {
+                assert_eq!(snap_rect(area, plan[index], limits[index]), snap_rect(area, sides[index], limits[index]));
+            }
+            assert_eq!(snap_rect(area, plan[0], limits[0]).unwrap().size.w, 500);
+        }
+        assert_eq!(resize.choice(-10000.0, edge).unwrap().0, -40);
+        assert_eq!(resize.choice(10000.0, edge).unwrap().0, 460);
+        let short = viewport_strip_plan(area, &limits[..1], &weights[..1], 0, 2, 0).unwrap();
+        assert!(strip_resize_plan(area, &limits[..1], &weights[..1], &short, 0, 2, (-39.0, 100.0).into()).is_none());
     }
 
     #[test]
