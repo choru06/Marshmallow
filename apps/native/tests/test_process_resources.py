@@ -57,6 +57,56 @@ class ResourceTests(unittest.TestCase):
             self.assertIsNone(row['vramUsedBytes'])
             self.assertIsNone(row['vramTotalBytes'])
 
+    def test_explicit_intel_samples_overlap_and_keep_card_order_and_cap(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(5):
+                device = root/f'card{i}'/'device'
+                device.mkdir(parents=True)
+                (device/'vendor').write_text('0x8086')
+                (device/'device').write_text('0x1234')
+                (device/'driver').symlink_to('/sys/bus/pci/drivers/xe')
+            barrier = threading.Barrier(4)
+
+            def sample(path, card, driver):
+                self.assertEqual(path, root)
+                self.assertEqual(driver, 'xe')
+                barrier.wait(timeout=5)
+                return {'engines': [{'name': 'rcs0', 'percent': int(card[4:])}],
+                        'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                self.assertEqual(len(read_gpus(root)['devices']), 5)
+                query.assert_not_called()
+                rows = read_gpus(root, intel=True)['devices']
+                self.assertEqual(query.call_count, 4)
+                self.assertEqual([row['card'] for row in rows], [f'card{i}' for i in range(5)])
+                self.assertEqual([row['engines'][0]['percent'] for row in rows[:4]], list(range(4)))
+                self.assertTrue(all(row['intelSampled'] for row in rows[:4]))
+                self.assertNotIn('intelSampled', rows[4])
+
+    def test_single_intel_sample_stays_on_calling_thread(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            device = root/'card0'/'device'
+            device.mkdir(parents=True)
+            (device/'vendor').write_text('0x8086')
+            (device/'driver').symlink_to('/sys/bus/pci/drivers/i915')
+            caller = threading.get_ident()
+
+            def sample(path, card, driver):
+                self.assertEqual(threading.get_ident(), caller)
+                return {'engines': [], 'vramUsedBytes': None, 'vramTotalBytes': None}
+
+            with patch.object(resources, 'query_intel', side_effect=sample) as query:
+                row = read_gpus(root, intel=True)['devices'][0]
+                query.assert_called_once_with(root, 'card0', 'i915')
+                self.assertTrue(row['intelSampled'])
+
     def test_gpu_unavailable_and_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

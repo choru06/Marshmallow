@@ -21,11 +21,14 @@ Scope {
         temporaryQuietRemaining = minutes;
         if (!minutes) temporaryQuietUntil = 0;
     }
-    function startTemporaryQuiet() {
+    function startTemporaryQuiet(minutes) {
+        // Preserve the original no-argument one-hour action.
+        const duration = minutes === undefined ? 60 : minutes;
+        if (![15, 30, 60].includes(duration)) return false;
         const now = Date.now();
         refreshTemporaryQuiet(now);
         if (quiet || temporaryQuietUntil) return false;
-        temporaryQuietUntil = now + 60 * 60000;
+        temporaryQuietUntil = now + duration * 60000;
         refreshTemporaryQuiet(now);
         return true;
     }

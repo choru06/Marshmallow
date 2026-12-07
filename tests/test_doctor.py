@@ -454,5 +454,58 @@ class ProbeTests(unittest.TestCase):
             self.assertTrue(doctor.module_available("dbus"))
 
 
+class ProbeConcurrencyTests(unittest.TestCase):
+    def report(self, owner, *, backend="kwin", portal=True, gi=True, busctl=True):
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": backend,
+               "MARSHMALLOW_CAPTURE_BACKEND": "portal" if portal else ""}
+        with patch.object(doctor, "required_files", return_value=[]), \
+                patch.object(doctor, "readable_file", return_value=True), \
+                patch.object(doctor, "wayland_socket", return_value=True), \
+                patch.object(doctor.shutil, "which", side_effect=lambda name, **_: None if name == "busctl" and not busctl else name), \
+                patch.object(doctor, "module_available", side_effect=lambda name: name != "gi" or gi), \
+                patch.object(doctor, "service_owner", side_effect=owner) as probe:
+            report = doctor.collect(environ=env)
+        return report, [call.args[1] for call in probe.call_args_list]
+
+    def test_independent_session_and_portal_probes_overlap(self):
+        import threading
+        barrier = threading.Barrier(3)
+        results = {"org.kde.KWin": True, "org.freedesktop.ScreenSaver": False,
+                   "org.freedesktop.portal.Desktop": None}
+
+        def observe(_, service):
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                return None
+            return results[service]
+
+        report, calls = self.report(observe)
+        self.assertCountEqual(calls, results.keys())
+        rows = {row["id"]: row for row in report["checks"]}
+        self.assertEqual(rows["service-kwin"]["status"], "pass")
+        self.assertEqual(rows["service-screensaver"]["status"], "warn")
+        self.assertIn("연결돼 있지", rows["service-screensaver"]["message"])
+        self.assertEqual(rows["feature-capture"]["status"], "warn")
+        self.assertLess(list(rows).index("service-kwin"), list(rows).index("service-screensaver"))
+        self.assertLess(list(rows).index("service-screensaver"), list(rows).index("feature-capture"))
+        self.assertEqual(report, self.report(lambda _, service: results[service])[0])
+
+    def test_no_unneeded_bus_probes(self):
+        owner = lambda *_: True
+        _, calls = self.report(owner, gi=False)
+        self.assertCountEqual(calls, ["org.kde.KWin", "org.freedesktop.ScreenSaver"])
+        report, calls = self.report(owner, busctl=False)
+        self.assertEqual(calls, [])
+        rows = {row["id"]: row for row in report["checks"]}
+        self.assertEqual(rows["service-kwin"]["status"], "skip")
+        self.assertEqual(rows["feature-capture"]["status"], "warn")
+        _, calls = self.report(owner, backend="niri", portal=False)
+        self.assertEqual(calls, [])
+        report, calls = self.report(owner, backend="niri")
+        self.assertEqual(calls, ["org.freedesktop.portal.Desktop"])
+        self.assertEqual(next(row["status"] for row in report["checks"] if row["id"] == "feature-capture"), "skip")
+
+
 if __name__ == "__main__":
     unittest.main()

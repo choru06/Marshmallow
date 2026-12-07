@@ -198,9 +198,15 @@ function unreadCount(notes, order, readOrder) {
     return notes.filter(note => isUnread(note, order, readOrder)).length;
 }
 function markRead(notes, order, readOrder, targets) {
+    if (!targets.length) return readOrder;
+    const byKey = new Map();
+    for (const note of notes) {
+        const key = noteKey(note);
+        if (!byKey.has(key)) byKey.set(key, note);
+    }
     let next = readOrder;
     for (const target of targets) {
-        const note = notes.find(item => noteKey(item) === target.key);
+        const note = byKey.get(target.key);
         if (!isUnread(note, order, next)) continue;
         const current = {key: noteKey(note), app: target.app, note: note,
             revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};

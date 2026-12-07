@@ -111,6 +111,18 @@ Item {
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
+        property bool outputSelectionAvailable: false
+        property var outputNodes: []
+        property bool sinkSelectionBusy: false
+        property string sinkSelectionMessage: ""
+        property var requestedSink: null
+        function selectOutputNode(node) {
+            if (!outputNodes.includes(node) || sinkSelectionBusy) return false;
+            requestedSink = node;
+            sinkSelectionBusy = true;
+            sinkSelectionMessage = "출력 전환 중…";
+            return true;
+        }
         property var defaultSink: null
         property var sink: null
         property var source: null
@@ -306,6 +318,11 @@ Item {
             pipewire.sink = null;
             pipewire.source = null;
             pipewire.sourceNodes = [];
+            pipewire.outputSelectionAvailable = false;
+            pipewire.outputNodes = [];
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            pipewire.requestedSink = null;
             pipewire.sourceSelectionBusy = false;
             pipewire.sourceSelectionMessage = "";
             pipewire.requestedSource = null;
@@ -3132,6 +3149,53 @@ Item {
             compare(controls.sourceChoiceNode(controls.sourceChoiceRows[1]), replacement);
             pipewire.sourceNodes = [];
             tryCompare(picker, "visible", false);
+        }
+        function test_native_output_picker_waits_for_observed_default() {
+            scene.liveVolume = pipewire;
+            scene.audioState = pipewire;
+            const internal = {id:61, description:"내장 스피커"};
+            const usb = {id:62, description:"USB 헤드폰"};
+            pipewire.outputSelectionAvailable = true;
+            pipewire.outputNodes = [internal, usb];
+            pipewire.sink = internal;
+            pipewire.sinkReady = true;
+            pipewire.defaultSink = 61;
+            const picker = activate("audioOutputPicker");
+            wait(20);
+            const row = button("audioOutput_62");
+            verify(!row.current);
+            activate("audioOutput_62");
+            compare(pipewire.requestedSink, usb);
+            verify(picker.expanded);
+            verify(picker.activeFocus);
+            compare(picker.note, "내장 스피커");
+            verify(!row.enabled);
+            verify(!findChild(controls, "volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            const status = findChild(controls, "audioOutputSelectionStatus");
+            verify(status.visible);
+            compare(status.text, "출력 전환 중…");
+            pipewire.sink = null;
+            pipewire.defaultSink = null;
+            scene.liveVolume = null;
+            verify(status.visible);
+            verify(!row.enabled);
+            compare(picker.note, "기본 출력 미확인");
+            pipewire.sink = usb;
+            pipewire.defaultSink = 62;
+            scene.liveVolume = pipewire;
+            pipewire.sinkSelectionBusy = false;
+            pipewire.sinkSelectionMessage = "";
+            tryCompare(row, "current", true);
+            compare(picker.note, "USB 헤드폰");
+            verify(row.enabled);
+            compare(scene.actions.length, 0);
+            const stale = controls.outputChoiceRows[1];
+            pipewire.outputNodes = [internal, {id:62, description:"새 USB 헤드폰"}];
+            compare(controls.outputChoiceNode(stale), null);
+            pipewire.sinkSelectionMessage = "출력 전환을 확인하지 못했어요.";
+            verify(status.visible);
+            compare(status.text, pipewire.sinkSelectionMessage);
         }
         function test_audio_picker_can_load_outputs_from_a_basic_status() {
             scene.device = {sound: {value: 42, muted: false}};
