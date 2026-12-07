@@ -35,3 +35,13 @@ function actionCurrent(row, epoch, selected, currentEpoch, rows, roots) {
 function copyResult(value, row) {
     return value && row && value.path === row.path && value.kind === row.kind ? row.path : null;
 }
+
+function canOpen(row) {
+    return !!row && row.kind === "file" && typeof row.openToken === "string"
+        && /^[0-9a-f]{64}$/.test(row.openToken);
+}
+
+function openReply(value, row) {
+    return canOpen(row) && !!value && value.path === row.path
+        && value.openToken === row.openToken && typeof value.uri === "string";
+}

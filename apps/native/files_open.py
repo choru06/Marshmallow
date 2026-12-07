@@ -46,10 +46,11 @@ def supported_prefix(suffix, data, truncated):
     return suffix in ('.mp4', '.mov') and data[4:8] == b'ftyp'
 
 
-def validate_open(path, expected):
+def validate_open(path, expected, *, dir_fd=None):
     """Return the exact path after checking the scanned inode and document prefix."""
     # O_PATH pins without opening devices, FIFOs or symlink targets.
-    pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    name = Path(path).name if dir_fd is not None else path
+    pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
     try:
         before = os.fstat(pinned)
         if not open_candidate(path, before.st_mode) or file_identity(before) != expected:
@@ -62,7 +63,7 @@ def validate_open(path, expected):
             if not supported_prefix(Path(path).suffix.casefold(), data, before.st_size > len(data)):
                 raise ValueError('unsupported document prefix')
             if (file_identity(os.fstat(fd)) != expected
-                    or file_identity(os.lstat(path)) != expected):
+                    or file_identity(os.stat(name, dir_fd=dir_fd, follow_symlinks=False)) != expected):
                 raise ValueError('file changed')
         finally:
             os.close(fd)

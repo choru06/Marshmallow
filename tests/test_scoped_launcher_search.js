@@ -56,3 +56,16 @@ test('copy response must confirm the exact path and kind', () => {
     assert.equal(Search.copyResult({path:'/tmp/other.txt',kind:'file'},row),null);
     assert.equal(Search.copyResult(null,row),null);
 });
+
+test('only file candidates with exact token and path can open', () => {
+    const row={root:roots[0],path:roots[0]+'/model #%.blend',kind:'file',openToken:'a'.repeat(64)};
+    assert.equal(Search.canOpen(row),true);
+    assert.equal(Search.canOpen({...row,kind:'folder'}),false);
+    assert.equal(Search.canOpen({...row,openToken:'a'.repeat(63)}),false);
+    assert.equal(Search.canOpen({...row,openToken:undefined}),false);
+    const reply={path:row.path,openToken:row.openToken,uri:'file:///home/user/Assets/model%20%23%25.blend'};
+    assert.equal(Search.openReply(reply,row),true);
+    assert.equal(Search.openReply({...reply,openToken:'b'.repeat(64)},row),false);
+    assert.equal(Search.openReply({...reply,path:'/tmp/other.blend'},row),false);
+    assert.equal(Search.openReply({...reply,uri:123},row),false);
+});

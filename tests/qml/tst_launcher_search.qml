@@ -400,6 +400,42 @@ Item {
             worker.exited(0, 0);
             tryVerify(() => !request.running);
         }
+        function test_scoped_document_open_checks_identity_uri_and_current_action() {
+            const root="/home/user/Assets", token="a".repeat(64);
+            const row={root:root,path:root+"/model #%.blend",kind:"file",openToken:token};
+            const other={root:root,path:root+"/program.sh",kind:"file"};
+            colors.favoriteFolders=[root];
+            search.text="파일 검색: model";
+            let opened="";
+            launcher.openScopedUri=uri=>{opened=uri;return true;};
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{rows:[row,other],limited:false,skipped:0,failedRoots:0}});
+            const selected=launcher.scopedRows[0];
+            verify(launcher.toggleScopedActions(selected,launcher.scopedGeneration,launcher.scopedQuery));
+            const open=findChild(launcher,"launcherScoped_open_0");
+            tryVerify(()=>open.visible && open.enabled && open.width>=48 && open.height>=48);
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const worker=findChild(findChild(launcher,"launcherScopedRequest"),"bridgeWorker");
+            compare(worker.command.slice(-4),["open-result",root,row.path,token]);
+            const reply={path:row.path,openToken:token,uri:"file:///home/user/Assets/model%20%23%25.blend"};
+            finishScoped({ok:true,value:{...reply,openToken:"b".repeat(64)}});
+            compare(opened,"");
+            verify(launcher.runScopedQuick("open",selected,launcher.scopedActionEpoch));
+            finishScoped({ok:true,value:{...reply,uri:"file:///tmp/other.blend"}});
+            compare(opened,"");
+            verify(launcher.runScopedQuick("open",selected,launcher.scopedActionEpoch));
+            launcher.closeScopedActions();
+            finishScoped({ok:true,value:reply});
+            compare(opened,"");
+            verify(launcher.toggleScopedActions(launcher.scopedRows[1],launcher.scopedGeneration,launcher.scopedQuery));
+            verify(!launcher.runScopedQuick("open",launcher.scopedRows[1],launcher.scopedActionEpoch));
+            verify(launcher.toggleScopedActions(selected,launcher.scopedGeneration,launcher.scopedQuery));
+            verify(launcher.runScopedQuick("open",selected,launcher.scopedActionEpoch));
+            finishScoped({ok:true,value:reply});
+            compare(opened,reply.uri);
+            compare(model.page,"");
+        }
         function test_scoped_quick_actions_validate_selection_and_preview() {
             const root="/home/user/Assets";
             colors.favoriteFolders=[root];
@@ -468,7 +504,7 @@ Item {
             search.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             verify(request.running);
-            compare(worker.command.slice(-4),["search-all","model ext:blend",a,b]);
+            compare(worker.command.slice(-4),["search-all-open","model ext:blend",a,b]);
             const row={root:b,path:b+"/Assets/model.blend",kind:"file"};
             finishScoped({ok:true,value:{rows:[row],limited:true,skipped:0,failedRoots:1}});
             compare(launcher.actions[0].label,"model.blend");
