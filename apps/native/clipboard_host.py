@@ -14,6 +14,7 @@ def session_clock():
 class ClipboardHost(AppHost):
     clipboardChanged = Signal()
     clipboardStateChanged = Signal()
+    clipboardReset = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -50,6 +51,7 @@ class ClipboardHost(AppHost):
             self._recording = False
             self._timer.stop()
             self._message('15분 세션이 끝나 모든 기록을 지웠습니다.')
+            self.clipboardReset.emit()
             self.clipboardChanged.emit()
             return False
         return not self._closed
@@ -84,6 +86,7 @@ class ClipboardHost(AppHost):
         self._history.clear()
         self._timer.stop()
         self._message('기록을 지웠습니다. 시스템 클립보드는 변경하지 않았습니다.')
+        self.clipboardReset.emit()
         self.clipboardChanged.emit()
 
     def _changed(self):
@@ -94,8 +97,8 @@ class ClipboardHost(AppHost):
     def captureClipboard(self):
         if not self._check() or not self._active or self._writing:
             return False
-        mime = self._clipboard.mimeData()
         try:
+            mime = self._clipboard.mimeData()
             if mime is None or sensitive(mime.formats()) or mime.hasUrls():
                 raise ValueError('private-or-file')
             if mime.hasImage():

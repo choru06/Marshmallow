@@ -34,6 +34,14 @@ MallowWindow {
     Connections {
         target: root.host
         function onClipboardChanged() { root.reload() }
+        function onClipboardReset() {
+            root.select("")
+            search.clear()
+            root.kind = "all"
+            root.onlyPinned = false
+            root.literal = false
+            debounce.stop()
+        }
     }
     Timer {
         id: debounce
@@ -98,6 +106,7 @@ MallowWindow {
             Layout.fillWidth: true
             text: root.host.clipboardRecording ? qsTr("자동 기록 · 활성 창만") : qsTr("자동 기록 꺼짐")
             checked: root.host.clipboardRecording
+            enabled: root.active
             onToggled: root.host.setClipboardRecording(checked)
         }
         MallowLabel {
@@ -187,6 +196,7 @@ MallowWindow {
                         theme: root.theme
                         objectName: "clipboardEntry" + row.index
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 48
                         text: row.modelData.summary
                         primary: root.selectedId === row.modelData.id
                         Accessible.name: (row.modelData.kind === "image" ? qsTr("이미지") : qsTr("텍스트")) + " · " + text
