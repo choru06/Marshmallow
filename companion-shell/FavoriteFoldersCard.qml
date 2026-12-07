@@ -13,6 +13,8 @@ Group {
     property var openUri: uri => Qt.openUrlExternally(uri)
     property var copyText: text => { Quickshell.clipboardText = text; }
     property string searchFolder: ""
+    property bool searchAll: false
+    readonly property bool searchActive: searchAll || searchFolder !== ""
     property int searchGeneration: 0
     property var searchRows: []
     property string searchMessage: ""
@@ -38,12 +40,13 @@ Group {
         if (busy || !previewKind(row)) return false;
         clearPreview();
         previewPath = path;
-        if (start("preview-result", searchFolder, path, [path])) return true;
+        if (start("preview-result", searchAll ? row.root : searchFolder, path, [path])) return true;
         clearPreview();
         return false;
     }
     onSearchFolderChanged: invalidateSearch()
-    onFoldersChanged: if (searchFolder && !folders.includes(searchFolder)) closeSearch()
+    onSearchAllChanged: invalidateSearch()
+    onFoldersChanged: if (searchAll || (searchFolder && !folders.includes(searchFolder))) closeSearch()
 
     function invalidateSearch() {
         searchGeneration++;
@@ -53,15 +56,24 @@ Group {
     }
     function closeSearch(restoreFocus = false) {
         const previous = searchFolder;
+        const wasAll = searchAll;
+        searchAll = false;
         searchFolder = "";
         if (searchField) searchField.clear();
         invalidateSearch();
         if (restoreFocus) Qt.callLater(() => {
-            if (!requested || searchFolder) return;
+            if (!requested || searchActive) return;
+            if (wasAll) { allSearchButton.forceActiveFocus(Qt.TabFocusReason); return; }
             const index = folders.indexOf(previous);
             const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
             if (entry) entry.searchControl.forceActiveFocus(Qt.TabFocusReason);
         });
+    }
+    function chooseAllSearch() {
+        if (!requested || busy || !folders.length) return;
+        closeSearch();
+        searchAll = true;
+        Qt.callLater(() => { if (requested && searchAll) searchField.forceActiveFocus(Qt.TabFocusReason); });
     }
     function chooseSearch(path) {
         if (!requested || busy || !folders.includes(path)) return;
@@ -76,20 +88,23 @@ Group {
     }
     function submitSearch() {
         const query = searchField.text.trim();
-        if (!requested || busy || !folders.includes(searchFolder) || !query
+        if (!requested || busy || !(searchAll ? folders.length > 0 : folders.includes(searchFolder)) || !query
                 || searchField.inputMethodComposing) return false;
         invalidateSearch();
-        return start("search", searchFolder, query, [query]);
+        return searchAll ? start("search-all", query, query, folders.slice())
+            : start("search", searchFolder, query, [query]);
     }
     function currentResult(path, kind) {
-        if (!requested || !folders.includes(searchFolder)) return null;
+        if (!requested || !searchActive) return null;
         const row = searchRows.find(item => item.path === path && item.kind === kind);
-        return Folders.validSearchResult(row, searchFolder) ? row : null;
+        const root = searchAll && row ? row.root : searchFolder;
+        return folders.includes(root) && Folders.validSearchResult(row, root) ? row : null;
     }
     function openSearchResult(path, kind) {
-        if (busy || !currentResult(path, kind)) return false;
+        const row = currentResult(path, kind);
+        if (busy || !row) return false;
         request.resultKind = kind;
-        return start("resolve-result", searchFolder, path, [path, kind]);
+        return start("resolve-result", searchAll ? row.root : searchFolder, path, [path, kind]);
     }
     function copySearchResult(path, kind) {
         if (busy || !currentResult(path, kind)) return;
@@ -114,6 +129,7 @@ Group {
         request.path = path;
         request.inputText = inputText;
         request.searchGeneration = searchGeneration;
+        request.roots = kind === "search-all" ? extra.slice() : [];
         message = "";
         if (request.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"), kind, path].concat(extra))) return true;
         message = qsTr("폴더 확인을 시작하지 못했습니다.");
@@ -206,11 +222,16 @@ Group {
         property var inputText: null
         property int searchGeneration: -1
         property string resultKind: ""
+        property var roots: []
         onFinished: result => {
             if (!card.requested || generation !== card.generation) return;
-            if (kind === "search" || kind === "resolve-result" || kind === "preview-result") {
-                if (searchGeneration !== card.searchGeneration || card.searchFolder !== path
-                        || !card.folders.includes(path) || searchField.inputMethodComposing) return;
+            if (["search", "search-all", "resolve-result", "preview-result"].includes(kind)) {
+                if (searchGeneration !== card.searchGeneration || !card.searchActive
+                        || searchField.inputMethodComposing) return;
+                if (kind === "search-all") {
+                    if (!card.searchAll || JSON.stringify(roots) !== JSON.stringify(card.folders)) return;
+                } else if (!card.folders.includes(path) || (!card.searchAll && card.searchFolder !== path)
+                        || (card.searchAll && kind === "search")) return;
                 if (kind === "preview-result") {
                     if (card.previewPath !== inputText) return;
                     const row = card.currentResult(inputText, "file");
@@ -229,8 +250,9 @@ Group {
                     card.searchMessage = result.message || qsTr("검색 결과를 확인하지 못했습니다. 다시 시도하세요.");
                     return;
                 }
-                if (kind === "search") {
-                    if (searchField.text.trim() !== inputText || !Folders.validSearchReply(result.value, path)) {
+                if (kind === "search" || kind === "search-all") {
+                    if (searchField.text.trim() !== inputText || !(kind === "search-all"
+                            ? Folders.validAllSearchReply(result.value, roots) : Folders.validSearchReply(result.value, path))) {
                         card.searchMessage = qsTr("검색 결과를 확인하지 못했습니다.");
                         return;
                     }
@@ -238,10 +260,11 @@ Group {
                     card.searchMessage = card.searchRows.length ? qsTr("검색 결과 %1개").arg(card.searchRows.length)
                         : qsTr("일치하는 파일이나 폴더가 없습니다.");
                     if (result.value.limited) card.searchMessage += qsTr(" · 검색 범위 또는 표시 한도 도달");
+                    if (kind === "search-all" && result.value.failedRoots) card.searchMessage += qsTr(" · 접근하지 못한 즐겨찾기 %1개").arg(result.value.failedRoots);
                     if (result.value.skipped) card.searchMessage += qsTr(" · 확인하지 못한 항목 %1개").arg(result.value.skipped);
                 } else {
                     const row = card.currentResult(inputText, resultKind);
-                    if (!row || !Folders.acceptedUri(result.value.uri, Folders.resultFolder(row))
+                    if (!row || (card.searchAll && row.root !== path) || !Folders.acceptedUri(result.value.uri, Folders.resultFolder(row))
                             || !card.openUri(result.value.uri)) {
                         card.searchMessage = qsTr("폴더를 열지 못했습니다. 다시 검색하세요.");
                         return;
@@ -309,9 +332,20 @@ Group {
             visible: card.folders.length === 0
             text: qsTr("등록한 폴더가 없습니다.")
         }
+        TouchButton {
+            id: allSearchButton
+            objectName: "favoriteSearchAll"
+            theme: card.theme
+            Layout.fillWidth: true
+            visible: card.requested && card.folders.length > 0
+            enabled: !card.busy
+            accent: card.searchAll
+            text: qsTr("모든 즐겨찾기 검색")
+            onClicked: card.chooseAllSearch()
+        }
         ColumnLayout {
             Layout.fillWidth: true
-            visible: card.requested && card.searchFolder !== ""
+            visible: card.requested && card.searchActive
             spacing: 6
             ToolLabel {
                 theme: card.theme
@@ -320,7 +354,7 @@ Group {
             }
             ToolLabel {
                 theme: card.theme
-                text: card.searchFolder
+                text: card.searchAll ? qsTr("등록한 폴더 %1개").arg(card.folders.length) : card.searchFolder
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
@@ -360,13 +394,14 @@ Group {
             }
             ToolLabel {
                 theme: card.theme
-                text: qsTr("숨김 항목과 링크는 제외합니다. 최대 4,096개 항목을 확인하고 40개까지 표시합니다.")
+                text: card.searchAll ? qsTr("전체 4,096개 탐색량을 폴더별로 나누며 최대 40개를 표시합니다. 숨김 항목과 링크는 제외합니다.")
+                    : qsTr("숨김 항목과 링크는 제외합니다. 최대 4,096개 항목을 확인하고 40개까지 표시합니다.")
             }
             ToolLabel {
                 objectName: "favoriteSearchMessage"
                 theme: card.theme
                 visible: text.length > 0
-                text: request.running && request.kind === "search" ? qsTr("검색 중…") : card.searchMessage
+                text: request.running && ["search", "search-all"].includes(request.kind) ? qsTr("검색 중…") : card.searchMessage
                 Accessible.role: Accessible.AlertMessage
             }
             Repeater {
