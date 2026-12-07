@@ -460,6 +460,16 @@ class BackupManager:
         return {**summary(name, manifest), "verification": "offline-attested-stable-read",
                 "atomic_source_snapshot": False, "source_modified": False}
 
+    def inspect(self, name):
+        """Read metadata only so users can review every link before restore."""
+        valid_name(name)
+        with self.open_backup(name) as (manifest, _):
+            links = [{"path": item["path"], "target": item["target"],
+                      "external_hint": external_link(item["path"], item["target"])}
+                     for item in manifest["entries"] if item["type"] == "link"]
+        return {**summary(name, manifest), "link_records": links,
+                "verification": "metadata-only", "content_hashes_verified": False}
+
     def verify(self, name):
         valid_name(name)
         with self.open_backup(name) as (manifest, objects):
@@ -507,8 +517,8 @@ def main(argv=None):
     create.add_argument("prefix")
     create.add_argument("name")
     create.add_argument("--confirm-offline", action="store_true")
-    verify = sub.add_parser("verify")
-    verify.add_argument("name")
+    for action in ("inspect", "verify"):
+        sub.add_parser(action).add_argument("name")
     restore = sub.add_parser("restore")
     restore.add_argument("name")
     restore.add_argument("prefix")
@@ -518,6 +528,8 @@ def main(argv=None):
         manager = BackupManager()
         if args.action == "create":
             result = manager.create(args.prefix, args.name, offline=args.confirm_offline)
+        elif args.action == "inspect":
+            result = manager.inspect(args.name)
         elif args.action == "verify":
             result = manager.verify(args.name)
         else:

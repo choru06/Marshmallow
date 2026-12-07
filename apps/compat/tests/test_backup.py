@@ -70,6 +70,15 @@ class BackupTests(unittest.TestCase):
         self.store.restore("saved", "clone", allow_links=True)
         self.assertEqual(os.readlink(self.manager.root / "clone" / "dosdevices" / "z:"), "/")
 
+    def test_inspect_link_records_without_reading_blobs(self):
+        (self.source / "host-link").symlink_to("/home")
+        self.create()
+        with patch("apps.compat.backup.transfer") as transfer:
+            result = self.store.inspect("saved")
+            transfer.assert_not_called()
+        self.assertEqual(result["link_records"], [{"path": ["host-link"], "target": "/home", "external_hint": True}])
+        self.assertFalse(result["content_hashes_verified"])
+
     def test_lock_busy(self):
         with self.manager.open_root() as root_fd, self.manager.open_prefix(root_fd, "work") as fd:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -200,6 +209,7 @@ class BackupTests(unittest.TestCase):
     def test_cli(self):
         with patch("apps.compat.backup.BackupManager", return_value=self.store), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(backup.main(["create", "work", "saved", "--confirm-offline"]), 0)
+            self.assertEqual(backup.main(["inspect", "saved"]), 0)
             self.assertEqual(backup.main(["verify", "saved"]), 0)
             self.assertEqual(backup.main(["restore", "saved", "clone"]), 0)
 

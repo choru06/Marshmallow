@@ -5,12 +5,13 @@
 모든 Wine 프로그램 및 관련 프로세스를 사용자가 완전히 종료하고 외부 Wine 도구도 사용하지 않을 때만 백업한다. --confirm-offline은 사용자 확인이며 실제 유휴/원자적 파일시스템 snapshot의 증거가 아니다. Wine 서버를 강제 종료하지 않는다.
 
     python3 -B -m apps.compat.backup create graphics graphics-before-update --confirm-offline
+    python3 -B -m apps.compat.backup inspect graphics-before-update
     python3 -B -m apps.compat.backup verify graphics-before-update
     python3 -B -m apps.compat.backup restore graphics-before-update graphics-restored
 
 기본 저장 위치: XDG_DATA_HOME/marshmallow-compat-backups (기본 ~/.local/share). 기존 관리 prefix만 지원. 명시적 Wine 엔진 연결 환경(#480)과 해당 표시 또는 sidecar가 남은 환경은 지원하지 않는다. 기존 이름에 복원하거나 덮어쓰지 않는다. 복원한 환경은 새 이름으로 등록하며 기존 catalog의 앱 등록 정보/레시피/엔진 연결은 복제하지 않는다. 시스템 Wine 버전 변경 및 실제 실행 가능성은 검증되지 않는다.
 
-Wine의 dosdevices/c:, z: 및 사용자 폴더 링크는 실제 대상 데이터를 읽지 않고 링크 문자열로 보관한다. verify는 링크 개수 및 lexical 외부 링크 힌트 수를 보여 준다. manifest.json에서 실제 링크 문자열을 직접 검토한 뒤 모든 링크를 복원하는 데 동의하면 restore에 --allow-links를 추가한다. 외부 링크가 호스트 파일에 접근할 수 있으며 내부처럼 보이는 링크도 다른 링크를 통해 외부로 향할 수 있다. 링크는 모든 일반 파일 쓰기 이후 생성하며 대상은 읽거나 수정하지 않는다. 백업은 신뢰 가능한 사용자 데이터로만 사용하고 복원은 실행 승인이나 sandbox가 아니다.
+Wine의 dosdevices/c:, z: 및 사용자 폴더 링크는 실제 대상 데이터를 읽지 않고 링크 문자열로 보관한다. verify는 링크 개수 및 lexical 외부 링크 힌트 수를 보여 준다. inspect 명령은 객체의 실제 바이트를 읽지 않고 모든 링크의 경로와 대상 문자열을 명시적으로 표시한다. inspect 또는 manifest.json으로 실제 링크 문자열을 직접 검토한 뒤 모든 링크를 복원하는 데 동의하면 restore에 --allow-links를 추가한다. 외부 링크가 호스트 파일에 접근할 수 있으며 내부처럼 보이는 링크도 다른 링크를 통해 외부로 향할 수 있다. 링크는 모든 일반 파일 쓰기 이후 생성하며 대상은 읽거나 수정하지 않는다. 백업은 신뢰 가능한 사용자 데이터로만 사용하고 복원은 실행 승인이나 sandbox가 아니다.
 
 ## 저장 및 검증 계약
 
