@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Validate explicitly chosen local directories before saving or opening them."""
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -124,29 +124,24 @@ def search_directory_fd(root_fd, chain):
         os.close(fd)
 
 
-def scan_folder(value, terms, extension, budget):
+def scan_entries(value, terms, extension, result):
     # Reuse recent-file relevance and Korean initial matching. A relative
     # path deliberately excludes the selected root and its ancestors.
     from recent_files import search_rank
     phrase = ' '.join(terms)
-    matches = []
-    scanned, skipped, limited = 0, 0, False
+    matches = result['matches']
     with scope_fd(value) as (root, root_fd, device):
         # Spend the bounded scan budget on nearby names before descending
         # into deep trees. Queue only directories already counted by the scan.
         pending = deque([(root, ())])
         while pending:
-            if scanned >= budget:
-                limited = True
-                break
             parent, chain = pending.popleft()
             try:
                 with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                     for entry in entries:
-                        if scanned >= budget:
-                            limited = True
-                            break
-                        scanned += 1
+                        # Pause before inspecting this entry. Resuming spends one
+                        # unit of the shared budget, including hidden entries.
+                        yield
                         if entry.name.startswith('.'):
                             continue
                         target = parent / entry.name
@@ -155,7 +150,7 @@ def scan_folder(value, terms, extension, budget):
                             info = entry.stat(follow_symlinks=False)
                             is_dir = stat.S_ISDIR(info.st_mode)
                             if info.st_dev != device:
-                                limited = True
+                                result['limited'] = True
                                 continue
                             if not is_dir and not stat.S_ISREG(info.st_mode):
                                 continue
@@ -167,14 +162,55 @@ def scan_folder(value, terms, extension, budget):
                                     matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                             if is_dir:
                                 if len(chain) >= SEARCH_DEPTH:
-                                    limited = True
+                                    result['limited'] = True
                                     continue
                                 pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
                         except (FolderError, OSError):
-                            skipped += 1
+                            result['skipped'] += 1
             except (FolderError, OSError):
-                skipped += 1
-    return matches, limited, skipped
+                result['skipped'] += 1
+
+
+def scan_roots(roots, terms, extension, budget, *, strict=False):
+    # Round-robin over live cursors, not fixed slices. Exhausted roots
+    # immediately release their descriptors and unused share. At most one
+    # directory iterator and pinned root per registered scope stay open.
+    results = []
+    pending = deque()
+    failed = 0
+    with ExitStack() as stack:
+        def advance(cursor):
+            nonlocal failed
+            try:
+                next(cursor)
+                return True
+            except StopIteration:
+                return False
+            except FolderError:
+                failed += 1
+                if strict:
+                    raise
+                return False
+
+        for root in roots:
+            result = {'matches': [], 'limited': False, 'skipped': 0}
+            results.append(result)
+            cursor = scan_entries(root, terms, extension, result)
+            stack.callback(cursor.close)
+            if advance(cursor):
+                pending.append(cursor)
+        while pending and budget > 0:
+            cursor = pending.popleft()
+            budget -= 1
+            if advance(cursor):
+                pending.append(cursor)
+        limited = bool(pending) or bool(failed) or any(r['limited'] for r in results)
+    return results, limited, failed
+
+
+def scan_folder(value, terms, extension, budget):
+    results, limited, _ = scan_roots([value], terms, extension, budget, strict=True)
+    return results[0]['matches'], limited, results[0]['skipped']
 
 
 def search_folder(value, query):
@@ -194,24 +230,11 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
-    # Share one global scan budget. Each root gets its own slice so a large
-    # first folder cannot exhaust the allowance of later projects.
-    base, remainder = divmod(SEARCH_SCAN, len(roots))
+    results, limited, failed = scan_roots(roots, terms, extension, SEARCH_SCAN)
     best = {}
-    limited, skipped, failed = False, 0, 0
-    for index, root in enumerate(roots):
-        budget = base + (index < remainder)
-        if not budget:
-            limited = True
-            continue
-        try:
-            matches, partial, missed = scan_folder(root, terms, extension, budget)
-        except FolderError:
-            failed += 1
-            limited = True
-            continue
-        limited |= partial
-        skipped += missed
+    skipped = sum(result['skipped'] for result in results)
+    for root, result in zip(roots, results):
+        matches = result['matches']
         for rank, name, path, kind in matches:
             # Keep the best actual match and its originating registered root.
             # On equal relevance prefer the narrower explicitly saved scope.
