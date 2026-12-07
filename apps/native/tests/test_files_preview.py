@@ -134,3 +134,46 @@ class PreviewTests(unittest.TestCase):
                      (1, 1, 1, 1, 70, 'png', 1)):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 image_preview_info(*args)
+
+    def test_high_resolution_policy(self):
+        from apps.native.files_preview import preview_dimensions_allowed
+        for width, height, fmt, scaled, single, allowed in (
+                (4096, 4096, 'png', False, False, True),
+                (4097, 4096, 'png', True, True, False),
+                (8192, 8192, 'png', True, True, False),
+                (8192, 8192, 'jpeg', True, True, True),
+                (8192, 8192, 'jpeg', False, True, False),
+                (8192, 8192, 'jpeg', True, False, False),
+                (8193, 8192, 'jpeg', True, True, False),
+                (8193, 2048, 'jpeg', True, True, False),
+                (4096, 4096, 'jpeg', False, False, True),
+                (0, 8192, 'jpeg', True, True, False),
+                (8192, 8192, 'svg', True, True, False)):
+            with self.subTest(width=width, height=height, fmt=fmt, scaled=scaled, single=single):
+                self.assertEqual(preview_dimensions_allowed(width, height, fmt, scaled, single), allowed)
+        from apps.native.files_preview import image_preview_info
+        self.assertEqual(image_preview_info(8192, 8192, 1024, 1024, 100, 'jpeg', False)['aspectRatio'], '1:1')
+        with self.assertRaises(ValueError):
+            image_preview_info(8192, 8192, 1024, 1024, 100, 'png', True)
+
+    def test_large_jpeg_gate_requires_single_baseline_scan(self):
+        import struct
+        from apps.native.files_preview import jpeg_single_scan_dimensions
+
+        def segment(marker, payload):
+            return bytes((255, marker)) + struct.pack('>H', len(payload) + 2) + payload
+
+        frame = bytes((8,)) + struct.pack('>HHB', 8192, 8192, 3) + bytes((1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1))
+        scan = bytes((3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0))
+        start = b'\xff\xd8' + segment(0xe1, b'\xff\xc2')
+        header = start + segment(0xc0, frame) + segment(0xda, scan)
+        entropy = b'abc\xff\x00def\xff\xd0ghi\xff\xd9'
+        self.assertEqual(jpeg_single_scan_dimensions(header + entropy), (8192, 8192))
+        for invalid in (start + segment(0xc2, frame) + segment(0xda, scan) + entropy,
+                        start + segment(0xc0, frame) + segment(0xda, bytes((1, 1, 0, 0, 63, 0))) + entropy,
+                        header + b'abc\xff\xda' + entropy,
+                        header + entropy[:-2], header + entropy + b'extra',
+                        b'\xff\xd8\xff\xe1\x00\x01',
+                        start + segment(0xc0, frame[:-1]) + segment(0xda, scan) + entropy,
+                        start + segment(0xc0, frame) + segment(0xc0, frame) + segment(0xda, scan) + entropy):
+            self.assertIsNone(jpeg_single_scan_dimensions(invalid))
