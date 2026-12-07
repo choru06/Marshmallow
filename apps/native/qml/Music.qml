@@ -10,7 +10,7 @@ MallowWindow {
     title: qsTr("마시멜로 음악")
     width: 1000
     height: 740
-    minimumHeight: 480
+    minimumHeight: 540
     readonly property var tracks: host.musicRows
     property string artist: ""
     property string album: ""
@@ -22,6 +22,7 @@ MallowWindow {
     property url artwork: ""
     property string playbackMessage: ""
     property string removeId: ""
+    readonly property var playlists: host.musicPlaylists
     readonly property bool wide: width >= 780
     readonly property var artists: [...new Set(tracks.map(t => t.artist).filter(t => t))]
     readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
@@ -120,19 +121,143 @@ MallowWindow {
         confirmationText: qsTr("제거")
         onAccepted: root.host.removeMusic(root.removeId)
     }
+    Dialog {
+        id: playlistDialog
+        objectName: "musicPlaylistDialog"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(460, parent.width - 16)
+        modal: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 10
+        property string message: ""
+        property string deleteId: ""
+        title: qsTr("재생 목록")
+        onOpened: {
+            message = ""
+            deleteId = ""
+            playlistName.clear()
+            playlistSelector.currentIndex = root.playlists.length ? 0 : -1
+        }
+        background: Rectangle {
+            color: root.theme.window
+            radius: root.theme.radius
+            border.color: root.theme.tint
+        }
+        header: MallowLabel {
+            theme: root.theme
+            heading: true
+            padding: 10
+            text: playlistDialog.title
+        }
+        contentItem: ColumnLayout {
+            spacing: 6
+            ComboBox {
+                id: playlistSelector
+                objectName: "musicPlaylistSelector"
+                Layout.fillWidth: true
+                Layout.minimumHeight: root.theme.target
+                model: root.playlists
+                textRole: "name"
+                valueRole: "id"
+                Accessible.name: qsTr("저장된 재생 목록")
+                onActivated: playlistDialog.deleteId = ""
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: playlistSelector.currentIndex >= 0 && playlistSelector.currentIndex < root.playlists.length
+                    ? qsTr("%1곡 · 불러오면 현재 대기열을 바꿉니다.").arg(root.playlists[playlistSelector.currentIndex].trackIds.length)
+                    : qsTr("저장된 재생 목록이 없습니다.")
+                textFormat: Text.PlainText
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                MallowButton {
+                    theme: root.theme
+                    objectName: "musicLoadPlaylist"
+                    text: qsTr("불러오기")
+                    Layout.fillWidth: true
+                    enabled: playlistSelector.currentIndex >= 0 && !playlistDialog.deleteId
+                    onClicked: {
+                        const row = root.playlists[playlistSelector.currentIndex]
+                        if (!row) return
+                        if (root.currentId && !row.trackIds.includes(root.currentId)) root.unload()
+                        root.queue = row.trackIds.slice()
+                        root.showQueue = true
+                        playlistDialog.close()
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    text: playlistDialog.deleteId ? qsTr("제거 확인") : qsTr("제거…")
+                    Layout.fillWidth: true
+                    enabled: playlistSelector.currentIndex >= 0 && !root.host.musicBusy
+                    onClicked: {
+                        const row = root.playlists[playlistSelector.currentIndex]
+                        if (!row) return
+                        if (playlistDialog.deleteId !== row.id) {
+                            playlistDialog.deleteId = row.id
+                            playlistDialog.message = qsTr("재생 목록만 제거합니다. 원본 음악은 유지됩니다.")
+                            return
+                        }
+                        const result = root.host.removeMusicPlaylist(row.id)
+                        playlistDialog.deleteId = ""
+                        playlistDialog.message = result.ok ? qsTr("재생 목록을 제거했습니다.") : result.error
+                    }
+                }
+            }
+            MallowField {
+                id: playlistName
+                objectName: "musicPlaylistName"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 80
+                placeholderText: qsTr("새 재생 목록 이름")
+                Accessible.name: placeholderText
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicSavePlaylist"
+                text: qsTr("현재 대기열 저장 · %1곡").arg(root.queue.length)
+                Layout.fillWidth: true
+                enabled: root.queue.length > 0 && playlistName.text.trim().length > 0
+                    && !playlistName.inputMethodComposing && !root.host.musicBusy && !playlistDialog.deleteId
+                onClicked: {
+                    const result = root.host.saveMusicPlaylist(playlistName.text, root.queue)
+                    playlistDialog.message = result.ok ? qsTr("재생 목록을 저장했습니다.") : result.error
+                    if (result.ok) playlistName.clear()
+                }
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: playlistDialog.message
+                textFormat: Text.PlainText
+            }
+        }
+        footer: MallowButton {
+            theme: root.theme
+            objectName: "musicClosePlaylist"
+            text: qsTr("닫기")
+            enabled: !playlistName.inputMethodComposing
+            onClicked: playlistDialog.close()
+        }
+    }
     Shortcut {
         sequence: StandardKey.Open
-        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !removeDialog.visible
+        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: openDialog.open()
     }
     Shortcut {
         sequence: StandardKey.Find
-        enabled: !openDialog.visible && !removeDialog.visible
-        onActivated: search.forceActiveFocus()
+        enabled: !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
+        onActivated: { root.showQueue = false; search.forceActiveFocus() }
     }
     Shortcut {
         sequence: "F5"
-        enabled: !openDialog.visible && !removeDialog.visible
+        enabled: !openDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: root.host.refreshMusic()
     }
 
@@ -162,10 +287,18 @@ MallowWindow {
                 text: root.showQueue ? qsTr("보관함") : qsTr("대기열")
                 onClicked: root.showQueue = !root.showQueue
             }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicOpenPlaylists"
+                text: qsTr("목록")
+                Accessible.name: qsTr("저장된 재생 목록")
+                enabled: root.host.musicAvailable && !root.host.musicBusy
+                onClicked: playlistDialog.open()
+            }
         }
         GridLayout {
             Layout.fillWidth: true
-            columns: root.wide ? 3 : 1
+            columns: root.wide ? 3 : 2
             visible: !root.showQueue
             columnSpacing: 6
             rowSpacing: 4
@@ -173,6 +306,7 @@ MallowWindow {
                 id: search
                 theme: root.theme
                 objectName: "musicSearch"
+                Layout.columnSpan: root.wide ? 1 : 2
                 Layout.fillWidth: true
                 maximumLength: 120
                 placeholderText: qsTr("제목, 아티스트, 앨범 검색")

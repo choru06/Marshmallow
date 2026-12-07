@@ -17,6 +17,7 @@ class MusicHost(AppHost):
         super().__init__(*args, **kwargs)
         self._store = None
         self._rows = []
+        self._playlists = []
         self._status = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
         self._future = None
@@ -28,6 +29,7 @@ class MusicHost(AppHost):
         try:
             self._store = MusicLibrary(music_path if music_path is not None else data_path())
             self._rows = self._store.rows()
+            self._playlists = self._store.playlists()
         except (OSError, ValueError, sqlite3.Error):
             self._status = '음악 라이브러리를 열 수 없습니다.'
             if self._store is not None:
@@ -50,6 +52,10 @@ class MusicHost(AppHost):
     def musicRows(self):
         return self._rows
 
+    @Property('QVariantList', notify=musicChanged)
+    def musicPlaylists(self):
+        return self._playlists
+
     def _message(self, message):
         self._status = message
         self.musicStateChanged.emit()
@@ -59,7 +65,8 @@ class MusicHost(AppHost):
         if self._store is None or self.musicBusy:
             return
         try:
-            self._rows = self._store.rows()
+            rows, playlists = self._store.rows(), self._store.playlists()
+            self._rows, self._playlists = rows, playlists
             self.musicChanged.emit()
         except (OSError, ValueError, sqlite3.Error):
             self._message('라이브러리를 다시 읽지 못했습니다.')
@@ -132,6 +139,30 @@ class MusicHost(AppHost):
         self.refreshMusic()
         self._message('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
         return True
+
+    @Slot(str, 'QVariantList', result='QVariantMap')
+    def saveMusicPlaylist(self, name, ids):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.save_playlist(name, list(ids))
+        except (OSError, ValueError, sqlite3.Error) as error:
+            messages = {'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.',
+                        'playlist-limit': '재생 목록은 최대 100개입니다.'}
+            return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
+        self.refreshMusic()
+        return {'ok': True}
+
+    @Slot(str, result='QVariantMap')
+    def removeMusicPlaylist(self, playlist_id):
+        if self._store is None or self.musicBusy:
+            return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        try:
+            self._store.remove_playlist(playlist_id)
+        except (OSError, ValueError, sqlite3.Error):
+            return {'ok': False, 'error': '재생 목록을 제거하지 못했습니다.'}
+        self.refreshMusic()
+        return {'ok': True}
 
     def close_music(self):
         self._poll.stop()

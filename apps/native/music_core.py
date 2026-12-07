@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from io import BytesIO
 import math
+import json
+import re
 import os
 from pathlib import Path
 import sqlite3
@@ -14,6 +16,7 @@ from .notes_store import private_path, search_key
 
 MAX_TRACKS = 1000
 MAX_BATCH = 32
+MAX_PLAYLISTS = 100
 MAX_FILE = 256 * 1024 * 1024
 MAX_ART = 4 * 1024 * 1024
 SUFFIXES = {'.mp3', '.flac', '.m4a', '.ogg', '.opus', '.wav'}
@@ -21,6 +24,10 @@ SCHEMA = '''CREATE TABLE tracks (
     id TEXT PRIMARY KEY NOT NULL, path TEXT UNIQUE NOT NULL, identity TEXT NOT NULL,
     title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
     duration INTEGER NOT NULL, art BLOB NOT NULL
+)'''
+
+PLAYLIST_SCHEMA = '''CREATE TABLE playlists (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT UNIQUE NOT NULL, trackIds TEXT NOT NULL
 )'''
 
 
@@ -117,11 +124,19 @@ class MusicLibrary:
             with self.transaction():
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
                 objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+                def matches(expected):
+                    return len(objects) == len(expected) and all(
+                        obj['type'] == 'table' and obj['name'] in expected
+                        and ' '.join((obj['sql'] or '').split()) == ' '.join(expected[obj['name']].split())
+                        for obj in objects)
                 if version == 0 and not objects:
                     self.db.execute(SCHEMA)
-                    self.db.execute('PRAGMA user_version=1')
-                elif (version != 1 or len(objects) != 1 or objects[0]['type'] != 'table' or objects[0]['name'] != 'tracks'
-                      or ' '.join((objects[0]['sql'] or '').split()) != ' '.join(SCHEMA.split())):
+                    self.db.execute(PLAYLIST_SCHEMA)
+                    self.db.execute('PRAGMA user_version=2')
+                elif version == 1 and matches({'tracks': SCHEMA}):
+                    self.db.execute(PLAYLIST_SCHEMA)
+                    self.db.execute('PRAGMA user_version=2')
+                elif version != 2 or not matches({'tracks': SCHEMA, 'playlists': PLAYLIST_SCHEMA}):
                     raise ValueError('unsupported-schema')
         except BaseException:
             self.db.close()
@@ -174,3 +189,44 @@ class MusicLibrary:
         with self.transaction():
             if self.db.execute('DELETE FROM tracks WHERE id=?', (track_id,)).rowcount != 1:
                 raise ValueError('missing-track')
+
+
+    def playlists(self):
+        rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
+        if len(rows) > MAX_PLAYLISTS:
+            raise ValueError('playlist-limit')
+        existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+        for row in rows:
+            if len(row['trackIds']) > MAX_TRACKS * 36 + 2:
+                raise ValueError('invalid-playlist')
+            ids = json.loads(row['trackIds'])
+            if (type(ids) is not list or len(ids) > MAX_TRACKS
+                    or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError('invalid-playlist')
+            row['trackIds'] = [i for i in ids if i in existing]
+        return sorted(rows, key=lambda row: search_key(row['name']))
+
+    def save_playlist(self, name, ids):
+        if (type(name) is not str or not 0 < len(name.strip()) <= 80
+                or any(not c.isprintable() for c in name) or type(ids) is not list
+                or not 0 < len(ids) <= MAX_TRACKS
+                or any(type(i) is not str or not re.fullmatch(r'[0-9a-f]{32}', i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError('invalid-playlist')
+        name = name.strip()
+        with self.transaction():
+            existing = self.playlists()
+            if len(existing) >= MAX_PLAYLISTS:
+                raise ValueError('playlist-limit')
+            if any(search_key(row['name']) == search_key(name) for row in existing):
+                raise ValueError('duplicate-playlist')
+            known = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+            if not set(ids) <= known:
+                raise ValueError('missing-track')
+            self.db.execute('INSERT INTO playlists VALUES (?,?,?)', (uuid.uuid4().hex, name, json.dumps(ids)))
+
+    def remove_playlist(self, playlist_id):
+        with self.transaction():
+            if self.db.execute('DELETE FROM playlists WHERE id=?', (playlist_id,)).rowcount != 1:
+                raise ValueError('missing-playlist')

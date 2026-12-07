@@ -1,0 +1,81 @@
+"""Real Qt Quick music library import and queue interactions."""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+os.environ.setdefault('QT_QUICK_BACKEND', 'software')
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from PySide6.QtCore import QObject, QUrl, Qt, QPoint
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+from apps.native.host import make_host, create_engine
+
+
+class MusicQmlTests(unittest.TestCase):
+    def test_import_queue_and_playlist(self):
+        QQuickStyle.setStyle('Basic')
+        app = QGuiApplication.instance() or QGuiApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / 'first.wav', root / 'second.wav']
+            for path in paths:
+                with wave.open(str(path), 'wb') as audio:
+                    audio.setparams((1, 2, 8000, 0, 'NONE', 'not compressed'))
+                    audio.writeframes(b'\0\0' * 8000 * 4)
+            host = make_host('music', music_path=root / 'private/library.sqlite3', reduced_motion=True)
+            engine, url = create_engine('music', host)
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.load(url)
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            window.resize(1000, 740)
+            window.show()
+
+            def item(name):
+                pending = [window.contentItem()]
+                while pending:
+                    candidate = pending.pop()
+                    if candidate.objectName() == name:
+                        return candidate
+                    pending.extend(candidate.childItems())
+                self.fail('missing visual item ' + name)
+
+            def click(name):
+                control = item(name)
+                point = control.mapToScene(control.boundingRect().center())
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(point.x()), round(point.y())))
+                QTest.qWait(80)
+
+            try:
+                self.assertFalse(host.importMusic([QUrl('https://example.invalid/audio.mp3')]))
+                self.assertTrue(host.importMusic([QUrl.fromLocalFile(str(p)) for p in paths]))
+                for _ in range(100):
+                    if not host.musicBusy:
+                        break
+                    QTest.qWait(50)
+                self.assertFalse(host.musicBusy)
+                QTest.qWait(100)
+                self.assertEqual(item('musicTrackList').property('count'), 2)
+                click('musicTrack0')
+                player = window.findChild(QObject, 'musicPlayer')
+                self.assertEqual(player.property('source').toLocalFile(), str(paths[0]))
+                click('musicQueueToggle')
+                self.assertEqual(item('musicTrackList').property('count'), 2)
+                click('musicOpenPlaylists')
+                item('musicPlaylistName').setProperty('text', '작업 음악')
+                click('musicSavePlaylist')
+                self.assertEqual(host.musicPlaylists[0]['name'], '작업 음악')
+                click('musicClosePlaylist')
+                window.resize(320, 700)
+                QTest.qWait(100)
+                self.assertEqual(item('musicTrackList').property('count'), 2)
+                self.assertFalse(warnings, warnings)
+            finally:
+                window.close()
+                engine.deleteLater()
+                QTest.qWait(50)
+                host.close_music()

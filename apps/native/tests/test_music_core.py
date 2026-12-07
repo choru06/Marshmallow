@@ -1,4 +1,5 @@
 import tempfile
+import sqlite3
 import unittest
 import wave
 from io import BytesIO
@@ -7,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image
 from mutagen.wave import WAVE
 from mutagen.id3 import TIT2, TPE1, TALB, APIC
-from apps.native.music_core import MusicLibrary, inspect_track, inspect_batch, thumbnail
+from apps.native.music_core import MusicLibrary, inspect_track, inspect_batch, thumbnail, SCHEMA
 
 
 class MusicTests(unittest.TestCase):
@@ -78,3 +79,35 @@ class MusicTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'library-limit'):
                 self.library.add(rows)
         self.assertEqual(self.library.rows(), [])
+
+
+    def test_named_playlists_preserve_order_and_do_not_delete_audio(self):
+        a, b = self.audio('a.wav'), self.audio('b.wav')
+        self.library.add([inspect_track(a), inspect_track(b)])
+        ids = [r['id'] for r in self.library.rows()][::-1]
+        self.library.save_playlist('작업 Mix', ids)
+        with self.assertRaisesRegex(ValueError, 'duplicate-playlist'):
+            self.library.save_playlist('작업 mix', ids)
+        other = MusicLibrary(self.path)
+        self.addCleanup(other.close)
+        row = other.playlists()[0]
+        self.assertEqual(row['trackIds'], ids)
+        self.library.remove(ids[0])
+        self.assertEqual(other.playlists()[0]['trackIds'], ids[1:])
+        other.remove_playlist(row['id'])
+        self.assertEqual(self.library.playlists(), [])
+        self.assertTrue(a.exists() and b.exists())
+
+    def test_migrate_v1_and_missing_playlist_track(self):
+        legacy = self.root / 'private/old.sqlite3'
+        db = sqlite3.connect(legacy)
+        db.execute(SCHEMA)
+        db.execute('PRAGMA user_version=1')
+        db.commit()
+        db.close()
+        legacy.chmod(0o600)
+        store = MusicLibrary(legacy)
+        self.addCleanup(store.close)
+        self.assertEqual(store.playlists(), [])
+        with self.assertRaisesRegex(ValueError, 'missing-track'):
+            store.save_playlist('missing', ['a' * 32])
