@@ -248,10 +248,15 @@ impl State {
         if let Backend::Headless(backend) = &mut self.backend {
             backend.mark_failed();
         }
+        for extra in &mut self.extra_outputs { extra.backend.mark_failed(); }
         self.loop_signal.stop();
     }
 
     pub(super) fn handle_kms_event(&mut self) {
+        if self.extra_outputs.iter().any(|extra| extra.backend.is_kms()) {
+            self.handle_multi_kms_events();
+            return;
+        }
         let result = match &mut self.backend {
             Backend::Headless(backend) if !backend.failed() && !backend.is_suspended() => backend.receive_completion()
                 .map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))),
@@ -275,7 +280,54 @@ impl State {
         }
     }
 
-    /// Drive a secondary CPU output on its own refresh timer. Do not consume
+    /// Shared fd, one reader. A CRTC can only complete its own pending
+    /// framebuffer and presentation snapshot. No other output's dirty bit,
+    /// refresh metadata or lock epoch is changed by that completion.
+    fn handle_multi_kms_events(&mut self) {
+        let events = match &self.backend {
+            Backend::Headless(backend) => backend.read_flip_events(),
+            _ => return,
+        };
+        let events = match events {
+            Ok(events) => events,
+            Err(err) => { self.fail_kms(&err); return; }
+        };
+        for event in events {
+            let primary = matches!(&self.backend, Backend::Headless(backend) if backend.matches_crtc(&event));
+            let result = if primary {
+                let Backend::Headless(backend) = &mut self.backend else { return };
+                backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take())))
+            } else {
+                let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
+                extra.backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, extra.backend.pending_presentation.take())))
+            };
+            match result {
+                Ok(Some((completion, Some(mut pending)))) => {
+                    let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
+                    let refresh = if primary { self.presentation_refresh() } else {
+                        let Some(extra) = self.extra_outputs.iter().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
+                        extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown)
+                    };
+                    pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
+                    if primary {
+                        self.confirm_lock(pending.lock_epoch);
+                    } else if confirms_lock(pending.lock_epoch, self.lock_epoch) {
+                        if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) {
+                            extra.lock_epoch = pending.lock_epoch;
+                        }
+                        self.finish_multi_lock();
+                    }
+                }
+                Ok(Some((_, None))) => { self.fail_kms("completion without submitted presentation"); return; }
+                Ok(None) => {}
+                Err(err) => { self.fail_kms(&err); return; }
+            }
+        }
+        // The main dispatch callback schedules only ready dirty outputs.
+        // Do not immediately submit another flip from this event callback.
+    }
+
+    /// Drive a secondary output on its own refresh timer. Do not consume
     /// the primary's dirty bit or use another output's frame timestamps.
     pub fn render_virtual(&mut self, index: usize) {
         let cursor = self.cursor_surface();
@@ -285,7 +337,7 @@ impl State {
         let epoch = self.lock_epoch;
         let time = Duration::from(self.clock.now());
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        if !extra.dirty && !(pending && extra.lock_epoch != Some(epoch)) { return; }
+        if extra.backend.busy() || extra.backend.failed() || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
             output: &extra.output,
@@ -302,9 +354,13 @@ impl State {
             Ok(Some(states)) => {
                 render::update_primary_outputs(&scene, &states);
                 let mut feedback = render::take_presentation_feedback(&scene, &states);
-                let refresh = extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown);
-                feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
-                if pending { extra.lock_epoch = Some(epoch); }
+                if extra.backend.is_kms() {
+                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch) });
+                } else {
+                    let refresh = extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown);
+                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    if pending { extra.lock_epoch = Some(epoch); }
+                }
             }
             Ok(None) => {
                 // A pending lock requires an actually rendered protected
@@ -314,8 +370,7 @@ impl State {
             Err(err) => {
                 warn!(%err, "virtual output rendering failed");
                 // Never confirm a lock while an output might retain old content.
-                self.loop_signal.stop();
-                if let Backend::Headless(backend) = &mut self.backend { backend.mark_failed(); }
+                self.fail_kms(&err);
                 return;
             }
         }

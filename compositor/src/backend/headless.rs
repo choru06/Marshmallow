@@ -178,6 +178,18 @@ impl HeadlessBackend {
         self.vkms.as_ref().is_some_and(|vkms| vkms.timed_out(Instant::now()))
     }
 
+    pub(super) fn read_flip_events(&self) -> Result<Vec<smithay::reexports::drm::control::PageFlipEvent>, String> {
+        self.vkms.as_ref().ok_or("missing DRM device")?.read_flip_events().map_err(|err| err.to_string())
+    }
+
+    pub(super) fn matches_crtc(&self, event: &smithay::reexports::drm::control::PageFlipEvent) -> bool {
+        self.vkms.as_ref().is_some_and(|output| output.crtc() == event.crtc)
+    }
+
+    pub(super) fn complete_event(&mut self, event: &smithay::reexports::drm::control::PageFlipEvent) -> Result<Option<FlipCompletion>, String> {
+        self.vkms.as_mut().ok_or("missing DRM output")?.complete_event(event).map_err(|err| err.to_string())
+    }
+
     pub(super) fn receive_completion(&mut self) -> Result<Option<FlipCompletion>, String> {
         match self.vkms.as_mut() {
             Some(vkms) => vkms.receive_completion().map_err(|err| err.to_string()),
@@ -320,6 +332,26 @@ pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&
     let vkms = VkmsOutput::open(path, connector).map_err(|err| err.to_string())?;
     let (size, refresh) = vkms.mode();
     init_output(size, refresh, Some(vkms), gles, render_node, direct, None)
+}
+
+/// Actual multi-CRTC Wayland runtime on a dedicated VKMS device. Each
+/// output has its own Pixman target, scanout buffers and damage tracker,
+/// but all DRM events are consumed by the primary's single source.
+pub fn init_multi_vkms(path: &Path, names: &[String]) -> Result<(HeadlessBackend, Output, Vec<VirtualOutput>), String> {
+    let mut kms = VkmsOutput::open_multi_vkms(path, names).map_err(|err| err.to_string())?.into_iter();
+    let primary = kms.next().ok_or("missing primary KMS output")?;
+    let (size, refresh) = primary.mode();
+    let (backend, output) = init_named_output(size, refresh, Some(primary), false, None, false, None, Some("VKMS-1".into()))?;
+    let mut x = size.0;
+    let mut extra = Vec::new();
+    for (index, kms) in kms.enumerate() {
+        let (size, refresh) = kms.mode();
+        let (backend, output) = init_named_output(size, refresh, Some(kms), false, None, false, None, Some(format!("VKMS-{}", index+2)))?;
+        output.change_current_state(None, None, None, Some((x, 0).into()));
+        x = x.checked_add(size.0).ok_or("multi-output layout overflow")?;
+        extra.push(VirtualOutput { output, backend, lock_surface: None, dirty: true, lock_epoch: None });
+    }
+    Ok((backend, output, extra))
 }
 
 pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
@@ -468,6 +500,7 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
             }
         }
     }
+    let multi_kms = state.extra_outputs.iter().any(|extra| extra.backend.is_kms());
     let interval = backend.interval;
     if let Some(vkms) = &backend.vkms {
         if let Some(fd) = vkms.lease_event_fd()? {
@@ -490,15 +523,17 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
     // KMS is driven by completion events and still needs a watchdog.
     // Virtual outputs instead schedule one-shot timers only on demand.
     if backend.is_kms() {
-        handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
-            if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out()) {
+        let watchdog = if multi_kms { Duration::from_millis(100) } else { interval };
+        handle.insert_source(Timer::from_duration(watchdog), move |_, _, state| {
+            if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out())
+                || state.extra_outputs.iter().any(|extra| extra.backend.timed_out()) {
                 state.fail_kms("page flip completion timed out");
                 return TimeoutAction::Drop;
             }
-            if state.primary_dirty || state.needs_redraw {
+            if !multi_kms && (state.primary_dirty || state.needs_redraw) {
                 state.render_frame();
             }
-            TimeoutAction::ToDuration(interval)
+            TimeoutAction::ToDuration(watchdog)
         }).map_err(|err| err.to_string())?;
     }
     Ok(())
@@ -512,7 +547,8 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let now = Instant::now();
     let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
     if backend.failed() || backend.is_suspended() { return Ok(()); }
-    if !backend.is_kms() {
+    let multi_kms = state.extra_outputs.iter().any(|extra| extra.backend.is_kms());
+    if (!backend.is_kms() || multi_kms) && !backend.busy() {
         if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
             handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
                 let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
@@ -527,6 +563,7 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
+        if extra.backend.busy() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
             handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {

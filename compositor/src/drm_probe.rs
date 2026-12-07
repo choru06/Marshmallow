@@ -915,7 +915,6 @@ struct PendingFlip {
 /// description instead of a brand-new event queue. Discard all pre-existing
 /// bytes after the blocking initial modeset and before admitting new flips.
 /// Bound the drain so a malfunctioning device cannot hang the event loop.
-#[cfg(any(feature = "native-session", test))]
 fn drain_stale_events(mut read: impl FnMut() -> io::Result<usize>) -> io::Result<()> {
     for _ in 0..64 {
         match read() {
@@ -963,6 +962,66 @@ impl VkmsOutput {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
         Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
+    }
+
+    /// One DRM file description for the entire virtual display device.
+    /// All outputs are activated in a single atomic transaction; the
+    /// caller must register exactly one reader for the shared event queue.
+    pub fn open_multi_vkms(path: &Path, names: &[String]) -> io::Result<Vec<Self>> {
+        let device = ProbeDevice(File::options().read(true).write(true)
+            .custom_flags(OFlags::NONBLOCK.bits() as i32).open(path)?);
+        if !is_virtual_test_driver(device.get_driver()?.name()) {
+            return Err(invalid("live multi-output runtime is restricted to vkms"));
+        }
+        device.set_client_capability(ClientCapability::Atomic, true)?;
+        let plans = plan_multi(&device, names)?;
+        let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
+        let mut outputs = Vec::with_capacity(plans.len());
+        let mut blobs = Vec::new();
+        let mut disables = Vec::new();
+        let result = (|| {
+            let mut front = AtomicModeReq::new();
+            let mut back = AtomicModeReq::new();
+            for plan in plans {
+                let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
+                let mut output = Self {
+                    device: ProbeDevice(device.0.try_clone()?), plan,
+                    buffers: [None, None], front: 0, disable: None,
+                    last_flip: None, extended_sequence: 0, monotonic, pending: None,
+                    poisoned: false, lease: None,
+                    #[cfg(feature = "native-session")]
+                    seat_device: None,
+                    #[cfg(feature = "native-session")]
+                    gbm_allocator: None,
+                };
+                for slot in &mut output.buffers {
+                    *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
+                }
+                let plan = &output.plan;
+                let blob = device.create_property_blob(&plan.mode)?;
+                blobs.push(blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?);
+                let fb = |i: usize| output.buffers[i].as_ref().map(|b| b.fb).ok_or_else(|| invalid("missing scanout buffer"));
+                append_modeset(&device, &mut front, plan.connector, plan.crtc, plan.plane, size, fb(0)?, blob)?;
+                append_modeset(&device, &mut back, plan.connector, plan.crtc, plan.plane, size, fb(1)?, blob)?;
+                disables.push(disable_request(&device, plan.connector, plan.crtc, plan.plane)?);
+                outputs.push(output);
+            }
+            device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, front.clone())?;
+            device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, back)?;
+            device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, front)?;
+            // Arm cleanup immediately after a successful combined commit.
+            for (output, disable) in outputs.iter_mut().zip(disables) {
+                output.disable = Some(disable);
+            }
+            let mut bytes = [0u8; 1024];
+            drain_stale_events(|| (&device.0).read(&mut bytes))
+        })();
+        let mut cleanup = Ok(());
+        for blob in blobs {
+            cleanup = cleanup.and(device.destroy_property_blob(blob));
+        }
+        result.and(cleanup)?;
+        Ok(outputs)
     }
 
     pub fn open_leased(socket: &Path, name: &str) -> Result<Self, String> {
@@ -1264,45 +1323,61 @@ impl VkmsOutput {
     }
 
     fn receive_inner(&mut self) -> io::Result<Option<FlipCompletion>> {
+        let mut completion = None;
+        for event in self.read_flip_events()? {
+            if let Some(result) = self.complete_event(&event)? {
+                completion = Some(result);
+            }
+        }
+        Ok(completion)
+    }
+
+    /// Read the device-wide queue once. The caller dispatches by CRTC, not
+    /// by submission order or by the output that registered the fd.
+    pub fn read_flip_events(&self) -> io::Result<Vec<drm::control::PageFlipEvent>> {
+        if !self.session_active() { return Err(io::Error::other("native session inactive")); }
         let mut bytes = [0u8; 1024];
         let count = match (&self.device.0).read(&mut bytes) {
             Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "DRM event stream closed")),
             Ok(count) => count,
-            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
+            Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(Vec::new()),
             Err(err) => return Err(err),
         };
-        let events = drm::control::Events::with_event_buf(bytes, count);
-        let mut completion = None;
-        for event in events {
-            let Event::PageFlip(event) = event else { continue };
-            if event.crtc != self.plan.crtc {
-                continue;
-            }
-            let Some(pending) = self.pending else { continue };
-            let sequence = event.frame;
-            let timestamp = event.duration;
-            let extended = match self.last_flip {
-                Some((last, time)) if sequence_advanced(last, sequence) && (!self.monotonic || timestamp >= time) =>
-                    self.extended_sequence + u64::from(sequence.wrapping_sub(last)),
-                Some(_) => return Err(io::Error::other("stale VKMS completion")),
-                None => u64::from(sequence),
-            };
-            let fb = self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb;
-            if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(fb) {
-                return Err(io::Error::other("unexpected VKMS framebuffer after flip"));
-            }
-            self.pending = None;
-            self.last_flip = Some((sequence, timestamp));
-            self.extended_sequence = extended;
-            self.front = pending.buffer;
-            tracing::debug!(sequence, ?timestamp, "VKMS scene presented");
-            completion = Some(FlipCompletion {
-                sequence: extended,
-                monotonic_time: self.monotonic.then_some(timestamp),
-            });
-        }
-        Ok(completion)
+        Ok(drm::control::Events::with_event_buf(bytes, count).filter_map(|event| match event {
+            Event::PageFlip(event) => Some(event),
+            _ => None,
+        }).collect())
     }
+
+    pub fn crtc(&self) -> crtc::Handle {
+        self.plan.crtc
+    }
+
+    pub fn complete_event(&mut self, event: &drm::control::PageFlipEvent) -> io::Result<Option<FlipCompletion>> {
+        if event.crtc != self.plan.crtc { return Ok(None); }
+        if self.poisoned || !self.session_active() { return Err(io::Error::other("KMS output inactive")); }
+        let Some(pending) = self.pending else { return Ok(None); };
+        let sequence = event.frame;
+        let timestamp = event.duration;
+        let extended = match self.last_flip {
+            Some((last, time)) if sequence_advanced(last, sequence) && (!self.monotonic || timestamp >= time) =>
+                self.extended_sequence + u64::from(sequence.wrapping_sub(last)),
+            Some(_) => { self.poisoned = true; return Err(io::Error::other("stale KMS completion")); }
+            None => u64::from(sequence),
+        };
+        let fb = self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb;
+        if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(fb) {
+            self.poisoned = true;
+            return Err(io::Error::other("unexpected KMS framebuffer after flip"));
+        }
+        self.pending = None;
+        self.last_flip = Some((sequence, timestamp));
+        self.extended_sequence = extended;
+        self.front = pending.buffer;
+        tracing::debug!(crtc = ?self.plan.crtc, sequence, ?timestamp, "KMS scene presented");
+        Ok(Some(FlipCompletion { sequence: extended, monotonic_time: self.monotonic.then_some(timestamp) }))
+    }
+
 }
 
 impl Drop for VkmsOutput {

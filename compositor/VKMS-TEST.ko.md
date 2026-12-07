@@ -225,3 +225,23 @@ marshmallow-compositor --backend headless --no-autostart \
 ```
 
 기존 KMS completion/timeout watchdog 및 winit host redraw는 유지합니다. event loop 자체의 기존 16 ms dispatch timeout은 남아 있으므로 모든 idle wakeup이 제거되는 것은 아닙니다. 타이머의 시간 해상도, 렌더 비용 및 OS 스케줄링에 따라 실제 프레임 간격은 달라질 수 있습니다. 하드웨어 vblank 동기화, VRR, 물리 다중 출력 스케줄링 또는 정확한 GPU 성능 측정은 별도 작업입니다. 단위 테스트는 dirty coalescing, idle timer 미등록, 59.94/144/240 Hz 간격 및 stall 후 catch-up 방지를 검사합니다.
+
+## 실제 Wayland 다중 VKMS 출력 (실험적)
+
+```sh
+marshmallow-compositor --backend headless --no-autostart \
+  --vkms-multi-output /dev/dri/card1 Virtual-1,Virtual-2
+```
+
+`--vkms-multi-output`은 미사용 멀티 connector VKMS 장치에서만 동작합니다. 실제 물리 GPU는 거부합니다. 2~8개 연결된 connector에 대해 앞선 topology planner로 CRTC/plane을 선택하고, 각 출력의 두 dumb framebuffer 조합을 각각 하나의 Atomic TEST_ONLY로 검증한 뒤 하나의 blocking modeset으로 전체를 초기화합니다. 각 출력은 별도 wl_output, Pixman target, damage tracker, double buffer 및 refresh pacer를 사용합니다. 출력은 좌우로 배치합니다.
+
+모든 출력의 DRM fd는 동일 open file description을 공유하며 primary에서 등록한 하나의 event source만 읽습니다. 각 Page Flip의 CRTC를 기준으로 해당 출력의 pending framebuffer 및 presentation snapshot에 전달합니다. 완료 이전에는 해당 출력의 버퍼를 재사용하지 않습니다. 다른 출력이 pending 상태여도 독립적으로 렌더링할 수 있습니다. 잠금 요청은 모든 출력의 해당 lock epoch 보호 프레임의 실제 완료가 관측된 뒤에만 확정합니다. 각 출력의 timeout/렌더 오류는 전체 실행을 종료하며 정상 종료 시 출력별 disable을 수행합니다.
+
+```sh
+MARSHMALLOW_TEST_VKMS_DEVICE=/dev/dri/card1 \
+MARSHMALLOW_TEST_VKMS_CONNECTORS=Virtual-1,Virtual-2 \
+cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
+  multi_vkms_live_outputs_present_independently_and_lock -- --ignored --exact
+```
+
+실제 장치 시험은 두 wl_output의 layer surface, 양쪽 CRTC frame/presentation 완료 및 lock 확정을 확인합니다. 물리 GPU/GBM 다중 출력, 다중 GPU, runtime hotplug, output-specific window placement 및 direct client scanout은 아직 구현되지 않습니다. CPU readback/copy 경로이고 초기 32 MP/8 출력 제한을 유지합니다. 기본 CI는 이 실기기 시험을 실행하지 않습니다.

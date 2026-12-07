@@ -14,6 +14,7 @@ usage: marshmallow-compositor [options]
   --headless-output WxH@MILLIHZ  append a CPU virtual output to the right (repeatable)
   --screenshot-output INDEX  1-based output index (default 1)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
+  --vkms-multi-output PATH A,B[,C]  live Wayland outputs on idle multi-connector VKMS
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
@@ -52,6 +53,7 @@ pub struct Options {
     pub extra_outputs: Vec<((i32, i32), i32)>,
     pub screenshot_output: usize,
     pub vkms_output: Option<(PathBuf, String)>,
+    pub vkms_multi_output: Option<(PathBuf, Vec<String>)>,
     pub lease_output: Option<(PathBuf, String)>,
     pub native_output: Option<(PathBuf, String)>,
     pub native_gbm: bool,
@@ -78,6 +80,7 @@ impl Default for Options {
             extra_outputs: Vec::new(),
             screenshot_output: 1,
             vkms_output: None,
+            vkms_multi_output: None,
             lease_output: None,
             native_output: None,
             native_gbm: false,
@@ -197,6 +200,7 @@ where
             }
             "--screenshot-output" => options.screenshot_output = value(&arg)?.parse().map_err(|_| "invalid screenshot output index")?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--vkms-multi-output" => options.vkms_multi_output = Some((PathBuf::from(value(&arg)?), connectors(&value(&arg)?)?)),
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-gbm" => options.native_gbm = true,
@@ -271,7 +275,16 @@ where
             return Err("virtual outputs limited to 8 total and 32 megapixels".into());
         }
     }
-    if options.screenshot_output == 0 || options.screenshot_output > options.extra_outputs.len() + 1
+    if let Some((path, _)) = &options.vkms_multi_output {
+        if options.backend != BackendKind::Headless || options.autostart || options.headless_gles
+            || options.vkms_output.is_some() || options.native_output.is_some() || options.lease_output.is_some()
+            || !options.extra_outputs.is_empty() || !path.is_absolute()
+        {
+            return Err("--vkms-multi-output requires CPU headless --no-autostart, an absolute device path, and no other output options".into());
+        }
+    }
+    let output_count = options.vkms_multi_output.as_ref().map_or(options.extra_outputs.len() + 1, |(_, names)| names.len());
+    if options.screenshot_output == 0 || options.screenshot_output > output_count
         || (options.screenshot_output != 1 && options.screenshot.is_none()) {
         return Err("invalid screenshot output index or missing screenshot path".into());
     }
@@ -287,6 +300,19 @@ mod tests {
             Command::Run(options) => Ok(options),
             other => Err(format!("unexpected {other:?}")),
         }
+    }
+
+    #[test]
+    fn live_multi_vkms_is_opt_in_and_exclusive() {
+        let args = ["--backend", "headless", "--no-autostart", "--vkms-multi-output", "/dev/dri/card1", "Virtual-1,Virtual-2"];
+        assert_eq!(run(&args).unwrap().vkms_multi_output.unwrap().1.len(), 2);
+        assert!(run(&["--vkms-multi-output", "/dev/dri/card1", "Virtual-1,Virtual-2"]).is_err());
+        let mut conflict = args.to_vec();
+        conflict.extend(["--headless-output", "800x600@60000"]);
+        assert!(run(&conflict).is_err());
+        let mut capture = args.to_vec();
+        capture.extend(["--screenshot", "/tmp/output.png", "--screenshot-output", "2"]);
+        assert!(run(&capture).is_ok());
     }
 
     #[test]

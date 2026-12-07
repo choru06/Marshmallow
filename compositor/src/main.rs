@@ -134,6 +134,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<State> = Display::new()?;
 
     let mut winit_events = None;
+    let mut multi_outputs = Vec::new();
     #[cfg(feature = "native-session")]
     let mut native_events = None;
     let (backend, output) = match options.backend {
@@ -143,7 +144,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            if let Some((path, connector)) = &options.native_output {
+            if let Some((path, names)) = &options.vkms_multi_output {
+                let (backend, output, extra) = backend::headless::init_multi_vkms(path, names)?;
+                multi_outputs = extra;
+                (Backend::Headless(backend), output)
+            } else if let Some((path, connector)) = &options.native_output {
                 #[cfg(not(feature = "native-session"))]
                 {
                     let _ = (path, connector);
@@ -175,7 +180,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let extra_outputs = backend::headless::virtual_outputs(&output, &options.extra_outputs)?;
+    let extra_outputs = if multi_outputs.is_empty() { backend::headless::virtual_outputs(&output, &options.extra_outputs)? } else { multi_outputs };
     let mut state = State::new(InitParams {
         display,
         loop_handle: handle.clone(),

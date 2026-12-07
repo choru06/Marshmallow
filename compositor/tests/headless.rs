@@ -1058,3 +1058,49 @@ fn virtual_output_lock_is_black_without_its_own_surface() {
     drop(compositor);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+#[ignore = "requires an idle multi-connector VKMS device"]
+fn multi_vkms_live_outputs_present_independently_and_lock() {
+    let device = std::env::var("MARSHMALLOW_TEST_VKMS_DEVICE").expect("set VKMS device");
+    let connectors = std::env::var("MARSHMALLOW_TEST_VKMS_CONNECTORS").expect("set two comma-separated VKMS connectors");
+    assert_eq!(connectors.split(',').count(), 2);
+    let compositor = Compositor::start(&["--vkms-multi-output", &device, &connectors, "--exit-after", "12"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    wait_until(&mut queue, &mut client, "two live VKMS outputs", |c| c.output_names.len() == 2 && c.output_modes.len() == 2);
+    let mut bars = Vec::new();
+    for name in ["VKMS-1", "VKMS-2"] {
+        let id = *client.output_names.iter().find(|(_, value)| value.as_str() == name).expect("named VKMS output").0;
+        let output = client.outputs.iter().find(|output| output.id().protocol_id() == id).unwrap().clone();
+        let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+        let bar = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(
+            &surface, Some(&output), zwlr_layer_shell_v1::Layer::Top, name.into(), &qh, ());
+        bar.set_size(0, 40);
+        bar.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Right);
+        surface.commit();
+        wait_until(&mut queue, &mut client, "live output layer configure", |c| c.layer_configure.is_some());
+        let (serial,width,height) = client.layer_configure.take().unwrap();
+        bar.ack_configure(serial);
+        assert_eq!(height, 40);
+        bars.push((surface, bar, width as i32, height as i32));
+    }
+    // Each round requests feedback on both outputs. The next round is
+    // submitted only when both real KMS completions have been observed.
+    for round in 0..3 {
+        for (index, (surface, _, width, height)) in bars.iter().enumerate() {
+            let color = if (round + index) % 2 == 0 { 0xff_ff_00_00 } else { 0xff_00_ff_00 };
+            let buffer = client.buffer(&qh, *width, *height, color);
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, *width, *height);
+            let _callback = surface.frame(&qh, ());
+            let _feedback = Client::global(&client.presentation, "wp_presentation").feedback(surface, &qh, ());
+            surface.commit();
+        }
+        wait_until(&mut queue, &mut client, "both CRTC presentation completions", |c|
+            c.presentation_sequences.len() == (round+1)*2 && c.frame_callbacks == (round+1)*2);
+    }
+    let _lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "all live outputs locked", |c| c.locked);
+    compositor.wait();
+}
