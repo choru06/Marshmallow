@@ -9,6 +9,8 @@ Dialog {
     required property var host
     title: qsTr("계산 노트")
     modal: true
+    // Clicking outside must not dismiss the workspace; don't interrupt an IME.
+    closePolicy: editor.inputMethodComposing ? Popup.NoAutoClose : Popup.CloseOnEscape
     anchors.centerIn: parent
     width: Math.min(1000, parent.width - 16)
     height: Math.min(760, parent.height - 16)
@@ -200,7 +202,8 @@ Dialog {
             MallowButton {
                 theme: notebook.theme
                 objectName: "closeCalculationNotebook"
-                text: qsTr("계산기로 돌아가기")
+                text: notebook.availableWidth < 360 ? qsTr("계산기로") : qsTr("계산기로 돌아가기")
+                Accessible.name: qsTr("계산기로 돌아가기")
                 Layout.fillWidth: true
                 primary: true
                 enabled: !editor.inputMethodComposing

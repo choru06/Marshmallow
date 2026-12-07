@@ -147,11 +147,19 @@ MallowWindow {
                     heading: true
                     text: qsTr("계산기")
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
                 }
                 MallowLabel {
                     theme: root.theme
                     objectName: "copyFeedback"
                     visible: text.length > 0
+                    Layout.minimumWidth: 0
+                    Layout.preferredWidth: Math.min(implicitWidth, Math.max(48, scroll.availableWidth - 200))
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                    Accessible.name: text
                     text: root.copyStatus
                 }
                 MallowButton {
