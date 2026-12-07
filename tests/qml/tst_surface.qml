@@ -318,6 +318,28 @@ Item {
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
         }
+        function test_shadow_bands_fit_fixed_padding_at_every_elevation() {
+            const fixture = createTemporaryObject(shadowFixture, root);
+            const shadow = findChild(fixture, "fixtureShadow");
+            shadow.paddingDepth = 1;
+            const padding = shadow.padding;
+            shadow.sceneGraphEnabled = true;
+            tryVerify(() => findChild(shadow,"shadowGeometryLayer-0") !== null);
+            for (const depth of [0.25,0.55,1,1.35,1.5]) {
+                shadow.depth = depth;
+                compare(shadow.padding,padding);
+                for (let i=0; i<9; ++i) {
+                    const band = findChild(shadow,"shadowGeometryLayer-"+i);
+                    verify(band.x >= 0 && band.y >= 0);
+                    verify(band.x + band.width <= shadow.width + 0.01);
+                    verify(band.y + band.height <= shadow.height + 0.01);
+                    verify(band.opacity >= 0 && band.opacity <= 1);
+                }
+            }
+            shadow.sceneGraphEnabled = false;
+            tryVerify(() => findChild(shadow,"shadowRaster") !== null);
+            compare(shadow.padding,padding);
+        }
         function test_handle_closes_from_keyboard_and_assistive_press() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme});
             const spy = createTemporaryObject(handleSpy, root, {target: handle});
