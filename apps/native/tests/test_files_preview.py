@@ -61,7 +61,7 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
-        self.assertEqual(preview_kind('x.blend'), '')
+        self.assertEqual(preview_kind('x.blend'), 'blend')
 
     def test_text_3d_assets_preview_without_loading_references(self):
         for name, text in (
@@ -82,5 +82,5 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(result, {'kind': 'text', 'text': 'a' * (TEXT_LIMIT - 1), 'truncated': True})
                 with self.assertRaises(ValueError):
                     self.read('binary' + suffix, b'a\0b')
-        for suffix in ('.glb', '.usd', '.usdc', '.usdz', '.fbx'):
+        for suffix in ('.usd', '.usdc', '.usdz', '.fbx'):
             self.assertEqual(preview_kind('scene' + suffix), '')

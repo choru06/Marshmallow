@@ -87,14 +87,35 @@ Item {
     function sourceName(node) {
         return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
     }
+    readonly property var outputState: stateModel.audioState || liveVolume
+    readonly property bool nativeOutputSelection: !!outputState && outputState.outputSelectionAvailable === true
+    readonly property bool sinkSelectionBusy: !!outputState && outputState.sinkSelectionBusy === true
+    readonly property string sinkSelectionMessage: outputState ? outputState.sinkSelectionMessage || "" : ""
+    readonly property var outputChoices: nativeOutputSelection && Array.isArray(outputState.outputNodes)
+        ? outputState.outputNodes : []
+    property int outputChoiceRevision: 0
+    onOutputChoicesChanged: outputChoiceRevision++
+    readonly property var outputChoiceRows: outputChoices.map((node, index) => ({
+        id: node.id, name: node.description || node.nickname || node.name,
+        index: index, revision: outputChoiceRevision
+    }))
+    function outputChoiceNode(row) {
+        if (!row || !nativeOutputSelection || row.revision !== outputChoiceRevision
+                || !Number.isInteger(row.index) || row.index < 0 || row.index >= outputChoices.length) return null;
+        const node = outputChoices[row.index];
+        return node && node.id === row.id ? node : null;
+    }
     readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
-    readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
-    readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
+    readonly property var outputs: nativeOutputSelection ? outputChoiceRows
+        : hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
+    readonly property var activeSinkId: nativeOutputSelection ? outputState.defaultSink
+        : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
         ? liveVolume.defaultSink : device ? device.defaultSink : null
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
-    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+    readonly property var volumeTarget: sinkSelectionBusy ? null
+        : liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : activeSinkId ?? null
-    readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
+    readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0) || sinkSelectionMessage !== ""
     readonly property var wifi: (device && device.wifi) || null
     // "off" is the radio switched off in software; "blocked" is rfkill (airplane
     // mode or a hardware switch). Native radio events carry only enabled/name.
@@ -1967,6 +1988,7 @@ Item {
                 ToggleTile {
                     objectName: "muteToggle"
                     visible: controls.sound !== null
+                    enabled: !controls.sinkSelectionBusy
                     text: "음소거"
                     symbol: "audio-volume-high"
                     on: !!controls.sound && controls.sound.muted === true
@@ -2730,13 +2752,17 @@ Item {
                 LevelBar {
                     objectName: "volumeSlider"
                     theme: controls.theme
+                    enabled: !controls.sinkSelectionBusy
                     targetKey: controls.volumeTarget
                     Layout.fillWidth: true
                     visible: controls.sound !== null
                     label: controls.sound && controls.sound.muted ? "음량 · 음소거" : "음량"
                     symbol: "audio-volume-high"
                     level: controls.sound ? Math.min(100, controls.sound.value) : 0
-                    onSettled: level => controls.stateModel.runAction("volume", String(level))
+                    onSettled: level => {
+                        if (enabled && !controls.sinkSelectionBusy)
+                            controls.stateModel.runAction("volume", String(level));
+                    }
                 }
                 RowLayout {
                     objectName: "audioInputPrivacyStatus"
@@ -2786,14 +2812,15 @@ Item {
                         visible: controls.hasOutputs
                         text: "소리 출력"
                         label: "소리 출력 선택"
-                        note: (controls.activeOutput && controls.activeOutput.name) || "기본 출력"
+                        note: (controls.activeOutput && controls.activeOutput.name) || (controls.nativeOutputSelection ? "기본 출력 미확인" : "기본 출력")
+                        Accessible.description: note + (controls.sinkSelectionMessage ? " · " + controls.sinkSelectionMessage : "")
                         hasChevron: true
                         Accessible.expandable: true
                         Accessible.expanded: expanded
                         onClicked: {
                             expanded = !expanded;
                             if (expanded) sourcePicker.expanded = false;
-                            if (expanded && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
+                            if (expanded && !controls.nativeOutputSelection && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
                                 controls.stateModel.runAction("sinks", "");
                         }
                         onVisibleChanged: if (!visible) expanded = false
@@ -2815,6 +2842,12 @@ Item {
                         }
                     }
                 }
+                DrawerMessage {
+                    objectName: "audioOutputSelectionStatus"
+                    visible: controls.sinkSelectionMessage !== ""
+                    text: controls.sinkSelectionMessage
+                    Accessible.role: Accessible.StaticText
+                }
                 Reveal {
                     id: audioOutputDrawer
                     objectName: "audioOutputDrawer"
@@ -2826,7 +2859,7 @@ Item {
                         DrawerMessage {
                             visible: controls.outputs.length === 0
                             text: {
-                                if (controls.device && controls.device.sinks !== undefined) return "소리 출력 장치가 없습니다";
+                                if (controls.nativeOutputSelection || (controls.device && controls.device.sinks !== undefined)) return "소리 출력 장치가 없습니다";
                                 return controls.stateModel.actionMessage ? "소리 출력 장치를 불러오지 못했습니다"
                                                                          : "소리 출력 장치를 불러오는 중";
                             }
@@ -2838,11 +2871,23 @@ Item {
                                 required property var modelData
                                 objectName: "audioOutput_" + modelData.id
                                 text: modelData.name || "출력 장치 " + modelData.id
-                                current: modelData.id === controls.activeSinkId
+                                current: controls.nativeOutputSelection
+                                    ? !!controls.outputChoiceNode(modelData) && controls.outputChoiceNode(modelData) === controls.outputState.sink
+                                    : modelData.id === controls.activeSinkId
+                                enabled: !controls.sinkSelectionBusy
+                                    && (controls.nativeOutputSelection || modelData.revision !== undefined
+                                        ? !!controls.outputChoiceNode(modelData) : true)
                                 status: current ? "사용 중" : ""
                                 onClicked: {
+                                    if (controls.sinkSelectionBusy) return;
                                     const id = modelData.id;
                                     if (activeFocus) outputPicker.forceActiveFocus(focusReason);
+                                    // A vanished native provider must not turn a stale row into a CLI write.
+                                    if (controls.nativeOutputSelection || modelData.revision !== undefined) {
+                                        const node = controls.outputChoiceNode(modelData);
+                                        if (node) controls.outputState.selectOutputNode(node);
+                                        return;
+                                    }
                                     outputPicker.expanded = false;
                                     if (id === controls.activeSinkId) return;
                                     if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);

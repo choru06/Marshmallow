@@ -7,6 +7,7 @@
 //! way to quit.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
 };
@@ -17,7 +18,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::SnapSide, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{SnapSide, SnapZone}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +141,8 @@ struct RawConfig {
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
+    snap_zones: BTreeMap<String, Vec<u16>>,
+    #[serde(default)]
     autostart: Vec<Vec<String>>,
 }
 
@@ -176,13 +179,30 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
+    if raw.snap_zones.len() > 32 {
+        return Err(ConfigError::Toml("snap_zones accepts at most 32 named zones".into()));
+    }
+    let mut zones = BTreeMap::new();
+    for (name, bounds) in raw.snap_zones {
+        if name.is_empty() || name.len() > 32
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        {
+            return Err(ConfigError::Toml(format!("invalid snap zone name {name:?}")));
+        }
+        let zone = bounds.try_into().ok().and_then(SnapZone::new).ok_or_else(|| {
+            ConfigError::Toml(format!(
+                "invalid snap zone {name:?}: expected exactly four coordinates [left, top, right, bottom] in 0..=10000 with positive area"
+            ))
+        })?;
+        zones.insert(name, zone);
+    }
     let mut bindings = if raw.default_bindings {
         default_bindings()
     } else {
         Vec::new()
     };
     for raw_binding in raw.binding {
-        let binding = parse_binding(&raw_binding)?;
+        let binding = parse_binding(&raw_binding, &zones)?;
         // A user binding replaces any default on the same key combination.
         bindings.retain(|existing| existing.combo != binding.combo);
         bindings.push(binding);
@@ -201,7 +221,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     })
 }
 
-fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
+fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
     let error = |reason: &str| ConfigError::Binding {
         keys: raw.keys.clone(),
         reason: reason.to_owned(),
@@ -234,7 +254,11 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         other => {
             let target = |suffix: &str| suffix.parse::<u8>().ok()
                 .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
-            if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
+            if let Some(name) = other.strip_prefix("snap-zone-") {
+                let zone = zones.get(name).copied()
+                    .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
+                Action::Snap(SnapSide::Zone(zone))
+            } else if let Some(number) = other.strip_prefix("workspace-").and_then(target) {
                 Action::SwitchWorkspace(number)
             } else if let Some(number) = other.strip_prefix("move-to-workspace-").and_then(target) {
                 Action::MoveToWorkspace(number)
@@ -353,6 +377,47 @@ mod tests {
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
         find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn named_custom_zones_are_opt_in_and_keep_existing_bindings() {
+        let config = parse(r#"
+            [snap_zones]
+            main = [0, 0, 7000, 10000]
+            reference = [7000, 5000, 10000, 10000]
+            [[binding]]
+            keys = "Super+Alt+1"
+            action = "snap-zone-main"
+            [[binding]]
+            keys = "Super+Alt+2"
+            action = "snap-zone-reference"
+        "#).unwrap();
+        assert_eq!(action_for(&config, "Super+Alt+1"),
+            Some(Action::Snap(SnapSide::Zone(SnapZone::new([0, 0, 7000, 10000]).unwrap()))));
+        assert_eq!(action_for(&config, "Super+Alt+2"),
+            Some(Action::Snap(SnapSide::Zone(SnapZone::new([7000, 5000, 10000, 10000]).unwrap()))));
+        assert_eq!(action_for(&config, "Super+Left"), Some(Action::Snap(SnapSide::Left)));
+        assert_eq!(action_for(&config, "Super+1"), Some(Action::SwitchWorkspace(1)));
+        assert_eq!(action_for(&Config::default(), "Super+Alt+1"), None);
+        assert!(parse("[[binding]]\nkeys = \"Super+Alt+1\"\naction = \"snap-zone-missing\"").is_err());
+    }
+
+    #[test]
+    fn custom_zone_config_rejects_bad_or_oversized_tables() {
+        for text in [
+            "[snap_zones]\nmain = [0, 0, 0, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10001, 10000]",
+            "[snap_zones]\nmain = [-1, 0, 10000, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000, 10000, 0]",
+            "[snap_zones]\nmain = [0, 0, 10000.0, 10000]",
+            "[snap_zones]\n\"bad name\" = [0, 0, 10000, 10000]",
+            "[snap_zones]\nmain = [0, 0, 10000, 10000]\nmain = [0, 0, 5000, 5000]",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        let oversized = (0..33).map(|i| format!("zone{i} = [0, 0, 10000, 10000]\n")).collect::<String>();
+        assert!(parse(&format!("[snap_zones]\n{oversized}")).is_err());
     }
 
     #[test]

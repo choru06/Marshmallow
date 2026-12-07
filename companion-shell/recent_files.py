@@ -134,12 +134,12 @@ def initial_rank(name, text, terms):
     return 6 if initials.startswith(shorthand[0]) else 7
 
 
-def search_rank(target, terms, phrase):
+def search_rank(target, terms, phrase, *, allow_initials=True):
     """Prefer file names over containing folders, without changing file identity."""
     name = ' '.join(unicodedata.normalize('NFKC', target.name).casefold().split())
-    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if name == phrase:
         return 0
+    stem = ' '.join(unicodedata.normalize('NFKC', target.stem).casefold().split())
     if stem == phrase:
         return 1
     if name.startswith(phrase):
@@ -150,7 +150,7 @@ def search_rank(target, terms, phrase):
     if all(term in text for term in terms):
         return 4
     # Direct name/path matches always outrank shorthand recovery.
-    return initial_rank(name, text, terms)
+    return initial_rank(name, text, terms) if allow_initials else None
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):
@@ -168,11 +168,12 @@ def entries(path, query=None, *, properties_key=None, include_properties=False):
     # Rank only explicit searches, before applying the result limit. The
     # normal recent list (including metadata) retains its existing ordering.
     phrase = ' '.join(terms)
+    allow_initials = any(initial_query(term) for term in terms)
     candidates = []
     for target, visited in records.items():
         if target in private:
             continue
-        rank = search_rank(target, terms, phrase) if terms else 0
+        rank = search_rank(target, terms, phrase, allow_initials=allow_initials) if terms else 0
         if rank is not None:
             candidates.append((rank, -visited, str(target), target))
     rows = []
