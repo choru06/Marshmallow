@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import stat
 import sys
 import unicodedata
@@ -219,47 +220,65 @@ def search_all(values, query):
         if str(checked_path(value)) != value or value in roots:
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
-    # One shared budget, round-robin among roots that still have entries.
-    # Empty, exhausted and unavailable roots cannot consume another root's
-    # allowance. Retain each iterator rather than reopening/rescanning it.
+    # Each suspended scan holds a pinned root, a directory FD and a
+    # scandir FD. Reserve room for transient ancestor opens and other FDs.
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    batch_size = SEARCH_ROOTS
+    if soft != resource.RLIM_INFINITY:
+        try:
+            used = len(os.listdir('/proc/self/fd'))
+            batch_size = max(1, min(batch_size, (soft - used - 2) // 3))
+        except OSError:
+            batch_size = 1
+
+    # One shared budget, round-robin among active roots. On a constrained
+    # process only, reserve a proportional share for later batches instead
+    # of exhausting descriptors while opening all roots at once.
     best = {}
     limited, skipped, failed = len(roots) > SEARCH_SCAN, 0, 0
-    with ExitStack() as stack:
-        scans = {}
-        active = deque()
-        for root in roots[:SEARCH_SCAN]:
-            try:
-                scan = stack.enter_context(FolderScan(root, terms, extension))
-            except FolderError:
-                failed += 1
-                limited = True
-                continue
-            scans[root] = scan
-            if scan.pending:
-                active.append(root)
-        for _ in range(SEARCH_SCAN):
-            if not active:
-                break
-            root = active.popleft()
-            scan = scans[root]
-            try:
-                scan.advance()
-            except FolderError:
-                failed += 1
-                limited = True
-                del scans[root]
-                continue
-            if scan.pending:
-                active.append(root)
-        for root, scan in scans.items():
-            limited |= scan.limited or scan.pending
-            skipped += scan.skipped
-            for rank, name, path, kind in scan.matches:
-                # Keep the best actual match and its originating registered root.
-                # On equal relevance prefer the narrower explicitly saved scope.
-                candidate = (rank, name, path, kind, -len(root), root)
-                if path not in best or candidate < best[path]:
-                    best[path] = candidate
+    eligible = roots[:SEARCH_SCAN]
+    spent = 0
+    for offset in range(0, len(eligible), batch_size):
+        batch = eligible[offset:offset + batch_size]
+        remaining = len(eligible) - offset
+        budget = ((SEARCH_SCAN - spent) * len(batch) + remaining - 1) // remaining
+        with ExitStack() as stack:
+            scans = {}
+            active = deque()
+            for root in batch:
+                try:
+                    scan = stack.enter_context(FolderScan(root, terms, extension))
+                except FolderError:
+                    failed += 1
+                    limited = True
+                    continue
+                scans[root] = scan
+                if scan.pending:
+                    active.append(root)
+            for _ in range(budget):
+                if not active:
+                    break
+                root = active.popleft()
+                scan = scans[root]
+                spent += 1
+                try:
+                    scan.advance()
+                except FolderError:
+                    failed += 1
+                    limited = True
+                    del scans[root]
+                    continue
+                if scan.pending:
+                    active.append(root)
+            for root, scan in scans.items():
+                limited |= scan.limited or scan.pending
+                skipped += scan.skipped
+                for rank, name, path, kind in scan.matches:
+                    # Keep the best actual match and its originating registered root.
+                    # On equal relevance prefer the narrower explicitly saved scope.
+                    candidate = (rank, name, path, kind, -len(root), root)
+                    if path not in best or candidate < best[path]:
+                        best[path] = candidate
     matches = sorted(best.values())
     return {'rows': [{'path': path, 'kind': kind, 'root': root}
                      for _, _, path, kind, _, root in matches[:SEARCH_RESULTS]],

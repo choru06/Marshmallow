@@ -223,6 +223,78 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(value['failedRoots'], 2)
         self.assertTrue(value['limited'])
 
+    def test_all_search_adapts_to_low_descriptor_limit(self):
+        import os
+        import resource
+        from unittest.mock import patch
+        roots = []
+        hits = []
+        for index in range(20):
+            hit = self.make_file(f'root-{index:02}/assets/model.blend')
+            roots.append(str(hit.parent.parent))
+            hits.append(str(hit))
+        expected = favorites.search_all(roots, 'ext:blend')
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 32:
+            self.skipTest('requires a descriptor limit of at least 32')
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            for limit in (16, 32):
+                resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+                with self.subTest(limit=limit), patch.object(favorites, 'SEARCH_SCAN', 40):
+                    result = favorites.search_all(roots, 'ext:blend')
+                    self.assertEqual(result, expected)
+                    self.assertEqual(len(result['rows']), len(hits))
+                    self.assertFalse(result['limited'])
+                    self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+    def test_all_search_low_descriptor_limit_preserves_budget_and_later_roots(self):
+        import os
+        import resource
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        roots = []
+        for index in range(20):
+            for entry in range(4):
+                hit = self.make_file(f'root-{index:02}/model-{entry}.blend')
+            roots.append(str(hit.parent))
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 32:
+            self.skipTest('requires a descriptor limit of at least 32')
+        scan = os.scandir
+        inspected = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name = entry.name
+                self.entry = entry
+
+            def stat(self, *, follow_symlinks):
+                inspected.append(self.name)
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        @contextmanager
+        def tracked(fd):
+            with scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (32, hard))
+            with patch.object(favorites, 'SEARCH_SCAN', 40), patch.object(favorites.os, 'scandir', tracked):
+                result = favorites.search_all(roots, 'ext:blend')
+            self.assertEqual(len(inspected), 40)
+            self.assertEqual(len(result['rows']), 40)
+            self.assertTrue(result['limited'])
+            self.assertEqual(result['failedRoots'], 0)
+            self.assertEqual(result['skipped'], 0)
+            self.assertEqual({row['root'] for row in result['rows']}, set(roots))
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
     def test_all_search_rejects_invalid_root_lists_before_scanning(self):
         for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):
             with self.subTest(roots=roots), self.assertRaises(favorites.FolderError):
