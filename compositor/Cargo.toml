@@ -16,6 +16,7 @@ name = "marshmallow-compositor"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 png = "0.17"
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }

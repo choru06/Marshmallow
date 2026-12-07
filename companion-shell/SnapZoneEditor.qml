@@ -141,7 +141,7 @@ ToolPage {
             if (editor.operation==="slot-read") {
                 editor.rows=result.rows;
                 editor.select(-1);
-                editor.message="슬롯을 초안으로 불러왔어요. 프로필 저장 후 다시 시작하면 적용됩니다.";
+                editor.message="슬롯을 초안으로 불러왔어요. 프로필 저장 후 자체 컴포지터에서 적용됩니다.";
                 return;
             }
             editor.rows=result.rows;
@@ -149,7 +149,7 @@ ToolPage {
             editor.savedRows=JSON.stringify(result.rows);
             editor.ready=true;
             editor.select(-1);
-            editor.message=editor.operation==="save"?"저장했어요. 자체 컴포지터를 다시 시작하면 적용됩니다.":"프로필을 읽었어요.";
+            editor.message=editor.operation==="save"?"저장했어요. 자체 컴포지터의 다음 안전한 시점에 적용됩니다. 수동 설정이 우선해요.":"프로필을 읽었어요.";
         }
     }
     ToolLabel { theme: editor.theme; heading: true; text: "사용자 정의 창 배치" }

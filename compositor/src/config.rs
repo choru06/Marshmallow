@@ -236,10 +236,7 @@ struct ZoneProfile {
     snap_zones: BTreeMap<String, [u16; 4]>,
 }
 
-pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigError> {
-    if !config.snap_zones.is_empty() {
-        return Ok(());
-    }
+pub fn parse_zone_profile(text: &str) -> Result<BTreeMap<String, SnapZone>, ConfigError> {
     if text.len() > 8192 {
         return Err(ConfigError::Toml("zone profile exceeds 8192 bytes".into()));
     }
@@ -257,9 +254,14 @@ pub fn apply_zone_profile(config: &mut Config, text: &str) -> Result<(), ConfigE
         let zone = SnapZone::new(bounds).ok_or_else(|| ConfigError::Toml(format!("invalid zone profile bounds {name:?}")))?;
         zones.insert(name, zone);
     }
+    Ok(zones)
+}
+
+/// The caller must have selected editor-owned mode at startup. The main TOML
+/// and its keyboard bindings are not changed by a live profile update.
+pub fn replace_editor_zones(config: &mut Config, zones: BTreeMap<String, SnapZone>) {
     config.drag_snap_zones = !zones.is_empty();
     config.snap_zones = zones;
-    Ok(())
 }
 
 fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
@@ -421,28 +423,27 @@ mod tests {
     }
 
     #[test]
-    fn editor_profile_is_atomic_and_preserves_main_config_priority() {
-        let text = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
+    fn editor_profile_replacement_preserves_other_config_and_rejects_invalid_input() {
+        let first = "version = 1\n[snap_zones]\nmain = [0, 0, 7000, 10000]\n";
+        let second = "version = 1\n[snap_zones]\nother = [5000, 0, 10000, 10000]\n";
         let mut config = parse("drag_snap = false").unwrap();
         let original = config.bindings.clone();
-        apply_zone_profile(&mut config, text).unwrap();
+        replace_editor_zones(&mut config, parse_zone_profile(first).unwrap());
         assert!(config.drag_snap_zones);
         assert!(!config.drag_snap);
-        assert_eq!(config.bindings, original);
         assert_eq!(config.snap_zones.get("main").copied(), SnapZone::new([0, 0, 7000, 10000]));
-        let mut manual = parse("[snap_zones]\nmanual = [0, 0, 10000, 10000]").unwrap();
-        let before = manual.clone();
-        apply_zone_profile(&mut manual, text).unwrap();
-        assert_eq!(manual, before);
-        let mut empty = Config::default();
-        let before = empty.clone();
+        replace_editor_zones(&mut config, parse_zone_profile(second).unwrap());
+        assert!(!config.snap_zones.contains_key("main"));
+        assert!(config.snap_zones.contains_key("other"));
         for bad in ["version = 2\n[snap_zones]", "version = 1\n[snap_zones]\nbad = [0,0,0,1]",
                     "version = 1\nextra = true\n[snap_zones]"] {
-            assert!(apply_zone_profile(&mut empty, bad).is_err());
-            assert_eq!(empty, before);
+            assert!(parse_zone_profile(bad).is_err());
         }
-        apply_zone_profile(&mut empty, "version = 1\n[snap_zones]\n").unwrap();
-        assert_eq!(empty, before);
+        replace_editor_zones(&mut config, parse_zone_profile("version = 1\n[snap_zones]\n").unwrap());
+        assert!(!config.drag_snap_zones);
+        assert!(config.snap_zones.is_empty());
+        assert!(!config.drag_snap);
+        assert_eq!(config.bindings, original);
     }
 
     #[test]
