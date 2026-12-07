@@ -118,3 +118,104 @@ test("deadline uses the latest observed default rather than reporting an already
     assert.equal(f.state.outputRequest, null);
     assert.equal(f.state.outputMessage, "");
 });
+
+/* The quick picker uses the shared VolumeState, not the detail panel.
+ * Exercise its actual QML methods with a controllable provider and timer. */
+function quickOutputFixture(quickSource) {
+    const first = node(101), second = node(102);
+    const Pipewire = {ready:true, defaultAudioSink:first, nodes:{values:[first,second]},
+        preferredDefaultAudioSink:null};
+    const state = {Pipewire, outputSelectionBusy:false, pendingSink:null, outputSelectionMessage:"",
+        outputChoiceRevision:1, outputSelectionDeadline:{running:false,
+            restart(){ this.running=true; }, stop(){ this.running=false; }}};
+    Object.defineProperties(state,{
+        sink:{get:()=>Pipewire.defaultAudioSink},
+        sinkReady:{get:()=>!!Pipewire.defaultAudioSink},
+        outputNodes:{get:()=>Pipewire.ready ? Pipewire.nodes.values : []},
+        outputChoicesAvailable:{get:()=>Pipewire.ready},
+        sourceReady:{get:()=>false}
+    });
+    const starts = [...quickSource.matchAll(/^    function (\w+)\(/gm)];
+    const bodies = starts.map(match => {
+        const start=match.index, lineEnd=quickSource.indexOf("\n",start);
+        const end=quickSource.slice(start,lineEnd).trimEnd().endsWith("}") ? lineEnd
+            : quickSource.indexOf("\n    }",start)+6;
+        return quickSource.slice(start,end);
+    });
+    Object.assign(state,new Function("state","with (state) {\n"+bodies.join("\n")
+        +"\nreturn {"+starts.map(m=>m[1]).join(",")+"}; }")(state));
+    return {state,Pipewire,first,second,row:{native:true,id:102,index:1,revision:1}};
+}
+
+function quickOutputTests(quickSource) {
+    test("quick output choice waits for observed identity, blocks concurrent output edits, and tolerates temporary null", () => {
+        const f=quickOutputFixture(quickSource), s=f.state;
+        assert.equal(s.selectSinkChoice(f.row),true);
+        assert.equal(f.Pipewire.preferredDefaultAudioSink,f.second);
+        assert.equal(s.outputSelectionBusy,true);
+        assert.equal(s.outputSelectionDeadline.running,true);
+        assert.equal(s.sink,f.first);
+        assert.equal(s.requestSound("volume","80"),null);
+        assert.equal(s.requestSound("sound","mute"),null);
+        assert.equal(f.first.audio.volume,0.5);
+        assert.equal(f.first.audio.muted,false);
+        assert.equal(s.selectSink(f.first.id),false);
+        f.Pipewire.defaultAudioSink=null;
+        s.observeOutputSelection();
+        assert.equal(s.outputSelectionBusy,true);
+        f.Pipewire.defaultAudioSink=f.second;
+        s.observeOutputSelection();
+        assert.equal(s.outputSelectionBusy,false);
+        assert.equal(s.outputSelectionMessage,"");
+        assert.equal(s.outputSelectionDeadline.running,false);
+        assert.equal(s.requestSound("volume","80").node,f.second);
+    });
+
+    test("quick output rejects a stale row and a recycled device cannot confirm the old choice", () => {
+        const f=quickOutputFixture(quickSource), s=f.state;
+        assert.equal(s.selectSinkChoice(f.row),true);
+        const replacement=node(102);
+        f.Pipewire.nodes.values=[f.first,replacement];
+        s.outputChoiceRevision++;
+        f.Pipewire.defaultAudioSink=replacement;
+        s.observeOutputSelection();
+        assert.equal(s.outputSelectionBusy,false);
+        assert.ok(s.outputSelectionMessage.includes("사라"));
+        f.Pipewire.preferredDefaultAudioSink=null;
+        assert.equal(s.selectSinkChoice(f.row),false);
+        assert.equal(f.Pipewire.preferredDefaultAudioSink,null);
+        assert.equal(s.selectSinkChoice({...f.row,revision:2}),true);
+        assert.equal(f.Pipewire.preferredDefaultAudioSink,null,"already current: no write");
+    });
+
+    test("quick output timeout, loss of provider and write exception remain visible and retryable", () => {
+        const f=quickOutputFixture(quickSource),s=f.state;
+        assert.equal(s.selectSinkChoice(f.row),true);
+        s.expireOutputSelection();
+        assert.equal(s.outputSelectionBusy,false);
+        assert.ok(s.outputSelectionMessage.includes("확인"));
+        assert.equal(s.sink,f.first);
+        assert.equal(s.selectSinkChoice(f.row),true);
+        f.Pipewire.ready=false;
+        s.observeOutputSelection();
+        assert.equal(s.outputSelectionBusy,false);
+        assert.ok(s.outputSelectionMessage.includes("사라"));
+        f.Pipewire.ready=true;
+        Object.defineProperty(f.Pipewire,"preferredDefaultAudioSink",{set(){throw Error("gone");}});
+        assert.equal(s.selectSinkChoice(f.row),false);
+        assert.equal(s.outputSelectionBusy,false);
+        assert.ok(s.outputSelectionMessage.includes("실패"));
+    });
+
+    test("quick output can choose a real listed device without an existing default", () => {
+        const f=quickOutputFixture(quickSource), s=f.state;
+        f.Pipewire.defaultAudioSink=null;
+        assert.equal(s.selectSinkChoice(f.row),true);
+        assert.equal(s.outputSelectionBusy,true);
+        f.Pipewire.defaultAudioSink=f.second;
+        s.expireOutputSelection();
+        assert.equal(s.outputSelectionMessage,"");
+        assert.equal(s.outputSelectionBusy,false);
+    });
+}
+quickOutputTests(fs.readFileSync(path.join(__dirname, "../companion-shell/VolumeState.qml"), "utf8"));

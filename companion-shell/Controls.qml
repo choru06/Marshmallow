@@ -87,14 +87,21 @@ Item {
     function sourceName(node) {
         return node ? String(node.description || node.nickname || node.name || ("입력 장치 " + node.id)) : "";
     }
-    readonly property bool hasLiveOutputs: !!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0
-    readonly property var outputs: hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
-    readonly property var activeSinkId: liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
+    // audioState remains available during a temporary missing default sink.
+    readonly property var outputState: stateModel.audioState || liveVolume
+    readonly property bool nativeOutputChoices: !!outputState && outputState.outputChoicesAvailable === true
+    readonly property bool outputSelectionBusy: !!outputState && outputState.outputSelectionBusy === true
+    readonly property string outputSelectionMessage: outputState?.outputSelectionMessage || ""
+    readonly property bool hasLiveOutputs: nativeOutputChoices || (!!liveVolume && Array.isArray(liveVolume.outputs) && liveVolume.outputs.length > 0)
+    readonly property var outputs: nativeOutputChoices ? outputState.outputChoiceRows
+        : hasLiveOutputs ? liveVolume.outputs : device && Array.isArray(device.sinks) ? device.sinks : []
+    readonly property var activeSinkId: nativeOutputChoices ? outputState.sink?.id ?? null
+        : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
         ? liveVolume.defaultSink : device ? device.defaultSink : null
     readonly property var activeOutput: outputs.find(output => output.id === activeSinkId) || null
-    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+    readonly property var volumeTarget: outputSelectionBusy ? null : liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : activeSinkId ?? null
-    readonly property bool hasOutputs: outputs.length > 0 || (!!sound && sound.value >= 0)
+    readonly property bool hasOutputs: nativeOutputChoices || outputs.length > 0 || (!!sound && sound.value >= 0) || outputSelectionMessage !== ""
     readonly property var wifi: (device && device.wifi) || null
     // "off" is the radio switched off in software; "blocked" is rfkill (airplane
     // mode or a hardware switch). Native radio events carry only enabled/name.
@@ -1967,6 +1974,7 @@ Item {
                 ToggleTile {
                     objectName: "muteToggle"
                     visible: controls.sound !== null
+                    enabled: !controls.outputSelectionBusy
                     text: "음소거"
                     symbol: "audio-volume-high"
                     on: !!controls.sound && controls.sound.muted === true
@@ -2729,6 +2737,7 @@ Item {
                 }
                 LevelBar {
                     objectName: "volumeSlider"
+                    enabled: !controls.outputSelectionBusy
                     theme: controls.theme
                     targetKey: controls.volumeTarget
                     Layout.fillWidth: true
@@ -2786,14 +2795,15 @@ Item {
                         visible: controls.hasOutputs
                         text: "소리 출력"
                         label: "소리 출력 선택"
-                        note: (controls.activeOutput && controls.activeOutput.name) || "기본 출력"
+                        note: (controls.activeOutput && controls.activeOutput.name) || (controls.nativeOutputChoices ? "기본 출력 미확인" : "기본 출력")
+                        Accessible.description: note + (controls.outputSelectionBusy ? " · 출력 전환 중" : "")
                         hasChevron: true
                         Accessible.expandable: true
                         Accessible.expanded: expanded
                         onClicked: {
                             expanded = !expanded;
                             if (expanded) sourcePicker.expanded = false;
-                            if (expanded && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
+                            if (expanded && !controls.nativeOutputChoices && (!controls.hasLiveOutputs || !controls.liveVolume.sinkReady))
                                 controls.stateModel.runAction("sinks", "");
                         }
                         onVisibleChanged: if (!visible) expanded = false
@@ -2824,9 +2834,15 @@ Item {
                     Group {
                         theme: controls.theme
                         DrawerMessage {
+                            objectName: "audioOutputSelectionMessage"
+                            visible: controls.outputSelectionMessage !== ""
+                            text: controls.outputSelectionMessage
+                            Accessible.role: Accessible.StaticText
+                        }
+                        DrawerMessage {
                             visible: controls.outputs.length === 0
                             text: {
-                                if (controls.device && controls.device.sinks !== undefined) return "소리 출력 장치가 없습니다";
+                                if (controls.nativeOutputChoices || (controls.device && controls.device.sinks !== undefined)) return "소리 출력 장치가 없습니다";
                                 return controls.stateModel.actionMessage ? "소리 출력 장치를 불러오지 못했습니다"
                                                                          : "소리 출력 장치를 불러오는 중";
                             }
@@ -2838,15 +2854,33 @@ Item {
                                 required property var modelData
                                 objectName: "audioOutput_" + modelData.id
                                 text: modelData.name || "출력 장치 " + modelData.id
-                                current: modelData.id === controls.activeSinkId
-                                status: current ? "사용 중" : ""
+                                readonly property var liveNode: modelData.native === true && controls.nativeOutputChoices
+                                    ? controls.outputState.outputChoiceNode(modelData) : null
+                                current: modelData.native === true ? !!liveNode && liveNode === controls.outputState.sink
+                                    : modelData.id === controls.activeSinkId
+                                status: current ? "사용 중" : liveNode && liveNode === controls.outputState.pendingSink ? "바꾸는 중…" : ""
+                                enabled: !controls.outputSelectionBusy && (modelData.native !== true || !!liveNode)
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: current
                                 onClicked: {
+                                    if (!outputPicker.expanded) return;
+                                    if (modelData.native === true) {
+                                        if (controls.nativeOutputChoices && controls.outputState.selectSinkChoice(modelData))
+                                            outputPicker.forceActiveFocus(Qt.TabFocusReason);
+                                        return;
+                                    }
                                     const id = modelData.id;
                                     if (activeFocus) outputPicker.forceActiveFocus(focusReason);
                                     outputPicker.expanded = false;
                                     if (id === controls.activeSinkId) return;
                                     if (controls.liveVolume && controls.liveVolume.sinkReady) controls.liveVolume.selectSink(id);
                                     else controls.stateModel.runAction("set-sink", String(id));
+                                }
+                                Keys.onEscapePressed: event => {
+                                    event.accepted = true;
+                                    outputPicker.forceActiveFocus(Qt.TabFocusReason);
+                                    outputPicker.expanded = false;
                                 }
                             }
                         }

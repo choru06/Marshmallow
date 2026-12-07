@@ -1297,7 +1297,8 @@ Scope {
     property var actionQueue: []
     property var nativeRadioTokens: ({})
     readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
-    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+    readonly property bool outputSelectionBusy: audioState?.outputSelectionBusy === true
+    readonly property var volumeTarget: outputSelectionBusy ? null : liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
             ? liveVolume.defaultSink : (device?.defaultSink ?? null)
     onVolumeTargetChanged: {
@@ -1305,6 +1306,8 @@ Scope {
         // the gesture. Other queued actions must keep their order.
         if (Array.isArray(actionQueue)) actionQueue = actionQueue.filter(item => item[0] !== "volume");
     }
+    onOutputSelectionBusyChanged: if (outputSelectionBusy && Array.isArray(actionQueue))
+        actionQueue = actionQueue.filter(item => item[0] !== "volume" && item[0] !== "sound" && item[0] !== "set-sink");
     readonly property bool microphoneSelectionBusy: audioState?.sourceSelectionBusy === true
     readonly property var microphoneTarget: audioState?.sourceReady === true && !microphoneSelectionBusy
         ? audioState.source ?? null : null
@@ -1461,6 +1464,7 @@ Scope {
     }
     function runAction(verb, arg) {
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
+        if (outputSelectionBusy && ["volume", "sound", "set-sink"].includes(verb)) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";
             return;

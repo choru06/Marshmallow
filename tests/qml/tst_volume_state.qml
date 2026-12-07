@@ -22,6 +22,9 @@ Item {
     property var inputTwo: ({id: 52, isSink: false, isStream: false,
         name: "usb", description: "USB 마이크", audio: outputAudio, ready: true})
 
+    property var outputOne: ({id:61, isSink:true, isStream:false, name:"internal", audio:outputAudio, ready:true})
+    property var outputTwo: ({id:62, isSink:true, isStream:false, name:"hdmi", audio:inputAudio, ready:true})
+
     TestCase {
         name: "VolumeStateInput"
         function init() {
@@ -29,6 +32,7 @@ Item {
             Pipewire.ready = false;
             Pipewire.nodes = {values: []};
             Pipewire.preferredDefaultAudioSource = null;
+            Pipewire.preferredDefaultAudioSink = null;
             state.sourceSelectionDeadline.interval = 5000;
             Pipewire.defaultAudioSink = null;
             Pipewire.defaultAudioSource = null;
@@ -41,6 +45,7 @@ Item {
             Pipewire.ready = false;
             Pipewire.nodes = {values: []};
             Pipewire.preferredDefaultAudioSource = null;
+            Pipewire.preferredDefaultAudioSink = null;
             Pipewire.defaultAudioSink = null;
             Pipewire.defaultAudioSource = null;
             state.snapshot = null;
@@ -78,6 +83,7 @@ Item {
             tryCompare(state, "sourceSelectionBusy", false);
             verify(state.sourceSelectionMessage !== "");
             Pipewire.preferredDefaultAudioSource = null;
+            Pipewire.preferredDefaultAudioSink = null;
             verify(!state.selectSource(inputTwo));
             compare(Pipewire.preferredDefaultAudioSource, null);
             verify(state.selectSource(inputOne));
@@ -98,6 +104,28 @@ Item {
             tryCompare(state, "sourceSelectionBusy", false);
             compare(state.sourceNodes.length, 0);
             verify(state.sourceSelectionMessage !== "");
+        }
+        function test_quick_output_rows_follow_real_default_and_reject_stale_generation() {
+            Pipewire.ready = true;
+            Pipewire.nodes = {values:[outputOne,outputTwo]};
+            Pipewire.defaultAudioSink = outputOne;
+            tryCompare(state, "outputChoicesAvailable", true);
+            compare(state.outputChoiceRows.length,2);
+            const stale=state.outputChoiceRows[1];
+            verify(state.selectSinkChoice(stale));
+            compare(Pipewire.preferredDefaultAudioSink,outputTwo);
+            verify(state.outputSelectionBusy);
+            compare(state.requestSound("volume","80"),null);
+            compare(outputAudio.volume,0.7);
+            Pipewire.defaultAudioSink=null;
+            verify(state.outputSelectionBusy);
+            Pipewire.defaultAudioSink=outputTwo;
+            tryCompare(state,"outputSelectionBusy",false);
+            compare(state.outputSelectionMessage,"");
+            Pipewire.nodes={values:[outputOne,{id:62,isSink:true,isStream:false,audio:inputAudio}]};
+            tryVerify(()=>state.outputChoiceRows[1].revision !== stale.revision);
+            verify(!state.selectSinkChoice(stale));
+            verify(state.outputSelectionMessage !== "");
         }
         function test_source_only_and_muted_gain() {
             Pipewire.defaultAudioSource = {id: 41, ready: true, audio: inputAudio};
