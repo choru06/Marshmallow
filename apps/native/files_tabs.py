@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .files import filter_rows, index_names
+
 MAX_TABS = 8
 MAX_HISTORY = 100
 
@@ -21,10 +23,33 @@ class BrowserTab:
     hidden: bool = False
     grid: bool = False
     error: str = ''
+    _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
+    _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def path(self):
         return self.snapshot['path']
+
+    def visible_rows(self, order):
+        rows = self.snapshot['rows']
+        # File operations may replace the snapshot mapping while retaining
+        # read-only rows. Only a new row list invalidates the view caches.
+        if rows is not self._cache_rows:
+            self._ordered_rows.clear()
+            self._name_keys = None
+            self._cache_rows = rows
+        if order != 'name':
+            # Sorting is independent of the search and hidden-file filter.
+            # Cache only the two supported non-name orders for this snapshot.
+            if order not in self._ordered_rows:
+                self._ordered_rows[order] = filter_rows(rows, '', True, order)
+            rows = self._ordered_rows[order]
+        # Build only on the first nonempty search, not on ordinary navigation.
+        if self.query and self._name_keys is None:
+            self._name_keys = index_names(self.snapshot['rows'])
+        # Name mode filters without reordering the supplied rows.
+        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys)
 
     def commit(self, snapshot, action):
         previous = self.path
@@ -40,6 +65,9 @@ class BrowserTab:
         self.back = self.back[-MAX_HISTORY:]
         self.forward = self.forward[-MAX_HISTORY:]
         self.snapshot = snapshot
+        self._cache_rows = None
+        self._ordered_rows.clear()
+        self._name_keys = None
         self.error = ''
         return previous != self.path
 
