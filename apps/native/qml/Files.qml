@@ -197,6 +197,37 @@ MallowWindow {
                 contentHeight: Math.max(height, fitHeight * zoom)
                 interactive: previewImage.previewReady && zoom > 1
                     && (contentWidth > width || contentHeight > height)
+                activeFocusOnTab: previewImage.previewReady
+                Accessible.name: qsTr("이미지 확대 및 이동 영역")
+                Accessible.description: qsTr("플러스 또는 등호로 확대, 마이너스로 축소, 0으로 화면 맞춤, 방향키로 이동합니다.")
+                Keys.onPressed: event => { event.accepted = handlePreviewKey(event) }
+
+                function handlePreviewKey(event) {
+                    if (!previewImage.previewReady || !previewDialog.presentationRequested) return false
+                    const modifiers = event.modifiers & ~Qt.KeypadModifier
+                    const zoomIn = event.key === Qt.Key_Plus || event.key === Qt.Key_Equal
+                    // Shift is needed for '+' on many keyboard layouts.
+                    if (modifiers !== Qt.NoModifier && !(zoomIn && modifiers === Qt.ShiftModifier))
+                        return false
+                    if (zoomIn) setZoom(zoom + 0.5)
+                    else if (event.key === Qt.Key_Minus) setZoom(zoom - 0.5)
+                    else if (event.key === Qt.Key_0) resetZoom()
+                    else {
+                        let dx = 0
+                        let dy = 0
+                        const stepX = Math.max(48, width * 0.1)
+                        const stepY = Math.max(48, height * 0.1)
+                        if (event.key === Qt.Key_Left) dx = -stepX
+                        else if (event.key === Qt.Key_Right) dx = stepX
+                        else if (event.key === Qt.Key_Up) dy = -stepY
+                        else if (event.key === Qt.Key_Down) dy = stepY
+                        else return false
+                        cancelFlick()
+                        contentX = Math.max(0, Math.min(Math.max(0, contentWidth - width), contentX + dx))
+                        contentY = Math.max(0, Math.min(Math.max(0, contentHeight - height), contentY + dy))
+                    }
+                    return true
+                }
                 function setZoom(value) {
                     const next = Math.max(1, Math.min(4, value))
                     if (next === zoom || fitWidth <= 0 || fitHeight <= 0) return
@@ -217,6 +248,27 @@ MallowWindow {
                     zoom = 1
                     contentX = 0
                     contentY = 0
+                }
+                // Parent to the viewport, not its scrolling content, so
+                // the keyboard focus outline never pans or scales with the image.
+                Rectangle {
+                    parent: previewViewport
+                    objectName: "filesPreviewFocusRing"
+                    anchors.fill: parent
+                    z: 2
+                    visible: previewViewport.activeFocus && previewImage.previewReady
+                    color: "transparent"
+                    border.width: 2
+                    border.color: root.theme.accent
+                    Accessible.ignored: true
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        color: "transparent"
+                        border.width: 1
+                        border.color: root.theme.view
+                        Accessible.ignored: true
+                    }
                 }
                 Item {
                     id: imageSurface
