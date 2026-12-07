@@ -64,6 +64,9 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_files_places.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_tabs.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_cache_integration.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_open_compressed.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_glb_preview.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_3d_integration.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
