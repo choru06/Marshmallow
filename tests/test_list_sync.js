@@ -138,3 +138,43 @@ test('cold load and append-only updates insert at final tail positions', () => {
     assert.deepEqual(steps.map(s => [s.op, s.index, s.key]),
         [['remove', 1, undefined], ['insert', 2, 'c'], ['insert', 3, 'd']]);
 });
+
+
+test('interleaved insertions preserve backwards edit order and surviving rows', () => {
+    const current = ['a', 'obsolete', 'c', 'e'];
+    const next = ['x', 'a', 'b', 'c', 'd', 'e', 'z', 'b'];
+    const steps = Array.from(sync.keyedPatch(current, next));
+    assert.deepEqual(steps.map(s => [s.op, s.index, s.key]),
+        [['remove', 1, undefined], ['insert', 3, 'z'], ['insert', 2, 'd'],
+         ['insert', 1, 'b'], ['insert', 0, 'x']]);
+    const keys = Array.from({length: 5000}, (_, i) => String(i));
+    const original = keys.filter((_, i) => i % 2 === 0).map(key => ({key}));
+    const rows = original.slice();
+    for (const step of sync.keyedPatch(rows.map(row => row.key), keys)) {
+        assert.equal(step.op, 'insert');
+        rows.splice(step.index, 0, {key: step.key});
+    }
+    assert.deepEqual(rows.map(row => row.key), keys);
+    for (let i = 0; i < original.length; ++i)
+        assert.equal(rows[2 * i], original[i]);
+});
+
+test('large ordered removals and replacements need no moves', () => {
+    const current = Array.from({length: 5000}, (_, i) => String(i));
+    const next = current.map((key, i) => i % 2 ? key : 'new-' + i);
+    const steps = Array.from(sync.keyedPatch(current, next));
+    assert.equal(steps.length, 5000);
+    const rows = current.slice();
+    for (let i = 0; i < steps.length; ++i) {
+        const step = steps[i];
+        if (i < 2500) {
+            assert.equal(step.op, 'remove');
+            assert.equal(step.index, 4998 - 2 * i);
+            rows.splice(step.index, 1);
+        } else {
+            assert.equal(step.op, 'insert');
+            rows.splice(step.index, 0, step.key);
+        }
+    }
+    assert.deepEqual(rows, next);
+});

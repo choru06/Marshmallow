@@ -7,22 +7,40 @@
 // Steps that turn the rows of a keyed list model into `next`, keeping every
 // row whose key stays so views keep its delegate, scroll position and timers.
 function keyedPatch(current, next) {
-    const rows = Array.from(current);
-    const wanted = Array.from(new Set(next));
-    const wantedKeys = new Set(wanted);
+    const original = Array.from(current);
+    const wantedKeys = new Set(next);
+    const wanted = Array.from(wantedKeys);
     const steps = [];
-    for (let index = rows.length - 1; index >= 0; --index) {
-        if (!wantedKeys.has(rows[index])) {
-            steps.push({op: "remove", index: index});
-            rows.splice(index, 1);
-        }
+    const rows = [];
+    // Compact survivors in one pass. Removal indices still refer to the
+    // original array and are emitted back-to-front, exactly as before.
+    for (let index = original.length - 1; index >= 0; --index) {
+        const key = original[index];
+        if (wantedKeys.has(key)) rows.push(key);
+        else steps.push({op: "remove", index: index});
     }
+    rows.reverse();
     // Fresh models and append-only updates need no LIS, anchor search or
     // array splicing. After removals, the surviving prefix may also qualify.
     // Insert in final order at the tail, not repeatedly at the head.
     if (rows.length <= wanted.length && rows.every((key, index) => key === wanted[index])) {
         for (let index = rows.length; index < wanted.length; ++index)
             steps.push({op: "insert", index: index, key: wanted[index]});
+        return steps;
+    }
+
+    // Interleaved insertions need no moves if all surviving rows are in
+    // target order. Count survivors instead of searching/splicing an array.
+    let survivor = 0;
+    for (const key of wanted)
+        if (survivor < rows.length && rows[survivor] === key) ++survivor;
+    if (survivor === rows.length) {
+        // Preserve the general algorithm's backwards insertion order:
+        // already-inserted rows are all to the right of this anchor.
+        for (let index = wanted.length - 1; index >= 0; --index) {
+            if (survivor > 0 && rows[survivor - 1] === wanted[index]) --survivor;
+            else steps.push({op: "insert", index: survivor, key: wanted[index]});
+        }
         return steps;
     }
 
