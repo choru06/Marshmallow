@@ -1016,6 +1016,25 @@ mod tests {
     }
 
     #[test]
+    fn rapid_page_retarget_preserves_apparent_geometry_before_resuming() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 6];
+        let first = viewport_plan(area, &limits, 0, 2).unwrap();
+        let second = viewport_plan(area, &limits, 2, 2).unwrap();
+        let third = viewport_plan(area, &limits, 4, 2).unwrap();
+        for offset in [0, 1, 137, 500, 1001] {
+            for new in [&first, &third] {
+                let delta = viewport_translation(&second, new, area.size.w).unwrap();
+                for (&old_side, &new_side) in second.iter().zip(new) {
+                    let before = ViewportClip::for_side_at_offset(area, Some(old_side), offset);
+                    let after = ViewportClip::for_side_at_offset(area, Some(new_side), offset + delta);
+                    assert_eq!(before, after);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn slide_clips_both_pages_and_never_leaks_beyond_usable_area() {
         let area = rect(-40, 20, 1001, 701);
         let limits = [SizeLimits::default(); 4];

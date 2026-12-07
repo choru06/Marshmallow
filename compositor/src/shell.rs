@@ -888,11 +888,12 @@ impl State {
             return;
         };
         let previous: Option<Vec<_>> = windows.iter().map(|window| with_extra(window, |extra| extra.placement.side())).collect();
+        let previous_offset = self.viewport_offset();
         let translation = if animate {
             previous.as_deref().and_then(|old| viewport_translation(old, &sides, self.usable_area().size.w))
         } else { None };
         if let Some(delta) = translation {
-            let initial = self.viewport_offset().checked_add(delta).unwrap_or(0);
+            let initial = previous_offset.checked_add(delta).unwrap_or(0);
             self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
             self.viewport_slide_tick = std::time::Instant::now();
         } else if previous.as_deref() != Some(sides.as_slice()) || !animate {
@@ -902,8 +903,8 @@ impl State {
         for (window, side) in windows.into_iter().zip(sides) {
             changed |= self.apply_snap(&window, side, None, false);
         }
-        if changed {
-            self.sync_space();
+        if changed { self.sync_space(); }
+        if changed || previous_offset != self.viewport_offset() {
             self.refresh_workspace_pointer();
         }
     }
