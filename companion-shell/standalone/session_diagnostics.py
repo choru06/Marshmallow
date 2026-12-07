@@ -101,20 +101,27 @@ def ownership(name, owner):
         return "unknown"
 
 
-def portal_versions(owner):
-    versions = dict.fromkeys(INTERFACES)
-    if not isinstance(owner, str):
-        return versions
+def portal_version(owner, name):
     # Use the unique bus name: if the service exits, do not activate a new one.
-    for name in INTERFACES:
-        try:
-            value = scalar(query(["get-property", owner, PORTAL_PATH,
-                                  "org.freedesktop.portal." + name, "version"]), "u")
-            if type(value) is int and 0 < value <= 2**32 - 1:
-                versions[name] = value
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    return versions
+    try:
+        value = scalar(query(["get-property", owner, PORTAL_PATH,
+                              "org.freedesktop.portal." + name, "version"]), "u")
+        if type(value) is int and 0 < value <= 2**32 - 1:
+            return value
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def portal_versions(owner):
+    if not isinstance(owner, str):
+        return dict.fromkeys(INTERFACES)
+    # These four independent reads share the original diagnostic deadline,
+    # including when called from the portal service's own worker.
+    with ThreadPoolExecutor(max_workers=len(INTERFACES)) as pool:
+        pending = {name: pool.submit(copy_context().run, portal_version, owner, name)
+                   for name in INTERFACES}
+        return {name: future.result() for name, future in pending.items()}
 
 
 FCITX = "org.fcitx.Fcitx5"
