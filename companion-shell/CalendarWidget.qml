@@ -534,6 +534,7 @@ FocusScope {
             id: ddayBar
             objectName: "calendarDdayConfirmation"
             theme: calendar.theme
+            focusFallback: monthButton
             visible: calendar.browsing && calendar.ddayAvailable
             message: !calendar.ddayTarget ? "" : calendar.ddayTarget.previous
                 ? calendar.ddayTarget.title + " 목표 날짜를 " + calendar.ddayTarget.previous + "에서 " + calendar.ddayTarget.next + "로 변경합니다."

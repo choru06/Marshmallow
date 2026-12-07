@@ -262,6 +262,7 @@ Group {
             id: clearBar
             objectName: "clipboardClearConfirmation"
             theme: card.theme
+            focusFallback: card.extras.recording && filter.visible && filter.enabled ? filter : recordingToggle
             visible: card.extras.recording
             confirmText: "지우기"
             message: !card.clearSnapshot ? "" : card.keepPins

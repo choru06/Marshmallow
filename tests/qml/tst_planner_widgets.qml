@@ -1017,6 +1017,25 @@ Item {
             compare(config.tasks.length, 2);
         }
 
+        function test_last_completed_task_invalidation_restores_safe_input() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
+                tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));
+            root.panel = "tasks";
+            const action = findChild(tasks, "taskClearCompleted");
+            const bar = findChild(tasks, "taskClearConfirmation");
+            tryVerify(() => action.visible && action.enabled);
+            entry.text = "새 할 일 초안";
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming && bar.cancelButton.activeFocus);
+            verify(secondScreen.toggle("a"));
+            tryVerify(() => !bar.confirming && !action.enabled);
+            tryVerify(() => entry.activeFocus);
+            compare(entry.text, "새 할 일 초안");
+            finishWrites();
+            compare(config.tasks.length, 2);
+        }
+
         function test_clear_completed_confirmation_and_failure_retry() {
             config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:false,
                 tasks:[{id:"a", text:"완료", done:true}, {id:"b", text:"진행", done:false}]}));

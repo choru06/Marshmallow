@@ -599,6 +599,7 @@ ColumnLayout {
         id: clearBar
         objectName: "taskClearConfirmation"
         theme: widget.theme
+        focusFallback: entry
         visible: widget.rowLimit === 0 && !widget.searchOpen && !widget.ordering && (tasks.completedCount > 0 || confirming)
         message: widget.bulkAction === "reopen"
             ? "완료한 할 일 " + widget.clearTarget.length + "개를 다시 진행 중으로 바꿉니다. 내용과 순서는 유지합니다."
