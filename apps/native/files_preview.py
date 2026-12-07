@@ -8,6 +8,7 @@ TEXT_LIMIT = 64 * 1024
 IMAGE_LIMIT = 16 * 1024 * 1024
 MAX_FULL_PIXELS = 4096 * 4096
 MAX_JPEG_EDGE = 8192
+MAX_PNG_EDGE = 8192
 MAX_PREVIEW_EDGE = 1024
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.log', '.csv', '.json', '.py',
                            '.js', '.qml', '.rs', '.toml', '.yaml', '.yml', '.ini', '.xml', '.html', '.css'})
@@ -100,13 +101,14 @@ def channel_png(pixels, width, height, mode):
             + chunk(b'IEND', b''))
 
 
-def image_preview_info(width, height, preview_width, preview_height, file_bytes, image_format, has_alpha):
+def image_preview_info(width, height, preview_width, preview_height, file_bytes, image_format, has_alpha, *, streamed_png=False):
     """Describe the verified input and the actual decoded preview separately."""
     from math import gcd
 
     if (any(type(value) is not int or value < 1 for value in
             (width, height, preview_width, preview_height, file_bytes))
-            or not preview_dimensions_allowed(width, height, image_format, True, True)
+            or not (preview_dimensions_allowed(width, height, image_format, True, True)
+                    or (streamed_png and image_format == 'png' and max(width, height) <= MAX_PNG_EDGE))
             or max(preview_width, preview_height) > MAX_PREVIEW_EDGE
             or file_bytes > IMAGE_LIMIT or image_format not in ('png', 'jpeg')
             or type(has_alpha) is not bool):
