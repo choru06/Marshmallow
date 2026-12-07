@@ -558,6 +558,72 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn viewport_three_columns_reflow_without_reconfiguring_unchanged_parked_tiles() {
+    let config = std::env::temp_dir().join(format!("mm-density-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "viewport_workspaces = [1]\nviewport_columns = 3\n").expect("write density config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+
+    fn commit_tile(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+        let (surface, serial) = client.xdg_configure.take().expect("density configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("density commit");
+    }
+
+    let mut windows = Vec::new();
+    for count in 1..=3 {
+        let (connection, mut queue, mut client) = compositor.connect();
+        let window = create_toplevel(&client, &queue.handle(), &format!("density-{count}"));
+        map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+        let expected_width = OUTPUT_SIZE.0 - OUTPUT_SIZE.0 * (count - 1) / count;
+        wait_until(&mut queue, &mut client, "new tile density", |c| {
+            c.toplevel_size == Some((expected_width, OUTPUT_SIZE.1))
+                && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+                && c.keyboard_focus.as_ref() == Some(&window.surface)
+        });
+        windows.push((connection, queue, client, window));
+        for (index, (_, queue, client, window)) in windows.iter_mut().enumerate() {
+            let index = index as i32;
+            let width = OUTPUT_SIZE.0 * (index + 1) / count - OUTPUT_SIZE.0 * index / count;
+            let size = (width, OUTPUT_SIZE.1);
+            wait_until(queue, client, "all tile widths", |c| c.toplevel_size == Some(size));
+            // The latest width is different from the previous layout's.
+            commit_tile(queue, client, window, size);
+        }
+    }
+    // Drain pending activation events, then observe the two non-focused
+    // tiles. Page relocation alone must not request a new size configure.
+    for (_, queue, client, _) in &mut windows {
+        queue.roundtrip(client).expect("drain density configure");
+        client.xdg_configure = None;
+    }
+    let (_fourth_connection, mut fourth_queue, mut fourth_client) = compositor.connect();
+    let fourth = create_toplevel(&fourth_client, &fourth_queue.handle(), "density-fourth");
+    map_toplevel(&mut fourth_queue, &mut fourth_client, &fourth, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut fourth_queue, &mut fourth_client, "single final page", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE)
+            && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+            && c.keyboard_focus.as_ref() == Some(&fourth.surface)
+    });
+    commit_tile(&mut fourth_queue, &mut fourth_client, &fourth, OUTPUT_SIZE);
+    for (_, queue, client, _) in windows.iter_mut().take(2) {
+        queue.roundtrip(client).expect("parked tile roundtrip");
+        assert!(client.xdg_configure.is_none(), "unchanged parked tile must not be reconfigured");
+    }
+    fourth.toplevel.set_minimized();
+    fourth_queue.roundtrip(&mut fourth_client).expect("minimize fourth");
+    let (_, queue, client, third) = &mut windows[2];
+    wait_until(queue, client, "return to three-column page", |c| {
+        c.keyboard_focus.as_ref() == Some(&third.surface)
+    });
+}
+
+#[test]
 fn viewport_parks_other_page_and_does_not_draw_oversized_buffers() {
     let dir = std::env::temp_dir().join(format!("mm-viewport-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::create_dir_all(&dir).expect("viewport test dir");
