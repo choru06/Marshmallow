@@ -119,7 +119,7 @@ impl PreviewTone {
 fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>, PreviewTone)> {
     let mut pieces = Vec::with_capacity(9);
     let (mut x, mut y, mut w, mut h) = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
-    if w <= 0 || h <= 0 {
+    if w <= 0 || h <= 0 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
         return pieces;
     }
     for tone in [PreviewTone::Dark, PreviewTone::Light] {
@@ -143,11 +143,30 @@ fn preview_pieces(rect: Rectangle<i32, Logical>) -> Vec<(Rectangle<i32, Logical>
     pieces
 }
 
+// Reject invalid coordinates rather than relying on saturating float casts
+// or overflowing i32 additions/subtractions in renderer geometry.
+fn checked_scaled_coordinate(value: i32, factor: f64) -> Option<i32> {
+    if !factor.is_finite() || factor <= 0.0 { return None; }
+    let physical = (f64::from(value) * factor).round();
+    if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&physical) { return None; }
+    Some(physical as i32)
+}
+
+fn checked_physical_point(point: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    Some((checked_scaled_coordinate(point.x, scale.x)?,
+        checked_scaled_coordinate(point.y, scale.y)?).into())
+}
+
 // Round absolute edges so neighbouring pieces meet at fractional scales.
-fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-    let start = rect.loc.to_physical_precise_round(scale);
-    let end = (rect.loc + rect.size.to_point()).to_physical_precise_round(scale);
-    Rectangle::new(start, (end - start).to_size())
+fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Option<Rectangle<i32, Physical>> {
+    if rect.size.w <= 0 || rect.size.h <= 0 { return None; }
+    let start = checked_physical_point(rect.loc, scale)?;
+    let end = checked_physical_point(
+        (rect.loc.x.checked_add(rect.size.w)?, rect.loc.y.checked_add(rect.size.h)?).into(), scale)?;
+    let w = end.x.checked_sub(start.x)?;
+    let h = end.y.checked_sub(start.y)?;
+    if w <= 0 || h <= 0 { return None; }
+    Some(Rectangle::new(start, (w, h).into()))
 }
 
 impl PreviewPaint {
@@ -155,10 +174,8 @@ impl PreviewPaint {
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
-            let geometry = preview_physical_rect(rect, scale);
-            (geometry.size.w > 0 && geometry.size.h > 0).then(|| {
-                SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into()
-            })
+            let geometry = preview_physical_rect(rect, scale)?;
+            Some(SolidColorRenderElement::new(id.clone(), geometry, CommitCounter::default(), tone.color(), Kind::Unspecified).into())
         }).collect()
     }
 }
@@ -214,10 +231,10 @@ where
     let Some(location) = space.element_location(window) else {
         return Vec::new();
     };
-    let render_location = location - window.geometry().loc;
+    let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
     window.render_elements::<Element<R>>(
         renderer,
-        render_location.to_physical_precise_round(scale),
+        render_location,
         scale,
         alpha,
     )
@@ -249,8 +266,7 @@ fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
     scale: Scale<f64>, opacity: f32, color: Color32F,
 ) where R::TextureId: 'static {
     if opacity <= 0.0 { return; }
-    let rect = preview_physical_rect(rect, scale);
-    if rect.size.w > 0 && rect.size.h > 0 {
+    if let Some(rect) = preview_physical_rect(rect, scale) {
         elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color * opacity, Kind::Unspecified).into());
     }
 }
@@ -263,7 +279,8 @@ fn append_skin<R>(
 ) -> bool where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
     if opacity <= 0.0 { return true; }
     let Some(bounds) = style.bounds(rect) else { return false; };
-    let loc = bounds.loc.to_physical_precise_round(scale).to_f64();
+    let Some(physical) = preview_physical_rect(bounds, scale) else { return false; };
+    let loc = physical.loc.to_f64();
     let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
     if let Some(Ok(element)) = paint.skins.with_buffer(slot, rect, style, raster_scale, |buffer, (w, h)|
         MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity),
@@ -361,15 +378,16 @@ impl WindowTransform {
 /// differ by one physical pixel on fractional-scale outputs.
 fn native_origin(location: Point<i32, Logical>, geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
     let local = local_window_origin(geometry, scale)?;
-    let root = Point::<i32, Logical>::from((
-        location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?,
-    )).to_physical_precise_round(scale);
+    let root = native_root(location, geometry, scale)?;
     Some((root.x.checked_sub(local.x)?, root.y.checked_sub(local.y)?).into())
 }
 
+fn native_root(location: Point<i32, Logical>, geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
+    checked_physical_point((location.x.checked_sub(geometry.x)?, location.y.checked_sub(geometry.y)?).into(), scale)
+}
+
 fn local_window_origin(geometry: Point<i32, Logical>, scale: Scale<f64>) -> Option<Point<i32, Physical>> {
-    Some(Point::<i32, Logical>::from((geometry.x.checked_neg()?, geometry.y.checked_neg()?))
-        .to_physical_precise_round(scale))
+    checked_physical_point((geometry.x.checked_neg()?, geometry.y.checked_neg()?).into(), scale)
 }
 
 fn native_transform(space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowTransform> {
@@ -411,8 +429,8 @@ impl WindowPose {
 }
 
 fn fitted_transform(window: &Window, target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64) -> Option<WindowTransform> {
-    let source = preview_physical_rect(Rectangle::new(Point::default(), window.geometry().size), scale);
-    let (factor, origin) = fit_thumbnail(source, preview_physical_rect(target, scale), reveal)?;
+    let source = preview_physical_rect(Rectangle::new(Point::default(), window.geometry().size), scale)?;
+    let (factor, origin) = fit_thumbnail(source, preview_physical_rect(target, scale)?, reveal)?;
     Some(WindowTransform { factor, origin })
 }
 
@@ -426,10 +444,10 @@ fn thumbnail_rect(card: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
 fn overview_pose(space: &Space<Window>, view: &crate::overview::Overview<Window>,
     entry: &crate::overview::Entry<Window>, target: Rectangle<i32, Logical>, area: Rectangle<i32, Logical>,
     scale: Scale<f64>) -> Option<WindowPose> {
-    let clip = preview_physical_rect(target, scale);
+    let clip = preview_physical_rect(target, scale)?;
     if view.entering && !entry.minimized && entry.workspace == view.active_workspace {
         if let Some(native) = native_transform(space, &entry.window, scale) {
-            let from = WindowPose { transform: native, clip: preview_physical_rect(area, scale) };
+            let from = WindowPose { transform: native, clip: preview_physical_rect(area, scale)? };
             let to = WindowPose { transform: fitted_transform(&entry.window, target, scale, 1.0)?, clip };
             return Some(from.mix(to, view.reveal));
         }
@@ -492,7 +510,7 @@ impl OverviewExit {
     fn pose(&self, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Option<WindowPose> {
         let from = self.snapshot.cards.iter().find(|card| &card.window == window)?.from;
         let to = WindowPose { transform: native_transform(space, window, scale)?,
-            clip: preview_physical_rect(self.area, scale) };
+            clip: preview_physical_rect(self.area, scale)? };
         Some(from.mix(to, self.progress))
     }
 }
@@ -550,8 +568,8 @@ fn append_thumbnail<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
     target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64, opacity: f32,
 ) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
-    if let Some(transform) = fitted_transform(window, target, scale, reveal) {
-        append_transformed(renderer, elements, window, transform, preview_physical_rect(target, scale), scale, opacity);
+    if let (Some(transform), Some(clip)) = (fitted_transform(window, target, scale, reveal), preview_physical_rect(target, scale)) {
+        append_transformed(renderer, elements, window, transform, clip, scale, opacity);
     }
 }
 
@@ -560,7 +578,8 @@ fn append_label<R>(
     slot: usize, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
 ) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
     if opacity <= 0.0 || rect.size.h < 22 || rect.size.w < 16 { return; }
-    let loc = rect.loc.to_physical_precise_round(scale).to_f64();
+    let Some(physical) = preview_physical_rect(rect, scale) else { return; };
+    let loc = physical.loc.to_f64();
     let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
     if let Some(Ok(element)) = paint.labels.with_buffer(slot, text, rect.size.w, raster_scale, |buffer|
         MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity), None, None, Kind::Unspecified)) {
@@ -1298,7 +1317,7 @@ mod tests {
                     let geometry: Point<i32, Logical> = (offset, -offset).into();
                     let origin = native_origin(location, geometry, scale).unwrap();
                     let local = local_window_origin(geometry, scale).unwrap();
-                    let expected = (location - geometry).to_physical_precise_round(scale);
+                    let expected: Point<i32, Physical> = (location - geometry).to_physical_precise_round(scale);
                     assert_eq!(origin + local, expected);
                 }
             }
@@ -1376,7 +1395,7 @@ mod tests {
         assert!(append_skin(&mut renderer, &mut third, &paint, 0, moved, normal, scale, 0.5));
         assert_eq!(first[0].id(), third[0].id());
         assert_eq!(third[0].alpha(), 0.5);
-        assert_eq!(third[0].geometry(scale), preview_physical_rect(moved, scale));
+        assert_eq!(Some(third[0].geometry(scale)), preview_physical_rect(moved, scale));
 
         let mut target: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888,
             size.to_logical(1).to_buffer(1, Transform::Normal)).unwrap();
@@ -1550,11 +1569,11 @@ mod tests {
         let paint = PreviewPaint::default();
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let scale = Scale::from(1.25);
-        let target = preview_physical_rect(rect, scale);
+        let target = preview_physical_rect(rect, scale).unwrap();
         // Round each rectangle's two edges consistently; adjacent parts share
         // an edge at any fractional scale.
         let pieces: Vec<_> = preview_pieces(rect).into_iter()
-            .map(|(piece, _)| preview_physical_rect(piece, scale)).collect();
+            .map(|(piece, _)| preview_physical_rect(piece, scale).unwrap()).collect();
         assert_eq!(pieces.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), target.size.w * target.size.h);
         for (i, a) in pieces.iter().enumerate() {
             assert!(a.loc.x >= target.loc.x && a.loc.y >= target.loc.y);
@@ -1566,6 +1585,27 @@ mod tests {
             }
         }
         assert_eq!(paint.ids.len(), 9);
+    }
+
+    #[test]
+    fn physical_preview_rejects_overflow_invalid_scales_and_collapsed_edges() {
+        let rect = Rectangle::new((10, -20).into(), (100, 80).into());
+        for factor in [f64::NAN, f64::INFINITY, 0.0, -1.0, f64::MAX] {
+            assert!(preview_physical_rect(rect, Scale::from(factor)).is_none());
+            assert!(checked_physical_point(rect.loc, Scale::from(factor)).is_none());
+        }
+        let overflow = Rectangle::new((i32::MAX - 5, 0).into(), (10, 10).into());
+        assert!(preview_physical_rect(overflow, Scale::from(1.0)).is_none());
+        assert!(preview_pieces(overflow).is_empty());
+        let too_wide = Rectangle::new((-1_000_000_000, 0).into(), (2_000_000_000, 10).into());
+        assert!(preview_physical_rect(too_wide, Scale::from(2.0)).is_none());
+        assert!(native_root((i32::MIN, 0).into(), (1, 0).into(), Scale::from(1.0)).is_none());
+        assert!(local_window_origin((i32::MAX, 0).into(), Scale::from(2.0)).is_none());
+        let tiny = Rectangle::new((0, 0).into(), (1, 1).into());
+        assert!(preview_physical_rect(tiny, Scale::from(0.1)).is_none());
+        let edge = Rectangle::new((i32::MAX - 1, i32::MIN).into(), (1, 1).into());
+        assert_eq!(preview_physical_rect(edge, Scale::from(1.0)),
+            Some(Rectangle::new((i32::MAX - 1, i32::MIN).into(), (1, 1).into())));
     }
 
     #[test]
