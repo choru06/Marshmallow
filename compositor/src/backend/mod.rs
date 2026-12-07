@@ -76,7 +76,7 @@ macro_rules! scene {
             dnd_icon: None,
             snap_preview: $state.snap_preview_rect().map(|rect| (rect, &$state.snap_preview_paint)),
             overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
-            overview_exit: $state.overview_exit.as_ref(),
+            overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
         }
     };
 }

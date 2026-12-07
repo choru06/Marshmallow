@@ -175,6 +175,7 @@ impl WindowText {
     }
 }
 
+#[derive(Clone)]
 pub struct Overview<T> {
     entries: Vec<Entry<T>>,
     // Authoritative active workspace at entry; browsing never mutates it.
@@ -653,17 +654,18 @@ impl State {
         }
     }
 
-    fn capture_overview_exit(&self) -> Vec<crate::render::ExitCard> {
-        if !self.config.overview_animations { return Vec::new(); }
-        self.overview.as_ref().map_or_else(Vec::new, |view|
-            crate::render::capture_exit_cards(&self.space, &self.output, view))
+    fn capture_overview_exit(&self) -> Option<crate::render::ExitSnapshot> {
+        if !self.config.overview_animations { return None; }
+        self.overview.as_ref().and_then(|view|
+            crate::render::capture_exit_snapshot(&self.space, &self.output, view))
     }
 
-    fn start_overview_exit(&mut self, cards: Vec<crate::render::ExitCard>) {
+    fn start_overview_exit(&mut self, snapshot: Option<crate::render::ExitSnapshot>) {
         if !self.overview_allowed() || self.overview.is_some() { return; }
-        self.overview_exit = crate::render::OverviewExit::new(
-            cards, self.output_geometry(), self.stack.active_workspace(),
-            self.stack.visible_bottom_to_top().cloned().collect(), Instant::now());
+        let Some(snapshot) = snapshot else { return; };
+        self.overview_exit = Some(crate::render::OverviewExit::new(
+            snapshot, self.output_geometry(), self.stack.active_workspace(),
+            self.stack.visible_bottom_to_top().cloned().collect(), Instant::now()));
         if self.overview_exit.is_some() { self.needs_redraw = true; }
     }
 
