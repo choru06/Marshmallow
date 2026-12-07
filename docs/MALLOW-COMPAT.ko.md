@@ -243,3 +243,7 @@ Darling(macOS CLI 등 일부) 및 기타 연구용 시스템은 실험 후보로
 - https://github.com/ValveSoftware/Proton (Steam Play용; upstream 기여 정책 존중)
 - https://github.com/AppImage/AppImageSpec
 - https://specifications.freedesktop.org/desktop-entry-spec/latest/
+
+## Phase 0.18 — 소프트웨어 TPM 2.0
+
+명시적 UEFI 요청에서만 swtpm foreground sidecar를 연결한다. `vm create-tpm PATH`로 기존 폴더를 덮어쓰지 않는 사용자 전용 0700 디렉터리를 만들고 `--tpm-state PATH`로 사용한다. 상태 파일은 허용된 swtpm 이름의 일반 파일로 제한하고, 공유/배타 flock 및 전체 실행 승인 스냅샷을 사용한다. VM 프로필 v3은 상태 디렉터리의 안정적인 identity를 저장하므로 정상 TPM 쓰기를 허용하되 폴더 교체는 거절한다. v1/v2 읽기 호환 유지. 시작 시에만 임시 private Unix socket을 생성하고 QEMU의 emulator/tpm-tis에 연결하며 소유한 sidecar만 종료한다. 물리 TPM, 네트워크, 자동 패키지 설치, Secure Boot 보장, EK 인증서 발급, 실제 OS 호환성 보장은 제공하지 않는다. TPM 상태를 NVRAM 및 디스크와 함께 백업한다. [QEMU TPM 문서](https://www.qemu.org/docs/master/specs/tpm.html), [swtpm 매뉴얼](https://manpages.debian.org/unstable/swtpm/swtpm.8.en.html).

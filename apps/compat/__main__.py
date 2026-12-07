@@ -15,6 +15,7 @@ from .setup import setup_report
 from .vm import VMRequest, create_disk, make_vm_plan, execute_vm, vm_status
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
+from .tpm import create_state
 
 
 def main(argv=None):
@@ -31,6 +32,8 @@ def main(argv=None):
     nvram = vm_sub.add_parser("create-vars", help="copy a trusted OVMF VARS template without overwrite")
     nvram.add_argument("template")
     nvram.add_argument("destination")
+    tpm = vm_sub.add_parser("create-tpm", help="create a new private software TPM state directory")
+    tpm.add_argument("path")
     vm_sub.add_parser("list", help="list saved VM profiles")
     for action in ("plan-saved", "run-saved", "remove"):
         vm_sub.add_parser(action).add_argument("profile_id")
@@ -47,6 +50,7 @@ def main(argv=None):
         guest.add_argument("--firmware", choices=("bios", "uefi"), default="bios")
         guest.add_argument("--firmware-code", default="")
         guest.add_argument("--firmware-vars", default="")
+        guest.add_argument("--tpm-state", default="", help="explicit private TPM 2.0 state folder (UEFI only)")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
@@ -101,6 +105,8 @@ def main(argv=None):
                 result = create_disk(args.path, args.size_gib)
             elif args.vm_action == "create-vars":
                 result = create_vars(args.template, args.destination)
+            elif args.vm_action == "create-tpm":
+                result = create_state(args.path)
             elif args.vm_action == "list":
                 result = VMProfiles().list()
             elif args.vm_action == "remove":
@@ -111,7 +117,7 @@ def main(argv=None):
                 else:
                     request = VMRequest(args.disk, args.iso, args.memory_mib,
                                         args.vcpus, args.accelerator, args.write_disk,
-                                        args.firmware, args.firmware_code, args.firmware_vars)
+                                        args.firmware, args.firmware_code, args.firmware_vars, args.tpm_state)
                     if args.vm_action == "save":
                         print(json.dumps(VMProfiles().add(args.name, request), ensure_ascii=False, indent=2))
                         return 0

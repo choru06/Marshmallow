@@ -12,6 +12,7 @@ from apps.compat.prefixes import PrefixManager
 from apps.compat.vm import VMRequest, make_vm_plan, vm_status, create_disk
 from apps.compat.vm_profiles import VMProfiles
 from apps.compat.firmware import create_vars
+from apps.compat.tpm import create_state
 from .compat_vm import start_vm
 import shlex
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
@@ -81,15 +82,20 @@ class CompatHost(AppHost):
             return vm_status(), VMProfiles().list()
         return self._submit("vm-status", diagnose)
 
+    @Slot(str, result=bool)
+    def createVMTpm(self, path):
+        return self._submit("vm-tpm", create_state, path)
+
     @Slot(str, str, result=bool)
     def createVMVars(self, template, destination):
         return self._submit("vm-vars", create_vars, template, destination)
 
     @Slot(str, str, str, int, int, str, bool, result=bool)
     @Slot(str, str, str, int, int, str, bool, str, str, str, result=bool)
+    @Slot(str, str, str, int, int, str, bool, str, str, str, str, result=bool)
     def saveVMProfile(self, name, disk, iso, memory, cpus, accelerator, writable,
-                      firmware="bios", code="", variables=""):
-        request = VMRequest(disk, iso, memory, cpus, accelerator, writable, firmware, code, variables)
+                      firmware="bios", code="", variables="", tpm=""):
+        request = VMRequest(disk, iso, memory, cpus, accelerator, writable, firmware, code, variables, tpm)
         def save():
             store = VMProfiles()
             store.add(name, request)
@@ -124,11 +130,12 @@ class CompatHost(AppHost):
 
     @Slot(str, str, int, int, str, bool, result=bool)
     @Slot(str, str, int, int, str, bool, str, str, str, result=bool)
+    @Slot(str, str, int, int, str, bool, str, str, str, str, result=bool)
     def prepareVM(self, disk, iso, memory, cpus, accelerator, writable,
-                  firmware="bios", code="", variables=""):
+                  firmware="bios", code="", variables="", tpm=""):
         if self._closed or self.busy or self.running or self._plan is not None or self._vm_plan is not None:
             return False
-        request = VMRequest(disk, iso, memory, cpus, accelerator, writable, firmware, code, variables)
+        request = VMRequest(disk, iso, memory, cpus, accelerator, writable, firmware, code, variables, tpm)
         self._vm_wanted = True
         if not self._submit("vm-plan", make_vm_plan, request):
             self._vm_wanted = False
@@ -345,6 +352,8 @@ class CompatHost(AppHost):
                 self._vm_profiles = result
                 self._status = ("가상 머신 설정을 저장했습니다." if self._action == "vm-profile-save"
                                 else "설정 등록만 해제했습니다. 가상 디스크 및 ISO는 보존됩니다.")
+            elif self._action == "vm-tpm":
+                self._status = "VM 전용 TPM 상태 폴더를 생성했습니다: " + result["path"]
             elif self._action == "vm-vars":
                 self._status = "VM 전용 NVRAM을 생성했습니다: " + result["path"]
             elif self._action == "vm-disk":

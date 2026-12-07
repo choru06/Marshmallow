@@ -48,7 +48,7 @@ MallowConfirmDialog {
             MallowLabel {
                 theme: dialog.theme
                 Layout.fillWidth: true
-                text: qsTr("x86-64 BIOS/UEFI PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. TPM 및 Secure Boot는 아직 지원하지 않습니다.")
+                text: qsTr("x86-64 BIOS/UEFI PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. 선택적으로 소프트웨어 TPM 2.0을 연결합니다. Secure Boot는 검증되지 않았습니다.")
                 wrapMode: Text.Wrap
             }
             ColumnLayout {
@@ -103,6 +103,7 @@ MallowConfirmDialog {
                         firmware.currentIndex = request.firmware === "uefi" ? 1 : 0
                         code.text = request.firmware_code || ""
                         variables.text = request.firmware_vars || ""
+                        tpmState.text = request.tpm_state || ""
                         writable.checked = false
                         profileName.text = ""
                     }
@@ -259,6 +260,34 @@ MallowConfirmDialog {
                             && !variables.inputMethodComposing && !template.inputMethodComposing
                         onClicked: dialog.host.createVMVars(template.text, variables.text)
                     }
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("TPM 2.0 (선택 사항) · swtpm: %1").arg(dialog.info.swtpm || "—")
+                        wrapMode: Text.Wrap
+                    }
+                    MallowField {
+                        id: tpmState
+                        objectName: "compatVMTpmState"
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("VM 전용 TPM 상태 폴더 절대 경로")
+                        Accessible.name: placeholderText
+                        maximumLength: 4096
+                    }
+                    MallowButton {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("새 TPM 상태 폴더 생성")
+                        enabled: !dialog.host.busy && tpmState.text.length > 0 && !tpmState.inputMethodComposing
+                        onClicked: dialog.host.createVMTpm(tpmState.text)
+                    }
+                    MallowLabel {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
+                        text: qsTr("빈 경로는 TPM 미사용입니다. TPM 상태, NVRAM, 디스크를 함께 백업하고 다른 VM과 공유하지 마세요.")
+                        wrapMode: Text.Wrap
+                    }
                 }
                 MallowField {
                     id: profileName
@@ -279,7 +308,8 @@ MallowConfirmDialog {
                     onClicked: dialog.host.saveVMProfile(profileName.text, disk.text, iso.text,
                         Number(memory.text), Number(cpus.text), accelerator.currentText, writable.checked,
                         firmware.currentText, firmware.currentText === "uefi" ? code.text : "",
-                        firmware.currentText === "uefi" ? variables.text : "")
+                        firmware.currentText === "uefi" ? variables.text : "",
+                        firmware.currentText === "uefi" ? tpmState.text : "")
                 }
                 MallowButton {
                     id: planButton
@@ -293,13 +323,16 @@ MallowConfirmDialog {
                         && (disk.text.length > 0 ? writable.checked : !writable.checked)
                         && (firmware.currentText !== "uefi" || (code.text.length > 0 && variables.text.length > 0
                             && !code.inputMethodComposing && !variables.inputMethodComposing))
+                        && (firmware.currentText !== "uefi" || tpmState.text.length === 0
+                            || (dialog.info.swtpm === "command-found" && !tpmState.inputMethodComposing))
                         && memory.acceptableInput && cpus.acceptableInput
                         && !disk.inputMethodComposing && !iso.inputMethodComposing
                         && !memory.inputMethodComposing && !cpus.inputMethodComposing
                     onClicked: dialog.host.prepareVM(disk.text, iso.text, Number(memory.text),
                                                    Number(cpus.text), accelerator.currentText, writable.checked,
                                                    firmware.currentText, firmware.currentText === "uefi" ? code.text : "",
-                                                   firmware.currentText === "uefi" ? variables.text : "")
+                                                   firmware.currentText === "uefi" ? variables.text : "",
+                        firmware.currentText === "uefi" ? tpmState.text : "")
                 }
             }
             MallowLabel {

@@ -20,6 +20,7 @@ from .core import CompatError, command, command_status
 from .identity import optional_fingerprint
 from .resources import read_host_memory, assess_budget
 from .firmware import flash_fd, check_pair
+from .tpm import state_fd, tpm_session, SOCKET_OPTION
 
 MAX_PAYLOAD = 65536
 MAX_DISK = 2 * 1024**4
@@ -44,7 +45,7 @@ def vm_status(lookup=shutil.which, machine=None, kvm_check=kvm_available):
             "kvm": "api-available" if arch in ("x86_64", "amd64") and kvm_check() else "unavailable",
             "swtpm": command_status("swtpm", lookup),
             "firmware_modes": ["bios", "uefi"],
-            "tpm_adapter": "not-implemented",
+            "tpm_adapter": "software-tpm2",
             "verification": "presence-and-api-only",
             "warning": "QEMU GTK, CPU 가상화, 게스트 부팅 및 그래픽 호환성은 실행 전 보장되지 않습니다."}
 
@@ -60,6 +61,7 @@ class VMRequest:
     firmware: str = "bios"
     firmware_code: str = ""
     firmware_vars: str = ""
+    tpm_state: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +72,10 @@ class VMPlan:
 
     def public(self):
         return {"request": asdict(self.request), "argv": list(self.argv),
+                "tpm": {"enabled": bool(self.request.tpm_state),
+                        "backend": self.identities[-2][0] if self.request.tpm_state else None,
+                        "state": self.request.tpm_state,
+                        "socket": "private-per-launch" if self.request.tpm_state else None},
                 "verification": "not-tested",
                 "memory": assess_budget(read_host_memory(), self.request.memory_mib, 512),
                 "warning": "가상 디스크는 게스트가 수정합니다. 네트워크 및 호스트 공유는 연결하지 않지만 보안 격리를 보장하지 않습니다. /dev/fdset은 실행 시 선택한 파일의 고정된 FD로 연결합니다."}
@@ -172,6 +178,9 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
             or (request.firmware == "bios" and (request.firmware_code or request.firmware_vars))
             or (request.firmware == "uefi" and not (request.firmware_code and request.firmware_vars))):
         raise CompatError("BIOS 또는 UEFI CODE/VARS 쌍을 명시적으로 선택해 주세요.")
+    if (not isinstance(request.tpm_state, str)
+            or (request.tpm_state and request.firmware != "uefi")):
+        raise CompatError("TPM 2.0은 명시적인 UEFI 환경에만 연결할 수 있습니다.")
     status = vm_status(lookup, machine, kvm_check)
     if request.accelerator == "kvm" and status["kvm"] != "api-available":
         raise CompatError("이 호스트에서 KVM API를 사용할 수 없습니다. TCG를 명시적으로 선택할 수 있습니다.")
@@ -212,6 +221,15 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     else:
         argv += ["-boot", "order=c,once=d,menu=on" if request.disk and request.iso
                  else "order=c,menu=on" if request.disk else "order=d,menu=on"]
+    if request.tpm_state:
+        backend = command("swtpm", lookup)
+        backend_fp = optional_fingerprint(backend)
+        if backend_fp is None:
+            raise CompatError("swtpm 실행 파일을 확인할 수 없습니다.")
+        with state_fd(request.tpm_state) as (_, state):
+            identities.extend((backend_fp, state))
+        argv += ["-chardev", SOCKET_OPTION, "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+                 "-device", "tpm-tis,tpmdev=tpm0"]
     return VMPlan(request, tuple(argv), tuple(identities))
 
 
@@ -252,8 +270,16 @@ def execute_vm(plan):
                 options.extend(("-add-fd", f"fd={fd},set={number}"))
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
             raise CompatError("QEMU 실행 파일이 변경되었습니다.")
+        argv = plan.argv
+        if plan.request.tpm_state:
+            backend, state = plan.identities[index:index + 2]
+            socket = stack.enter_context(tpm_session(backend[0], plan.request.tpm_state, state, backend))
+            argv = tuple("socket,id=chrtpm,path=" + socket if arg == SOCKET_OPTION else arg
+                         for arg in argv)
+        if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
+            raise CompatError("QEMU 실행 파일이 변경되었습니다.")
         try:
-            result = subprocess.run((plan.argv[0], *options, *plan.argv[1:]),
+            result = subprocess.run((argv[0], *options, *argv[1:]),
                                     pass_fds=tuple(fds), shell=False, check=False)
         except OSError as exc:
             raise CompatError("QEMU 실행을 시작하지 못했습니다.") from exc
