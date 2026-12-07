@@ -74,6 +74,39 @@ def stop_shells(path):
                                 capture_output=True, text=True, timeout=5)
         return result, self.log.read_text().splitlines()
 
+    def test_shader_status_batches_hashes_and_rejects_changed_files(self):
+        import hashlib
+        sha = shutil.which('sha256sum')
+        cat = shutil.which('cat')
+        if not sha or not cat:
+            self.skipTest('coreutils required')
+        (self.tools / 'cat').symlink_to(cat)
+        self.script(self.tools / 'sha256sum',
+                    'printf "hash\\n" >> "$LOG"\nexec "' + sha + '" "$@"\n')
+        shaders = self.shell / 'shaders'
+        shaders.mkdir(exist_ok=True)
+        names = ('liquid', 'motion-blur', 'glass', 'surface-glass')
+        for name in names:
+            source = shaders / (name + '.frag')
+            binary = shaders / (name + '.frag.qsb')
+            source.write_bytes(b'source')
+            binary.write_bytes(b'binary')
+            binary.with_suffix('.qsb.stamp').write_text(''.join(
+                hashlib.sha256(file.read_bytes()).hexdigest() + '  -\n'
+                for file in (source, binary)))
+        result, calls = self.launch('--shader-status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [name + ': ready' for name in names])
+        self.assertEqual(calls, ['hash'] * 4)
+        (shaders / 'glass.frag').write_bytes(b'changed')
+        (shaders / 'liquid.frag.qsb').write_bytes(b'changed')
+        (shaders / 'motion-blur.frag.qsb.stamp').unlink()
+        result, calls = self.launch('--shader-status')
+        self.assertEqual(result.stdout.splitlines(), [
+            'liquid: unavailable', 'motion-blur: unavailable',
+            'glass: unavailable', 'surface-glass: ready'])
+        self.assertEqual(calls, ['hash'] * 3)
+
     def test_version_probe_skips_site_initialization(self):
         site = self.root / 'python-site'
         site.mkdir()

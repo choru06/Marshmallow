@@ -39,11 +39,18 @@ shader_ready() {
     stamp="$binary.stamp"
     [ -r "$source" ] && [ -s "$binary" ] && [ -r "$binary" ] && [ -r "$stamp" ] || return 1
     command -v sha256sum >/dev/null 2>&1 || return 1
-    source_sum=$(sha256sum < "$source") || return 1
-    binary_sum=$(sha256sum < "$binary") || return 1
+    # Hash both files in one process. Relative fixed names avoid escaping
+    # installation paths containing spaces, backslashes or newlines.
+    sums=$(cd "$base/shaders" && sha256sum -- "$1.frag" "$1.frag.qsb") || return 1
+    source_sum=${sums%%'
+'*}
+    binary_sum=${sums#*'
+'}
+    source_sum=${source_sum%"  $1.frag"}
+    binary_sum=${binary_sum%"  $1.frag.qsb"}
     recorded=$(cat "$stamp") || return 1
-    [ "$recorded" = "$source_sum
-$binary_sum" ]
+    [ "$recorded" = "$source_sum  -
+$binary_sum  -" ]
 }
 if [ "$mode" = "--shader-status" ]; then
     for shader in liquid motion-blur glass surface-glass; do
