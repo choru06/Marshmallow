@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
+from PySide6.QtCore import QObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 
@@ -106,6 +107,42 @@ class GuiHostTests(unittest.TestCase):
             gate.set()
         self.until(lambda: not self.host.busy)
         self.assertFalse(self.host.recipeEditor)
+
+    def test_qml_recipe_controls_and_fps_save_guard(self):
+        self.wine_recipe_fixture()
+        engine, url = create_engine(self.host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects())
+        window = engine.rootObjects()[0]
+        self.until(lambda: not self.host.busy)
+        window.setProperty("page", 4)
+        self.host.setActive(True)
+        self.host.loadRecipe(self.app_id)
+        self.until(lambda: not self.host.busy and bool(self.host.recipeEditor))
+        fps = window.findChild(QObject, "compatRecipeFps")
+        save = window.findChild(QObject, "compatRecipeSave")
+        graphics = window.findChild(QObject, "compatRecipeGraphics")
+        self.assertIsNotNone(fps)
+        self.assertIsNotNone(save)
+        self.assertIsNotNone(graphics)
+        self.assertEqual(fps.property("text"), "0")
+        self.assertFalse(save.property("enabled"))
+        graphics.setProperty("currentIndex", 2)
+        fps.setProperty("text", "14")
+        self.app.processEvents()
+        self.assertFalse(save.property("enabled"))
+        fps.setProperty("text", "40")
+        self.app.processEvents()
+        self.assertTrue(save.property("enabled"))
+        window.setProperty("page", 0)
+        self.app.processEvents()
+        self.assertFalse(self.host.recipeEditor)
+        self.store.configure.assert_not_called()
+        window.close()
+        self.app.processEvents()
+        self.assertEqual(warnings, [])
 
     def test_real_qml_load_and_initial_snapshot(self):
         engine, url = create_engine(self.host)

@@ -277,6 +277,8 @@ class CompatHost(AppHost):
                     self._recipe = result
                     self.recipeChanged.emit()
                     self._status = "레시피 조회 완료. 저장 전까지 변경하지 않습니다."
+                else:
+                    self._status = "레시피 편집을 취소했습니다."
             elif kind == "recipe-save":
                 if self._recipe_request_epoch == self._recipe_epoch:
                     self._recipe = {**self._recipe, "revision": result["revision"], "recipe": result["recipe"]}

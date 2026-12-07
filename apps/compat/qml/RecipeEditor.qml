@@ -19,7 +19,8 @@ ColumnLayout {
     spacing: 8
 
     function resetControls() {
-        const recipe = loaded ? record.recipe : {"graphics":"default", "debug":"default", "hud":"default", "dxvk_fps":0}
+        const current = host.recipeEditor
+        const recipe = current.id ? current.recipe : {"graphics":"default", "debug":"default", "hud":"default", "dxvk_fps":0}
         graphics.currentIndex = graphics.indexOfValue(recipe.graphics)
         debug.currentIndex = debug.indexOfValue(recipe.debug)
         hud.currentIndex = hud.indexOfValue(recipe.hud)
