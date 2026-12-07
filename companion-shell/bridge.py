@@ -1172,14 +1172,26 @@ def home_storage_breakdown(home=None, *, max_entries=20000, seconds=3):
                         partial = True
                         continue
                     groups.append((name, info))
+            # Each live cursor holds a directory FD and a scandir FD.
+            # Respect a smaller inherited descriptor limit, leaving room for
+            # ancestor reopening and the iterator's transient descriptors.
+            import resource
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+            batch_size = 32
+            if soft != resource.RLIM_INFINITY:
+                try:
+                    used = len(os.listdir('/proc/self/fd'))
+                    batch_size = max(1, min(batch_size, (soft - used - 2) // 2))
+                except OSError:
+                    batch_size = 1
             # Round-robin over resumable group scans. Limit live cursors to
             # 32 (one directory FD and iterator each); for very many groups,
             # reserve a proportional share for each remaining batch.
-            for offset in range(0, len(groups), 32):
+            for offset in range(0, len(groups), batch_size):
                 if stopped or scanned >= max_entries or time.monotonic() >= deadline:
                     partial = True
                     break
-                batch = groups[offset:offset + 32]
+                batch = groups[offset:offset + batch_size]
                 remaining = len(groups) - offset
                 budget_end = scanned + ((max_entries - scanned) * len(batch) + remaining - 1) // remaining
                 states = []

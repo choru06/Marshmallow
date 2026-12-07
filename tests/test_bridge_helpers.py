@@ -1220,6 +1220,25 @@ class StorageFairnessTests(unittest.TestCase):
             self.assertEqual(value['scanned'], 35)
             self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
+    def test_storage_breakdown_adapts_to_process_fd_limit(self):
+        import resource
+
+        for index in range(32):
+            self.make(f'{index:02}-work/data')
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and soft < 48:
+            self.skipTest('requires at least 48 available descriptor slots')
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (48, hard))
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=64)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        self.assertFalse(value['partial'])
+        self.assertEqual(value['scanned'], 64)
+        self.assertEqual(len(value['rows']), 8)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_storage_breakdown_revalidates_queued_ancestors(self):
         self.make('work/assets/deep/model.blend')
         outside_tmp = tempfile.TemporaryDirectory()
