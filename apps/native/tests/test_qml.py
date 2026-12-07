@@ -3463,6 +3463,7 @@ class QmlTests(unittest.TestCase):
         tab.forceActiveFocus()
         QTest.keyClick(self.window, Qt.Key.Key_Return)
         self.assertTrue(tab.property("checked"))
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_switch_wraps_label_and_preserves_track_and_keyboard(self):
         self.load("gallery", appearance_settings={"textScale": 1.3})
