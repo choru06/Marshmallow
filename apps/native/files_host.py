@@ -603,11 +603,14 @@ class FilesHost(AppHost):
                 self._set_mutation_message('작업하지 못했습니다. 권한과 파일 상태를 확인하고 새로고침하세요.')
         else:
             self._set_mutation_message('폴더를 만들었습니다.' if self._action == 'mkdir' else '이름을 변경했습니다.')
-            invalidate_operation_snapshots(self._tabs.tabs)
-            self._mutation_serial += 1
-            self._start(self.currentPath, 'mutation-refresh')
-            return
-        self.busyChanged.emit()
+        self._refresh_after_operation('mutation-refresh')
+
+    def _refresh_after_operation(self, action='refresh'):
+        # Failed operations can expose a collision or leave staging entries.
+        # Always retire write approvals and reconcile once, even without a watch.
+        invalidate_operation_snapshots(self._tabs.tabs)
+        self._mutation_serial += 1
+        self._start(self.currentPath, action)
 
     @Property(str, notify=copyChanged)
     def copiedName(self):
@@ -843,17 +846,7 @@ class FilesHost(AppHost):
                                         '폴더를 복사했지만 저장 동기화 또는 임시 데이터 정리를 확인하세요.') if folder else
                                        ('파일을 복사했습니다.' if clean else
                                         '파일을 복사했지만 저장 동기화 또는 임시 데이터 정리 확인이 필요합니다.'))
-            invalidate_operation_snapshots(self._tabs.tabs)
-            self._mutation_serial += 1
-            self._start(self.currentPath, 'refresh')
-            return
-        if folder:
-            # A failed staging cleanup can change the destination listing.
-            invalidate_operation_snapshots(self._tabs.tabs)
-            self._mutation_serial += 1
-            self._start(self.currentPath, 'refresh')
-            return
-        self.busyChanged.emit()
+        self._refresh_after_operation()
 
     def _finish_batch_copy(self, future):
         self._copy_cancel.clear()
@@ -876,9 +869,7 @@ class FilesHost(AppHost):
         except (OSError, ValueError, RuntimeError):
             message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
         self._set_copy_message(message)
-        invalidate_operation_snapshots(self._tabs.tabs)
-        self._mutation_serial += 1
-        self._start(self.currentPath, 'refresh')
+        self._refresh_after_operation()
 
     @Slot(str)
     def activateEntry(self, path):
