@@ -179,9 +179,13 @@ impl State {
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
         let (title, app_id) = title_and_app_id(&window);
-        let parent_workspace = window.toplevel().and_then(|toplevel| toplevel.parent())
-            .map(|surface| self.window_for_surface(&surface)
-                .and_then(|parent| self.stack.workspace_of(&parent)));
+        let parent_workspace = if self.config.app_workspaces.is_empty() {
+            None
+        } else {
+            window.toplevel().and_then(|toplevel| toplevel.parent())
+                .map(|surface| self.window_for_surface(&surface)
+                    .and_then(|parent| self.stack.workspace_of(&parent)))
+        };
         let active = self.stack.active_workspace();
         let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
@@ -193,11 +197,14 @@ impl State {
         } else {
             let occupied: Vec<_> = self
                 .stack
-                .all()
-                .filter(|other| self.stack.workspace_of(other) == Some(workspace)
-                    && !self.stack.is_minimized(other))
-                .filter_map(|other| self.space.element_location(other)
-                    .or_else(|| with_extra(other, |extra| extra.minimized_at)))
+                .non_minimized_in_workspace(workspace)
+                .filter_map(|other| {
+                    if workspace == active {
+                        self.space.element_location(other)
+                    } else {
+                        with_extra(other, |extra| extra.minimized_at)
+                    }
+                })
                 .collect();
             place_new_window(usable, window.geometry().size, &occupied)
         };
