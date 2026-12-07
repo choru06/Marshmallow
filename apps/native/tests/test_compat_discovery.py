@@ -66,6 +66,11 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(manage_launcher(data, entry, "register"), "registered")
         app = data / "applications" / DESKTOP_ID
         self.assertEqual(app.read_bytes(), entry)
+        self.assertEqual(manage_launcher(data, entry, "status"), "registered")
+        self.assertEqual(manage_launcher(data, entry, "register"), "registered")
+        self.assertEqual(manage_launcher(data, entry, "remove"), "absent")
+        self.assertFalse(app.exists())
+        self.assertEqual(manage_launcher(data, entry, "register"), "registered")
         app.write_bytes(b"user edited")
         self.assertEqual(manage_launcher(data, entry, "remove"), "conflict")
         self.assertEqual(app.read_bytes(), b"user edited")

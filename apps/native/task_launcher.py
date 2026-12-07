@@ -47,7 +47,7 @@ def _inspect(directory, expected, desktop_id=DESKTOP_ID):
         return 'absent', None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != len(expected):
         return 'conflict', None
-    fd = os.open(DESKTOP_ID, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+    fd = os.open(desktop_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                  dir_fd=directory)
     with os.fdopen(fd, 'rb') as stream:
         current = os.fstat(stream.fileno())

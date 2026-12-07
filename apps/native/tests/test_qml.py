@@ -80,6 +80,52 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_center_discovery_registers_only_explicit_candidate(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        from apps.native.compat_discovery import register_discovered
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            candidate = {"name": "Krita", "engine": "flatpak-user", "target": "app/org.kde.krita/x86_64/stable"}
+            result = {"source": "flatpak", "status": "snapshot", "apps": [candidate],
+                      "limited": False, "invalid_count": 0, "sources": {}, "verification": "reported-only"}
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.discover", return_value=result) as query, patch(
+                    "apps.native.compat_host.register_discovered",
+                    side_effect=lambda s, source, e, t: register_discovered(s, source, e, t,
+                        query=lambda _: result)) as register:
+                self.assertFalse(self.host.registerDiscovered(candidate["engine"], candidate["target"]))
+                self.click("compatDiscover")
+                query.assert_not_called()
+                self.assertTrue(self.host.discoverApps("flatpak"))
+                settled()
+                self.assertEqual(self.host.discovery["apps"], [candidate])
+                self.assertEqual(self.host.apps, [])
+                self.assertTrue(self.host.registerDiscovered(candidate["engine"], candidate["target"]))
+                settled()
+                self.assertEqual(len(self.host.apps), 1)
+                register.assert_called_once()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_center_catalog_and_single_use_approval(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog
