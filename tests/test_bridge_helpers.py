@@ -695,17 +695,77 @@ esac
             "wifi": {"enabled": True, "name": args[1], "state": "connected"},
             "wifiList": [{"name": args[1], "active": True}]
         }})
-        self.assertEqual(calls[:4], ["nmcli connection up id " + args[1], "nmcli -t -f WIFI-HW,WIFI radio",
-                                     "nmcli -t -f TYPE,STATE,CONNECTION device",
-                                     "nmcli -t -f CONNECTIVITY general status"])
-        self.assertCountEqual(calls[4:], ["nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
-                                          "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
+        self.assertEqual(calls[0], "nmcli connection up id " + args[1])
+        radio_calls = ["nmcli -t -f WIFI-HW,WIFI radio",
+                       "nmcli -t -f TYPE,STATE,CONNECTION device",
+                       "nmcli -t -f CONNECTIVITY general status"]
+        self.assertEqual([call for call in calls[1:] if call in radio_calls], radio_calls)
+        self.assertCountEqual(calls[1:], radio_calls + [
+            "nmcli -t -f NAME,TYPE,ACTIVE,UUID,ACTIVE-PATH connection show",
+            "nmcli -t -f SSID,SIGNAL device wifi list --rescan no"])
         for env in ({"PROFILE": "Other"}, {"FAIL": "1"}):
             with self.subTest(env=env):
                 reply, _ = self.bridge(tools, *args, env=env)
                 self.assertFalse(reply["ok"])
                 self.assertEqual(reply["error"], "wifi-connect-failed")
                 self.assertIn("Wi-Fi", reply["message"])
+
+    def test_connect_refresh_reads_overlap_only_after_write(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_wifi_refresh", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        barrier = threading.Barrier(2)
+        written = threading.Event()
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": True}]
+
+        def write(args, *, timeout):
+            self.assertEqual(args, ["nmcli", "connection", "up", "id", "Home"])
+            self.assertEqual(timeout, 20)
+            written.set()
+
+        def read(value):
+            self.assertTrue(written.is_set())
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                self.fail("current and saved Wi-Fi reads did not overlap")
+            return value
+
+        with patch.object(bridge, "output", side_effect=write) as command, \
+                patch.object(bridge, "wifi", side_effect=lambda: read(radio)) as current, \
+                patch.object(bridge, "wifi_list", side_effect=lambda: read(profiles)) as saved:
+            self.assertEqual(bridge.connect_wifi("Home"), {"wifi": radio, "wifiList": profiles})
+            command.assert_called_once()
+            current.assert_called_once_with()
+            saved.assert_called_once_with()
+
+    def test_failed_wifi_write_never_starts_refresh(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_write_failure", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        with patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired("nmcli", 20)) as command, \
+                patch.object(bridge, "wifi") as current, patch.object(bridge, "wifi_list") as saved:
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            command.assert_called_once()
+            current.assert_not_called()
+            saved.assert_not_called()
+
+    def test_unconfirmed_wifi_connection_remains_failure(self):
+        spec = importlib.util.spec_from_file_location("bridge_wifi_unconfirmed", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        radio = {"enabled": True, "name": "Other", "state": "connected"}
+        profiles = [{"name": "Home", "active": False}]
+        with patch.object(bridge, "output"), patch.object(bridge, "wifi", return_value=radio), \
+                patch.object(bridge, "wifi_list", return_value=profiles):
+            with self.assertRaises(bridge.BridgeError) as caught:
+                bridge.connect_wifi("Home")
+            self.assertEqual(caught.exception.code, "wifi-connect-failed")
+            self.assertEqual(caught.exception.value, {"wifi": radio, "wifiList": profiles})
 
     def test_bluetooth_list_reads_paired_and_connected_concurrently(self):
         import threading
