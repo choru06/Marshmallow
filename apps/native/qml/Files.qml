@@ -138,6 +138,26 @@ MallowWindow {
                 }
             }
             MallowButton {
+                objectName: "filesPreviewChannelMode"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: root.host.preview.kind === "image" && !root.host.preview.blendVersion
+                enabled: previewImage.previewReady && !root.host.previewBusy
+                readonly property var modes: ["rgba", "r", "g", "b", "a"]
+                readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
+                readonly property int modeIndex: Math.max(0, modes.indexOf(root.host.preview.channelMode || "rgba"))
+                text: root.host.previewBusy ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
+                Accessible.description: qsTr("컬러와 개별 R, G, B, 알파 채널을 순서대로 표시합니다.")
+                onClicked: root.host.requestPreviewChannel(modes[(modeIndex + 1) % modes.length])
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: root.host.preview.kind === "image" && text.length > 0
+                text: root.host.preview.channelError || ""
+                textFormat: Text.PlainText
+            }
+            MallowButton {
                 objectName: "filesPreviewBackgroundMode"
                 theme: root.theme
                 Layout.fillWidth: true
@@ -363,6 +383,15 @@ MallowWindow {
                         source: root.host.preview.source || ""
                         cache: false
                         Accessible.name: qsTr("이미지 미리보기")
+                    }
+                    Image {
+                        objectName: "filesPreviewChannelImage"
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectFit
+                        source: root.host.preview.channelSource || ""
+                        cache: false
+                        visible: status === Image.Ready && source.toString().length > 0
+                        Accessible.name: qsTr("선택한 이미지 채널")
                     }
                 }
             }
