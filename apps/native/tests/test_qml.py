@@ -448,6 +448,39 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "한글.txt").write_text("bbbb")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertEqual(self.host.visibleRowIndex(""), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "missing")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "Folder")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 2)
+            self.assertTrue(self.host.sortFiles("size"))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("a.txt", False)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), -1)
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("", True)
+            for i, row in enumerate(self.host.rows):
+                self.assertEqual(self.host.visibleRowIndex(row["path"]), i)
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
