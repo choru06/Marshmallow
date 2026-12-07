@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS}, geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS, ViewportWidthChange}, stack::WORKSPACE_COUNT};
+use crate::wm::{animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS, DEFAULT_WINDOW_ANIMATION_MS, MAX_WINDOW_ANIMATION_MS}, geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS, ViewportWidthChange}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +180,7 @@ pub struct Config {
     pub strip_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_columns: u8,
     pub viewport_animation_ms: u16,
+    pub window_animation_ms: u16,
     pub viewport_swipe: bool,
     pub viewport_boundary_resize: bool,
     pub strip_pointer_reorder: bool,
@@ -199,6 +200,7 @@ impl Default for Config {
             strip_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
+            window_animation_ms: DEFAULT_WINDOW_ANIMATION_MS,
             viewport_swipe: true,
             viewport_boundary_resize: true,
             strip_pointer_reorder: true,
@@ -247,6 +249,8 @@ struct RawConfig {
     viewport_columns: u8,
     #[serde(default = "default_viewport_animation_ms")]
     viewport_animation_ms: u16,
+    #[serde(default = "default_window_animation_ms")]
+    window_animation_ms: u16,
     #[serde(default = "default_true")]
     viewport_swipe: bool,
     #[serde(default = "default_true")]
@@ -270,6 +274,7 @@ struct RawBinding {
 
 fn default_viewport_columns() -> u8 { DEFAULT_VIEWPORT_COLUMNS }
 fn default_viewport_animation_ms() -> u16 { DEFAULT_VIEWPORT_ANIMATION_MS }
+fn default_window_animation_ms() -> u16 { DEFAULT_WINDOW_ANIMATION_MS }
 
 fn default_true() -> bool {
     true
@@ -350,6 +355,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if raw.viewport_animation_ms > MAX_VIEWPORT_ANIMATION_MS {
         return Err(ConfigError::Toml(format!("viewport_animation_ms must be 0..={MAX_VIEWPORT_ANIMATION_MS}")));
     }
+    if raw.window_animation_ms > MAX_WINDOW_ANIMATION_MS {
+        return Err(ConfigError::Toml(format!("window_animation_ms must be 0..={MAX_WINDOW_ANIMATION_MS}")));
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -360,6 +368,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         strip_workspaces,
         viewport_columns: raw.viewport_columns,
         viewport_animation_ms: raw.viewport_animation_ms,
+        window_animation_ms: raw.window_animation_ms,
         viewport_swipe: raw.viewport_swipe,
         viewport_boundary_resize: raw.viewport_boundary_resize,
         strip_pointer_reorder: raw.strip_pointer_reorder,
@@ -712,6 +721,19 @@ mod tests {
         assert!(!parse("viewport_swipe = false").unwrap().viewport_swipe);
         assert!(parse("viewport_swipe = 1").is_err());
         assert!(parse("viewport_swipe = \"true\"").is_err());
+    }
+
+    #[test]
+    fn window_animation_duration_is_independent_and_bounded() {
+        assert_eq!(parse("").unwrap().window_animation_ms, 160);
+        for duration in [0, 1, 160, 500] {
+            let config = parse(&format!("window_animation_ms = {duration}\nviewport_animation_ms = 0")).unwrap();
+            assert_eq!(config.window_animation_ms, duration);
+            assert_eq!(config.viewport_animation_ms, 0);
+        }
+        for invalid in ["-1", "501", "1.5", "true"] {
+            assert!(parse(&format!("window_animation_ms = {invalid}")).is_err());
+        }
     }
 
     #[test]

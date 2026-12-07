@@ -4,6 +4,8 @@ use std::time::Duration;
 
 pub const DEFAULT_VIEWPORT_ANIMATION_MS: u16 = 180;
 pub const MAX_VIEWPORT_ANIMATION_MS: u16 = 500;
+pub const DEFAULT_WINDOW_ANIMATION_MS: u16 = 160;
+pub const MAX_WINDOW_ANIMATION_MS: u16 = 500;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ViewportSlide {
@@ -61,9 +63,77 @@ impl ReorderMotion {
     }
 }
 
+/// Opacity-only lifecycle transition. A caller can reverse the direction
+/// from the last displayed sample without changing client geometry.
+#[derive(Debug, Clone, Copy)]
+pub struct OpacityTransition {
+    start: f32,
+    target: f32,
+    elapsed: Duration,
+    duration: Duration,
+}
+
+impl OpacityTransition {
+    pub fn new(start: f32, target: f32, duration_ms: u16) -> Option<Self> {
+        if !(0.0..=1.0).contains(&start) || !(0.0..=1.0).contains(&target)
+            || start == target || duration_ms == 0 || duration_ms > MAX_WINDOW_ANIMATION_MS {
+            return None;
+        }
+        Some(Self { start, target, elapsed: Duration::ZERO, duration: Duration::from_millis(u64::from(duration_ms)) })
+    }
+
+    pub fn alpha(&self) -> f32 {
+        let t = (self.elapsed.as_secs_f64() / self.duration.as_secs_f64()).min(1.0);
+        let eased = (t * t * (3.0 - 2.0 * t)) as f32;
+        (self.start + (self.target - self.start) * eased).clamp(0.0, 1.0)
+    }
+
+    pub fn advance(&mut self, delta: Duration) {
+        self.elapsed = self.elapsed.saturating_add(delta).min(self.duration);
+    }
+
+    pub fn finished(&self) -> bool { self.elapsed >= self.duration }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_fades_are_monotonic_bounded_and_reversible() {
+        for (start, end) in [(0.15, 1.0), (1.0, 0.0), (0.2, 0.8)] {
+            let mut fade = OpacityTransition::new(start, end, 160).unwrap();
+            assert_eq!(fade.alpha(), start);
+            let mut previous = start;
+            for _ in 0..10 {
+                fade.advance(Duration::from_millis(16));
+                let alpha = fade.alpha();
+                assert!((0.0..=1.0).contains(&alpha));
+                if start < end { assert!(alpha >= previous); }
+                else { assert!(alpha <= previous); }
+                previous = alpha;
+            }
+            assert!(fade.finished());
+            assert!((fade.alpha() - end).abs() < 1e-6);
+        }
+        let mut fade = OpacityTransition::new(1.0, 0.0, 160).unwrap();
+        fade.advance(Duration::from_millis(80));
+        assert_eq!(fade.alpha(), 0.5);
+        let mut reverse = OpacityTransition::new(fade.alpha(), 1.0, 160).unwrap();
+        assert_eq!(reverse.alpha(), fade.alpha());
+        reverse.advance(Duration::MAX);
+        assert!(reverse.finished());
+        assert_eq!(reverse.alpha(), 1.0);
+    }
+
+    #[test]
+    fn lifecycle_fades_reject_invalid_duration_and_opacity() {
+        for (start, end, duration) in [(0.0, 1.0, 0), (0.0, 1.0, 501),
+            (f32::NAN, 1.0, 160), (0.0, f32::INFINITY, 160),
+            (-0.1, 1.0, 160), (0.0, 1.1, 160), (0.5, 0.5, 160)] {
+            assert!(OpacityTransition::new(start, end, duration).is_none());
+        }
+    }
 
     #[test]
     fn independent_settle_slides_share_wall_clock_and_finish_together() {
