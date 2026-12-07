@@ -13,13 +13,13 @@ from pathlib import Path
 import stat
 import time
 
-from .catalog import strict_object, name_value
+from .catalog import strict_object
 from .core import CompatError
 from .identity import optional_fingerprint
 from .firmware import flash_fd
 from .tpm import state_fd, snapshot, state_path, STATE_FILES
 from .vm import VMRequest, media_fd, signature, disk_format, copy_pinned_disk
-from .vm_profiles import VMProfiles
+from .vm_profiles import VMProfiles, profile_name
 
 MANIFEST = "manifest.json"
 MAX_MANIFEST = 65536
@@ -60,7 +60,6 @@ def new_directory(value):
         directory_identity(fd, path)
         os.fsync(parent)
         yield path, fd
-        os.fsync(fd)
     except (OSError, RuntimeError) as exc:
         raise CompatError("새 백업/복구 폴더 작업에 실패했습니다. 기존 폴더는 덮어쓰지 않으며 미완료 파일은 남을 수 있습니다.") from exc
     finally:
@@ -197,18 +196,21 @@ def read_backup(value):
             raise CompatError("정규 백업 폴더를 선택해 주세요.")
         fd = os.open(path, DIR_FLAGS)
         directory_identity(fd, path)
-        child = os.open(MANIFEST, READ_FLAGS, dir_fd=fd)
-        with os.fdopen(child, "rb") as stream:
-            info = os.fstat(stream.fileno())
+        pin = os.open(MANIFEST, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            info = os.fstat(pin)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
                     or info.st_size > MAX_MANIFEST):
                 raise CompatError("백업 manifest가 올바르지 않습니다.")
-            raw = stream.read(MAX_MANIFEST + 1)
-            after = os.fstat(stream.fileno())
+            with open(f"/proc/self/fd/{pin}", "rb") as stream:
+                raw = stream.read(MAX_MANIFEST + 1)
+                after = os.fstat(stream.fileno())
             if (len(raw) > MAX_MANIFEST or (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
                     != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                 raise CompatError("백업 manifest가 변경되었습니다.")
+        finally:
+            os.close(pin)
         data = json.loads(raw, object_pairs_hook=strict_object)
         if (not isinstance(data, dict) or set(data) != {"version", "kind", "request"}
                 or type(data["version"]) is not int or data["version"] != 1
@@ -267,6 +269,8 @@ def clone(plan, destination, *, manifest, check_source=None):
             directory_identity(directory, path)
             if manifest:
                 write_manifest(directory, relative)
+            else:
+                os.fsync(directory)
             return absolute_request(relative, path)
 
 
@@ -281,7 +285,7 @@ def backup_vm(profile_id, destination, *, offline, store=None):
 
 def restore_vm(source, destination, name, *, offline, store=None):
     require_offline(offline)
-    name = name_value(name)
+    name = profile_name(name)
     if state_path(destination).is_relative_to(state_path(source)):
         raise CompatError("백업 폴더 외부의 새 복구 경로를 선택해 주세요.")
     store = VMProfiles() if store is None else store

@@ -39,4 +39,6 @@ jobs:
           command -v qemu-img
           command -v qemu-io
       - name: Real QCOW2 create, write, copy and compare
-        run: python3 -B -m unittest apps.compat.tests.test_qcow.QcowTests.test_real_qemu_img_create_and_convert -v
+        run: |
+          python3 -B -m unittest apps.compat.tests.test_qcow.QcowTests.test_real_qemu_img_create_and_convert -v
+          python3 -B -m unittest apps.compat.tests.test_vm_backup.VMBackupTests.test_real_image_full_backup_roundtrip -v

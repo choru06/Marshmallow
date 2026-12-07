@@ -5,6 +5,8 @@ import fcntl
 import json
 from pathlib import Path
 import tempfile
+import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -43,8 +45,8 @@ class VMBackupTests(unittest.TestCase):
         self.restore = self.root / "restore"
         self.addCleanup(patch.stopall)
         patch("apps.compat.vm_backup.os.geteuid", return_value=1000).start()
-        patch("apps.compat.vm_backup.copy_pinned_disk",
-              side_effect=self.copy_fixture).start()
+        self.copy_patch = patch("apps.compat.vm_backup.copy_pinned_disk", side_effect=self.copy_fixture)
+        self.copy_patch.start()
 
     def copy_fixture(self, source, destination, fd, evidence):
         import os
@@ -106,6 +108,36 @@ class VMBackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             restore_vm(str(self.backup), str(self.restore), "Recovered", offline=True, store=self.store)
         self.assertFalse(self.restore.exists())
+
+    def test_unexpected_manifest_entry_and_symlink_are_rejected(self):
+        backup_vm(self.id, str(self.backup), offline=True, store=self.store)
+        unexpected = self.backup / "extra"
+        unexpected.touch()
+        with self.assertRaises(ValueError):
+            read_backup(str(self.backup))
+        unexpected.unlink()
+        manifest = self.backup / "manifest.json"
+        original = self.root / "manifest.json"
+        manifest.rename(original)
+        manifest.symlink_to(original)
+        with self.assertRaises(ValueError):
+            read_backup(str(self.backup))
+
+    @unittest.skipUnless(shutil.which("qemu-img"), "qemu-img not installed")
+    def test_real_image_full_backup_roundtrip(self):
+        self.copy_patch.stop()
+        with self.disk.open("r+b") as stream:
+            stream.seek(4096)
+            stream.write(b"guest disk data")
+        backup_vm(self.id, str(self.backup), offline=True, store=self.store)
+        result = restore_vm(str(self.backup), str(self.restore), "Recovered", offline=True, store=self.store)
+        restored = self.store.plan(result["profile"]["id"]).request
+        compare = subprocess.run(["qemu-img", "compare", "-f", "raw", "-F", "raw",
+                                  str(self.disk), restored.disk], capture_output=True, timeout=30)
+        self.assertEqual(compare.returncode, 0, compare.stderr)
+        self.assertEqual(Path(restored.firmware_vars).read_bytes(), self.vars.read_bytes())
+        self.assertEqual((Path(restored.tpm_state) / "tpm2-00.permall").read_bytes(), b"state")
+        self.assertEqual(Path(restored.iso).read_bytes(), self.iso.read_bytes())
 
     def test_reject_copy_inside_tpm_and_restore_inside_backup(self):
         with self.assertRaises(ValueError):
