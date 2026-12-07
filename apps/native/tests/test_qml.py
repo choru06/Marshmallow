@@ -260,6 +260,83 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_transparency_background(self):
+        from PySide6.QtGui import QImage, QColor
+        from PySide6.QtCore import QObject
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "a-alpha.png"
+            image = QImage(640, 320, QImage.Format.Format_ARGB32)
+            image.fill(QColor(0, 0, 0, 0))
+            image.setPixelColor(10, 10, QColor(255, 255, 255))
+            self.assertTrue(image.save(str(source)))
+            original_bytes = source.read_bytes()
+            (path / "b.txt").write_text("text", encoding="utf-8")
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            preview = self.item("filesPreviewImage")
+            backdrop = self.item("filesPreviewBackdrop")
+            checker = self.item("filesPreviewCheckerboard")
+            mode_button = self.item("filesPreviewBackgroundMode")
+            dialog = self.window.findChild(QObject, "filesPreviewDialog")
+            self.assertIsNotNone(dialog)
+            for _ in range(100):
+                if preview.property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(preview.property("previewReady"))
+            self.assertTrue(checker.isVisible())
+            self.assertEqual(dialog.property("imageBackgroundMode"), 0)
+            self.assertAlmostEqual(backdrop.width(), preview.property("paintedWidth"), delta=1)
+            self.assertAlmostEqual(backdrop.height(), preview.property("paintedHeight"), delta=1)
+            source_url = preview.property("source")
+            for mode, color in ((1, "#ffffff"), (2, "#202124"), (0, "#ffffff")):
+                self.click("filesPreviewBackgroundMode")
+                self.assertEqual(dialog.property("imageBackgroundMode"), mode)
+                self.assertEqual(checker.isVisible(), mode == 0)
+                self.assertEqual(backdrop.property("color").name(), color)
+                self.assertEqual(preview.property("source"), source_url)
+                self.assertFalse(self.host.previewBusy)
+            self.click("filesPreviewBackgroundMode")
+            self.assertEqual(dialog.property("imageBackgroundMode"), 1)
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertGreaterEqual(mode_button.width(), 48)
+            self.assertAlmostEqual(backdrop.width(), preview.property("paintedWidth"), delta=1)
+            self.assertAlmostEqual(backdrop.height(), preview.property("paintedHeight"), delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry1")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertFalse(mode_button.isVisible())
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(dialog.property("imageBackgroundMode"), 1)
+            self.assertEqual(source.read_bytes(), original_bytes)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
