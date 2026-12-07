@@ -76,3 +76,39 @@ class NotesPublishTests(unittest.TestCase):
         self.assertTrue(self.path.is_symlink())
         self.assertEqual(target.read_bytes(), b"original")
         self.assertFalse(list(self.root.glob(".mallow-notes-*")))
+
+    def test_parent_replacement_before_publication_aborts_export(self):
+        parent = self.root / "destination"
+        moved = self.root / "moved"
+        parent.mkdir()
+        path = parent / self.path.name
+        with self.assertRaises(OSError):
+            with publish_new_file(path) as stream:
+                stream.write(b"complete backup")
+                parent.rename(moved)
+                parent.mkdir()
+                path.write_bytes(b"keep")
+        self.assertEqual(path.read_bytes(), b"keep")
+        self.assertEqual(list(moved.iterdir()), [])
+
+    def test_parent_replacement_after_publication_reports_uncertainty(self):
+        parent = self.root / "destination"
+        moved = self.root / "moved"
+        parent.mkdir()
+        path = parent / self.path.name
+        sync = os.fsync
+
+        def replace_after_sync(fd):
+            sync(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                parent.rename(moved)
+                parent.mkdir()
+                path.write_bytes(b"keep")
+
+        with patch("apps.native.notes_files.os.fsync", side_effect=replace_after_sync):
+            with self.assertRaisesRegex(NotesError, "export-sync-failed"):
+                with publish_new_file(path) as stream:
+                    stream.write(b"complete backup")
+        self.assertEqual(path.read_bytes(), b"keep")
+        self.assertEqual((moved / path.name).read_bytes(), b"complete backup")
+        self.assertEqual(list(moved.iterdir()), [moved / path.name])

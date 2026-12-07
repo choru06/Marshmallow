@@ -9,6 +9,13 @@ import uuid
 from .notes_store import NotesError
 
 
+def _check_destination_directory(path, directory):
+    # A pinned directory can survive a rename. Do not report that the
+    # selected pathname was saved if it now refers to a different directory.
+    if not os.path.samestat(os.fstat(directory), path.parent.stat()):
+        raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path.parent)
+
+
 @contextmanager
 def publish_new_file(path):
     """Write a private temporary file and publish without replacing a name."""
@@ -23,6 +30,7 @@ def publish_new_file(path):
                 yield target
                 target.flush()
                 os.fsync(target.fileno())
+            _check_destination_directory(path, directory)
             os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
                     follow_symlinks=False)
         finally:
@@ -31,6 +39,7 @@ def publish_new_file(path):
         # after publishing and removing the temporary name, on the same fd.
         try:
             os.fsync(directory)
+            _check_destination_directory(path, directory)
         except OSError as exc:
             # Publication already happened. Never remove the completed file
             # or claim a durable export when the filesystem cannot confirm it.
