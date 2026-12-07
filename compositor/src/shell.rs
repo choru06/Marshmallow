@@ -213,6 +213,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
@@ -233,6 +234,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
@@ -353,6 +355,7 @@ impl State {
         if !moved {
             return false;
         }
+        self.snap_groups.detach(window);
         self.clear_drag_snap_for(window);
         if was_visible {
             self.hide_workspace_window(window);
@@ -760,11 +763,17 @@ impl State {
     }
 
     fn accept_assist_choice(&mut self, selected: Option<Suggestion<Window>>) {
+        let anchor = self.valid_snap_assist().map(|session| session.anchor.clone());
         self.clear_snap_assist();
         let Some(selected) = selected else { return; };
         // The original floating geometry is recorded by the shared snap path.
         self.apply_snap(&selected.window, selected.side, None);
         if with_extra(&selected.window, |extra| extra.placement.side()) == Some(selected.side) {
+            if let Some(anchor) = anchor {
+                if self.stack.is_visible(&anchor) && self.is_snapped(&anchor) {
+                    self.snap_groups.link(self.stack.active_workspace(), &anchor, &selected.window);
+                }
+            }
             self.activate_window(&selected.window);
             self.refresh_workspace_pointer();
         }
@@ -786,6 +795,7 @@ impl State {
             return;
         };
         let Some(toplevel) = window.toplevel() else { return; };
+        self.snap_groups.detach(window);
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
@@ -811,6 +821,7 @@ impl State {
     pub fn unsnap_window(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if !self.is_snapped(window) { return None; }
         let toplevel = window.toplevel()?;
+        self.snap_groups.detach(window);
         let restore = with_extra(window, |extra| extra.placement.restore());
         set_tiled(window, false);
         let rect = restore.map(|rect| self.reachable_restore_rect(window, rect));
@@ -842,6 +853,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        self.snap_groups.detach(window);
         if maximized {
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
@@ -876,6 +888,7 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        self.snap_groups.detach(window);
         if fullscreen {
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
@@ -917,6 +930,91 @@ impl State {
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
     }
 
+    fn group_actions_safe(&self) -> bool {
+        self.can_toggle_desktop() && !self.seat.keyboard_shortcuts_inhibited()
+            && self.drag_snap.is_none() && !self.assist_pointer.active()
+            && !self.assist_touch.active() && self.client_touch_slots.is_empty()
+            && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
+            && !matches!(self.focus.as_ref(), Some(FocusTarget::Layer(_)))
+    }
+
+    pub fn can_snap_group_action(&self, action: &crate::config::Action) -> bool {
+        use crate::config::Action::*;
+        if !self.group_actions_safe() { return false; }
+        let focus=self.focused_window();
+        match action {
+            SnapGroupNext => self.snap_groups.next_visible(self.stack.active_workspace(),
+                focus.as_ref(), |w| self.stack.is_visible(w)).is_some(),
+            SnapGroupMinimize | SnapGroupDissolve => focus.as_ref()
+                .is_some_and(|w| self.snap_groups.group_of(w).is_some()),
+            SnapGroupRestore => self.snap_groups.has_hidden(self.stack.active_workspace()),
+            _ => false,
+        }
+    }
+
+    /// Raise the visible members together without restoring separately hidden
+    /// members. Preserve their relative stack order; focus updates once.
+    pub fn next_snap_group(&mut self) {
+        if !self.group_actions_safe() { return; }
+        let focused=self.focused_window();
+        let Some(members)=self.snap_groups.next_visible(self.stack.active_workspace(),
+            focused.as_ref(), |w| self.stack.is_visible(w)) else { return; };
+        let ordered: Vec<_>=self.stack.visible_bottom_to_top()
+            .filter(|w| members.contains(w)).cloned().collect();
+        for window in &ordered { self.stack.raise(window); }
+        self.requested_layer=None;
+        self.sync_space();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+    }
+
+    pub fn minimize_snap_group(&mut self) {
+        if !self.group_actions_safe() { return; }
+        let Some(anchor)=self.focused_window() else { return; };
+        let Some(group)=self.snap_groups.group_of(&anchor) else { return; };
+        let batch: Vec<_>=self.stack.visible_bottom_to_top()
+            .filter(|w| group.members.contains(w)).cloned().collect();
+        let mut hidden=Vec::new();
+        for window in batch {
+            if self.stack.minimize(&window) {
+                self.hide_workspace_window(&window);
+                hidden.push(window);
+            }
+        }
+        self.snap_groups.record_hidden(&anchor,&hidden);
+        self.sync_space();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+    }
+
+    pub fn restore_snap_group(&mut self) {
+        if !self.group_actions_safe() { return; }
+        let workspace=self.stack.active_workspace();
+        let batch=self.snap_groups.take_latest_hidden(workspace);
+        if batch.is_empty() { return; }
+        let usable=self.usable_area();
+        // Batch order is the order in which the windows were hidden.
+        for window in batch {
+            if self.stack.workspace_of(&window)!=Some(workspace) || !self.stack.restore(&window) {
+                continue;
+            }
+            let location=with_extra(&window,|extra| extra.minimized_at.take())
+                .unwrap_or_else(|| place_new_window(usable,window.geometry().size,&[]));
+            self.space.map_element(window,location,false);
+        }
+        self.requested_layer=None;
+        self.refit_windows();
+        self.update_focus();
+        self.refresh_workspace_pointer();
+    }
+
+    pub fn dissolve_snap_group(&mut self) {
+        if !self.group_actions_safe() { return; }
+        if let Some(window)=self.focused_window() {
+            self.snap_groups.dissolve(&window);
+        }
+    }
+
     /// Show the desktop or restore the exact batch hidden by this action.
     pub fn toggle_desktop(&mut self) {
         if !self.can_toggle_desktop() {
@@ -948,6 +1046,7 @@ impl State {
     }
 
     pub fn minimize(&mut self, window: &Window) {
+        self.snap_groups.forget_hidden(window);
         self.clear_drag_snap_for(window);
         if !self.stack.minimize(window) {
             return;
@@ -958,6 +1057,7 @@ impl State {
     }
 
     pub fn restore(&mut self, window: &Window) {
+        self.snap_groups.forget_hidden(window);
         if !self.stack.restore(window) {
             return;
         }

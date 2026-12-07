@@ -9,3 +9,5 @@ pub mod geometry;
 pub mod stack;
 
 pub mod snap_assist;
+
+pub mod snap_groups;

@@ -159,6 +159,11 @@ impl State {
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
+            if matches!(&binding.action, Action::SnapGroupNext | Action::SnapGroupMinimize
+                | Action::SnapGroupRestore | Action::SnapGroupDissolve)
+                && !state.can_snap_group_action(&binding.action) {
+                return FilterResult::Forward;
+            }
             if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
                 return FilterResult::Forward;
             }
@@ -246,6 +251,10 @@ impl State {
             Action::SnapAssistNext => self.next_snap_assist(),
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
+            Action::SnapGroupNext => self.next_snap_group(),
+            Action::SnapGroupMinimize => self.minimize_snap_group(),
+            Action::SnapGroupRestore => self.restore_snap_group(),
+            Action::SnapGroupDissolve => self.dissolve_snap_group(),
             Action::RestoreFloating => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {

@@ -36,6 +36,10 @@ pub enum Action {
     SnapAssistNext,
     SnapAssistAccept,
     SnapAssistCancel,
+    SnapGroupNext,
+    SnapGroupMinimize,
+    SnapGroupRestore,
+    SnapGroupDissolve,
     RestoreFloating,
     SwitchWorkspace(u8),
     MoveToWorkspace(u8),
@@ -304,6 +308,10 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-assist-next" => Action::SnapAssistNext,
         "snap-assist-accept" => Action::SnapAssistAccept,
         "snap-assist-cancel" => Action::SnapAssistCancel,
+        "snap-group-next" => Action::SnapGroupNext,
+        "snap-group-minimize" => Action::SnapGroupMinimize,
+        "snap-group-restore" => Action::SnapGroupRestore,
+        "snap-group-dissolve" => Action::SnapGroupDissolve,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
         "spawn" => Action::Spawn(raw.command.clone()),
         other => {
@@ -383,7 +391,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 22] = [
+    let table: [(&str, Action); 26] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -406,6 +414,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+A", Action::SnapAssistNext),
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),
+        ("Super+Alt+G", Action::SnapGroupNext),
+        ("Super+Alt+M", Action::SnapGroupMinimize),
+        ("Super+Alt+R", Action::SnapGroupRestore),
+        ("Super+Alt+Shift+G", Action::SnapGroupDissolve),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -459,6 +471,21 @@ mod tests {
         assert!(config.snap_zones.is_empty());
         assert!(!config.drag_snap);
         assert_eq!(config.bindings, original);
+    }
+
+    #[test]
+    fn snap_group_actions_are_remappable() {
+        let defaults = Config::default();
+        for (keys, name, action) in [
+            ("Super+Alt+G","snap-group-next",Action::SnapGroupNext),
+            ("Super+Alt+M","snap-group-minimize",Action::SnapGroupMinimize),
+            ("Super+Alt+R","snap-group-restore",Action::SnapGroupRestore),
+            ("Super+Alt+Shift+G","snap-group-dissolve",Action::SnapGroupDissolve),
+        ] {
+            assert_eq!(action_for(&defaults,keys),Some(action.clone()));
+            let cfg=parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&cfg,"Alt+F1"),Some(action));
+        }
     }
 
     #[test]

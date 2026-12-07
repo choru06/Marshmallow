@@ -24,6 +24,9 @@ drag_snap = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
+# Snap groups form when accepting a snap-assist candidate.
+# Super+Alt+G cycles groups; Super+Alt+M minimizes a group;
+# Super+Alt+R restores the last group batch; Super+Alt+Shift+G dissolves a group.
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
 
