@@ -189,6 +189,7 @@ MallowWindow {
                 boundsBehavior: Flickable.StopAtBounds
                 flickableDirection: Flickable.AutoFlickDirection
                 property real zoom: 1
+                property real wheelRemainder: 0
                 readonly property real imageRatio: previewImage.sourceSize.width > 0 && previewImage.sourceSize.height > 0
                     ? previewImage.sourceSize.width / previewImage.sourceSize.height : 1
                 readonly property real fitWidth: previewImage.previewReady ? Math.max(0, Math.min(width, height * imageRatio)) : 0
@@ -199,7 +200,7 @@ MallowWindow {
                     && (contentWidth > width || contentHeight > height)
                 activeFocusOnTab: previewImage.previewReady
                 Accessible.name: qsTr("이미지 확대 및 이동 영역")
-                Accessible.description: qsTr("플러스 또는 등호로 확대, 마이너스로 축소, 0으로 화면 맞춤, 방향키로 이동합니다.")
+                Accessible.description: qsTr("마우스 휠 또는 플러스와 마이너스로 확대·축소, 0으로 화면 맞춤, 방향키로 이동합니다.")
                 Keys.onPressed: event => { event.accepted = handlePreviewKey(event) }
 
                 function handlePreviewKey(event) {
@@ -228,26 +229,68 @@ MallowWindow {
                     }
                     return true
                 }
+                function handlePreviewWheel(event) {
+                    if (!previewImage.previewReady || !previewDialog.presentationRequested
+                            || fitWidth <= 0 || fitHeight <= 0
+                            || event.modifiers !== Qt.NoModifier || event.buttons !== Qt.NoButton)
+                        return false
+                    const delta = event.angleDelta.y
+                    if (!Number.isFinite(delta) || delta === 0 || Math.abs(event.angleDelta.x) > Math.abs(delta))
+                        return false
+                    // Respect the system wheel direction; accumulate high-resolution
+                    // mouse ticks without changing the existing 50% zoom steps.
+                    if ((zoom === 4 && delta > 0) || (zoom === 1 && delta < 0)) {
+                        wheelRemainder = 0
+                        return true
+                    }
+                    if (wheelRemainder * delta < 0) wheelRemainder = 0
+                    const total = wheelRemainder + delta
+                    const steps = Math.trunc(total / 120)
+                    wheelRemainder = total - steps * 120
+                    if (steps !== 0) {
+                        setZoomAt(zoom + steps * 0.5, event.x, event.y)
+                        if (zoom === 1 || zoom === 4) wheelRemainder = 0
+                    }
+                    return true
+                }
                 function setZoom(value) {
+                    wheelRemainder = 0
+                    setZoomAt(value, width / 2, height / 2)
+                }
+                function setZoomAt(value, anchorX, anchorY) {
                     const next = Math.max(1, Math.min(4, value))
-                    if (next === zoom || fitWidth <= 0 || fitHeight <= 0) return
+                    if (!Number.isFinite(next) || !Number.isFinite(anchorX) || !Number.isFinite(anchorY)
+                            || next === zoom || fitWidth <= 0 || fitHeight <= 0) return
                     cancelFlick()
-                    // Preserve the image point at the viewport center.
+                    // Keep the image point beneath the pointer (or center for
+                    // buttons/keys). Outside the image, use its nearest edge.
+                    const px = Math.max(0, Math.min(width, anchorX))
+                    const py = Math.max(0, Math.min(height, anchorY))
                     const oldW = fitWidth * zoom
                     const oldH = fitHeight * zoom
-                    const u = (contentX + width / 2 - Math.max(0, (width - oldW) / 2)) / oldW
-                    const v = (contentY + height / 2 - Math.max(0, (height - oldH) / 2)) / oldH
+                    const u = Math.max(0, Math.min(1, (contentX + px - Math.max(0, (width - oldW) / 2)) / oldW))
+                    const v = Math.max(0, Math.min(1, (contentY + py - Math.max(0, (height - oldH) / 2)) / oldH))
                     zoom = next
                     const newW = fitWidth * next
                     const newH = fitHeight * next
-                    contentX = Math.max(0, Math.min(Math.max(0, newW - width), u * newW - width / 2))
-                    contentY = Math.max(0, Math.min(Math.max(0, newH - height), v * newH - height / 2))
+                    contentX = Math.max(0, Math.min(Math.max(0, newW - width), u * newW - px))
+                    contentY = Math.max(0, Math.min(Math.max(0, newH - height), v * newH - py))
                 }
                 function resetZoom() {
                     cancelFlick()
+                    wheelRemainder = 0
                     zoom = 1
                     contentX = 0
                     contentY = 0
+                }
+                MouseArea {
+                    parent: previewViewport
+                    anchors.fill: parent
+                    z: 3
+                    acceptedButtons: Qt.NoButton
+                    scrollGestureEnabled: false
+                    enabled: previewImage.previewReady && previewDialog.presentationRequested
+                    onWheel: event => { event.accepted = previewViewport.handlePreviewWheel(event) }
                 }
                 // Parent to the viewport, not its scrolling content, so
                 // the keyboard focus outline never pans or scales with the image.
