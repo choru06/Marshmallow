@@ -33,7 +33,8 @@ fn chord(combo:&KeyCombo)->String {
 
 fn keys(config:&Config, action:&Action)->String {
     let labels:Vec<_>=config.bindings.iter().filter(|binding| &binding.action==action)
-        .take(16).map(|binding| quoted(&chord(&binding.combo))).collect();
+        .map(|binding| chord(&binding.combo)).filter(|label| !label.is_empty() && label.len()<=128)
+        .take(16).map(|label| quoted(&label)).collect();
     format!("[{}]",labels.join(","))
 }
 

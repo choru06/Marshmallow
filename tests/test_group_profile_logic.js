@@ -22,6 +22,7 @@ test("valid inventory and stable selection",()=>{
 test("malformed, stale and duplicate rows fail closed",()=>{
     for(const change of [
         d=>d.profiles.push(d.profiles[1]),
+        d=>d.profiles[0]=null,
         d=>d.profiles[1].workspace=10,
         d=>d.profiles[1].members[0].bounds=[0,0,0,10000],
         d=>d.profiles[1].members[0].appId=d.profiles[1].members[1].appId,

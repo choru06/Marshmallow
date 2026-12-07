@@ -76,7 +76,7 @@ ToolPage {
     ToolLabel {
         objectName: "groupProfileWorkspace"
         theme: manager.theme
-        visible: manager.selected&&manager.selected.status==="saved"
+        visible: !!manager.selected&&manager.selected.status==="saved"
         text: visible?"작업 공간 "+manager.selected.workspace+" · 앱 "+manager.selected.members.length+"개":""
     }
     Rectangle {
@@ -84,7 +84,7 @@ ToolPage {
         objectName: "groupProfilePreview"
         Layout.fillWidth: true
         implicitHeight: Math.max(120,width*0.56)
-        visible: manager.selected&&manager.selected.status==="saved"
+        visible: !!manager.selected&&manager.selected.status==="saved"
         color: manager.theme.card
         border.color: manager.theme.stroke
         radius: manager.theme.radius

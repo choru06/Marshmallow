@@ -15,7 +15,7 @@ function validReply(reply) {
     if (!reply||reply.ok!==true||typeof reply.enabled!=="boolean"||!Array.isArray(reply.profiles)
             ||reply.profiles.length>17) return false;
     if (!reply.enabled) return reply.profiles.length===0;
-    if (!reply.profiles.length||reply.profiles[0].name!=="") return false;
+    if (!reply.profiles.length||!reply.profiles[0]||reply.profiles[0].name!=="") return false;
     const names=new Set();
     for (const p of reply.profiles) {
         if (!p||!validName(p.name)||names.has(p.name)||!["saved","missing","invalid"].includes(p.status)
