@@ -391,6 +391,32 @@ Item {
             keyClick(Qt.Key_Tab);
             verify(findChild(calendar, "calendarToday").activeFocus, "Tab leaves the date grid after one date");
         }
+        function test_calendar_deferred_reveal_does_not_steal_new_focus() {
+            const month = findChild(calendar, "calendarMonth");
+            const field = findChild(calendar, "calendarJumpDate");
+            verify(calendar.select(new Date(2024, 8, 2, 12), true));
+            month.forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            verify(month.activeFocus, "a queued selection reveal must not pull focus back");
+            calendar.gridViewport.forceActiveFocus(Qt.TabFocusReason);
+            calendar.openJump();
+            tryVerify(() => field.activeFocus);
+            field.text = "2028-02-";
+            wait(20);
+            verify(field.activeFocus, "queued grid focus must not interrupt date entry");
+            compare(field.text, "2028-02-");
+            calendar.closeJump(true);
+            selectedDay().forceActiveFocus(Qt.TabFocusReason);
+            config.calendarWeekStart = config.calendarWeekStart === "monday" ? "sunday" : "monday";
+            calendar.openJump();
+            field.text = "2028-02-29";
+            wait(20);
+            verify(field.activeFocus, "week-start relayout must not interrupt input");
+            keyClick(Qt.Key_Return);
+            tryVerify(() => selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2028, 1, 29);
+        }
+
         function test_calendar_fits_a_control_centre_week_and_offers_today_only_when_away() {
             calendarScroll.width = 330;
             wait(20);
