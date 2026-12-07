@@ -5,7 +5,7 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl, QFileSystemWatcher
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
@@ -15,7 +15,7 @@ from .files_image_preview import load_preview, load_thumbnail
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS
+from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection
 from .files_mutations import create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
@@ -36,6 +36,8 @@ class FilesHost(AppHost):
     thumbnailsChanged = Signal()
     mutationChanged = Signal()
     copyChanged = Signal()
+    autoRefreshApplying = Signal()
+    autoRefreshApplied = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -86,6 +88,22 @@ class FilesHost(AppHost):
         self.snapshotChanged.connect(self.suspendThumbnails)
         self.viewChanged.connect(self.suspendThumbnails)
         self.busyChanged.connect(self._thumbnail_busy_changed)
+        # Watch only the active folder. No recursive watches or periodic scans.
+        self._refresh = RefreshQueue()
+        self._auto_future = None
+        self._auto_token = None
+        self._refresh_candidate = None
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._directory_changed)
+        self._refresh_delay = QTimer(self)
+        self._refresh_delay.setSingleShot(True)
+        self._refresh_delay.setInterval(350)
+        self._refresh_delay.timeout.connect(self._start_auto_refresh)
+        self._auto_poll = QTimer(self)
+        self._auto_poll.setInterval(30)
+        self._auto_poll.timeout.connect(self._finish_auto_refresh)
+        self.busyChanged.connect(self._schedule_refresh)
+        self.previewChanged.connect(self._schedule_refresh)
         self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
         self._favorites = []
         self._places_error = ''
@@ -139,6 +157,7 @@ class FilesHost(AppHost):
         self.viewChanged.emit()
         self.tabsChanged.emit()
         self.activeTabChanged.emit()
+        self._watch_current()
 
     @Slot(result=bool)
     def newTab(self):
@@ -253,10 +272,103 @@ class FilesHost(AppHost):
     def busy(self):
         return self._future is not None
 
+    def _watch_current(self):
+        self._refresh_delay.stop()
+        watched = self._watcher.directories()
+        if watched:
+            self._watcher.removePaths(watched)
+        path = self.currentPath
+        watched_ok = bool(path and not self._closed and self._watcher.addPath(path))
+        self._refresh.reset(path if watched_ok else '', catch_up=watched_ok)
+        self._schedule_refresh()
+
+    def _directory_changed(self, path):
+        if not self._closed and self._refresh.request(path):
+            self._schedule_refresh()
+
+    def _invalidate_auto_refresh(self):
+        self._refresh_delay.stop()
+        self._refresh.invalidate(requeue=self._auto_future is not None)
+
+    @Slot(bool)
+    def setAutoRefreshBlocked(self, blocked):
+        self._refresh.set_blocked(blocked, in_flight=self._auto_future is not None)
+        if blocked:
+            self._refresh_delay.stop()
+        else:
+            self._schedule_refresh()
+
+    def _can_auto_refresh(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted
+                    or self._refresh.blocked)
+
+    def _schedule_refresh(self):
+        if (self._can_auto_refresh() and self._refresh.pending and self._auto_future is None
+                and not self._refresh_delay.isActive()):
+            self._refresh_delay.start()
+
+    def _start_auto_refresh(self):
+        if not self._can_auto_refresh() or self._auto_future is not None:
+            return
+        token = self._refresh.take()
+        if token is None:
+            return
+        self._auto_token = token
+        # Reuse the serialized file worker; at most one background scan.
+        self._auto_future = self._pool.submit(scan_directory, token[1])
+        self._auto_poll.start()
+
+    @Slot(str, result=bool)
+    def retainsRefreshSelection(self, path):
+        return self._refresh_candidate is not None and retains_selection(
+            self._tab.snapshot, self._refresh_candidate, path)
+
+    def _publish_auto_refresh(self, result, error=''):
+        # Capture selection before changing the model. Never retain the old
+        # approval mapping even when the displayed row list can be reused.
+        self._refresh_candidate = result
+        try:
+            self.autoRefreshApplying.emit()
+        finally:
+            self._refresh_candidate = None
+        if result is not self._tab.snapshot:
+            self._tab.commit(result, 'refresh')
+            self._mutation_serial += 1
+            self._rows = self._tab.visible_rows(self._order)
+        self._tab.error = error
+        self.snapshotChanged.emit()
+        self.autoRefreshApplied.emit()
+
+    def _finish_auto_refresh(self):
+        if self._auto_future is None or not self._auto_future.done():
+            return
+        future, self._auto_future = self._auto_future, None
+        token, self._auto_token = self._auto_token, None
+        self._auto_poll.stop()
+        if not self._closed and self._refresh.current(token):
+            if not self._can_auto_refresh():
+                self._refresh.request(token[1])
+            else:
+                message = '폴더 변경을 확인하지 못했습니다. 새로고침하거나 다른 폴더를 여세요.'
+                try:
+                    result = future.result()
+                    if result['path'] != token[1] or self.currentPath != token[1]:
+                        raise ValueError('watched path changed')
+                except (OSError, ValueError, RuntimeError):
+                    if self._tab.error != message:
+                        self._publish_auto_refresh(self._tab.snapshot, message)
+                else:
+                    if result != self._tab.snapshot:
+                        self._publish_auto_refresh(result)
+                    elif self._tab.error == message:
+                        self._publish_auto_refresh(self._tab.snapshot)
+        self._schedule_refresh()
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        self._invalidate_auto_refresh()
         self._set_open_message('')
         if action != 'mutation-refresh':
             self._set_mutation_message('')
@@ -302,6 +414,8 @@ class FilesHost(AppHost):
                 self.pathChanged.emit()
                 self.placesChanged.emit()
                 self.tabsChanged.emit()
+            if changed or self.currentPath not in self._watcher.directories():
+                self._watch_current()
         self.snapshotChanged.emit()
         self.busyChanged.emit()
 
@@ -361,6 +475,7 @@ class FilesHost(AppHost):
         expected = self._tab.snapshot.get('identities', {}).get(path)
         if expected is None:
             return False
+        self._invalidate_auto_refresh()
         self._open_target = path
         self._action = 'open-file'
         self._future = self._pool.submit(validate_open, path, expected)
@@ -429,6 +544,7 @@ class FilesHost(AppHost):
         except ValueError:
             self._set_mutation_message('이름을 확인하세요. 기존 이름, 경로 구분 문자 및 잘못된 이름은 사용할 수 없습니다.')
             return False
+        self._invalidate_auto_refresh()
         # Consume approval before the worker runs, even on a failed operation.
         self._mutation_serial += 1
         directory = self.currentPath
@@ -566,6 +682,7 @@ class FilesHost(AppHost):
         return self._begin_transfer(False)
 
     def _begin_transfer(self, move):
+        self._invalidate_auto_refresh()
         source, expected, entry, parent_id = self._copy_source
         self._copy_cancel = Event()
         self._copy_progress = None if move else CopyProgress(expected[2])
@@ -729,6 +846,7 @@ class FilesHost(AppHost):
         expected = self._tab.snapshot.get('identities', {}).get(path)
         if row is None or expected is None:
             return False
+        self._invalidate_auto_refresh()
         self.suspendThumbnails()
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
@@ -768,6 +886,12 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self._thumbnail_poll.stop()
+            self._auto_poll.stop()
+            self._refresh_delay.stop()
+            self._refresh.reset('')
+            watched = self._watcher.directories()
+            if watched:
+                self._watcher.removePaths(watched)
             self.suspendThumbnails()
             self.cancelPreview()
             self._copy_cancel.set()
