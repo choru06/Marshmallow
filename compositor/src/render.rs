@@ -52,12 +52,25 @@ pub(crate) struct StripRenderPreview {
     pub offsets: Vec<(Window, i32)>,
 }
 
+#[derive(Default)]
+pub(crate) struct WindowFadeScene {
+    pub entering: Vec<(Window, f32)>,
+    pub leaving: Vec<LeavingWindow>,
+}
+
+pub(crate) struct LeavingWindow {
+    pub window: Window,
+    pub rect: Rectangle<i32, Logical>,
+    pub alpha: f32,
+}
+
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
     pub usable: Rectangle<i32, Logical>,
     pub viewport_offset: i32,
     pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
+    pub(crate) window_fades: WindowFadeScene,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
     /// The topmost window when it is fullscreen; drawn above the top layer.
@@ -232,11 +245,13 @@ where
     let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
     location.x = x;
     let render_location = location - window.geometry().loc;
+    let alpha = scene.window_fades.entering.iter()
+        .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
     let elements = window.render_elements::<Element<R>>(
         renderer,
         render_location.to_physical_precise_round(scale),
         scale,
-        1.0,
+        alpha,
     );
     match clip {
         ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
@@ -271,6 +286,24 @@ where
         .into_iter().filter_map(|element| {
             CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
         }).collect()
+}
+
+/// A minimized window has already left Space and input routing. Render
+/// its still-live surfaces only in the captured window bounds, underneath
+/// the current interactive windows. Never emit duplicate surface IDs.
+fn leaving_window_elements<R>(renderer: &mut R, leaving: &LeavingWindow, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll,
+    R::TextureId: Clone + Texture + 'static,
+{
+    let origin = leaving.window.geometry().loc;
+    let (Some(x), Some(y)) = (leaving.rect.loc.x.checked_sub(origin.x), leaving.rect.loc.y.checked_sub(origin.y)) else { return Vec::new(); };
+    let loc: Point<i32, Logical> = (x, y).into();
+    let crop = preview_physical_rect(leaving.rect, scale);
+    if crop.size.w <= 0 || crop.size.h <= 0 || leaving.alpha <= 0.0 { return Vec::new(); }
+    leaving.window.render_elements::<Element<R>>(renderer, loc.to_physical_precise_round(scale), scale, leaving.alpha)
+        .into_iter().filter_map(|element| CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped))
+        .collect()
 }
 
 /// Render elements for the whole output, front (topmost) first.
@@ -323,6 +356,13 @@ where
         if Some(*window) != scene.fullscreen
             && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
             elements.extend(window_elements(renderer, scene, window, scale));
+        }
+    }
+    if scene.fullscreen.is_none() {
+        for leaving in scene.window_fades.leaving.iter().rev() {
+            if !scene.windows.contains(&&leaving.window) {
+                elements.extend(leaving_window_elements(renderer, leaving, scale));
+            }
         }
     }
     elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));

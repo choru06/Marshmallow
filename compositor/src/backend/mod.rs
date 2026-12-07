@@ -69,6 +69,7 @@ macro_rules! scene {
             usable: $state.usable_area(),
             viewport_offset: $state.viewport_offset(),
             strip_settle_offsets: $state.strip_settle_render_offsets(),
+            window_fades: $state.window_fade_scene(),
             windows: $state.stack.visible_bottom_to_top().collect(),
             fullscreen: $fullscreen,
             lock: $state

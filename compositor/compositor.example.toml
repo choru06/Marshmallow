@@ -51,6 +51,8 @@ viewport_columns = 2
 # Super+Shift+B toggles strip mode; Super+Ctrl+H/L reveals the previous/next tile.
 # Keyboard page-slide duration in milliseconds (0 disables motion, max 500).
 viewport_animation_ms = 180
+# Map/restore fade-in and floating-workspace minimize fade-out; 0 disables.
+window_animation_ms = 160
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
 # Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).

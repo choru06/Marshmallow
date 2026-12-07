@@ -94,6 +94,21 @@ impl StripReorderDrag {
     }
 }
 
+/// Only live, explicitly minimized clients may be rendered while leaving.
+/// Destroyed/unmapped clients never retain an animation reference.
+pub(crate) struct WindowFade {
+    window: Window,
+    workspace: u8,
+    output: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+    leaving: Option<Rectangle<i32, Logical>>,
+    surface_geometry: Rectangle<i32, Logical>,
+    transition: crate::wm::animation::OpacityTransition,
+    tick: std::time::Instant,
+}
+
+const MAX_WINDOW_FADES: usize = 32;
+
 pub(crate) struct StripSettle {
     workspace: u8,
     area: Rectangle<i32, Logical>,
@@ -280,6 +295,81 @@ impl State {
         self.needs_redraw = true;
     }
 
+    fn window_fade_valid(&self, fade: &WindowFade) -> bool {
+        if self.lock.is_locked() || self.stack.active_workspace() != fade.workspace
+            || self.output_geometry() != fade.output || self.usable_area() != fade.usable
+            || self.stack.workspace_of(&fade.window) != Some(fade.workspace)
+            || !fade.window.wl_surface().is_some_and(|surface| surface.is_alive())
+            || has_state(&fade.window, xdg_toplevel::State::Fullscreen) {
+            return false;
+        }
+        if fade.leaving.is_some() {
+            self.stack.is_minimized(&fade.window) && !self.stack.auto_layout_enabled()
+                && self.top_fullscreen_window().is_none()
+                && fade.window.geometry() == fade.surface_geometry
+        } else {
+            self.stack.is_visible(&fade.window) && self.space.element_location(&fade.window).is_some()
+        }
+    }
+
+    fn take_window_fade_alpha(&mut self, window: &Window) -> Option<f32> {
+        let index = self.window_fades.iter().position(|fade| &fade.window == window)?;
+        let fade = self.window_fades.remove(index);
+        self.needs_redraw = true;
+        Some(fade.transition.alpha())
+    }
+
+    fn start_window_fade(&mut self, window: &Window, start: f32, leaving: Option<Rectangle<i32, Logical>>) {
+        let target = if leaving.is_some() { 0.0 } else { 1.0 };
+        let Some(transition) = crate::wm::animation::OpacityTransition::new(start, target, self.config.window_animation_ms) else { return; };
+        let fade = WindowFade { window: window.clone(), workspace: self.stack.active_workspace(),
+            output: self.output_geometry(), usable: self.usable_area(), leaving,
+            surface_geometry: window.geometry(), transition, tick: std::time::Instant::now() };
+        if !self.window_fade_valid(&fade) { return; }
+        // Bounded references, independent of rapid client map/unmap churn.
+        if self.window_fades.len() >= MAX_WINDOW_FADES { self.window_fades.remove(0); }
+        self.window_fades.push(fade);
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn clear_window_fades(&mut self) {
+        if !self.window_fades.is_empty() {
+            self.window_fades.clear();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn advance_window_fades(&mut self) {
+        if self.window_fades.is_empty() { return; }
+        let now = std::time::Instant::now();
+        let mut fades = std::mem::take(&mut self.window_fades);
+        fades.retain_mut(|fade| {
+            if !self.window_fade_valid(fade) { return false; }
+            fade.transition.advance(now.saturating_duration_since(fade.tick));
+            fade.tick = now;
+            !fade.transition.finished()
+        });
+        self.window_fades = fades;
+        // Also redraw the final fully opaque frame or removed outgoing fade.
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn window_fade_scene(&self) -> crate::render::WindowFadeScene {
+        let mut scene = crate::render::WindowFadeScene::default();
+        for fade in &self.window_fades {
+            if !self.window_fade_valid(fade) { continue; }
+            let alpha = fade.transition.alpha();
+            if let Some(rect) = fade.leaving {
+                scene.leaving.push(crate::render::LeavingWindow {
+                    window: fade.window.clone(), rect, alpha,
+                });
+            } else {
+                scene.entering.push((fade.window.clone(), alpha));
+            }
+        }
+        scene
+    }
+
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
         let output = self.output_geometry();
@@ -299,6 +389,8 @@ impl State {
         self.space.map_element(window.clone(), location, false);
         self.stack.push(window.clone());
         self.publish_toplevel(&window);
+        self.take_window_fade_alpha(&window);
+        self.start_window_fade(&window, 0.15, None);
         let (title, app_id) = title_and_app_id(&window);
         debug!(title, app_id, x = location.x, y = location.y, "window mapped");
         self.request_auto_layout();
@@ -308,6 +400,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.take_window_fade_alpha(window);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
@@ -329,6 +422,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.take_window_fade_alpha(window);
         let was_visible = self.stack.is_visible(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
@@ -411,6 +505,7 @@ impl State {
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        self.clear_window_fades();
         self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
@@ -1761,6 +1856,7 @@ impl State {
         if !self.can_toggle_desktop() {
             return;
         }
+        self.clear_window_fades();
         match self.stack.toggle_desktop() {
             DesktopChange::Hidden(windows) => {
                 for window in windows {
@@ -1793,7 +1889,18 @@ impl State {
         if !self.stack.minimize(window) {
             return;
         }
+        let alpha = self.take_window_fade_alpha(window).unwrap_or(1.0);
+        // Tiled reflow may move other clients into the outgoing cell.
+        // Keep that path immediate, rather than display stale tile content.
+        let leaving = if was_visible && !self.stack.auto_layout_enabled() {
+            self.space.element_location(window).map(|location| Rectangle::new(location, window.geometry().size))
+        } else { None };
         self.hide_workspace_window(window);
+        if let Some(rect) = leaving {
+            if rect.size.w > 0 && rect.size.h > 0 {
+                self.start_window_fade(window, alpha, Some(rect));
+            }
+        }
         self.needs_redraw = true;
         if was_visible { self.request_auto_layout(); }
         self.update_focus();
@@ -1803,6 +1910,7 @@ impl State {
         if !self.stack.restore(window) {
             return;
         }
+        let alpha = self.take_window_fade_alpha(window).unwrap_or(0.15);
         if !self.stack.is_visible(window) {
             return;
         }
@@ -1812,6 +1920,7 @@ impl State {
         self.space.map_element(window.clone(), location, false);
         self.requested_layer = None;
         self.refit_windows();
+        self.start_window_fade(window, alpha, None);
         self.update_focus();
     }
 

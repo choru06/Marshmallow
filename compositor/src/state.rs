@@ -123,6 +123,7 @@ pub struct State {
     pub viewport_slide_requested: bool,
     pub(crate) strip_reorder_drag: Option<crate::shell::StripReorderDrag>,
     pub(crate) strip_settle: Option<crate::shell::StripSettle>,
+    pub(crate) window_fades: Vec<crate::shell::WindowFade>,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub viewport_slide_tick: std::time::Instant,
@@ -333,6 +334,7 @@ impl State {
             viewport_slide_requested: false,
             strip_reorder_drag: None,
             strip_settle: None,
+            window_fades: Vec::new(),
             viewport_swipe: None,
             viewport_slide: None,
             viewport_slide_tick: std::time::Instant::now(),
@@ -385,6 +387,7 @@ impl State {
         self.advance_strip_reorder();
         self.advance_strip_settle();
         self.advance_viewport_slide();
+        self.advance_window_fades();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
         if let Err(err) = self.display_handle.flush_clients() {
