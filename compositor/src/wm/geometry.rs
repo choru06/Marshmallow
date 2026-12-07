@@ -1095,6 +1095,7 @@ pub fn strip_drop_target(sides: &[SnapSide], width: i32, source: usize, center: 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StripDragPreview {
     pub ghost: Rectangle<i32, Logical>,
+    pub ghost_origin: Point<i32, Logical>,
     pub marker: Option<Rectangle<i32, Logical>>,
 }
 
@@ -1127,7 +1128,24 @@ pub fn strip_drag_preview(area: Rectangle<i32, Logical>, sides: &[SnapSide], sou
         Some(Rectangle::new((i32::try_from(x).ok()?, area.loc.y.checked_add(inset)?).into(),
             (i32::try_from(thickness).ok()?, area.size.h - 2 * inset).into()))
     };
-    Some(StripDragPreview { ghost, marker })
+    let ghost_origin = (i32::try_from((ghost_left + left as f64) as i64).ok()?, area.loc.y).into();
+    Some(StripDragPreview { ghost, ghost_origin, marker })
+}
+
+/// Per-original-index visual translations for the insertion preview. Keep
+/// the current autoscroll origin: the final drop may independently reveal
+/// the focused tile. Widths stay attached to each original client.
+pub fn strip_reorder_offsets(area: Rectangle<i32, Logical>, sides: &[SnapSide], source: usize, target: usize) -> Option<Vec<i32>> {
+    strip_scroll_bounds(sides, area.size.w)?;
+    let width = snap_rect(area, *sides.get(source)?, SizeLimits::default())?.size.w;
+    if target >= sides.len() { return None; }
+    let mut offsets = vec![0; sides.len()];
+    if target > source {
+        offsets[source + 1..=target].fill(-width);
+    } else if target < source {
+        offsets[target..source].fill(width);
+    }
+    Some(offsets)
 }
 
 pub fn strip_insert_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, target: usize, columns: u8, scroll: i32) -> Option<Vec<SnapSide>> {
@@ -1731,6 +1749,33 @@ mod tests {
         assert!(strip_drag_preview(area, &sides, 1, 4, 0, 500.0).is_none());
         assert!(strip_drag_preview(area, &sides, 1, 0, 201, 500.0).is_none());
         assert!(strip_drag_preview(area, &sides, 1, 0, 0, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn strip_preview_offsets_open_exact_gap_without_repacking_or_changing_widths() {
+        let area = rect(-40, 20, 1001, 600);
+        let limits = [SizeLimits::default(); 5];
+        let weights = [1, 8, 3, 7, 2].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        for source in 0..weights.len() {
+            let sides = viewport_strip_plan(area, &limits, &weights, source, 2, 0).unwrap();
+            let original_scroll = strip_scroll_origin(sides.first().copied());
+            for target in 0..weights.len() {
+                let offsets = strip_reorder_offsets(area, &sides, source, target).unwrap();
+                let plan = strip_insert_plan(area, &limits, &weights, &sides, source, target, 2, original_scroll).unwrap();
+                let new_scroll = strip_scroll_origin(plan.first().copied());
+                let mut order: Vec<_> = (0..weights.len()).collect();
+                move_strip_item(&mut order, source, target);
+                for (slot, old) in order.into_iter().enumerate() {
+                    let before = snap_rect(area, sides[old], limits[old]).unwrap();
+                    let after = snap_rect(area, plan[slot], limits[old]).unwrap();
+                    assert_eq!(before.size, after.size);
+                    if old != source {
+                        assert_eq!(before.loc.x + offsets[old], after.loc.x + new_scroll - original_scroll);
+                    }
+                }
+                assert_eq!(offsets[source], 0);
+            }
+        }
     }
 
     #[test]

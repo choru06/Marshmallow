@@ -33,9 +33,54 @@ impl ViewportSlide {
     pub fn finished(&self) -> bool { self.elapsed >= self.duration }
 }
 
+/// A retargetable visual translation, separate from committed layout.
+/// Starting a new target preserves the current interpolated position.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReorderMotion {
+    target: i32,
+    slide: Option<ViewportSlide>,
+}
+
+impl ReorderMotion {
+    pub fn offset(&self) -> i32 {
+        self.target.saturating_add(self.slide.as_ref().map_or(0, ViewportSlide::offset))
+    }
+
+    pub fn retarget(&mut self, target: i32, duration_ms: u16) {
+        if self.target == target { return; }
+        let current = self.offset();
+        self.target = target;
+        self.slide = current.checked_sub(target).and_then(|delta| ViewportSlide::new(delta, duration_ms));
+    }
+
+    pub fn advance(&mut self, elapsed: Duration) -> bool {
+        let Some(slide) = self.slide.as_mut() else { return false; };
+        slide.advance(elapsed);
+        if slide.finished() { self.slide = None; }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reorder_motion_retargets_continuously_and_respects_reduced_motion() {
+        let mut motion = ReorderMotion::default();
+        motion.retarget(-500, 180);
+        assert_eq!(motion.offset(), 0);
+        assert!(motion.advance(Duration::from_millis(90)));
+        let before = motion.offset();
+        assert!((-500..0).contains(&before));
+        motion.retarget(500, 180);
+        assert_eq!(motion.offset(), before);
+        assert!(motion.advance(Duration::from_millis(180)));
+        assert_eq!(motion.offset(), 500);
+        assert!(!motion.advance(Duration::from_millis(10)));
+        motion.retarget(0, 0);
+        assert_eq!(motion.offset(), 0);
+    }
 
     #[test]
     fn slide_is_monotonic_bidirectional_and_ends_exactly_at_zero() {
