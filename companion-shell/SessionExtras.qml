@@ -21,6 +21,9 @@ Scope {
     readonly property ImeState ime: ImeState {}
     property bool recording: false
     property bool recordingReady: false
+    // Keep the old watcher fenced off until its exit handler has finished,
+    // even if Process.running changes before exited is delivered.
+    property bool recordingStopping: false
     property int recordingMinutes: 30
     property real recordingDeadline: 0
     readonly property int recordingRemaining: recordingDeadline > 0 ? Math.max(0, Math.ceil((recordingDeadline - now) / 60000)) : 0
@@ -133,7 +136,9 @@ Scope {
         try { return JSON.parse(line); } catch (_) { return null; }
     }
     function setRecording(wanted) {
-        if (wanted && (clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return;
+        if (typeof wanted !== "boolean" || wanted === recording || recordingStopping) return false;
+        if (wanted && (clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return false;
+        if (!wanted && clipboardWatcher.running) recordingStopping = true;
         recording = wanted;
         recordingReady = false;
         clipboardMessage = wanted ? "준비 중…" : "";
@@ -149,6 +154,7 @@ Scope {
             clipboardWatcher.running = true;
             clipboardStart.restart();
         }
+        return true;
     }
     // A resumed event loop may deliver input or watcher output before the
     // periodic timer or the helper's CLOCK_BOOTTIME expiry message.
@@ -215,6 +221,8 @@ Scope {
             extras.recordingDeadline = 0;
             extras.recordingReady = false;
             extras.clearHistory();
+            // Release the restart guard only after the old session is cleared.
+            extras.recordingStopping = false;
         }
     }
     Timer {

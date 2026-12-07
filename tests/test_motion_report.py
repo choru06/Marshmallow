@@ -97,6 +97,43 @@ class MotionReport(unittest.TestCase):
                     self.assertEqual(report.main([str(path), "--require-island-finish-cache", "--json"]), code)
                 self.assertEqual(json.loads(output.getvalue())["islandFinishCachePass"], code == 0)
 
+    def test_paired_comparison_equal_run_weight_and_strict_context(self):
+        def raw(ms):
+            item = sample()
+            item["intervals"] = [ms] * 60
+            item["context"]["captureTargetHz"] = 120
+            return item
+        values = [raw(ms) for ms in (10,8,20,10,8,12)]
+        result = report.paired_comparison([report.one_report(v) for v in values])
+        self.assertEqual(result["pairCount"],3)
+        self.assertEqual(result["medianP95DeltaMs"],-2)
+        self.assertEqual(result["medianP99DeltaMs"],-2)
+        self.assertEqual(result["medianLateDeltaPercentagePoints"],0)
+        for key,value in (("quality","auto"),("inputDevice","mouse"),("captureTargetHz",60)):
+            broken = values.copy()
+            broken[1] = dict(values[1],context=dict(values[1]["context"], **{key:value}))
+            with self.assertRaises(ValueError):
+                report.paired_comparison([report.one_report(v) for v in broken])
+        for intervals in ([8]*59,[8]*61):
+            broken = values.copy()
+            broken[1] = dict(values[1],intervals=intervals)
+            with self.assertRaises(ValueError):
+                report.paired_comparison([report.one_report(v) for v in broken])
+        with self.assertRaises(ValueError):
+            report.paired_comparison([report.one_report(v) for v in values[:4]])
+
+    def test_paired_live_morph_requires_matching_valid_geometry(self):
+        raw = sample()
+        raw["intervals"] = [8]*60
+        raw["context"].update(channel="island",source="live",scenario="morph",captureTargetHz=120)
+        raw["ownerGeometry"] = {"widthChanges":0,"heightChanges":0,"morphRuns":3}
+        valid = report.one_report(raw)
+        self.assertEqual(report.paired_comparison([valid]*6)["medianP95DeltaMs"],0)
+        for change in ({"morphRuns":4},{"widthChanges":1}):
+            bad = report.one_report(dict(raw,ownerGeometry=dict(raw["ownerGeometry"],**change)))
+            with self.assertRaises(ValueError):
+                report.paired_comparison([valid,bad,valid,valid,valid,valid])
+
     def test_rejects_invalid_report(self):
         for key,value in [("version",2),("version",True),("targetHz",float("nan")),
                           ("intervals",[]),("intervals",[1]*241),("intervals",[True]),

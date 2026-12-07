@@ -213,6 +213,9 @@ def collect():
     with ThreadPoolExecutor(max_workers=len(NAMES)) as pool:
         pending = {name: pool.submit(copy_context().run, observe_service, name, bus_name)
                    for name, bus_name in NAMES.items()}
+        # The supervisor socket is independent of the session bus. Keep its
+        # lazy bridge import on the caller thread while the probes run.
+        managed = managed_state()
         observations = {name: future.result() for name, future in pending.items()}
     owners = {name: row[0] for name, row in observations.items()}
     # Keep unique bus names and all local paths out of exported results.
@@ -232,7 +235,7 @@ def collect():
     return {"schema": 1, "backend": backend, "waylandSocket": wayland,
             "pipewireSocket": socket_present(runtime / "pipewire-0"),
             "ownership": {name: observations[name][1] for name in OWNERSHIP_NAMES},
-            "services": states, "managedSession": managed_state(), "portalVersions": observations["portal"][2],
+            "services": states, "managedSession": managed, "portalVersions": observations["portal"][2],
             "tools": tools, "imeEnvironment": ime,
             "inputMethods": observations["fcitx5"][2],
             "note": "Read-only observations; running interfaces do not prove capture, lock or IME functionality."}
