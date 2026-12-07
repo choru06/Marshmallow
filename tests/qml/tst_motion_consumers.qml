@@ -18,7 +18,14 @@ Item {
         y: 40
         width: 400
         spacing: 24
-        Shell.TouchButton { id: button; theme: theme; width: 180; height: 72; text: "누르기" }
+        Shell.TouchButton {
+            id: button
+            theme: theme
+            width: 180
+            height: 72
+            hoverEnabled: true
+            text: "누르기"
+        }
         Shell.ListRow {
             id: row
             objectName: "motionToggle"
