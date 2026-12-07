@@ -1,4 +1,6 @@
-"""Qt host for the read-only file browser; scans and previews use independent workers."""
+"""Qt host for tabbed navigation, previews and serialized file operations."""
+import errno
+from threading import Event
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +13,9 @@ from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
+from .files_mutations import create_folder, rename_entry, validate_name
+from .files_copy import copy_file, CopyCancelled
+from .files_operation_tabs import invalidate_operation_snapshots
 
 
 class FilesHost(AppHost):
@@ -23,6 +28,8 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    mutationChanged = Signal()
+    copyChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -33,6 +40,11 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._mutation_serial = 0
+        self._mutation_message = ''
+        self._copy_source = None
+        self._copy_cancel = Event()
+        self._copy_message = ''
         self._open_target = ''
         self._open_message = ''
         self._open_url = QDesktopServices.openUrl
@@ -92,6 +104,8 @@ class FilesHost(AppHost):
         return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
 
     def _activate_tab(self):
+        self._mutation_serial += 1
+        self._set_mutation_message('')
         # Re-filter the cached snapshot; there is no new directory scan.
         self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, self._order)
         self.snapshotChanged.emit()
@@ -219,6 +233,9 @@ class FilesHost(AppHost):
             return
         self.cancelPreview()
         self._set_open_message('')
+        if action != 'mutation-refresh':
+            self._set_mutation_message('')
+        self._mutation_serial += 1
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._tab.error = ''
@@ -231,6 +248,12 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'copy-file':
+            self._finish_copy(future)
+            return
+        if self._action in ('mkdir', 'rename'):
+            self._finish_mutation(future)
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
@@ -240,7 +263,8 @@ class FilesHost(AppHost):
         except (OSError, ValueError, RuntimeError):
             self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
-            changed = self._tab.commit(result, self._action)
+            changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
+            self._mutation_serial += 1
             self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden, self._order)
             if changed:
                 self.pathChanged.emit()
@@ -281,6 +305,7 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden
+            self._mutation_serial += 1
             self._open_target = ''
             self._set_open_message('')
             self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
@@ -337,9 +362,155 @@ class FilesHost(AppHost):
         if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
             return False
         self._order = order
+        self._mutation_serial += 1
         self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, order)
         self.snapshotChanged.emit()
         return True
+
+    @Property(str, notify=snapshotChanged)
+    def mutationToken(self):
+        return str(self._mutation_serial) if self._tab.snapshot.get('directoryIdentity') else ''
+
+    @Property(str, notify=mutationChanged)
+    def mutationMessage(self):
+        return self._mutation_message
+
+    def _set_mutation_message(self, message):
+        if self._mutation_message != message:
+            self._mutation_message = message
+            self.mutationChanged.emit()
+
+    @Slot(str, str, str, result=bool)
+    def mutateEntry(self, token, target, name):
+        if (self._closed or self.busy or self.previewBusy or self._preview
+                or not token or token != self.mutationToken):
+            self._set_mutation_message('목록이 바뀌었습니다. 다시 선택하세요.')
+            return False
+        try:
+            validate_name(name)
+            if target:
+                row = next((row for row in self._rows
+                            if row['path'] == target and row['kind'] in ('file', 'directory')), None)
+                expected = self._tab.snapshot.get('mutationIdentities', {}).get(target)
+                if row is None or expected is None or validate_name(row['name']) == name:
+                    raise ValueError('invalid source')
+        except ValueError:
+            self._set_mutation_message('이름을 확인하세요. 기존 이름, 경로 구분 문자 및 잘못된 이름은 사용할 수 없습니다.')
+            return False
+        # Consume approval before the worker runs, even on a failed operation.
+        self._mutation_serial += 1
+        directory = self.currentPath
+        directory_id = self._tab.snapshot['directoryIdentity']
+        if target:
+            self._action = 'rename'
+            self._future = self._pool.submit(rename_entry, directory, directory_id, row['name'], expected, name)
+        else:
+            self._action = 'mkdir'
+            self._future = self._pool.submit(create_folder, directory, directory_id, name)
+        self._set_mutation_message('파일 작업 중…')
+        self.snapshotChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_mutation(self, future):
+        try:
+            future.result()
+        except FileExistsError:
+            self._set_mutation_message('같은 이름의 항목이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, OSError) and error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                self._set_mutation_message('이 저장소에서는 안전한 작업을 지원하지 않습니다.')
+            else:
+                self._set_mutation_message('작업하지 못했습니다. 권한과 파일 상태를 확인하고 새로고침하세요.')
+        else:
+            self._set_mutation_message('폴더를 만들었습니다.' if self._action == 'mkdir' else '이름을 변경했습니다.')
+            invalidate_operation_snapshots(self._tabs.tabs)
+            self._mutation_serial += 1
+            self._start(self.currentPath, 'mutation-refresh')
+            return
+        self.busyChanged.emit()
+
+    @Property(str, notify=copyChanged)
+    def copiedName(self):
+        return Path(self._copy_source[0]).name if self._copy_source else ''
+
+    @Property(str, notify=copyChanged)
+    def copyMessage(self):
+        return self._copy_message
+
+    @Property(bool, notify=busyChanged)
+    def copying(self):
+        return self.busy and self._action == 'copy-file'
+
+    @Property(bool, notify=copyChanged)
+    def copyCancelPending(self):
+        return self._copy_cancel.is_set()
+
+    @Property(bool, notify=snapshotChanged)
+    def copyDestinationReady(self):
+        return bool(self._tab.snapshot.get('directoryIdentity'))
+
+    def _set_copy_message(self, message):
+        self._copy_message = message
+        self.copyChanged.emit()
+
+    @Slot(str, result=bool)
+    def copyEntry(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        if not self.copyDestinationReady:
+            return False
+        expected = self._tab.snapshot.get('identities', {}).get(path)
+        if expected is None or not any(row['path'] == path and row['kind'] == 'file'
+                                       for row in self._rows):
+            return False
+        self._copy_source = (path, expected)
+        self._set_copy_message('복사할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
+        return True
+
+    @Slot(result=bool)
+    def pasteEntry(self):
+        if (self._closed or self.busy or self.previewBusy or self._preview
+                or not self._copy_source or not self.copyDestinationReady):
+            return False
+        source, expected = self._copy_source
+        self._copy_cancel = Event()
+        self._action = 'copy-file'
+        self._future = self._pool.submit(copy_file, source, expected, self.currentPath,
+                                         self._tab.snapshot['directoryIdentity'], self._copy_cancel)
+        self._set_copy_message('파일을 복사하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    @Slot()
+    def cancelCopy(self):
+        if self.copying and not self.copyCancelPending:
+            self._copy_cancel.set()
+            self._set_copy_message('복사 취소를 요청했습니다…')
+
+    def _finish_copy(self, future):
+        self._copy_cancel.clear()
+        try:
+            cleaned = future.result()
+        except CopyCancelled:
+            self._set_copy_message('복사를 취소했습니다. 원본은 그대로입니다.')
+        except FileExistsError:
+            self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                self._set_copy_message('저장 공간이 부족합니다. 원본은 그대로입니다.')
+            else:
+                self._set_copy_message('복사하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+        else:
+            self._set_copy_message('파일을 복사했습니다.' if cleaned else
+                                   '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
+            invalidate_operation_snapshots(self._tabs.tabs)
+            self._mutation_serial += 1
+            self._start(self.currentPath, 'refresh')
+            return
+        self.busyChanged.emit()
 
     @Slot(str)
     def activateEntry(self, path):
@@ -410,6 +581,7 @@ class FilesHost(AppHost):
             self._poll.stop()
             self._preview_poll.stop()
             self.cancelPreview()
+            self._copy_cancel.set()
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._preview_pool.shutdown(wait=False, cancel_futures=True)
 

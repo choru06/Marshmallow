@@ -80,6 +80,51 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_operations_across_cached_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "source.txt"
+            source.write_text("original")
+            dest = path / "target"
+            dest.mkdir()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            old_token = self.host.mutationToken
+            self.assertTrue(self.host.newTab())
+            self.assertNotEqual(old_token, self.host.mutationToken)
+            self.assertFalse(self.host.mutateEntry(old_token, "", "stale"))
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.host.openDirectory(str(dest))
+            settled()
+            self.assertTrue(self.host.pasteEntry())
+            settled()
+            self.assertEqual((dest / source.name).read_text(), "original")
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.currentPath, tmp)
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertFalse(self.host.mutationToken)
+            self.assertFalse(self.host.copyEntry(str(source)))
+            self.host.refreshFiles()
+            settled()
+            token = self.host.mutationToken
+            self.assertTrue(self.host.mutateEntry(token, "", "new"))
+            settled()
+            self.assertTrue((path / "new").is_dir())
+            self.assertFalse(self.host.mutateEntry(token, "", "duplicate"))
+            self.assertTrue(self.host.selectTab(1))
+            self.assertFalse(self.host.mutationToken)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -392,6 +437,122 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.preview["text"], "new")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_create_rename_collision_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("original")
+            (path / "b.txt").write_text("destination")
+            self.load("files", files_home=path)
+            self.window.resize(320, 700)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            def enter_name(name):
+                field = self.item("filesNameField")
+                field.forceActiveFocus()
+                self.shortcut(Qt.Key.Key_A)
+                self.app.clipboard().setText(name)
+                self.shortcut(Qt.Key.Key_V)
+                self.assertEqual(field.property("text"), name)
+
+            settled()
+            self.click("filesActionTools")
+            self.click("filesNewFolder")
+            enter_name("새 폴더")
+            self.click("confirmButton")
+            settled()
+            self.assertTrue((path / "새 폴더").is_dir())
+            self.assertIn("만들었습니다", self.host.mutationMessage)
+            self.click("fileEntry1")
+            QTest.keyClick(self.window, Qt.Key.Key_F2)
+            QTest.qWait(50)
+            enter_name("b.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertIn("덮어쓰지", self.host.mutationMessage)
+            self.assertEqual((path / "a.txt").read_text(), "original")
+            self.assertEqual((path / "b.txt").read_text(), "destination")
+            self.click("fileEntry1")
+            self.click("filesActionTools")
+            self.click("filesRename")
+            enter_name("renamed.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual((path / "renamed.txt").read_text(), "original")
+            self.assertFalse((path / "a.txt").exists())
+            self.click("filesActionTools")
+            self.click("filesNewFolder")
+            enter_name("cancelled")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(50)
+            self.assertFalse((path / "cancelled").exists())
+            token = self.host.mutationToken
+            self.host.filterFiles("renamed", False)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((path / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_copy_paste_collision_and_cancel(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            dest = path / "Folder"
+            dest.mkdir()
+            source = path / "한글.blend"
+            source.write_bytes(b"original")
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.shortcut(Qt.Key.Key_C)
+            self.assertEqual(self.host.copiedName, source.name)
+            self.click("fileEntry0")
+            settled()
+            self.assertEqual(self.host.currentPath, str(dest))
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            target = dest / source.name
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertEqual(source.read_bytes(), b"original")
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            settled()
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual(target.read_bytes(), b"original")
+            target.unlink()
+            self.click("filesRefresh")
+            settled()
+            def wait_for_cancel(source, expected, destination, destination_id, cancel):
+                if not cancel.wait(3):
+                    raise AssertionError("cancel not requested")
+                raise CopyCancelled()
+            with patch('apps.native.files_host.copy_file', side_effect=wait_for_cancel):
+                self.click("filesActionTools")
+                self.click("filesPasteFile")
+                self.assertTrue(self.host.copying)
+                self.click("filesActionTools")
+                settled()
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -470,24 +631,28 @@ class QmlTests(unittest.TestCase):
             self.click("fileEntry1")
             selected = str(path / "a.txt")
             self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesSortTools")
             self.click("filesSortSize")
             self.assertEqual(self.host.order, "size")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "b.txt", "c.txt", "a.txt"])
             self.assertEqual(self.window.property("selectedPath"), selected)
             self.click("filesCopyPath")
             self.assertEqual(self.app.clipboard().text(), selected)
+            self.click("filesSortTools")
             self.click("filesSortModified")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "c.txt", "b.txt", "a.txt"])
             self.assertEqual(self.window.property("selectedPath"), selected)
             self.click("filesViewMode")
             self.window.resize(320, 700)
             QTest.qWait(50)
+            self.click("filesSortTools")
             self.click("filesSortName")
             self.assertEqual(self.host.order, "name")
             self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "a.txt", "b.txt", "c.txt"])
             self.shortcut(Qt.Key.Key_F)
             self.app.clipboard().setText(".txt")
             self.shortcut(Qt.Key.Key_V)
+            self.click("filesSortTools")
             self.click("filesSortSize")
             self.assertEqual([row["name"] for row in self.host.rows], ["b.txt", "c.txt", "a.txt"])
             self.assertFalse(self.host.sortFiles("invalid"))
