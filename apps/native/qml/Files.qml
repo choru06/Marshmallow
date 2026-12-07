@@ -46,13 +46,13 @@ MallowWindow {
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
-    readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
+    readonly property bool canPreview: !host.copySelectionMode && listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
-    readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
+    readonly property bool canOpen: !host.copySelectionMode && selectedFile && listing.currentItem.modelData.canOpen === true
         && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
-    readonly property bool canMutate: !host.busy && !host.previewBusy
+    readonly property bool canMutate: !host.copySelectionMode && !host.busy && !host.previewBusy
         && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
     readonly property bool canRename: canMutate && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
@@ -67,9 +67,13 @@ MallowWindow {
     }
     readonly property bool copyActionsReady: !host.busy && !host.previewBusy
         && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
-    readonly property bool canCopyFile: copyActionsReady && !!listing.currentItem
-        && listing.currentItem.modelData.kind === "file" && host.copyDestinationReady
-    readonly property bool canPasteFile: copyActionsReady && host.copiedName.length > 0
+    readonly property bool canSelectCopy: copyActionsReady && host.copyDestinationReady
+    readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
+        && ["file", "directory"].includes(listing.currentItem.modelData.kind)
+    readonly property bool canCutFile: canCopyFile && selectedFile
+    readonly property bool canCopySelected: canSelectCopy && host.copySelectionMode
+        && host.copySelectionPaths.length > 0
+    readonly property bool canPasteFile: copyActionsReady && !host.copySelectionMode && host.copiedName.length > 0
         && host.copyDestinationReady
     function pasteSelected() {
         if (!canPasteFile) return
@@ -94,6 +98,7 @@ MallowWindow {
     }
     function activateCurrent(previewFile) {
         if (!listing.currentItem || host.busy) return
+        if (host.copySelectionMode) { host.toggleCopySelection(selectedPath); return }
         if (listing.currentItem.modelData.kind === "directory")
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
@@ -322,8 +327,15 @@ MallowWindow {
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
     Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
-    Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canCopyFile; onActivated: root.host.copyEntry(root.selectedPath) }
-    Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCopyFile; onActivated: root.host.cutEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && (root.canCopyFile || root.canCopySelected); onActivated: {
+        if (root.host.copySelectionMode) root.host.copySelected()
+        else root.host.copyEntry(root.selectedPath)
+    } }
+    Shortcut { sequence: "Ctrl+A"; enabled: listing.activeFocus && root.canSelectCopy; onActivated: {
+        root.closeTools(); root.host.selectAllCopyFiles()
+    } }
+    Shortcut { sequence: "Escape"; enabled: listing.activeFocus && root.host.copySelectionMode && root.canSelectCopy; onActivated: root.host.setCopySelectionMode(false) }
+    Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCutFile; onActivated: root.host.cutEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
@@ -686,6 +698,7 @@ MallowWindow {
                         spacing: 4
                         MallowButton {
                             objectName: "filesSortTools"
+                            visible: !root.host.copySelectionMode
                             theme: root.theme
                             Layout.fillWidth: true
                             text: qsTr("정렬")
@@ -695,6 +708,7 @@ MallowWindow {
                         }
                         MallowButton {
                             objectName: "filesActionTools"
+                            visible: !root.host.copySelectionMode
                             theme: root.theme
                             Layout.fillWidth: true
                             text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("파일 작업")
@@ -704,6 +718,50 @@ MallowWindow {
                                 if (root.host.copying) root.host.cancelCopy()
                                 else root.toggleTools("actions")
                             }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectCopy"
+                            visible: !root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("선택")
+                            Accessible.name: qsTr("복사할 파일 또는 폴더 선택")
+                            enabled: root.canSelectCopy
+                            onClicked: {
+                                root.closeTools()
+                                root.host.setCopySelectionMode(true)
+                                listing.forceActiveFocus()
+                            }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionAll"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("전체 파일")
+                            Accessible.description: qsTr("표시된 일반 파일 최대 100개 선택 · Ctrl+A")
+                            enabled: root.canSelectCopy
+                            onClicked: { root.host.selectAllCopyFiles(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionCopy"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("복사 (%1)").arg(root.host.copySelectionPaths.length)
+                            Accessible.description: qsTr("선택 항목 복사 · Ctrl+C")
+                            enabled: root.canCopySelected
+                            primary: true
+                            onClicked: { root.host.copySelected(); listing.forceActiveFocus() }
+                        }
+                        MallowButton {
+                            objectName: "filesSelectionExit"
+                            visible: root.host.copySelectionMode
+                            theme: root.theme
+                            text: qsTr("종료")
+                            Accessible.name: qsTr("선택 모드 종료")
+                            enabled: root.canSelectCopy
+                            onClicked: { root.host.setCopySelectionMode(false); listing.forceActiveFocus() }
                         }
                     }
                     GridLayout {
@@ -766,7 +824,7 @@ MallowWindow {
                             objectName: "filesCopyFile"
                             theme: root.theme
                             Layout.fillWidth: true
-                            text: qsTr("파일 복사")
+                            text: qsTr("복사")
                             Accessible.description: qsTr("목록에서 Ctrl+C")
                             enabled: root.canCopyFile
                             onClicked: { root.closeTools(); root.host.copyEntry(root.selectedPath) }
@@ -777,7 +835,7 @@ MallowWindow {
                             Layout.fillWidth: true
                             text: qsTr("잘라내기")
                             Accessible.description: qsTr("목록에서 Ctrl+X")
-                            enabled: root.canCopyFile
+                            enabled: root.canCutFile
                             onClicked: { root.closeTools(); root.host.cutEntry(root.selectedPath) }
                         }
                         MallowButton {
@@ -806,7 +864,8 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.operationMessage.length > 0
-                        text: root.operationMessage + (root.host.copying && !root.host.moving ? qsTr(" · %1%").arg(root.host.copyPercent) : "")
+                        text: root.operationMessage + (root.host.copying && !root.host.moving
+                            ? (root.host.copyPercent < 0 ? qsTr(" · 항목 조사 중") : qsTr(" · %1%").arg(root.host.copyPercent)) : "")
                         Accessible.role: Accessible.AlertMessage
                     }
                     GridView {
@@ -822,7 +881,9 @@ MallowWindow {
                         cellWidth: root.gridMode ? width / Math.max(1, Math.floor(width / 136)) : width
                         cellHeight: root.gridMode ? Math.max(108, root.theme.body * 4 + 48) : Math.max(64, root.theme.body * 2 + 28)
                         Accessible.name: qsTr("파일 및 폴더")
-                        Accessible.description: qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
+                        Accessible.description: root.host.copySelectionMode
+                            ? qsTr("방향키로 이동하고 Enter 또는 Space로 선택합니다. 일반 파일 최대 100개 또는 폴더 하나를 선택하세요.")
+                            : qsTr("방향키로 이동하고 Enter 또는 Space로 폴더를 열거나 지원 파일을 미리 봅니다.")
                         ScrollBar.vertical: ScrollBar {}
                         function handleActivationKey(event) {
                             if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
@@ -843,9 +904,14 @@ MallowWindow {
                             focusPolicy: Qt.NoFocus
                             Keys.onPressed: event => listing.handleActivationKey(event)
                             text: modelData.name
-                            primary: GridView.isCurrentItem
+                            readonly property bool copySelected: root.host.copySelectionMode
+                                && root.host.copySelectionPaths.indexOf(modelData.path) >= 0
+                            enabled: !root.host.copySelectionMode || root.host.copySelectionEligible(modelData.path)
+                            primary: root.host.copySelectionMode ? copySelected : GridView.isCurrentItem
                             Accessible.name: modelData.name
                             Accessible.description: metadata
+                            Accessible.checkable: root.host.copySelectionMode
+                            Accessible.checked: copySelected
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
                                 : modelData.kind === "file" ? (root.host.order === "modified"
@@ -889,7 +955,8 @@ MallowWindow {
                                     spacing: 2
                                     Text {
                                         Layout.fillWidth: true
-                                        text: entry.modelData.name
+                                        text: root.host.copySelectionMode
+                                            ? (entry.copySelected ? "✓ " : "□ ") + entry.modelData.name : entry.modelData.name
                                         textFormat: Text.PlainText
                                         color: entry.ink
                                         font: entry.font
@@ -968,7 +1035,7 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("경로 복사")
                 Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
-                enabled: !root.host.busy && root.host.currentPath.length > 0
+                enabled: !root.host.copySelectionMode && !root.host.busy && root.host.currentPath.length > 0
                 onClicked: root.copyPath()
             }
         }

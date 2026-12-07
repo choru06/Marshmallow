@@ -18,6 +18,9 @@ from .files_mutations import create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
 from .files_progress import CopyProgress
+from .files_batch_copy import BatchItem, copy_batch
+from .files_folder_copy import copy_folder
+from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
 
 
@@ -33,6 +36,7 @@ class FilesHost(AppHost):
     openMessageChanged = Signal()
     mutationChanged = Signal()
     copyChanged = Signal()
+    copySelectionChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -46,6 +50,8 @@ class FilesHost(AppHost):
         self._mutation_serial = 0
         self._mutation_message = ''
         self._copy_source = None
+        self._copy_selection = None
+        self.snapshotChanged.connect(self._reset_copy_selection)
         self._cut_mode = False
         self._move_approval = None
         self._copy_progress = None
@@ -255,7 +261,7 @@ class FilesHost(AppHost):
         if self._future is None:
             return
         if not self._future.done():
-            if self._action == 'copy-file' and self._copy_progress is not None:
+            if self._action in ('copy-file', 'copy-batch', 'copy-folder') and self._copy_progress is not None:
                 percent = self._copy_progress.percent
                 if percent != self._last_progress:
                     self._last_progress = percent
@@ -263,7 +269,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
-        if self._action in ('copy-file', 'move-file'):
+        if self._action == 'copy-batch':
+            self._finish_batch_copy(future)
+            return
+        if self._action in ('copy-file', 'move-file', 'copy-folder'):
             self._finish_copy(future)
             return
         if self._action in ('mkdir', 'rename'):
@@ -448,11 +457,15 @@ class FilesHost(AppHost):
 
     @Property(str, notify=copyChanged)
     def copiedName(self):
-        return Path(self._copy_source[0]).name if self._copy_source else ''
+        if self._copy_source is None:
+            return ''
+        if self._copy_source.kind == 'batch':
+            return '%s개 파일' % len(self._copy_source.items)
+        return Path(self._copy_source.items[0].path).name
 
     @Property(str, notify=copyChanged)
     def copySourcePath(self):
-        return self._copy_source[0] if self._copy_source else ''
+        return self._copy_source.items[0].path if self._copy_source else ''
 
     @Property(bool, notify=copyChanged)
     def cutMode(self):
@@ -472,7 +485,7 @@ class FilesHost(AppHost):
 
     @Property(bool, notify=busyChanged)
     def copying(self):
-        return self.busy and self._action in ('copy-file', 'move-file')
+        return self.busy and self._action in ('copy-file', 'move-file', 'copy-batch', 'copy-folder')
 
     @Property(bool, notify=copyChanged)
     def copyCancelPending(self):
@@ -489,23 +502,85 @@ class FilesHost(AppHost):
     def _clear_move_approval(self):
         self._move_approval = None
 
-    def _select_transfer(self, path, cut):
-        if self._closed or self.busy or self.previewBusy or self._preview:
+    @Property(bool, notify=copySelectionChanged)
+    def copySelectionMode(self):
+        return self._copy_selection is not None
+
+    @Property('QStringList', notify=copySelectionChanged)
+    def copySelectionPaths(self):
+        return list(self._copy_selection.paths) if self._copy_selection else []
+
+    def _reset_copy_selection(self):
+        if self._copy_selection is not None:
+            self._copy_selection = None
+            self.copySelectionChanged.emit()
+
+    def _selection_idle(self):
+        return (not self._closed and not self.busy and not self.previewBusy and not self._preview
+                and self.copyDestinationReady)
+
+    @Slot(bool, result=bool)
+    def setCopySelectionMode(self, enabled):
+        if not enabled:
+            self._reset_copy_selection()
+            return True
+        if not self._selection_idle():
             return False
-        if not self.copyDestinationReady:
+        if self._copy_selection is None:
+            self._clear_move_approval()
+            self._copy_selection = CopySelection(self._tab.snapshot, self._rows)
+            self.copySelectionChanged.emit()
+        return True
+
+    @Slot(str, result=bool)
+    def copySelectionEligible(self, path):
+        return self._copy_selection is not None and path in self._copy_selection.allowed
+
+    @Slot(str, result=bool)
+    def toggleCopySelection(self, path):
+        if not self._selection_idle() or self._copy_selection is None:
             return False
-        snapshot = self._tab.snapshot
-        expected = snapshot.get('identities', {}).get(path)
-        entry = snapshot.get('mutationIdentities', {}).get(path)
-        if expected is None or entry is None or not any(row['path'] == path and row['kind'] == 'file'
-                                                       for row in self._rows):
+        if not self._copy_selection.toggle(path):
+            self._set_copy_message('일반 파일 최대 100개 또는 폴더 하나를 선택하세요.')
+            return False
+        self.copySelectionChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def selectAllCopyFiles(self):
+        if not self.setCopySelectionMode(True):
+            return False
+        if not self._copy_selection.select_all_files():
+            self._set_copy_message('표시된 일반 파일이 없거나 100개를 넘습니다. 검색하거나 일부를 선택하세요.')
+            return False
+        self.copySelectionChanged.emit()
+        return True
+
+    def _capture_plan(self, paths, cut):
+        if not self._selection_idle():
+            return False
+        try:
+            plan = make_plan(self._tab.snapshot, self._rows, paths)
+        except ValueError:
+            return False
+        if cut and plan.kind != 'file':
             return False
         self._clear_move_approval()
-        self._copy_source = (path, expected, entry, snapshot['directoryIdentity'])
+        self._copy_source = plan
         self._cut_mode = cut
+        self._reset_copy_selection()
         self._set_copy_message('이동할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.' if cut else
-                               '복사할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
+                               '복사 대상을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
         return True
+
+    @Slot(result=bool)
+    def copySelected(self):
+        return self._copy_selection is not None and self._capture_plan(self._copy_selection.paths, False)
+
+    def _select_transfer(self, path, cut):
+        if self.copySelectionMode:
+            return False
+        return self._capture_plan((path,), cut)
 
     @Slot(str, result=bool)
     def copyEntry(self, path):
@@ -517,7 +592,7 @@ class FilesHost(AppHost):
 
     def _transfer_ready(self):
         return (not self._closed and not self.busy and not self.previewBusy and not self._preview
-                and self._copy_source is not None and self.copyDestinationReady)
+                and self._copy_source is not None and self.copyDestinationReady and not self.copySelectionMode)
 
     @Slot(result=str)
     def prepareMove(self):
@@ -549,19 +624,30 @@ class FilesHost(AppHost):
         return self._begin_transfer(False)
 
     def _begin_transfer(self, move):
-        source, expected, entry, parent_id = self._copy_source
+        plan = self._copy_source
+        item = plan.items[0]
         self._copy_cancel = Event()
-        self._copy_progress = None if move else CopyProgress(expected[2])
-        self._last_progress = 0
-        self._action = 'move-file' if move else 'copy-file'
+        self._copy_progress = None if move else CopyProgress(plan.total)
+        self._last_progress = -1 if plan.kind == 'folder' else 0
+        self._action = 'move-file' if move else 'copy-' + plan.kind
         destination_id = self._tab.snapshot['directoryIdentity']
         if move:
-            self._future = self._pool.submit(move_file, source, entry, parent_id,
+            self._future = self._pool.submit(move_file, item.path, item.entry, plan.parent_id,
                                              self.currentPath, destination_id, self._copy_cancel)
+        elif plan.kind == 'folder':
+            self._future = self._pool.submit(copy_folder, item.path, item.entry, self.currentPath,
+                                             destination_id, self._copy_cancel, self._copy_progress.report)
+        elif plan.kind == 'batch':
+            batch = tuple(BatchItem(entry.path, entry.expected) for entry in plan.items)
+            self._future = self._pool.submit(copy_batch, batch, self.currentPath, destination_id,
+                                             self._copy_cancel, self._copy_progress.report)
         else:
-            self._future = self._pool.submit(copy_file, source, expected, self.currentPath,
+            self._future = self._pool.submit(copy_file, item.path, item.expected, self.currentPath,
                                              destination_id, self._copy_cancel, self._copy_progress.update)
-        self._set_copy_message('파일을 이동하는 중…' if move else '파일을 복사하는 중…')
+        self._set_copy_message('파일을 이동하는 중…' if move else
+                               '폴더를 복사하는 중…' if plan.kind == 'folder' else
+                               '%s개 파일을 복사하는 중…' % len(plan.items) if plan.kind == 'batch' else
+                               '파일을 복사하는 중…')
         self.busyChanged.emit()
         self._poll.start()
         return True
@@ -574,6 +660,7 @@ class FilesHost(AppHost):
 
     def _finish_copy(self, future):
         move = self._action == 'move-file'
+        folder = self._action == 'copy-folder'
         self._copy_cancel.clear()
         self._copy_progress = None
         try:
@@ -597,13 +684,46 @@ class FilesHost(AppHost):
                                        '파일을 이동했지만 저장 동기화 확인이 필요합니다.')
             else:
                 self._last_progress = 100
-                self._set_copy_message('파일을 복사했습니다.' if clean else
-                                       '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
+                self._set_copy_message(('폴더를 복사했습니다.' if clean else
+                                        '폴더를 복사했지만 저장 동기화 또는 임시 데이터 정리를 확인하세요.') if folder else
+                                       ('파일을 복사했습니다.' if clean else
+                                        '파일을 복사했지만 임시 데이터 정리가 필요합니다.'))
+            invalidate_operation_snapshots(self._tabs.tabs)
+            self._mutation_serial += 1
+            self._start(self.currentPath, 'refresh')
+            return
+        if folder:
+            # A failed staging cleanup can change the destination listing.
             invalidate_operation_snapshots(self._tabs.tabs)
             self._mutation_serial += 1
             self._start(self.currentPath, 'refresh')
             return
         self.busyChanged.emit()
+
+    def _finish_batch_copy(self, future):
+        self._copy_cancel.clear()
+        self._copy_progress = None
+        # Never repeat a partly completed plan implicitly.
+        self._copy_source = None
+        self._cut_mode = False
+        try:
+            result = future.result()
+            labels = {'complete': '복사 완료', 'cancelled': '복사 취소',
+                      'collision': '이름 충돌로 중단 (덮어쓰지 않음)',
+                      'check-required': '파일 상태 확인 필요',
+                      'cleanup-warning': '임시 데이터 정리 확인 필요'}
+            message = '%s · 완료 %s개 · 미시도 %s개' % (
+                labels[result.status], len(result.completed), len(result.unattempted))
+            if result.stopped is not None:
+                message += ' · 중단 항목 1개'
+            if result.status == 'complete':
+                self._last_progress = 100
+        except (OSError, ValueError, RuntimeError):
+            message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
+        self._set_copy_message(message)
+        invalidate_operation_snapshots(self._tabs.tabs)
+        self._mutation_serial += 1
+        self._start(self.currentPath, 'refresh')
 
     @Slot(str)
     def activateEntry(self, path):
