@@ -84,3 +84,18 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(snapshot['parent'], str(path))
             self.assertEqual(snapshot['rows'][0]['path'], str(path / ' a ' / '한글'))
             self.assertEqual(scan_directory('/', limit=1)['parent'], '/')
+
+    def test_numeric_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for name in ('폴더10', '폴더2'):
+                (path / name).mkdir()
+            for name in ('이미지10.txt', '이미지2.txt', '이미지1.txt', '이미지02.txt', '.이미지3.txt'):
+                file = path / name
+                file.touch()
+                os.utime(file, (100, 100))
+            rows = scan_directory(tmp)['rows']
+            expected = ['폴더2', '폴더10', '이미지1.txt', '이미지2.txt', '이미지02.txt', '이미지10.txt']
+            for order in ('name', 'size', 'modified'):
+                self.assertEqual([r['name'] for r in filter_rows(rows, '', False, order)], expected)
+            self.assertEqual([r['name'] for r in filter_rows(rows, '이미지', True)], ['.이미지3.txt', *expected[2:]])
