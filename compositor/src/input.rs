@@ -75,7 +75,12 @@ impl State {
             }
             InputEvent::TouchUp { event } => {
                 if self.assist_touch.active() {
-                    if let Some(card) = self.assist_touch.release(event.slot()) { self.accept_assist_card(card); }
+                    let point = self.assist_touch.last_point();
+                    if let Some(card) = self.assist_touch.release(event.slot()) {
+                        if point.and_then(|p| self.assist_card_at(p)).as_ref() == Some(&card) {
+                            self.accept_assist_card(card);
+                        }
+                    }
                     return;
                 }
                 self.client_touch_slots.remove(&event.slot());
@@ -309,7 +314,7 @@ impl State {
             if button == BTN_LEFT && !pointer.is_grabbed() && !self.assist_touch.active()
                 && self.client_touch_slots.is_empty() {
                 if let Some(card) = self.assist_card_at(pointer.current_location()) {
-                    self.assist_pointer.begin(button,card);
+                    self.assist_pointer.begin(button,card,pointer.current_location());
                     self.refresh_workspace_pointer();
                     return;
                 }
@@ -405,7 +410,7 @@ impl State {
         }
         if self.client_touch_slots.is_empty() && !touch.is_grabbed() && !self.assist_pointer.active() {
             if let Some(card) = self.assist_card_at(location) {
-                self.assist_touch.begin(slot,card);
+                self.assist_touch.begin(slot,card,location);
                 return;
             }
         }

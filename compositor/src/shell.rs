@@ -621,14 +621,17 @@ impl State {
     }
 
     fn clear_snap_assist_for(&mut self, window: &Window) {
-        if self.snap_assist.as_ref().is_some_and(|session| &session.anchor == window || &session.selected.window == window) {
+        if self.snap_assist.as_ref().is_some_and(|session| &session.anchor == window || &session.selected.window == window
+            || session.cards.iter().any(|card| &card.choice.window == window)) {
             self.clear_snap_assist();
         }
     }
 
     fn assist_anchor(&self) -> Option<(Window, SnapSide)> {
         if !self.can_toggle_desktop() || self.seat.keyboard_shortcuts_inhibited()
-            || self.drag_snap.is_some() || self.top_fullscreen_window().is_some() {
+            || self.drag_snap.is_some() || self.top_fullscreen_window().is_some()
+            || !self.client_touch_slots.is_empty()
+            || self.seat.get_touch().is_some_and(|touch| touch.is_grabbed()) {
             return None;
         }
         let anchor = self.focused_window()?;

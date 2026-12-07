@@ -132,26 +132,33 @@ pub fn cards<T: Clone + Eq>(choices: &[Suggestion<T>], selected: &Suggestion<T>)
 pub struct Pick<K, T> {
     held: Vec<K>,
     card: Option<Card<T>>,
+    last_point: Option<smithay::utils::Point<f64,Logical>>,
 }
 impl<K: Copy + Eq,T> Default for Pick<K,T> {
-    fn default() -> Self { Self { held:Vec::new(), card:None } }
+    fn default() -> Self { Self { held:Vec::new(), card:None, last_point:None } }
 }
 impl<K: Copy + Eq,T> Pick<K,T> {
     pub fn active(&self)->bool { !self.held.is_empty() }
-    pub fn begin(&mut self,key:K,card:Card<T>) { self.held.push(key); self.card=Some(card); }
+    pub fn begin(&mut self,key:K,card:Card<T>,point:smithay::utils::Point<f64,Logical>) {
+        self.held.push(key);
+        self.card=Some(card);
+        self.last_point=Some(point);
+    }
+    pub fn last_point(&self)->Option<smithay::utils::Point<f64,Logical>> { self.last_point }
     pub fn extra(&mut self,key:K) {
         if !self.held.contains(&key) { self.held.push(key); self.card=None; }
     }
     pub fn motion(&mut self,point:smithay::utils::Point<f64,Logical>) {
+        self.last_point=Some(point);
         if self.card.as_ref().is_some_and(|card| !contains(card.rect,point)) { self.card=None; }
     }
     pub fn release(&mut self,key:K)->Option<Card<T>> {
         let index=self.held.iter().position(|k| *k==key)?;
         self.held.remove(index);
-        if self.held.is_empty() { self.card.take() } else { None }
+        if self.held.is_empty() { self.last_point=None; self.card.take() } else { None }
     }
     pub fn cancel(&mut self) { self.card=None; }
-    pub fn reset(&mut self) { self.held.clear(); self.card=None; }
+    pub fn reset(&mut self) { self.held.clear(); self.card=None; self.last_point=None; }
 }
 
 #[cfg(test)]
@@ -181,19 +188,19 @@ mod tests {
     fn press_ownership_cancels_multi_contact_and_outside_motion() {
         let card=Card { choice:Suggestion { window:1,side:SnapSide::Right,target:r(0,0,100,100),source:r(0,0,100,100) },rect:r(4,4,92,92),selected:true };
         let mut pick=Pick::default();
-        pick.begin(1,card.clone());
+        pick.begin(1,card.clone(),(5.0,5.0).into());
         pick.motion((96.0,50.0).into());
         assert!(pick.release(1).is_none());
-        pick.begin(1,card.clone());
+        pick.begin(1,card.clone(),(5.0,5.0).into());
         pick.extra(2);
         assert!(pick.release(1).is_none());
         assert!(pick.active());
         assert!(pick.release(2).is_none());
-        pick.begin(1,card.clone());
+        pick.begin(1,card.clone(),(5.0,5.0).into());
         pick.cancel();
         assert!(pick.active());
         assert!(pick.release(1).is_none());
-        pick.begin(1,card.clone());
+        pick.begin(1,card.clone(),(5.0,5.0).into());
         pick.motion((5.0,5.0).into());
         assert_eq!(pick.release(1),Some(card));
         assert!(!pick.active());
