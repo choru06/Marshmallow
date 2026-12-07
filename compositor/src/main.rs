@@ -10,6 +10,7 @@ mod handlers;
 mod input;
 mod overview;
 mod overview_text;
+mod overview_skin;
 mod render;
 mod shell;
 mod spawn;

@@ -228,6 +228,7 @@ where
 pub struct OverviewPaint {
     ids: [Id; 251],
     labels: crate::overview_text::Labels,
+    skins: crate::overview_skin::Skins,
     // Fixed per-workspace slots: background, minimized badge, and two
     // identities per projected window (normal/selected).
     minimap_ids: [[Id; 2 + 2 * crate::overview::MINIMAP_WINDOWS]; 9],
@@ -237,7 +238,7 @@ pub struct OverviewPaint {
 
 impl Default for OverviewPaint {
     fn default() -> Self {
-        Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(),
+        Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default(), skins: Default::default(),
             minimap_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
             control_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())) }
     }
@@ -252,6 +253,24 @@ fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
     if rect.size.w > 0 && rect.size.h > 0 {
         elements.push(SolidColorRenderElement::new(id.clone(), rect, CommitCounter::default(), color * opacity, Kind::Unspecified).into());
     }
+}
+
+/// Cached antialiased plate; retain the solid path on import failure.
+fn append_skin<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, rect: Rectangle<i32, Logical>, style: crate::overview_skin::Style,
+    scale: Scale<f64>, opacity: f32,
+) -> bool where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if opacity <= 0.0 { return true; }
+    let Some(bounds) = style.bounds(rect) else { return false; };
+    let loc = bounds.loc.to_physical_precise_round(scale).to_f64();
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    if let Some(Ok(element)) = paint.skins.with_buffer(slot, rect, style, raster_scale, |buffer, (w, h)|
+        MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, Some(opacity),
+            Some(Rectangle::from_size((f64::from(w), f64::from(h)).into())), Some(bounds.size), Kind::Unspecified)) {
+        elements.push(SceneElement::Label(element));
+        true
+    } else { false }
 }
 
 /// Compute the destination translation for a uniformly scaled thumbnail.
@@ -571,9 +590,9 @@ fn append_minimap<R: Renderer + ImportAll + ImportMem>(
 }
 
 fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
-    elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint, slot: usize,
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint, slot: usize,
     controls: crate::overview::CardControls, minimized: bool, armed: bool, scale: Scale<f64>, opacity: f32,
-) where R::TextureId: 'static {
+) where R::TextureId: Clone + Send + 'static {
     let ids = &paint.control_ids[slot];
     let ink = Color32F::new(0.98, 0.95, 0.98, 1.0);
     let dark = Color32F::new(0.23, 0.19, 0.27, 1.0);
@@ -588,8 +607,11 @@ fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
             gallery_solid(elements, &ids[7 + n], b, scale, opacity, ink);
         }
     }
-    gallery_solid(elements, &ids[if armed { 15 } else { 14 }], close, scale, opacity,
-        if armed { Color32F::new(0.70, 0.20, 0.25, 1.0) } else { dark });
+    let close_tone = if armed { Color32F::new(0.70, 0.20, 0.25, 1.0) } else { dark };
+    if !append_skin(renderer, elements, paint, 20 + slot * 2, close,
+        crate::overview_skin::Style::flat(close_tone, 8), scale, opacity) {
+        gallery_solid(elements, &ids[if armed { 15 } else { 14 }], close, scale, opacity, close_tone);
+    }
 
     let rect = controls.minimize;
     let (x, y) = (rect.loc.x + 9, rect.loc.y + 9);
@@ -601,8 +623,11 @@ fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
     } else {
         gallery_solid(elements, &ids[16], Rectangle::new((x, y + 6).into(), (14, 2).into()), scale, opacity, ink);
     }
-    gallery_solid(elements, &ids[if minimized { 22 } else { 21 }], rect, scale, opacity,
-        if minimized { Color32F::new(0.36, 0.30, 0.20, 1.0) } else { dark });
+    let tone = if minimized { Color32F::new(0.36, 0.30, 0.20, 1.0) } else { dark };
+    if !append_skin(renderer, elements, paint, 21 + slot * 2, rect,
+        crate::overview_skin::Style::flat(tone, 8), scale, opacity) {
+        gallery_solid(elements, &ids[if minimized { 22 } else { 21 }], rect, scale, opacity, tone);
+    }
 }
 
 fn overview_elements<R>(
@@ -628,7 +653,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let dragging = view.drag.is_some_and(|drag| drag.index == *index);
         let armed = view.armed_close == Some(*index);
         if let Some(controls) = crate::overview::card_controls(*card) {
-            append_card_controls(&mut decorations, paint, slot, controls, entry.minimized, armed, scale, opacity);
+            append_card_controls(renderer, &mut decorations, paint, slot, controls, entry.minimized, armed, scale, opacity);
         }
         if inner.size.h >= 48 {
             let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
@@ -652,16 +677,19 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         }
         if entry.minimized {
             // A gold dash outside the thumbnail identifies minimized cards.
-            let marker = Rectangle::new((card.loc.x + inset, card.loc.y + card.size.h - inset).into(),
-                ((card.size.w / 4).max(1), inset.max(1)).into());
+            let marker = Rectangle::new((inner.loc.x + (inner.size.w / 16).max(1), card.loc.y + card.size.h - inset).into(),
+                ((inner.size.w / 4).max(1), (inset / 2).max(1)).into());
             gallery_solid(&mut elements, &paint.ids[219 + slot], marker, scale, opacity, Color32F::new(0.92, 0.73, 0.41, 1.0));
         }
-        gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, opacity, card_bg);
         let active = *index == view.selected;
         let (border, color) = if view.drag.is_some_and(|drag| drag.index == *index) {
             (232 + slot, Color32F::new(0.48, 0.86, 0.74, 1.0))
         } else if active { (slot * 3 + 1, selected) } else { (slot * 3, muted) };
-        gallery_solid(&mut elements, &paint.ids[border], *card, scale, opacity, color);
+        let style = crate::overview_skin::Style::new(card_bg, color, 12, if active || dragging { 3 } else { 1 }, true);
+        if !append_skin(renderer, &mut elements, paint, slot, *card, style, scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, opacity, card_bg);
+            gallery_solid(&mut elements, &paint.ids[border], *card, scale, opacity, color);
+        }
     }
 
     // Workspace controls must stay above the floating drag card so its
@@ -690,7 +718,8 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
             }
         }
         if *number == view.active_workspace {
-            let mark = Rectangle::new((rect.loc.x, rect.loc.y + rect.size.h - 2).into(), (rect.size.w, 2).into());
+            let inset = (rect.size.w / 5).clamp(1, 8);
+            let mark = Rectangle::new((rect.loc.x + inset, rect.loc.y + rect.size.h - 3).into(), ((rect.size.w - 2 * inset).max(1), 2).into());
             gallery_solid(&mut elements, &paint.ids[base + 15], mark, scale, opacity, Color32F::new(0.96, 0.96, 0.96, 1.0));
         }
         // Stable distinct IDs make color-only transitions visible even
@@ -701,7 +730,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         let (id, tone) = if view.drag.is_some_and(|drag| drag.target == Some(*number)) {
             (238 + usize::from(*number) - 1, Color32F::new(0.48, 0.86, 0.74, 1.0))
         } else { (base + variant, tone) };
-        gallery_solid(&mut elements, &paint.ids[id], *rect, scale, opacity, tone);
+        if !append_skin(renderer, &mut elements, paint, 6 + usize::from(*number) - 1, *rect,
+            crate::overview_skin::Style::flat(tone, 8), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[id], *rect, scale, opacity, tone);
+        }
     }
     if let Some(rect) = layout.search {
         let label = if let Some(query) = &view.search {
@@ -709,7 +741,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         } else { "Search all windows  /  Ctrl+F".to_owned() };
         append_label(renderer, &mut elements, paint, 6, &label,
             Rectangle::new((rect.loc.x + 4, rect.loc.y + 3).into(), (rect.size.w - 8, 22).into()), scale, opacity);
-        gallery_solid(&mut elements, &paint.ids[250], rect, scale, opacity, card_bg);
+        if !append_skin(renderer, &mut elements, paint, 15, rect,
+            crate::overview_skin::Style::new(card_bg, muted, 8, 1, false), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[250], rect, scale, opacity, card_bg);
+        }
     }
     if let Some(rect) = layout.empty.filter(|_| !layout.searching) {
         // Enter arrow in an otherwise empty workspace; clicking the card
@@ -721,7 +756,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
             let part = Rectangle::new((cx + *dx * unit - unit / 2, cy + *dy * unit - unit / 2).into(), (unit, unit).into());
             gallery_solid(&mut elements, &paint.ids[225 + n], part, scale, opacity, selected);
         }
-        gallery_solid(&mut elements, &paint.ids[231], rect, scale, opacity, card_bg);
+        if !append_skin(renderer, &mut elements, paint, 19, rect,
+            crate::overview_skin::Style::new(card_bg, muted, 12, 1, true), scale, opacity) {
+            gallery_solid(&mut elements, &paint.ids[231], rect, scale, opacity, card_bg);
+        }
     }
 
     for (index, rect, left, enabled) in [
@@ -739,7 +777,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
                 let part = Rectangle::new((cx + dx * unit - unit / 2, cy + dy * unit - unit / 2).into(), (unit, unit).into());
                 gallery_solid(&mut elements, &paint.ids[base + i + if enabled { 5 } else { 0 }], part, scale, opacity, color);
             }
-            gallery_solid(&mut elements, &paint.ids[base + 10], rect, scale, opacity, card_bg);
+            if !append_skin(renderer, &mut elements, paint, 17 + index, rect,
+                crate::overview_skin::Style::flat(card_bg, 8), scale, opacity) {
+                gallery_solid(&mut elements, &paint.ids[base + 10], rect, scale, opacity, card_bg);
+            }
         }
     }
     if let Some(track) = layout.progress {
@@ -754,10 +795,13 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
                 let inset = 5.min(rect.size.w / 4).min(rect.size.h / 4);
                 let inner = card_inner(rect, inset);
                 append_thumbnail(renderer, &mut elements, &entry.window, inner, scale, 1.0, 1.0);
-                gallery_solid(&mut elements, &paint.ids[247], inner, scale, opacity, card_bg);
                 let (id, tone) = if drag.target.is_some() { (249, Color32F::new(0.48, 0.86, 0.74, 1.0)) }
                     else { (248, selected) };
-                gallery_solid(&mut elements, &paint.ids[id], rect, scale, opacity, tone);
+                if !append_skin(renderer, &mut elements, paint, 16, rect,
+                    crate::overview_skin::Style::new(card_bg, tone, 8, 2, true), scale, opacity) {
+                    gallery_solid(&mut elements, &paint.ids[247], inner, scale, opacity, card_bg);
+                    gallery_solid(&mut elements, &paint.ids[id], rect, scale, opacity, tone);
+                }
             }
         }
     }
