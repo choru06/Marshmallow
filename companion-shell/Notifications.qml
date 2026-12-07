@@ -100,6 +100,22 @@ Item {
         searchOpen = true;
         searchField.forceActiveFocus(Qt.TabFocusReason);
     }
+    function focusHistoryRow(index) {
+        if (!Number.isInteger(index) || index < 0 || index >= list.count) return false;
+        // Resolve the current delegate after scrolling; never retain a row
+        // across filtering, a dismissal, or a delivery from another output.
+        list.positionViewAtIndex(index, ListView.Contain);
+        list.forceLayout();
+        const row = list.itemAtIndex(index);
+        return !!row && row.focusHistorySurface();
+    }
+    function stepHistoryRow(index, direction) {
+        if (direction === -1 && index === 0 && searchOpen) {
+            searchField.forceActiveFocus(Qt.TabFocusReason);
+            return true;
+        }
+        return focusHistoryRow(index + direction);
+    }
     function clearSearch() {
         if (searchField.inputMethodComposing) Qt.inputMethod.reset();
         searchField.clear();
@@ -158,6 +174,16 @@ Item {
         syncRows();
     }
     Keys.onEscapePressed: event => page.handleEscape(event)
+    Shortcut {
+        sequence: "Ctrl+F"
+        autoRepeat: false
+        enabled: page.visible && page.stateModel.page === "notifications"
+            && !searchField.inputMethodComposing
+        onActivated: {
+            page.openSearch();
+            searchField.selectAll();
+        }
+    }
     Component.onCompleted: {
         syncHistory();
         historyReady = true;
@@ -229,6 +255,10 @@ Item {
                     placeholderText: "알림 검색"
                     onTextChanged: if (page.searchOpen) page.syncRows()
                     Keys.onEscapePressed: event => page.handleEscape(event)
+                    Keys.onDownPressed: event => {
+                        event.accepted = !inputMethodComposing && event.modifiers === Qt.NoModifier
+                            && page.focusHistoryRow(0);
+                    }
                 }
                 TouchButton {
                     objectName: "notificationClearSearch"
@@ -362,6 +392,15 @@ Item {
                 delegate: ToastCard {
                     id: historyCard
                     required property string noteKey
+                    required property int index
+                    Keys.onUpPressed: event => {
+                        event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
+                            && page.stepHistoryRow(index, -1);
+                    }
+                    Keys.onDownPressed: event => {
+                        event.accepted = historyCard.historySurfaceFocused && event.modifiers === Qt.NoModifier
+                            && page.stepHistoryRow(index, 1);
+                    }
                     width: list.width
                     theme: page.theme
                     center: page.center
@@ -460,6 +499,7 @@ Item {
                 theme: page.theme
                 symbol: page.searchOpen ? "dismiss" : "search"
                 text: page.searchOpen ? "검색 닫기" : "검색"
+                label: page.searchOpen ? "검색 닫기" : "알림 검색 (Ctrl+F)"
                 onClicked: page.searchOpen ? page.closeSearch() : page.openSearch()
             }
             Text {
