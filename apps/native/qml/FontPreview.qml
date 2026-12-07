@@ -12,13 +12,18 @@ MallowCard {
     required property string label
     property var styles: []
     property string selectedStyle: ""
+    property string styleFamily: ""
     signal choose()
     property bool choosing: false
     implicitHeight: content.implicitHeight + 24
 
     function refreshStyles() {
+        if (!host) return
         styles = family ? host.fontStyles(family) : []
-        if (!styles.includes(selectedStyle)) selectedStyle = styles.length ? styles[0] : ""
+        if (styleFamily !== family || !styles.includes(selectedStyle)) {
+            selectedStyle = styles.find(s => /^(regular|normal|book|roman)$/i.test(s)) || styles[0] || ""
+        }
+        styleFamily = family
     }
     onFamilyChanged: refreshStyles()
     Component.onCompleted: refreshStyles()
@@ -34,6 +39,7 @@ MallowCard {
         MallowButton {
             theme: panel.theme
             Layout.fillWidth: true
+            objectName: "fontChoose" + panel.label
             text: panel.label + (panel.choosing ? qsTr(" · 선택 중") : qsTr(" · 글꼴 선택"))
             primary: panel.choosing
             Accessible.name: text
@@ -53,6 +59,7 @@ MallowCard {
             enabled: panel.styles.length > 0
             model: panel.styles
             currentIndex: panel.styles.indexOf(panel.selectedStyle)
+            objectName: "fontStyle" + panel.label
             Accessible.name: panel.label + qsTr(" 스타일")
             onActivated: index => panel.selectedStyle = panel.styles[index]
         }
@@ -79,7 +86,7 @@ MallowCard {
                     font.styleName: panel.selectedStyle
                     font.pixelSize: panel.previewSize
                     color: panel.theme.ink
-                    wrapMode: Text.Wrap
+                    wrapMode: Text.WrapAnywhere
                     Accessible.name: panel.label + qsTr(" 미리보기")
                 }
             }

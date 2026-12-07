@@ -17,7 +17,8 @@ MallowWindow {
     property bool onlyFavorites: false
     property var rows: []
     property int previewSize: 36
-    property string sample: qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
+    readonly property string defaultSample: qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
+    property string sample: defaultSample
     function refresh() {
         delay.stop()
         rows = host.filterFonts(search.text, onlyFavorites)
@@ -90,10 +91,19 @@ MallowWindow {
             objectName: "fontSample"
             Layout.fillWidth: true
             Layout.preferredHeight: 82
-            text: root.sample
-            Accessible.name: qsTr("사용자 지정 미리보기 문구")
-            onTextChanged: if (!inputMethodComposing) root.sample = text.slice(0, 512)
-            onInputMethodComposingChanged: if (!inputMethodComposing) root.sample = text.slice(0, 512)
+            text: root.defaultSample
+            Accessible.name: qsTr("사용자 지정 미리보기 문구 · 최대 512자")
+            function commitSample() {
+                if (inputMethodComposing) return
+                if (length > 512) {
+                    const last = text.charCodeAt(511)
+                    const boundary = last >= 0xd800 && last <= 0xdbff ? 511 : 512
+                    remove(boundary, length)
+                }
+                root.sample = text
+            }
+            onTextChanged: commitSample()
+            onInputMethodComposingChanged: commitSample()
         }
         RowLayout {
             Layout.fillWidth: true
@@ -112,9 +122,10 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 text: qsTr("기본")
+                enabled: !sampleField.inputMethodComposing
                 onClicked: {
                     root.previewSize = 36
-                    sampleField.text = qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
+                    sampleField.text = root.defaultSample
                 }
             }
         }

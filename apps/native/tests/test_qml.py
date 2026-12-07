@@ -51,6 +51,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_fonts"):
+            self.host.close_fonts()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -1405,6 +1407,14 @@ class QmlTests(unittest.TestCase):
             self.click("fontCompare")
             self.assertTrue(self.window.property("compare"))
             self.assertEqual(self.item("fontSpecimenB").property("text"), "한글 ABC <b>plain</b>")
+            self.click("fontChooseB")
+            self.click("fontFamily0")
+            self.assertEqual(self.window.property("familyB"), names[0])
+            self.item("fontSample").setProperty("text", "x" * 511 + "😀" + "y")
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("sample"), "x" * 511)
+            self.item("fontSample").setProperty("text", "한글 ABC <b>plain</b>")
+            QTest.qWait(50)
             self.click("fontFavorite0")
             self.click("fontFavoritesFilter")
             self.assertEqual(self.item("fontFamilyList").property("count"), 1)
