@@ -599,11 +599,22 @@ async fn saved_wifi_path(conn:&Connection,owner:&str,name:&str)->Result<OwnedObj
     let proxy=Proxy::new(conn,owner,SETTINGS_PATH,SETTINGS).await.map_err(|_|"unavailable")?;
     let paths:Vec<OwnedObjectPath>=proxy.call("ListConnections",&()).await.map_err(|_|"unavailable")?;
     if paths.len()>512{return Err("unavailable");}
+    // Keep the existing 512-profile cap and error/duplicate precedence.
+    // At most eight independent read-only calls are in flight; buffered
+    // yields in path order and drops outstanding reads when lookup ends.
+    let reads = futures_util::stream::iter(paths).map(|path| async move {
+        let data: Settings = {
+            let profile = Proxy::new(conn, owner, path.as_str(),
+                "org.freedesktop.NetworkManager.Settings.Connection").await.map_err(|_| "unavailable")?;
+            // GetSettings excludes secrets; never use GetSecrets or export settings.
+            profile.call("GetSettings", &()).await.map_err(|_| "unavailable")?
+        };
+        Ok::<_, &'static str>((path, data))
+    }).buffered(8);
+    futures_util::pin_mut!(reads);
     let mut found=None;
-    for path in paths{
-        let profile=Proxy::new(conn,owner,path.as_str(),"org.freedesktop.NetworkManager.Settings.Connection").await.map_err(|_|"unavailable")?;
-        // GetSettings excludes secrets; never use GetSecrets or export settings.
-        let data:Settings=profile.call("GetSettings",&()).await.map_err(|_|"unavailable")?;
+    while let Some(result) = reads.next().await {
+        let (path, data) = result?;
         if let Some(props)=data.get("connection"){
             if string(props,"type")==Some("802-11-wireless")&&string(props,"id")==Some(name){
                 if found.is_some(){return Err("ambiguous-target");}
