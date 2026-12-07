@@ -683,10 +683,23 @@ test('common system setting names find display, storage and quiet controls', () 
         assert.ok(logic.settingMatches(query, {}).some(entry => entry.id === 'home-storage'), query);
     }
     for (const query of ['방해 금지', '알림 일시 중지', 'do not disturb']) {
-        const entry = logic.settingMatches(query, {}).find(row => row.id === 'do-not-disturb');
+        const entry = logic.settingMatches(query, {doNotDisturb:true}).find(row => row.id === 'do-not-disturb');
         assert.ok(entry, query);
         assert.equal(logic.settingFocusTarget(entry), 'dndToggle');
         assert.equal(entry.run, undefined);
     }
-    assert.equal(logic.settingMatches('방해 금지', {})[0].id, 'do-not-disturb');
+    assert.equal(logic.settingMatches('방해 금지', {doNotDisturb:true})[0].id, 'do-not-disturb');
+});
+
+test('quiet mode exact navigation requires a live control and never guesses a command', () => {
+    for (const query of ['방해 금지', '방해금지', 'ＤＮＤ', '알림 끄기', '알림 일시 중지', 'do not disturb', 'silence notifications']) {
+        const row = logic.doNotDisturbNavigation(query, {doNotDisturb:true});
+        assert.equal(row.id, 'do-not-disturb');
+        assert.equal(logic.settingFocusTarget(row), 'dndToggle');
+        assert.equal(logic.doNotDisturbNavigation(query, {}), null);
+        assert.equal(logic.settingMatches(query, {}).some(entry => entry.id === 'do-not-disturb'), false);
+        assert.equal(logic.settingSuggestions(query, {}).some(entry => entry.id === 'do-not-disturb'), false);
+    }
+    for (const query of ['집중', 'focus', '알림', 'dnd 10', ''])
+        assert.equal(logic.doNotDisturbNavigation(query, {doNotDisturb:true}), null);
 });

@@ -631,6 +631,34 @@ Item {
             compare(launcher.actions.length, 0);
             compare(model.shellTimer.started, 0);
         }
+        function test_quiet_search_never_starts_focus_and_respects_capability() {
+            let focused = "";
+            model.focusSetting = target => { focused = target; };
+            model.device = {dnd: {enabled: false}};
+            for (const query of ["방해 금지", "방해금지", "dnd", "알림 일시 중지", "do not disturb"]) {
+                model.page = "apps";
+                search.text = query;
+                compare(launcher.actions[0].label, "방해 금지");
+                compare(launcher.enterTarget, "action");
+                search.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                compare(model.page, "controls");
+                compare(focused, "dndToggle");
+                compare(model.shellTimer.started, 0);
+            }
+            model.page = "apps";
+            search.text = "방해 금지";
+            const stale = launcher.actions[0];
+            model.device = null;
+            focused = "";
+            stale.run();
+            compare(model.page, "apps");
+            compare(focused, "");
+            verify(!launcher.actions.some(row => row.label === "방해 금지"));
+            compare(model.shellTimer.started, 0);
+            search.text = "집중";
+            verify(launcher.actions[0].label.includes("집중 시작"));
+        }
         function test_input_settings_search_only_navigates_and_checks_availability() {
             let focused = "";
             model.focusSetting = target => { focused = target; };

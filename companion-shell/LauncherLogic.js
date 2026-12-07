@@ -406,7 +406,7 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
-    {id:"do-not-disturb", name:"방해 금지", keywords:["방해 금지","방해금지","알림 끄기","알림 일시 중지","dnd","do not disturb","silence notifications"], page:"controls", hint:"제어 센터 · 방해 금지", focusTarget:"dndToggle"},
+    {id:"do-not-disturb", name:"방해 금지", keywords:["방해 금지","방해금지","알림 끄기","알림 일시 중지","dnd","do not disturb","silence notifications"], page:"controls", hint:"제어 센터 · 방해 금지", feature:"doNotDisturb", focusTarget:"dndToggle"},
     {id:"auto-lock", name:"자동 잠금", keywords:["자동 잠금","화면 잠금","유휴 잠금","잠금 시간","auto lock","automatic lock","screen lock","idle lock"], page:"controls", hint:"제어 센터 · 자동 잠금", feature:"autoLock", focusTarget:"autoLockToggle"},
     {id:"system-time", name:"날짜와 시간", keywords:["날짜와 시간","날짜 설정","시간 설정","시간대","표준시","자동 시간 동기화","시간 동기화","date and time","time zone","timezone","ntp","time synchronization"], page:"controls", hint:"제어 센터 · 날짜와 시간", feature:"standalone", focusTarget:"systemTimeToggle"},
     {id:"home-storage", name:"저장 공간", keywords:["저장 용량","저장공간","디스크 공간","디스크 용량","남은 용량","storage","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
@@ -437,6 +437,15 @@ function accessibilityNavigation(text) {
     return settingPages.find(entry =>
         ["accessibility","contrast","transparency","text-size","reduce-motion"].includes(entry.id)
         && [entry.name].concat(entry.keywords).some(word => normalized(word) === query)) || null;
+}
+
+// A quiet-mode search is navigation, never a request to start a focus timer.
+// Only offer the direct control when the current session exposes it.
+function doNotDisturbNavigation(text, features) {
+    const query = normalized(text);
+    const entry = settingPages.find(row => row.id === "do-not-disturb");
+    return settingAllowed(entry, features)
+        && [entry.name].concat(entry.keywords).some(word => normalized(word) === query) ? entry : null;
 }
 
 // null means ordinary app search. A colon permits browsing the settings index
