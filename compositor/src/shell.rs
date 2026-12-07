@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_translation, viewport_boundary, viewport_boundary_choices, nearest_viewport_boundary_choice, ViewportBoundary, ViewportBoundaryChoice, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -43,7 +43,7 @@ pub(crate) struct ViewportBoundaryDrag {
     limits: Vec<SizeLimits>,
     sides: Vec<SnapSide>,
     boundary: ViewportBoundary,
-    choices: Vec<ViewportBoundaryChoice>,
+    plan: ViewportBoundaryPlan,
     current_x: i32,
 }
 
@@ -55,7 +55,7 @@ struct WindowExtra {
     /// Last committed size hints considered by automatic layout.
     auto_layout_limits: Option<SizeLimits>,
     /// Per-window relative width preference, retained across workspace moves.
-    viewport_weight: Option<u8>,
+    viewport_weight: Option<u32>,
     /// Where the window was when minimized or hidden on another workspace.
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
@@ -492,7 +492,7 @@ impl State {
         }
     }
 
-    fn viewport_width_target(&self, change: ViewportWidthChange) -> Option<(Window, u8, Vec<Window>, Vec<SnapSide>)> {
+    fn viewport_width_target(&self, change: ViewportWidthChange) -> Option<(Window, u32, Vec<Window>, Vec<SnapSide>)> {
         if !self.can_toggle_auto_layout() || self.viewport_slide.is_some() || self.viewport_swipe.is_some() {
             return None;
         }
@@ -512,9 +512,9 @@ impl State {
         let boundary = viewport_boundary(area, &sides, index, point)?;
         let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
-        let choices = viewport_boundary_choices(area, &limits, &weights, &sides, boundary)?;
+        let plan = viewport_boundary_plan(area, &limits, &weights, &sides, boundary)?;
         Some(ViewportBoundaryDrag { workspace: self.stack.active_workspace(), area, focus: windows[source].clone(),
-            windows, limits, sides, boundary, choices, current_x: boundary.x })
+            windows, limits, sides, boundary, plan, current_x: boundary.x })
     }
 
     pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
@@ -536,7 +536,7 @@ impl State {
                     || with_extra(window, |extra| extra.placement.side()) != Some(drag.sides[index])
             })
         { return false; }
-        let Some(choice) = nearest_viewport_boundary_choice(&drag.choices, f64::from(drag.boundary.x) + delta, drag.current_x) else { return true; };
+        let Some(choice) = drag.plan.choice(f64::from(drag.boundary.x) + delta, drag.current_x) else { return true; };
         if choice.x == drag.current_x { return true; }
         for (index, weight) in [(drag.boundary.left, choice.weights[0]), (drag.boundary.right, choice.weights[1])] {
             with_extra(&drag.windows[index], |extra| extra.viewport_weight = Some(weight));
