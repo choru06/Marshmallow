@@ -15,7 +15,7 @@ from .files_image_preview import load_preview, load_thumbnail
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection
+from .files_tabs import BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
 from .files_mutations import create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
@@ -343,6 +343,11 @@ class FilesHost(AppHost):
             self._tab.commit(result, 'refresh')
             self._mutation_serial += 1
             self._rows = self._tab.visible_rows(self._order)
+        if error:
+            # Keep the read-only listing for recovery, but do not offer writes
+            # against a directory whose current identity could not be read.
+            invalidate_operation_snapshots((self._tab,))
+            self._mutation_serial += 1
         self._tab.error = error
         self._preserve_refresh_thumbnails = changed and not error
         try:
@@ -370,10 +375,13 @@ class FilesHost(AppHost):
                     if self._tab.error != message:
                         self._publish_auto_refresh(self._tab.snapshot, message)
                 else:
+                    rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
                     if result != self._tab.snapshot:
                         self._publish_auto_refresh(result)
                     elif self._tab.error == message:
                         self._publish_auto_refresh(self._tab.snapshot)
+                    if rebind:
+                        self._watch_current()
         self._schedule_refresh()
 
     def _start(self, path, action='open'):
@@ -420,8 +428,12 @@ class FilesHost(AppHost):
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
+            if self._action in ('refresh', 'mutation-refresh'):
+                invalidate_operation_snapshots((self._tab,))
+                self._mutation_serial += 1
             self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
+            rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
             changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
             self._mutation_serial += 1
             self._rows = self._tab.visible_rows(self._order)
@@ -429,7 +441,7 @@ class FilesHost(AppHost):
                 self.pathChanged.emit()
                 self.placesChanged.emit()
                 self.tabsChanged.emit()
-            if changed or self.currentPath not in self._watcher.directories():
+            if rebind:
                 self._watch_current()
         self.snapshotChanged.emit()
         self.busyChanged.emit()
