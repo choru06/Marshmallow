@@ -57,3 +57,10 @@ test("other identities cycle and the output in use is preferred", () => {
     assert.equal(logic.screenFor(screens, "gone"), screens[0]);
     assert.equal(logic.screenFor([], "DP-2"), null);
 });
+
+test("cancelled or completed requests never accept a response", () => {
+    const flow = {isResponseRequired: true, isCompleted: false, isCancelled: false};
+    assert.equal(logic.canSubmit(flow, "fixture", false), true);
+    assert.equal(logic.canSubmit({...flow, isCancelled: true}, "fixture", false), false);
+    assert.equal(logic.canSubmit({...flow, isCompleted: true}, "fixture", false), false);
+});
