@@ -59,12 +59,16 @@ REA나 폐쇄 바이너리 없이 공개 소스, 공식 API, 명세 및 마시�
 | [51 VKMS presentation·lock epoch](VKMS-PRESENTATION-STATE-RESEARCH.ko.md) | #424 실제 Rust 정적 대조, 독립 모델 2380전이/163상태 | VKMS-R01–04: 통합 및 실제 page flip/lock/hotplug |
 | [52 파일 descriptor handoff](FILE-OPEN-DESCRIPTOR-HANDOFF.ko.md) | #442 실제 소스 정적 비교, O_PATH 실제 inode 교체/링크 시험 | FILE-H01–04: Qt/Portal 외부 앱 handoff |
 | [53 최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) | #17 병합 확인, 관심 PR 9개 경로 교집합과 head CI 비교 | 최신 stack 통합 및 실제 회귀 |
+| [54 DMA-BUF·fence capability](DMABUF-FENCE-CAPABILITY-PROBE.ko.md) | #444 정적 대조, 실제 Mesa EGL 확장·device 조회 | GPU-D01–04: 실제 import/submit/fence/scanout |
+| [55 녹화 encoder timeline](RECORDING-ENCODER-TIMELINE-FIXTURE.ko.md) | 실제 VP8 WebM 15 frames/1초 및 pipe partial write/EAGAIN | REC-V01–04: Rust worker/lock/stall 및 실제 성능 |
+| [56 파일 변경 dirfd 수명](FILE-MUTATION-DIRFD-LIFETIME.ko.md) | 실제 directory rename·mkdir·no-clobber syscall | FILE-M01–04: #456/#454/#443 통합 |
+| [57 SIGCHLD·pidfd](SESSION-SIGCHLD-PIDFD-PROBE.ko.md) | 실제 단일 thread masked/unmasked child 종료·wakeup 비교 | REC-S01–04: #449 회귀·선택적 pidfd 경로 |
 
-> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
+> **2026-12-07 연구 갱신:** #17 병합 이후 자체 Smithay 컴포지터 및 native 앱 개발이 급진전했습니다. 기존 12월 4일의 착수 순서는 역사적 기준이며, 이제 [최신 통합 기준](INTEGRATION-REFRESH-20261207.ko.md) 및 [백로그의 10·11차 섹션](NEXT-RESEARCH-BACKLOG.ko.md)을 우선합니다.
 
 > **최신 반영 안내 (`2026-12-06`, `df8ca143`)**: 위 초기 연구의 여러 영역(`companion-shell/standalone/`, `compositor/` 0단계, `apps/native/`, `apps/compat/`, `mallow_agent/`)이 이후 `main`에 구현·통합되었습니다. 최신 반영 현황은 [HANDOFF.ko.md](../../HANDOFF.ko.md)와 [VERIFICATION.md](../../VERIFICATION.md)를 함께 확인하세요.
 
-**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 10차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
+**[다음 기술 연구 백로그](NEXT-RESEARCH-BACKLOG.ko.md)** — 17개 공개 연구 후보 및 이번 후속 검증 이후의 상태 및 11차 연구 후 남은 과제의 우선순위/환경/완료 증거 및 나중에 REA가 유용할 수 있는 상용 기술 후보.
 
 ## 착수 순서
 
