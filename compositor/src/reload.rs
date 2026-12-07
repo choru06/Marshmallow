@@ -15,11 +15,15 @@ use crate::{config::{self, Config, ConfigError}, state::State};
 #[derive(Default)]
 pub struct ReloadTask {
     receiver: Option<Receiver<Result<Config, ConfigError>>>,
+    queued: Option<PathBuf>,
 }
 
 impl ReloadTask {
     pub fn request(&mut self, path: PathBuf) -> std::io::Result<bool> {
         if self.receiver.is_some() {
+            // Keep one newest request, not one worker per shortcut. Reading
+            // again after this job also observes an editor's atomic replacement.
+            self.queued = Some(path);
             return Ok(false);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -37,6 +41,13 @@ impl ReloadTask {
             Err(TryRecvError::Disconnected) => Err(ConfigError::Read("reload worker stopped".into())),
         };
         self.receiver = None;
+        if let Some(path) = self.queued.take() {
+            // Do not publish a result superseded while the worker was running.
+            return match self.request(path) {
+                Ok(_) => None,
+                Err(err) => Some(Err(ConfigError::Read(err.to_string()))),
+            };
+        }
         Some(result)
     }
 }
@@ -156,6 +167,61 @@ mod tests {
     }
 
     #[test]
+    fn a_ready_reload_waits_for_the_last_pressed_key_before_changing_client_keymaps() {
+        use smithay::{
+            backend::input::KeyState,
+            input::keyboard::{FilterResult, Keycode},
+            utils::SERIAL_COUNTER,
+        };
+
+        let file = ConfigFile::new("drag_snap = false\n[keyboard]\nlayout = 'us'\n\
+            repeat_rate = 37\nrepeat_delay = 450");
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 120, 80);
+        assert_eq!(client.data.keyboard_focus.as_ref(), Some(&window.surface));
+        let previous = server.state.config.clone();
+        let previous_repeat = client.data.keyboard_repeat;
+        let previous_keymaps = client.data.keymap_events;
+        let keyboard = server.state.seat.get_keyboard().unwrap();
+        let keycode = Keycode::new(38); // evdev KEY_A plus the XKB offset.
+        let _ = keyboard.input(&mut server.state, keycode, KeyState::Pressed,
+            SERIAL_COUNTER.next_serial(), 1, |_, _, _| FilterResult::<()>::Forward);
+        assert!(keyboard.pressed_keys().contains(&keycode));
+        server.state.config_path = Some(file.path.clone());
+        server.state.run_action(Action::ReloadConfig);
+
+        // Wait for the real file worker, then put its result back in a ready
+        // channel. Otherwise a slow read could make the blocked-state
+        // assertions pass without ever exercising held-key deferral.
+        let result = server.state.config_reload.receiver.take().unwrap()
+            .recv_timeout(Duration::from_secs(5)).expect("config reader must finish");
+        assert!(result.is_ok());
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(result).unwrap();
+        drop(sender);
+        server.state.config_reload.receiver = Some(receiver);
+
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.keyboard_keys.len(), 1);
+        assert_eq!(server.state.config, previous);
+        assert_eq!(client.data.keyboard_repeat, previous_repeat);
+        assert_eq!(client.data.keymap_events, previous_keymaps);
+        assert!(server.state.config_reload.receiver.is_some());
+
+        let _ = keyboard.input(&mut server.state, keycode, KeyState::Released,
+            SERIAL_COUNTER.next_serial(), 2, |_, _, _| FilterResult::<()>::Forward);
+        finish_reload(&mut server);
+        server.roundtrip(&mut client);
+        assert!(keyboard.pressed_keys().is_empty());
+        assert_eq!(client.data.keyboard_keys.len(), 2);
+        assert!(!server.state.config.drag_snap);
+        assert_eq!(server.state.config.keyboard.layout, "us");
+        assert_eq!(client.data.keyboard_repeat, Some((37, 450)));
+        assert!(client.data.keymap_events > previous_keymaps);
+    }
+
+    #[test]
     fn invalid_xkb_keeps_the_entire_previous_config_and_keyboard() {
         let file = ConfigFile::new("drag_snap = false\nworkspace_window_control = true\n\
             [keyboard]\nlayout = 'mm_no_such_layout_03849'\nrepeat_rate = 99");
@@ -221,6 +287,23 @@ mod tests {
         };
         assert!(!result.unwrap().drag_snap);
         assert!(task.request(file.path.clone()).unwrap());
+    }
+
+    #[test]
+    fn a_newer_reload_request_supersedes_the_unpublished_result() {
+        let old = ConfigFile::new("drag_snap = false");
+        let latest = ConfigFile::new("drag_snap = true\nworkspace_window_control = true");
+        let mut task = ReloadTask::default();
+        assert!(task.request(old.path.clone()).unwrap());
+        assert!(!task.request(latest.path.clone()).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            if let Some(result) = task.poll() { break result; }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }.unwrap();
+        assert!(result.drag_snap, "an older result must not be applied after a newer request");
+        assert!(result.workspace_window_control);
     }
 
     #[test]

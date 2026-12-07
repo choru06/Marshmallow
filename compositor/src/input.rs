@@ -12,7 +12,7 @@ use smithay::{
     input::{
         keyboard::FilterResult,
         pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
-        touch::{DownEvent, MotionEvent as TouchMotionEvent, UpEvent},
+        touch::{DownEvent, MotionEvent as TouchMotionEvent},
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
@@ -31,6 +31,10 @@ use crate::{
 
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
+
+#[cfg(test)]
+#[path = "input/touch_tests.rs"]
+mod touch_tests;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
@@ -56,41 +60,13 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                if let Some(touch) = self.seat.get_touch() {
-                    let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
-                    touch.motion(
-                        self,
-                        under,
-                        &TouchMotionEvent {
-                            slot: event.slot(),
-                            location,
-                            time: event.time_msec(),
-                        },
-                    );
-                }
+                self.on_touch_motion(event.slot(), location, event.time_msec());
             }
             InputEvent::TouchUp { event } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.up(
-                        self,
-                        &UpEvent {
-                            slot: event.slot(),
-                            serial: SERIAL_COUNTER.next_serial(),
-                            time: event.time_msec(),
-                        },
-                    );
-                }
+                self.on_touch_up(event.slot(), event.time_msec());
             }
-            InputEvent::TouchFrame { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.frame(self);
-                }
-            }
-            InputEvent::TouchCancel { .. } => {
-                if let Some(touch) = self.seat.get_touch() {
-                    touch.cancel(self);
-                }
-            }
+            InputEvent::TouchFrame { .. } => self.on_touch_frame(),
+            InputEvent::TouchCancel { .. } => self.on_touch_cancel(),
             // Relative motion, gestures, tablets and switches arrive with the
             // libinput backend in stage 1/2.
             _ => {}
@@ -338,6 +314,9 @@ impl State {
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
+        if !self.touch_input.begin(TouchMotionEvent { slot, location, time }) {
+            return;
+        }
         let hit = self.hit_test(location);
         if let Some((target, _, _)) = &hit {
             self.focus_on_press(target);

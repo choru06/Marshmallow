@@ -31,7 +31,7 @@
 
 ## 입력·수명·설정 개선의 근거
 
-`activation.rs`, `handlers/activation.rs`, `reload.rs`와 입력·layer·resize 정책 및
+`activation.rs`, `handlers/activation.rs`, `reload.rs`, `touch.rs`와 입력·layer·resize 정책 및
 회귀 테스트는 이 프로젝트에서 작성했습니다. Niri·Sway·Hyprland·KWin은 공식 기능
 문서로 비교했으며 구현 코드를 복사하지 않았습니다. 비교와 범위는
 [`docs/COMPOSITOR-INTERACTION-QUALITY.ko.md`](../docs/COMPOSITOR-INTERACTION-QUALITY.ko.md)에 기록합니다.
@@ -44,6 +44,9 @@ API와 상태 수명은 Smithay **v0.7.0**의 고정 커밋
   configure 상태와 실제 버퍼 매핑은 컴포지터가 구분해야 합니다.
 - `src/wayland/shell/xdg/mod.rs`: `current_serial`은 해당 commit에 적용된 configure를 나타냅니다.
 - `src/input/{pointer,keyboard,touch}/`: implicit grab 확인, 키맵 교체의 실패 시점과 입력 정리 API.
+- `src/input/touch/{mod.rs,grab.rs}`, `src/wayland/seat/touch.rs`: 완료된 frame 뒤의 기본
+  touch grab 취소와 클라이언트별 cancel 전달. 마지막 실제 입력 샘플 보관 및 취소 후
+  남은 물리적 접점 폐기 정책은 이 프로젝트에서 작성했습니다.
 
 프로토콜 동작의 근거는 upstream
 [xdg-shell XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml),

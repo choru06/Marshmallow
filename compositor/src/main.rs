@@ -14,6 +14,7 @@ mod reload;
 mod shell;
 mod spawn;
 mod state;
+mod touch;
 mod wm;
 
 #[cfg(test)]

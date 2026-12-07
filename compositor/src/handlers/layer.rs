@@ -234,19 +234,18 @@ impl State {
             }
         }
         if let Some(pointer) = self.seat.get_pointer() {
-            let owns_grab = pointer.grab_start_data().and_then(|start| start.focus)
-                .is_some_and(|(focus, _)| self.surface_belongs_to_layer(&focus, surface));
-            if owns_grab {
+            let owned_start = pointer.grab_start_data().filter(|start| start.focus.as_ref()
+                .is_some_and(|(focus, _)| self.surface_belongs_to_layer(focus, surface)));
+            if let Some(start) = owned_start {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
-                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+                self.drain_pointer_grab(start, SERIAL_COUNTER.next_serial(), time);
             }
         }
         if let Some(touch) = self.seat.get_touch() {
             let owns_grab = touch.grab_start_data().and_then(|start| start.focus)
                 .is_some_and(|(focus, _)| self.surface_belongs_to_layer(&focus, surface));
             if owns_grab {
-                touch.cancel(self);
-                touch.unset_grab(self);
+                self.cancel_touch_stream();
             }
         }
         let popups: Vec<_> = PopupManager::popups_for_surface(surface).collect();

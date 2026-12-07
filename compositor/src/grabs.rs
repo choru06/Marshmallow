@@ -132,6 +132,54 @@ macro_rules! forward_pointer_grab_methods {
     };
 }
 
+/// Discard the rest of a button gesture after its focused layer disappears.
+/// Its start focus is deliberately empty: Smithay must not discard this grab
+/// when the original wl_surface is destroyed before all buttons are released.
+struct PointerDrainGrab {
+    start: PointerGrabStartData<State>,
+}
+
+impl PointerDrainGrab {
+    fn finish(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, serial: Serial, time: u32) {
+        handle.unset_grab(self, state, serial, time, false);
+        let location = handle.current_location();
+        let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+        handle.motion(state, focus, &MotionEvent { location, serial, time });
+    }
+}
+
+impl PointerGrab<State> for PointerDrainGrab {
+    fn motion(
+        &mut self,
+        state: &mut State,
+        handle: &mut PointerInnerHandle<'_, State>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(state, None, event);
+        // The initial same-position motion also handles an explicit popup
+        // grab that was still active after all its buttons had been released.
+        if handle.current_pressed().is_empty() {
+            self.finish(state, handle, event.serial, event.time);
+        }
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        // PointerHandle updates its button set before entering the grab. Do not
+        // forward any press or release from this cancelled gesture to clients.
+        if handle.current_pressed().is_empty() {
+            self.finish(state, handle, event.serial, event.time);
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+
+    fn unset(&mut self, _state: &mut State) {}
+
+    // These methods target current focus, which remains None while draining.
+    forward_pointer_grab_methods!();
+}
+
 /// Start data for a client-requested move/resize, if `serial` belongs to a
 /// still-active implicit pointer grab on this toplevel's surface tree.
 pub fn client_grab_start(
@@ -406,6 +454,20 @@ fn cancel_resize(window: &Window) {
 }
 
 impl State {
+    pub(crate) fn drain_pointer_grab(&mut self, start: PointerGrabStartData<State>, serial: Serial, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let start = PointerGrabStartData { focus: None, location, ..start };
+        pointer.set_grab(self, PointerDrainGrab { start }, serial, Focus::Clear);
+        // Only PointerInnerHandle exposes the actual held-button set. Check it
+        // immediately through a focusless motion, retaining the grab only when
+        // a gesture is still held; no synthetic button events are necessary.
+        pointer.motion(self, None, &MotionEvent { location, serial, time });
+        pointer.frame(self);
+    }
+
     pub fn start_move(
         &mut self,
         seat: &Seat<State>,
@@ -462,7 +524,9 @@ impl State {
             pointer: start.location,
         };
         let grab = MoveGrab {
-            start,
+            // Authorization used the client's focus above. The compositor grab
+            // must survive that surface's death until its buttons are drained.
+            start: PointerGrabStartData { focus: None, ..start },
             window,
             initial_location,
             original,
@@ -507,7 +571,7 @@ impl State {
             *resize = ResizeState::Resizing { edges, initial, started };
         });
         let grab = ResizeGrab {
-            start,
+            start: PointerGrabStartData { focus: None, ..start },
             window,
             edges,
             initial,
@@ -567,6 +631,10 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "grabs/layer_pointer_tests.rs"]
+mod layer_pointer_tests;
 
 #[cfg(test)]
 mod tests {

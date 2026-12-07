@@ -125,7 +125,7 @@ pub struct State {
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
     /// Includes pending layers; only buffer-mapped entries enter LayerMap.
-    pub layer_surfaces: Vec<crate::handlers::layer::LayerEntry>,
+    pub(crate) layer_surfaces: Vec<crate::handlers::layer::LayerEntry>,
     pub popups: PopupManager,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
@@ -146,6 +146,7 @@ pub struct State {
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
     pub idle_inhibitors: HashSet<WlSurface>,
+    pub(crate) touch_input: crate::touch::TouchInputState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
     >,
@@ -342,6 +343,7 @@ impl State {
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             idle_inhibitors: HashSet::new(),
+            touch_input: crate::touch::TouchInputState::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,

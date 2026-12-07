@@ -31,6 +31,7 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
+        wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
@@ -39,6 +40,7 @@ use wayland_client::{
         wl_subcompositor::WlSubcompositor,
         wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
+        wl_touch::{self, WlTouch},
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
@@ -50,6 +52,15 @@ use wayland_protocols::xdg::shell::client::{
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
+};
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 
 use crate::{backend::{self, Backend}, config::Config, state::{ClientState, InitParams, State}};
@@ -240,12 +251,21 @@ pub(crate) struct TestClientState {
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
     pub keyboard: Option<WlKeyboard>,
+    pub touch: Option<WlTouch>,
+    pub touch_events: Vec<wl_touch::Event>,
+    pub layer_shell: Option<ZwlrLayerShellV1>,
+    pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
+    pub output: Option<WlOutput>,
+    pub lock_manager: Option<ExtSessionLockManagerV1>,
+    pub locked: bool,
+    pub lock_configures: Vec<(ExtSessionLockSurfaceV1, u32, u32, u32)>,
     pub keyboard_repeat: Option<(i32, i32)>,
     pub keymap_events: usize,
     pub activation: Option<XdgActivationV1>,
     pub activation_tokens: Vec<String>,
     pub keyboard_keys: Vec<(u32, u32, WEnum<wl_keyboard::KeyState>)>,
     pub pointer_buttons: Vec<(u32, u32, WEnum<wl_pointer::ButtonState>)>,
+    pub pointer_events: Vec<wl_pointer::Event>,
     pub keyboard_focus: Option<WlSurface>,
     pub keyboard_enter_serial: Option<u32>,
     pub configures: Vec<(XdgSurface, u32)>,
@@ -262,6 +282,9 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
+                "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
+                "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+                "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -277,14 +300,51 @@ impl Dispatch<WlSeat, ()> for TestClientState {
             if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
                 state.keyboard = Some(seat.get_keyboard(qh, ()));
             }
+            if caps.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
+                state.touch = Some(seat.get_touch(qh, ()));
+            }
         }
     }
 }
 
 impl Dispatch<WlPointer, ()> for TestClientState {
     fn event(state: &mut Self, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_pointer::Event::Button { serial, button, state: button_state, .. } = event {
-            state.pointer_buttons.push((serial, button, button_state));
+        if let wl_pointer::Event::Button { serial, button, state: button_state, .. } = &event {
+            state.pointer_buttons.push((*serial, *button, *button_state));
+        }
+        state.pointer_events.push(event);
+    }
+}
+
+impl Dispatch<WlTouch, ()> for TestClientState {
+    fn event(state: &mut Self, _: &WlTouch, event: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        state.touch_events.push(event);
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for TestClientState {
+    fn event(state: &mut Self, layer: &ZwlrLayerSurfaceV1, event: zwlr_layer_surface_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, width, height } = event {
+            state.layer_configures.push((layer.clone(), serial, width, height));
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ExtSessionLockV1, event: ext_session_lock_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_v1::Event::Locked = event {
+            state.locked = true;
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for TestClientState {
+    fn event(state: &mut Self, surface: &ExtSessionLockSurfaceV1, event: ext_session_lock_surface_v1::Event,
+             _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let ext_session_lock_surface_v1::Event::Configure { serial, width, height } = event {
+            state.lock_configures.push((surface.clone(), serial, width, height));
         }
     }
 }
@@ -334,6 +394,9 @@ delegate_noop!(TestClientState: ignore WlBuffer);
 delegate_noop!(TestClientState: ignore WlSurface);
 delegate_noop!(TestClientState: ignore XdgToplevel);
 delegate_noop!(TestClientState: ignore XdgActivationV1);
+delegate_noop!(TestClientState: ignore ZwlrLayerShellV1);
+delegate_noop!(TestClientState: ignore WlOutput);
+delegate_noop!(TestClientState: ignore ExtSessionLockManagerV1);
 
 impl Dispatch<XdgActivationTokenV1, ()> for TestClientState {
     fn event(state: &mut Self, _: &XdgActivationTokenV1, event: xdg_activation_token_v1::Event,
