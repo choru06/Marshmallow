@@ -74,6 +74,25 @@ class NativePackageTests(unittest.TestCase):
         with bundle_lock(base, exclusive=True):
             pass
 
+    def test_startup_guard_does_not_import_desktop_registration(self):
+        import subprocess
+        import sys
+        script = """
+import sys
+from pathlib import Path
+from apps.native.native_package import installed_bundle_guard, managed_entry
+assert 'apps.native.task_launcher' not in sys.modules
+with installed_bundle_guard(Path('/tmp/source-checkout')):
+    assert 'apps.native.task_launcher' not in sys.modules
+entry = managed_entry(Path('/home/user/bundle'))
+assert 'apps.native.task_launcher' in sys.modules
+assert b'X-Marshmallow-Managed=standalone' in entry
+"""
+        root = Path(__file__).resolve().parents[3]
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=root,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_source_guard_has_no_side_effect(self):
         with installed_bundle_guard(self.root / 'checkout'):
             self.assertFalse((self.root / 'checkout').exists())

@@ -7,7 +7,6 @@ from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
                    shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
-from .intents import CalculatorSession, Rejected
 
 
 class AppHost(QObject):
@@ -21,7 +20,9 @@ class AppHost(QObject):
         self._motion_settings = dict(motion_settings or {})
         self._appearance_settings = dict(appearance_settings or {})
         self._shell_overrides = None
-        self._shader_ready = shader_pack_ready()
+        # Do not read/hash shader assets for a host whose policy forbids GPU effects.
+        # The first eligible theme still verifies the exact shipped shader pack.
+        self._shader_ready = None
         # Execute only the shipped resolver, never code from a settings file.
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
@@ -124,10 +125,13 @@ class AppHost(QObject):
         # The power reading cannot affect the policy unless explicitly enabled.
         simplify = options.get("graphicsOnBattery")
         effective = effective_graphics_quality(quality, simplify, on_battery() if simplify is True else False)
+        effects_allowed = not accessibility and effective != "simple"
+        if effects_allowed and self._shader_ready is None:
+            self._shader_ready = shader_pack_ready()
         theme.update(berry=theme["accent"], graphicsQuality=quality, effectiveGraphicsQuality=effective,
                      reduceTransparency=options.get("reduceTransparency") is True,
-                     materialEffectsAllowed=not accessibility and effective != "simple",
-                     gpuMaterialAllowed=not accessibility and effective != "simple" and self._shader_ready,
+                     materialEffectsAllowed=effects_allowed,
+                     gpuMaterialAllowed=effects_allowed and self._shader_ready is True,
                      decoration=options.get("decoration", "none"), effectLayers=options.get("effectLayers", []))
         for key, default in (("glossStrength", 60), ("textureStrength", 45),
                              ("decorationStrength", 40), ("effectStrength", 55)):
@@ -288,7 +292,9 @@ class CalculatorHost(AppHost):
     calculationHistoryChanged = Signal()
 
     def __init__(self, *args, ai_demo=False, **kwargs):
+        from .intents import CalculatorSession, Rejected
         super().__init__(*args, **kwargs)
+        self._intent_rejection = Rejected
         self._calculator = CalculatorSession()
         self._ai_demo = ai_demo
         self._lease_timer = QTimer(self)
@@ -312,7 +318,7 @@ class CalculatorHost(AppHost):
     def reuseCalculation(self, entry_id, use_answer):
         try:
             self._calculator.reuse_calculation(entry_id, use_answer)
-        except Rejected:
+        except self._intent_rejection:
             return False
         self.calculatorChanged.emit()
         self.assistantChanged.emit()
@@ -335,7 +341,7 @@ class CalculatorHost(AppHost):
         before = self._calculator.revision
         try:
             self._calculator.edit(expression)
-        except Rejected:
+        except self._intent_rejection:
             return
         if self._calculator.revision != before:
             self.calculatorChanged.emit()
@@ -389,14 +395,14 @@ class CalculatorHost(AppHost):
             info = self.intent_hello()
             self.intent_prepare(info["sessionId"], self._calculator.revision,
                                 "calculator.preview", {"expression": "(128 + 64) × 1.5"})
-        except Rejected:
+        except self._intent_rejection:
             pass
 
     @Slot(str, int)
     def acceptAssistant(self, proposal_id, revision):
         try:
             self._calculator.accept(proposal_id, revision)
-        except Rejected:
+        except self._intent_rejection:
             self.assistantChanged.emit()
             return
         self.calculatorChanged.emit()
@@ -407,7 +413,7 @@ class CalculatorHost(AppHost):
     def rejectAssistant(self, proposal_id):
         try:
             self._calculator.reject(proposal_id)
-        except Rejected:
+        except self._intent_rejection:
             pass
         self.assistantChanged.emit()
 

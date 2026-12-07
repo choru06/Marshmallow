@@ -2103,6 +2103,52 @@ class QmlTests(unittest.TestCase):
                 self.assertEqual(other.theme["flavour"], "Cream")
                 self.assertTrue(other.theme["dark"])
 
+    def test_shader_check_is_deferred_until_effects_are_allowed(self):
+        from unittest.mock import patch
+        for options in ({"graphicsQuality": "simple"}, {"highContrast": True},
+                        {"reduceTransparency": True}):
+            for ready in (False, True):
+                with self.subTest(options=options, ready=ready), \
+                        patch("apps.native.host.shader_pack_ready", return_value=ready) as shader:
+                    host = make_host("gallery", appearance_settings={"fontChoice": "system", **options})
+                    shader.assert_not_called()
+                    self.assertFalse(host.theme["gpuMaterialAllowed"])
+                    host._appearance_settings = {"fontChoice": "system", "graphicsQuality": "detail"}
+                    self.assertTrue(host.selectTheme("Mint", False, 16, False))
+                    shader.assert_called_once_with()
+                    self.assertEqual(host.theme["gpuMaterialAllowed"], ready)
+                    host._appearance_settings["graphicsQuality"] = "simple"
+                    self.assertTrue(host.selectTheme("Cream", False, 16, False))
+                    self.assertFalse(host.theme["gpuMaterialAllowed"])
+                    host._appearance_settings["graphicsQuality"] = "detail"
+                    self.assertTrue(host.selectTheme("Mint", False, 16, False))
+                    shader.assert_called_once_with()
+                    self.assertEqual(host.theme["gpuMaterialAllowed"], ready)
+                    host.deleteLater()
+
+    def test_calculator_intents_are_not_loaded_by_gallery_startup(self):
+        import subprocess
+        import sys
+        script = """
+import sys
+from PySide6.QtGui import QGuiApplication
+from apps.native.host import make_host
+app = QGuiApplication([])
+assert 'apps.native.intents' not in sys.modules
+gallery = make_host('gallery', appearance_settings={'fontChoice': 'system'})
+assert 'apps.native.intents' not in sys.modules
+calculator = make_host('calculator', appearance_settings={'fontChoice': 'system'})
+assert 'apps.native.intents' in sys.modules
+calculator.editCalculator('2+3')
+calculator.evaluateCalculator()
+assert calculator.calculator['answer'] == '5', calculator.calculator
+assert not calculator.reuseCalculation(-1, False)
+"""
+        root = Path(__file__).resolve().parents[3]
+        result = subprocess.run([sys.executable, "-B", "-c", script], cwd=root,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_battery_probe_is_only_needed_for_opt_in_graphics_policy(self):
         from unittest.mock import patch
         with patch("apps.native.host.on_battery", return_value=True) as battery:

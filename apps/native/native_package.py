@@ -6,7 +6,6 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
-from .task_launcher import desktop_entry
 
 REQUIRED = frozenset({
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
@@ -73,6 +72,7 @@ def native_sources(root):
 
 
 def managed_entry(bundle):
+    from .task_launcher import desktop_entry
     # Distinguish receipt-owned entries from manual task_launcher registrations.
     return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
 

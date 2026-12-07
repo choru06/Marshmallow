@@ -737,3 +737,24 @@ material_opacity는 흑/백 오버레이의 합성 RGB 채널을 기존과 같�
 ```sh
 python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
 ```
+
+
+## 네이티브 앱 시작 — 사용하지 않는 셰이더 검증과 모듈 import 생략
+
+고대비, 투명도 줄이기, 간소화 그래픽 정책이 GPU 효과를 금지하면
+시작 시 셰이더 파일을 읽거나 해시하지 않는다. 최초 GPU 효과 허용 시 기존
+크기 및 SHA-256 검증을 실행하고 결과(실패 포함)는 기존 호스트 수명 동안
+재사용한다. GPU 효과가 처음부터 허용되면 이전처럼 검증 후 사용한다.
+계산기 전용 intent 모듈은 계산기 호스트 생성 시, 설치용 desktop-entry
+도구는 실제 등록 정보 생성 시에만 import한다. 설치 공유 잠금은 유지한다.
+
+로컬 Python 정책 재현에서 허용/금지 전환과 검증 결과의 10개 조합이
+일치했고 검증 전 파일 손상을 감지했다. GPU 금지 상태에서 정상적인
+셰이더 팩의 파일 읽기는 3회에서 0회로 감소한다. 임시 48KiB 바이너리
+fixture의 온 파일 캐시에서 생략되는 검증 경로는 약 0.145ms(7회 중앙값).
+실제 네이티브 앱 로딩 시간 및 Qt 동작 측정은 아니다.
+
+```sh
+python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_shader_check_is_deferred_until_effects_are_allowed apps.native.tests.test_qml.QmlTests.test_calculator_intents_are_not_loaded_by_gallery_startup -v
+```
