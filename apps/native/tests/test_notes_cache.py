@@ -14,6 +14,38 @@ class SearchCacheTests(unittest.TestCase):
         self.store = notes_store.NotesStore(Path(folder.name) / "notes.sqlite3")
         self.addCleanup(self.store.close)
 
+    def test_body_queries_are_batched_and_skip_title_tag_and_cache_hits(self):
+        # 70 body hits span three batches; the remaining rows need no body.
+        items = [(f"{i:032x}", "needle" if i >= 70 else "title", "needle",
+                  1, i, 0, 0, "Other" if i >= 75 else "Work")
+                 for i in range(80)]
+        self.store.db.executemany(
+            "INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
+            items)
+        trace = []
+        self.store.db.set_trace_callback(trace.append)
+        try:
+            found = self.store.list("needle", tag="work")
+            self.assertEqual([row["id"] for row in found],
+                             [item[0] for item in reversed(items[:75])])
+            self.assertTrue(all("body" not in row for row in found))
+            queries = [sql for sql in trace if sql.startswith("SELECT id,body FROM notes")]
+            self.assertEqual(len(queries), 3)
+            for item in items[:70]:
+                self.assertEqual(sum(item[0] in sql for sql in queries), 1)
+            for item in items[70:]:
+                self.assertFalse(any(item[0] in sql for sql in queries))
+            self.assertTrue(all(sql.count(",") <= notes_store.BODY_BATCH_SIZE for sql in queries))
+            trace.clear()
+            self.assertEqual(self.store.list("needle", tag="work"), found)
+            self.assertFalse(any(sql.startswith("SELECT id,body FROM notes") for sql in trace))
+            trace.clear()
+            self.store.list("")
+            self.assertFalse(any(sql.startswith("SELECT id,body FROM notes") for sql in trace))
+            self.assertEqual(self.store._search_cache, {})
+        finally:
+            self.store.db.set_trace_callback(None)
+
     def test_repeated_queries_reuse_normalized_bodies(self):
         body = "한글 CAFE\u0301 Straße 렌더링 " * 100
         note = self.store.save("", 0, "기록", body)

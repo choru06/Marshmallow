@@ -13,6 +13,7 @@ MAX_NOTES = 2000
 MAX_TITLE = 120
 MAX_BODY = 65536
 SEARCH_CACHE_BYTES = 16 * 1024 * 1024
+BODY_BATCH_SIZE = 32
 NOTE_ID = re.compile(r"[0-9a-f]{32}\Z")
 MAX_REVISION = 2**53 - 1
 SCHEMA = """CREATE TABLE notes (
@@ -171,13 +172,10 @@ class NotesStore:
             self._clear_search_cache()
             self._search_cache_version = version
 
-    def _body_search_key(self, note, cacheable):
-        key = (note["id"], note["revision"])
-        if cacheable and key in self._search_cache:
-            return self._search_cache[key]
-        body = self.db.execute("SELECT body FROM notes WHERE id=?", (note["id"],)).fetchone()[0]
+    def _normalize_body(self, note, body, cacheable):
         normalized = search_key(body)
         if cacheable:
+            key = (note["id"], note["revision"])
             # Charge Python string/key sizes plus room for mapping overhead.
             size = (sys.getsizeof(normalized) + sys.getsizeof(key)
                     + sum(sys.getsizeof(part) for part in key) + 128)
@@ -187,6 +185,39 @@ class NotesStore:
                 self._search_cache[key] = normalized
                 self._search_cache_bytes += size
         return normalized
+
+    def _match_notes(self, rows, terms, tag_key, cacheable):
+        if not terms:
+            return [dict(row) for row in rows if not tag_key or tag_key in
+                    (search_key(label) for label in row["tags"].split(", "))]
+        found = []
+        cache = self._search_cache if cacheable else {}
+        # Limit transient body memory and SQL parameters. Keep metadata order
+        # for cache admission and output even if SQLite returns a different order.
+        for start in range(0, len(rows), BODY_BATCH_SIZE):
+            candidates, ids = [], []
+            for row in rows[start:start + BODY_BATCH_SIZE]:
+                note = dict(row)
+                if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
+                    continue
+                title = search_key(note["title"])
+                missing = [term for term in terms if term not in title]
+                key = cache.get((note["id"], note["revision"])) if missing else None
+                if missing and key is None:
+                    ids.append(note["id"])
+                candidates.append((note, missing, key))
+            bodies = {}
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                bodies = dict(self.db.execute("SELECT id,body FROM notes WHERE id IN (" + placeholders + ")", ids))
+            for note, missing, key in candidates:
+                if missing:
+                    if key is None:
+                        key = self._normalize_body(note, bodies[note["id"]], cacheable)
+                    if not all(term in key for term in missing):
+                        continue
+                found.append(note)
+        return found
 
     def close(self):
         self._clear_search_cache()
@@ -242,19 +273,7 @@ class NotesStore:
                 raise NotesError("limit")
             if cacheable:
                 self._prepare_search_cache()
-            found = []
-            for row in rows:
-                note = dict(row)
-                if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
-                    continue
-                if terms:
-                    title = search_key(note["title"])
-                    missing = [term for term in terms if term not in title]
-                    if missing:
-                        body_key = self._body_search_key(note, cacheable)
-                        if not all(term in body_key for term in missing):
-                            continue
-                found.append(note)
+            found = self._match_notes(rows, terms, tag_key, cacheable)
         finally:
             # Read-only savepoint: release on failures without disturbing an
             # outer transaction, if any.

@@ -801,3 +801,22 @@ database is locked, 새 경로는 마지막 커밋 내용을 정상 조회했다
 ```sh
 python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
 ```
+
+
+## 메모 본문 검색 SQLite 왕복 감소
+
+메타데이터 검색 결과 중 제목/태그 및 정규화 캐시로 판단할 수 없는 본문만
+최대 32개 단위의 파라미터화된 IN 조회로 읽는다. 메타데이터와 본문은 기존
+read savepoint에 유지되며 출력 순서, 캐시 입장 순서, 16MiB 캐시 한도,
+외부 변경 및 롤백 무효화 정책은 유지한다. 빈 검색은 본문을 읽지 않는다.
+
+로컬 Python/SQLite 실제 임시 DB(2,000개 합성 메모, 활성 1,818개)에서
+기존 및 변경 함수 본문을 비교했다. 108개 검색/휴지통/정렬/태그 조합이
+일치했다. 미일치 검색의 콜드 본문 캐시에서는 본문 SELECT 1,818→57회
+(96.9% 감소), 7회 교차 측정 중앙값 16.197→13.985ms(1.16배)였다.
+온 캐시의 동일 검색 중앙값은 6.572→6.442ms였다. OS 캐시는 온 상태이며
+실제 Qt 앱 시작 및 화면 렌더링은 포함하지 않는다.
+
+```sh
+python3 -B -m unittest apps.native.tests.test_notes apps.native.tests.test_notes_cache -v
+```
