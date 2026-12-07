@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -54,6 +54,17 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
         // Unreachable after `insert_if_missing`; fall back to a throwaway value.
         None => f(&mut WindowExtra::default()),
     }
+}
+
+fn is_viewport_tile(window: &Window) -> bool {
+    matches!(with_extra(window, |extra| extra.placement.side()), Some(SnapSide::Viewport(_)))
+}
+
+/// Do not trust a client's potentially oversized or stale buffer to decide
+/// whether a parked tile is visible. Its assigned page is authoritative.
+pub(crate) fn is_offscreen_tile(window: &Window) -> bool {
+    matches!(with_extra(window, |extra| extra.placement.side()),
+        Some(SnapSide::Viewport(cell)) if cell.offscreen())
 }
 
 fn title_and_app_id(window: &Window) -> (String, String) {
@@ -357,6 +368,7 @@ impl State {
                 .unwrap_or_else(|| place_new_window(usable, window.geometry().size, &[]));
             self.space.map_element(window.clone(), location, false);
         }
+        if is_viewport_tile(window) { self.unsnap_window(window); }
         self.refit_windows();
         self.update_focus();
         self.refresh_workspace_pointer();
@@ -425,7 +437,7 @@ impl State {
     /// changing either slot. Ignore clients whose configure is still pending
     /// by using their compositor-owned placement, not committed buffer size.
     pub fn tile_swap_targets(&self, direction: FocusDirection) -> Option<(Window, SnapSide, Window, SnapSide)> {
-        if !self.stack.auto_layout_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
+        if !self.stack.auto_layout_enabled() || self.stack.viewport_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
             return None;
         }
         let focused = self.focused_window()?;
@@ -492,6 +504,9 @@ impl State {
         }
         debug!(?target, "keyboard focus");
         self.focus = target.clone();
+        if self.stack.viewport_enabled() && matches!(&target, Some(FocusTarget::Window(_))) {
+            self.request_auto_layout();
+        }
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
         }
@@ -552,6 +567,10 @@ impl State {
             };
             let snap = with_extra(&window, |extra| extra.placement.side());
             if let Some(side) = snap {
+                if matches!(side, SnapSide::Viewport(_)) && !self.stack.viewport_enabled() {
+                    self.unsnap_window(&window);
+                    continue;
+                }
                 if let Some(rect) = snap_rect(usable, side, window_size_limits(&window)) {
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
@@ -690,6 +709,27 @@ impl State {
     pub fn disable_auto_layout(&mut self) {
         self.stack.set_auto_layout(false);
         self.auto_layout_dirty = false;
+        let workspace = self.stack.active_workspace();
+        let parked: Vec<_> = self.stack.all_with_workspace()
+            .filter(|(window, id)| *id == workspace && is_viewport_tile(window))
+            .map(|(window, _)| window.clone()).collect();
+        if !parked.is_empty() {
+            // Restore even minimized tiles, so no offscreen page can leak
+            // into floating mode or become unreachable after a later restore.
+            for window in parked { self.unsnap_window(&window); }
+            self.sync_space();
+        }
+    }
+
+    pub fn toggle_viewport(&mut self) {
+        if !self.can_toggle_auto_layout() { return; }
+        if self.stack.viewport_enabled() {
+            self.disable_auto_layout();
+            self.refresh_workspace_pointer();
+        } else {
+            self.stack.enable_viewport();
+            self.request_auto_layout();
+        }
     }
 
     pub fn toggle_auto_layout(&mut self) {
@@ -718,13 +758,18 @@ impl State {
             return;
         }
         self.auto_layout_dirty = false;
-        let Some(windows) = self.stack.layout_candidates() else { return; };
+        let Some(windows) = self.stack.layout_candidates() else {
+            if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
+            return;
+        };
         if windows.iter().any(|window| window.toplevel().is_none()
             || self.space.element_geometry(window).is_none()
             || has_state(window, xdg_toplevel::State::Fullscreen)
             || has_state(window, xdg_toplevel::State::Maximized))
         {
             // A fixed window's eventual state change schedules a new attempt.
+            // Viewport parking must never strand other windows in that case.
+            if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
         }
         let limits: Vec<_> = windows.iter().map(|window| {
@@ -732,7 +777,16 @@ impl State {
             with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
             limits
         }).collect();
-        let Some(sides) = auto_tile_plan(self.usable_area(), &limits) else { return; };
+        let plan = if self.stack.viewport_enabled() {
+            let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
+            viewport_plan(self.usable_area(), &limits, focus)
+        } else {
+            auto_tile_plan(self.usable_area(), &limits)
+        };
+        let Some(sides) = plan else {
+            if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
+            return;
+        };
         let mut changed = false;
         for (window, side) in windows.into_iter().zip(sides) {
             changed |= self.apply_snap(&window, side, None, false);
@@ -894,6 +948,8 @@ impl State {
             return;
         }
         if maximized {
+            if self.stack.is_visible(window) && self.stack.viewport_enabled() { self.disable_auto_layout(); }
+            else if is_viewport_tile(window) { self.unsnap_window(window); }
             self.clear_drag_snap_for(window);
             let usable = self.usable_area();
             let current = self.window_geometry_for_restore(window);
@@ -929,6 +985,8 @@ impl State {
             return;
         }
         if fullscreen {
+            if self.stack.is_visible(window) && self.stack.viewport_enabled() { self.disable_auto_layout(); }
+            else if is_viewport_tile(window) { self.unsnap_window(window); }
             self.clear_drag_snap_for(window);
             let output = self.output_geometry();
             let current = self.window_geometry_for_restore(window);
@@ -1060,6 +1118,7 @@ impl State {
                 })
         };
         let window_hit = |window: &Window| {
+            if is_offscreen_tile(window) { return None; }
             let location = self.space.element_location(window)?;
             let render_location = location - window.geometry().loc;
             window

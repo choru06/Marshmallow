@@ -24,6 +24,7 @@ autostart = [
 # Super+Alt+T balances 2–4 visible windows; Super+Ctrl+T main + stack (2–3).
 # Super+Alt+R restores every snapped window on the active workspace.
 # Super+Shift+T toggles persistent balanced tiling (1–16 windows) on this workspace.
+# Super+Shift+V toggles paged horizontal tiling; Super+Ctrl+H/L changes focus/page.
 # Super+Alt+Shift+H/J/K/L swaps the focused tile left/down/up/right.
 # Super+Ctrl+H/L focuses previous/next tile in stable layout order.
 # Custom grid action example: snap-grid-2-3-1-2 = column 2 of 3, row 1 of 2.
@@ -36,6 +37,9 @@ drag_snap = true
 workspace_window_control = false
 # Explicit startup opt-in; e.g. [1, 3]. Empty preserves floating defaults.
 auto_layout_workspaces = []
+# Alternative paged viewport: up to two columns per page, follows focus.
+# Do not list the same workspace in both options.
+viewport_workspaces = []
 
 [keyboard]
 layout = "kr"

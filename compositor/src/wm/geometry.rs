@@ -230,6 +230,18 @@ impl GridCell {
     }
 }
 
+/// A viewport cell is internal: page zero is the displayed page and all
+/// others are parked outside it, independent of the client's buffer bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportCell {
+    page_delta: i8,
+    cell: GridCell,
+}
+
+impl ViewportCell {
+    pub fn offscreen(self) -> bool { self.page_delta != 0 }
+}
+
 /// Half-, quarter-, third-screen or grid placements within the usable area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapSide {
@@ -245,12 +257,13 @@ pub enum SnapSide {
     Rows(ThirdSpan),
     Fill,
     Grid(GridCell),
+    Viewport(ViewportCell),
 }
 
 impl SnapSide {
     fn horizontal_half(self) -> Option<bool> {
         match self {
-            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) => None,
+            Self::Top | Self::Bottom | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) | Self::Viewport(_) => None,
             Self::Left | Self::TopLeft | Self::BottomLeft => Some(true),
             Self::Right | Self::TopRight | Self::BottomRight => Some(false),
         }
@@ -258,7 +271,7 @@ impl SnapSide {
 
     fn vertical_half(self) -> Option<bool> {
         match self {
-            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) => None,
+            Self::Left | Self::Right | Self::Columns(_) | Self::Rows(_) | Self::Fill | Self::Grid(_) | Self::Viewport(_) => None,
             Self::Top | Self::TopLeft | Self::TopRight => Some(true),
             Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(false),
         }
@@ -328,6 +341,11 @@ pub fn snap_rect(
 ) -> Option<Rectangle<i32, Logical>> {
     if usable.size.w < 1 || usable.size.h < 1 {
         return None;
+    }
+    if let SnapSide::Viewport(view) = side {
+        let x = i64::from(usable.loc.x) + i64::from(view.page_delta) * i64::from(usable.size.w);
+        let area = Rectangle::new((i32::try_from(x).ok()?, usable.loc.y).into(), usable.size);
+        return snap_rect(area, SnapSide::Grid(view.cell), limits);
     }
     if let SnapSide::Grid(cell) = side {
         let (x, width) = grid_axis(usable.loc.x, usable.size.w, cell.column, cell.columns)?;
@@ -451,6 +469,31 @@ pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) ->
                 return Some(plan);
             }
         }
+    }
+    None
+}
+
+/// Paged horizontal viewport: pack two columns per page where possible,
+/// otherwise use one full usable area per window. Keep stable order and
+/// anchor the selected window's page at zero. Validate ALL cells, including
+/// parked cells, before committing any placement.
+pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize) -> Option<Vec<SnapSide>> {
+    if limits.is_empty() { return Some(Vec::new()); }
+    if limits.len() > MAX_AUTO_WINDOWS || focus >= limits.len() { return None; }
+    for per_page in [2usize, 1] {
+        let mut plan = Vec::with_capacity(limits.len());
+        for (index, limit) in limits.iter().enumerate() {
+            let page = index / per_page;
+            let count = (limits.len() - page * per_page).min(per_page);
+            let view = ViewportCell {
+                page_delta: (page as i8) - (focus / per_page) as i8,
+                cell: GridCell::new((index % per_page) as u8, count as u8, 0, 1)?,
+            };
+            let side = SnapSide::Viewport(view);
+            if snap_rect(usable, side, *limit).is_none() { break; }
+            plan.push(side);
+        }
+        if plan.len() == limits.len() { return Some(plan); }
     }
     None
 }
@@ -894,6 +937,45 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn viewport_follows_focus_and_covers_each_page_without_holes() {
+        let area = rect(-40, 20, 1001, 701);
+        for count in 1..=MAX_AUTO_WINDOWS {
+            let limits = vec![SizeLimits::default(); count];
+            for focus in 0..count {
+                let plan = viewport_plan(area, &limits, focus).unwrap();
+                let mut width = 0;
+                for (index, side) in plan.into_iter().enumerate() {
+                    let SnapSide::Viewport(cell) = side else { panic!("viewport cell"); };
+                    let geometry = snap_rect(area, side, limits[index]).unwrap();
+                    assert_eq!(cell.offscreen(), index / 2 != focus / 2);
+                    assert_eq!(geometry.size.h, area.size.h);
+                    if !cell.offscreen() {
+                        assert_eq!(geometry.loc.x, area.loc.x + width);
+                        width += geometry.size.w;
+                    }
+                }
+                assert_eq!(width, area.size.w);
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_falls_back_to_single_column_and_rejects_impossible_constraints() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let wide = SizeLimits { min: (700, 0).into(), max: (0, 0).into() };
+        let plan = viewport_plan(area, &[normal, wide, normal], 1).unwrap();
+        assert_eq!(snap_rect(area, plan[0], normal), Some(rect(-1000, 0, 1000, 600)));
+        assert_eq!(snap_rect(area, plan[1], wide), Some(area));
+        assert_eq!(snap_rect(area, plan[2], normal), Some(rect(1000, 0, 1000, 600)));
+        let impossible = SizeLimits { min: (1001, 0).into(), max: (0, 0).into() };
+        assert_eq!(viewport_plan(area, &[normal, impossible], 0), None);
+        assert_eq!(viewport_plan(area, &[normal; 17], 0), None);
+        assert_eq!(viewport_plan(area, &[normal], 1), None);
+        assert_eq!(viewport_plan(area, &[], 0), Some(Vec::new()));
     }
 
     #[test]

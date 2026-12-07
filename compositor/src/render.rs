@@ -205,6 +205,7 @@ where
     R: Renderer + ImportAll,
     R::TextureId: Clone + Texture + 'static,
 {
+    if crate::shell::is_offscreen_tile(window) { return Vec::new(); }
     let Some(location) = space.element_location(window) else {
         return Vec::new();
     };

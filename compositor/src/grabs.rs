@@ -342,9 +342,10 @@ impl State {
         let Some(original) = self.floating_drag_geometry(&window) else {
             return;
         };
+        let was_snapped = self.is_snapped(&window);
         self.disable_auto_layout();
         clear_resize_tracking(&window);
-        if self.is_snapped(&window) {
+        if was_snapped {
             self.unsnap_window(&window);
             let width = original.size.w;
             let usable = self.usable_area();

@@ -24,6 +24,7 @@ pub struct Stack<T> {
     active_workspace: u8,
     last_workspace: Option<u8>,
     auto_layout: [bool; WORKSPACE_COUNT as usize],
+    viewport_layout: [bool; WORKSPACE_COUNT as usize],
     next_layout_order: u64,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
@@ -45,6 +46,7 @@ impl<T> Default for Stack<T> {
             active_workspace: 1,
             last_workspace: None,
             auto_layout: [false; WORKSPACE_COUNT as usize],
+            viewport_layout: [false; WORKSPACE_COUNT as usize],
             next_layout_order: 0,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
@@ -78,8 +80,11 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
-    pub fn with_auto_layout(auto_layout: [bool; WORKSPACE_COUNT as usize]) -> Self {
-        Self { auto_layout, ..Self::default() }
+    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], viewport_layout: [bool; WORKSPACE_COUNT as usize]) -> Self {
+        for (enabled, viewport) in auto_layout.iter_mut().zip(viewport_layout) {
+            *enabled |= viewport;
+        }
+        Self { auto_layout, viewport_layout, ..Self::default() }
     }
 
     pub fn auto_layout_enabled(&self) -> bool {
@@ -87,7 +92,19 @@ impl<T: Clone + PartialEq> Stack<T> {
     }
 
     pub fn set_auto_layout(&mut self, enabled: bool) {
-        self.auto_layout[usize::from(self.active_workspace - 1)] = enabled;
+        let index = usize::from(self.active_workspace - 1);
+        self.auto_layout[index] = enabled;
+        self.viewport_layout[index] = false;
+    }
+
+    pub fn viewport_enabled(&self) -> bool {
+        self.viewport_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn enable_viewport(&mut self) {
+        let index = usize::from(self.active_workspace - 1);
+        self.auto_layout[index] = true;
+        self.viewport_layout[index] = true;
     }
 
     /// Stable map order independent of the z-order. Bound sorting and cloning
@@ -336,6 +353,21 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn viewport_mode_is_workspace_local_and_exclusive_with_balanced_mode() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.enable_viewport();
+        assert!(stack.auto_layout_enabled() && stack.viewport_enabled());
+        stack.switch_workspace(2);
+        assert!(!stack.auto_layout_enabled() && !stack.viewport_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.auto_layout_enabled() && !stack.viewport_enabled());
+        stack.switch_workspace(1);
+        assert!(stack.viewport_enabled());
+        stack.set_auto_layout(false);
+        assert!(!stack.auto_layout_enabled() && !stack.viewport_enabled());
     }
 
     #[test]

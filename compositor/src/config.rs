@@ -43,6 +43,7 @@ pub enum Action {
     TileVisible(TileMode),
     RestoreSnapped,
     ToggleAutoLayout,
+    ToggleViewport,
 }
 
 impl Action {
@@ -95,6 +96,8 @@ impl Action {
             Action::TileVisible(TileMode::MainStack) => "tile-main-stack",
             Action::RestoreSnapped => "restore-snapped",
             Action::ToggleAutoLayout => "toggle-auto-layout",
+            Action::ToggleViewport => "toggle-viewport",
+            Action::Snap(SnapSide::Viewport(_)) => "internal-viewport",
             Action::Snap(SnapSide::Fill) => "snap-fill",
             Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
             Action::RestoreFloating => "restore-floating",
@@ -162,6 +165,7 @@ pub struct Config {
     pub workspace_window_control: bool,
     /// Explicit startup opt-in per numbered workspace.
     pub auto_layout_workspaces: [bool; WORKSPACE_COUNT as usize],
+    pub viewport_workspaces: [bool; WORKSPACE_COUNT as usize],
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -174,6 +178,7 @@ impl Default for Config {
             drag_snap: true,
             workspace_window_control: false,
             auto_layout_workspaces: [false; WORKSPACE_COUNT as usize],
+            viewport_workspaces: [false; WORKSPACE_COUNT as usize],
             autostart: Vec::new(),
         }
     }
@@ -211,6 +216,8 @@ struct RawConfig {
     workspace_window_control: bool,
     #[serde(default)]
     auto_layout_workspaces: Vec<u8>,
+    #[serde(default)]
+    viewport_workspaces: Vec<u8>,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -277,12 +284,24 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         }
         *enabled = true;
     }
+    let mut viewport_workspaces = [false; WORKSPACE_COUNT as usize];
+    for number in raw.viewport_workspaces {
+        if !(1..=WORKSPACE_COUNT).contains(&number) {
+            return Err(ConfigError::Toml(format!("viewport_workspaces: invalid workspace {number}")));
+        }
+        let index = usize::from(number - 1);
+        if viewport_workspaces[index] || auto_layout_workspaces[index] {
+            return Err(ConfigError::Toml(format!("viewport_workspaces: duplicate or conflicting workspace {number}")));
+        }
+        viewport_workspaces[index] = true;
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
         workspace_window_control: raw.workspace_window_control,
         auto_layout_workspaces,
+        viewport_workspaces,
         autostart,
     })
 }
@@ -343,6 +362,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "tile-main-stack" => Action::TileVisible(TileMode::MainStack),
         "restore-snapped" => Action::RestoreSnapped,
         "toggle-auto-layout" => Action::ToggleAutoLayout,
+        "toggle-viewport" => Action::ToggleViewport,
         "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
@@ -444,7 +464,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 48] = [
+    let table: [(&str, Action); 49] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -492,6 +512,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+T", Action::TileVisible(TileMode::MainStack)),
         ("Super+Alt+R", Action::RestoreSnapped),
         ("Super+Shift+T", Action::ToggleAutoLayout),
+        ("Super+Shift+V", Action::ToggleViewport),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -594,6 +615,20 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_startup_settings_reject_conflicts_and_expose_toggle_action() {
+        let config = parse("viewport_workspaces = [1, 9]\nauto_layout_workspaces = [2]").unwrap();
+        assert!(config.viewport_workspaces[0] && config.viewport_workspaces[8]);
+        assert!(config.auto_layout_workspaces[1]);
+        for invalid in ["viewport_workspaces = [0]", "viewport_workspaces = [10]",
+            "viewport_workspaces = [1, 1]", "viewport_workspaces = [1]\nauto_layout_workspaces = [1]"] {
+            assert!(parse(invalid).is_err());
+        }
+        assert_eq!(action_for(&config, "Super+Shift+V"), Some(Action::ToggleViewport));
+        assert!(binding_report(&config).contains("Super+Shift+v\ttoggle-viewport") ||
+                binding_report(&config).contains("Super+Shift+V\ttoggle-viewport"));
     }
 
     #[test]
