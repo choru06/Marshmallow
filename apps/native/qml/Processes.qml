@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Marshmallow.Kit 1.0
 import "Marshmallow/Kit/MallowKeys.js" as Activation
+import "MemoryFormat.js" as MemoryFormat
 
 MallowWindow {
     id: root
@@ -248,6 +249,7 @@ MallowWindow {
                 required property int index
                 objectName: "processRow" + modelData.pid
                 width: ListView.view.width
+                readonly property string memoryText: MemoryFormat.memoryBytes(modelData.rssBytes) || qsTr("미확인")
                 readonly property bool contextOnly: root.host.treeMode && modelData.contextOnly === true
                 readonly property int depth: root.host.treeMode ? (modelData.treeDepth || 0) : 0
                 implicitHeight: Math.max(64, details.implicitHeight + 16)
@@ -256,7 +258,7 @@ MallowWindow {
                 highlighted: root.selectedPid === modelData.pid && root.selectedToken === modelData.selectionToken
                 Keys.onPressed: event => processes.selectCurrent(event)
                 Accessible.name: modelData.name + ", PID " + modelData.pid + ", " + root.stateName(modelData.state)
-                    + ", " + (modelData.rssBytes / 1048576).toFixed(1) + " MiB, CPU " + root.cpuText(modelData.cpuPercent)
+                    + ", " + item.memoryText + ", CPU " + root.cpuText(modelData.cpuPercent)
                     + (root.host.treeMode ? ", " + qsTr("깊이 %1, 자식 %2").arg(depth).arg(modelData.treeChildren || 0) : "")
                     + (contextOnly ? ", " + qsTr("검색 맥락만 표시, 종료 불가") : "")
                 background: MallowCard {
@@ -294,7 +296,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         text: "PID " + item.modelData.pid + " · " + root.stateName(item.modelData.state)
-                            + " · " + (item.modelData.rssBytes / 1048576).toFixed(1) + " MiB"
+                            + " · " + item.memoryText
                             + " · CPU " + root.cpuText(item.modelData.cpuPercent)
                     }
                     MallowLabel {

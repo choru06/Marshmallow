@@ -715,6 +715,26 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_memory_units_preserve_raw_sort_order(self):
+        rows = [
+            {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 2**30 + 1, "cpuPercent": 0.0},
+            {"pid": 43, "name": "Render", "state": "R", "rssBytes": 2**30 + 2, "cpuPercent": 100.0},
+            {"pid": 44, "name": "Worker", "state": "S", "rssBytes": 4096, "cpuPercent": None},
+        ]
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "skipped": 0, "limited": False})
+        self.window.resize(640, 900)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        self.assertEqual([row["pid"] for row in self.host.rows], [43, 42, 44])
+        for pid, label in ((42, "1.0 GiB"), (43, "1.0 GiB"), (44, "4.0 KiB")):
+            self.assertEqual(self.item("processRow" + str(pid)).property("memoryText"), label)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
@@ -855,6 +875,7 @@ class QmlTests(unittest.TestCase):
         dialog = self.window.findChild(QObject, "resourceDialog")
         self.assertIsNotNone(dialog)
         self.assertTrue(dialog.property("visible"))
+        self.assertEqual(self.item("systemMemoryDetail").property("text"), "RAM 사용 512.0 MiB / 전체 1.0 GiB")
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(50)
         self.assertFalse(dialog.property("visible"))
