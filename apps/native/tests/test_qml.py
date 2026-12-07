@@ -278,6 +278,48 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.mutationToken)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_auto_refresh_retains_unchanged_thumbnails(self):
+        import gzip
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stable, changed = root / "stable.blend", root / "changed.blend"
+            original = gzip.compress(fixture(), mtime=0)
+            stable.write_bytes(original)
+            changed.write_bytes(original)
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            until(lambda: self.host.thumbnailSource(str(stable))
+                  and self.host.thumbnailSource(str(changed)))
+            stable_source = self.host.thumbnailSource(str(stable))
+            changed_source = self.host.thumbnailSource(str(changed))
+            publications = []
+            self.host.autoRefreshApplied.connect(lambda: publications.append((
+                self.host.thumbnailSource(str(stable)),
+                self.host.thumbnailSource(str(changed)))))
+            replacement = root / "replacement.blend"
+            replacement.write_bytes(gzip.compress(
+                fixture(pixels=bytes.fromhex("00ff00ffffffffff")), mtime=0))
+            replacement.replace(changed)
+            until(lambda: (stable_source, "") in publications)
+            until(lambda: self.host.thumbnailSource(str(changed))
+                  not in ("", changed_source))
+            self.assertEqual(self.host.thumbnailSource(str(stable)), stable_source)
+            self.assertTrue(all(a == stable_source for a, _ in publications))
+            self.host.refreshFiles()
+            self.assertEqual(self.host.thumbnailSource(str(stable)), "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_thumbnail_after_tabbed_move(self):
         from test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
