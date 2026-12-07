@@ -61,4 +61,4 @@ class PreviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_preview(str(path), file_identity(path.stat()))
         self.assertEqual(preview_kind('x.svg'), '')
-        self.assertEqual(preview_kind('x.blend'), '')
+        self.assertEqual(preview_kind('x.blend'), 'blend')

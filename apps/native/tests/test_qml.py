@@ -190,6 +190,129 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.mutationToken)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_thumbnail_after_tabbed_move(self):
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(fixture())
+            target = root / "target"
+            target.mkdir()
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(200):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate())
+
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            until(lambda: bool(self.host.thumbnailSource(str(source))))
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            self.assertTrue(self.host.cutEntry(str(source)))
+            self.host.openDirectory(str(target))
+            until(lambda: not self.host.busy)
+            self.host.setGridMode(True)
+            approval = self.host.prepareMove()
+            self.assertTrue(approval)
+            self.assertTrue(self.host.confirmMove(approval))
+            until(lambda: not self.host.busy)
+            moved = target / source.name
+            self.assertFalse(source.exists())
+            self.assertTrue(moved.exists())
+            until(lambda: bool(self.host.thumbnailSource(str(moved))))
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.thumbnailSource(str(moved)), "")
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            QTest.qWait(300)
+            self.assertEqual(self.host.thumbnailSource(str(source)), "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_grid_thumbnails_only_visible_and_reset(self):
+        import gzip
+        from test_files_blend_compressed import zstd
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(120):
+                data = fixture()
+                (path / f"{index:03}.blend").write_bytes(gzip.compress(data) if index % 2 == 0 else zstd(data))
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(200):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate())
+
+            until(lambda: not self.host.busy)
+            first = str(path / "000.blend")
+            last = str(path / "119.blend")
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            until(lambda: bool(self.host.thumbnailSource(first)))
+            until(lambda: bool(self.item("fileThumbnail0").property("visible")))
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            listing = self.item("filesListing")
+            listing.setProperty("contentY", listing.property("contentHeight") - listing.height())
+            until(lambda: bool(self.host.thumbnailSource(last)))
+            self.assertEqual(self.host.thumbnailSource(first), "")
+            self.click("filesViewMode")
+            self.assertEqual(self.host.thumbnailSource(last), "")
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_blend_preview_cached_and_changed(self):
+        from test_files_blend_compressed import zstd
+        from test_files_blend_preview import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scene.blend"
+            path.write_bytes(zstd(fixture()))
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            for _ in range(2):
+                self.click("fileEntry0")
+                self.click("filesPreview")
+                settled()
+                self.assertEqual(self.host.preview["blendVersion"], "5.0")
+                self.assertEqual(self.host.preview["blendCompression"], "zstd")
+                self.assertIn("ZSTD", self.item("filesPreviewStatus").property("text"))
+                self.assertIn("저장된 썸네일", self.item("filesPreviewStatus").property("text"))
+                for _ in range(100):
+                    if self.item("filesPreviewImage").property("previewReady"):
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(self.item("filesPreviewImage").property("previewReady"))
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+                self.assertEqual(self.host.preview, {})
+            path.write_bytes(b"changed")
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(self.host.preview["kind"], "error")
+            self.assertNotIn("source", self.host.preview)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

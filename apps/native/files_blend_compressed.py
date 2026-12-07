@@ -1,0 +1,134 @@
+"""Bounded prefix decompression for saved BLEND thumbnails (Linux)."""
+import ctypes
+import zlib
+from contextlib import closing
+
+from .files_blend_preview import MAX_PREFIX, extract_thumbnail
+
+CHUNK = 64 * 1024
+MAX_COMPRESSED = 16 * 1024 * 1024
+MAX_STEPS = 4096
+ZSTD_WINDOW_LOG = 24  # 16 MiB maximum frame window.
+ZSTD_MAGIC = b'\x28\xb5\x2f\xfd'
+GZIP_MAGIC = b'\x1f\x8b'
+
+
+class _Input:
+    def __init__(self, read_at, size):
+        self.read_at = read_at
+        self.limit = min(size, MAX_COMPRESSED)
+        self.offset = 0
+
+    def take(self):
+        count = min(CHUNK, self.limit - self.offset)
+        if count <= 0:
+            return b''
+        data = self.read_at(self.offset, count)
+        if len(data) != count:
+            raise ValueError('truncated compressed blend')
+        self.offset += count
+        return data
+
+
+def _gzip_chunks(source):
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    pending = b''
+    for _ in range(MAX_STEPS):
+        if decoder.eof:
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        if not pending:
+            pending = source.take()
+        try:
+            output = decoder.decompress(pending, CHUNK)
+        except zlib.error as error:
+            raise ValueError('invalid gzip stream') from error
+        tail = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
+        if not output and len(tail) == len(pending):
+            raise ValueError('gzip prefix unavailable')
+        pending = tail
+        if output:
+            yield output
+    raise ValueError('gzip step limit')
+
+
+class _Buffer(ctypes.Structure):
+    _fields_ = [('data', ctypes.c_void_p), ('size', ctypes.c_size_t), ('pos', ctypes.c_size_t)]
+
+
+def _zstd_library():
+    try:
+        lib = ctypes.CDLL('libzstd.so.1')
+        lib.ZSTD_createDCtx.argtypes = []
+        lib.ZSTD_createDCtx.restype = ctypes.c_void_p
+        lib.ZSTD_freeDCtx.argtypes = [ctypes.c_void_p]
+        lib.ZSTD_freeDCtx.restype = ctypes.c_size_t
+        lib.ZSTD_DCtx_setParameter.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+        lib.ZSTD_DCtx_setParameter.restype = ctypes.c_size_t
+        lib.ZSTD_decompressStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Buffer), ctypes.POINTER(_Buffer)]
+        lib.ZSTD_decompressStream.restype = ctypes.c_size_t
+        lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+        lib.ZSTD_isError.restype = ctypes.c_uint
+    except (OSError, AttributeError) as error:
+        raise ValueError('zstd decoder unavailable') from error
+    return lib
+
+
+def _zstd_chunks(source):
+    lib = _zstd_library()
+    ctx = lib.ZSTD_createDCtx()
+    if not ctx:
+        raise ValueError('zstd context unavailable')
+    try:
+        # ZSTD_d_windowLogMax = 100, stable public streaming API.
+        if lib.ZSTD_isError(lib.ZSTD_DCtx_setParameter(ctx, 100, ZSTD_WINDOW_LOG)):
+            raise ValueError('zstd window limit unavailable')
+        pending = b''
+        output = ctypes.create_string_buffer(CHUNK)
+        for _ in range(MAX_STEPS):
+            if not pending:
+                pending = source.take()
+            raw = ctypes.create_string_buffer(pending)
+            src = _Buffer(ctypes.cast(raw, ctypes.c_void_p), len(pending), 0)
+            dst = _Buffer(ctypes.cast(output, ctypes.c_void_p), CHUNK, 0)
+            status = lib.ZSTD_decompressStream(ctx, ctypes.byref(dst), ctypes.byref(src))
+            if lib.ZSTD_isError(status):
+                raise ValueError('invalid or oversized zstd frame')
+            if not src.pos and not dst.pos:
+                raise ValueError('zstd prefix unavailable')
+            pending = pending[src.pos:]
+            if dst.pos:
+                yield output.raw[:dst.pos]
+    finally:
+        lib.ZSTD_freeDCtx(ctx)
+    raise ValueError('zstd step limit')
+
+
+def read_blend_thumbnail(read_at, size):
+    """Decode only the bounded prefix needed by the existing thumbnail parser."""
+    magic = read_at(0, min(4, size))
+    if magic.startswith(GZIP_MAGIC):
+        chunks = _gzip_chunks(_Input(read_at, size))
+        compression = 'gzip'
+    elif magic == ZSTD_MAGIC:
+        chunks = _zstd_chunks(_Input(read_at, size))
+        compression = 'zstd'
+    else:
+        return extract_thumbnail(read_at, size)
+    with closing(chunks):
+        prefix = bytearray()
+
+        def decoded(offset, count):
+            end = offset + count
+            if offset < 0 or count < 0 or end > MAX_PREFIX:
+                raise ValueError('decoded prefix limit')
+            while len(prefix) < end:
+                try:
+                    chunk = next(chunks)
+                except StopIteration as error:
+                    raise ValueError('truncated compressed blend') from error
+                prefix.extend(chunk[:MAX_PREFIX - len(prefix)])
+            return bytes(prefix[offset:end])
+
+        result = extract_thumbnail(decoded, MAX_PREFIX)
+        result['blendCompression'] = compression
+        return result

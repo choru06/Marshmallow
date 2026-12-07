@@ -1,0 +1,50 @@
+"""Bounded viewport requests; one job in flight, no executor backlog."""
+MAX_VISIBLE = 48
+MAX_SOURCE = 96 * 1024
+
+
+class ThumbnailWindow:
+    def __init__(self):
+        self.generation = 0
+        self.pending = None
+        self.visible = {}
+
+    def reset(self):
+        self.generation += 1
+        self.visible.clear()
+
+    def set_visible(self, keys):
+        desired = {}
+        for key in keys:
+            if len(desired) >= MAX_VISIBLE:
+                break
+            desired[key] = self.visible.get(key)
+        if list(desired) == list(self.visible):
+            return False
+        self.visible = desired
+        return True
+
+    def next_job(self):
+        if self.pending is not None:
+            return None
+        for key, value in self.visible.items():
+            if value is None:
+                self.pending = (self.generation, key)
+                return self.pending
+        return None
+
+    def finish(self, job, source):
+        if job != self.pending:
+            return False
+        self.pending = None
+        generation, key = job
+        if generation != self.generation or key not in self.visible:
+            return False
+        # Empty means attempted and failed: no retry storm on malformed input.
+        self.visible[key] = (source if isinstance(source, str) and source.isascii()
+                             and source.startswith('data:image/png;base64,')
+                             and len(source) <= MAX_SOURCE else '')
+        return True
+
+    def source(self, path):
+        return next((value or '' for key, value in self.visible.items() if key[0] == path), '')
