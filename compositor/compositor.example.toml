@@ -53,8 +53,11 @@ viewport_columns = 2
 viewport_animation_ms = 180
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
-# Super+right-button drag: page divider or focused strip tile right edge (precision widths).
+# Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
 viewport_boundary_resize = true
+# Super+Shift+left-button drag reorders the focused strip tile on release.
+# Holding near either edge scrolls the strip while dragging.
+strip_pointer_reorder = true
 
 [keyboard]
 layout = "kr"
