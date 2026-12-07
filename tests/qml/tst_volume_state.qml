@@ -29,6 +29,8 @@ Item {
             Pipewire.ready = false;
             Pipewire.nodes = {values: []};
             Pipewire.preferredDefaultAudioSource = null;
+            Pipewire.preferredDefaultAudioSink = null;
+            state.outputSelectionDeadline.interval = 5000;
             state.sourceSelectionDeadline.interval = 5000;
             Pipewire.defaultAudioSink = null;
             Pipewire.defaultAudioSource = null;
@@ -98,6 +100,52 @@ Item {
             tryCompare(state, "sourceSelectionBusy", false);
             compare(state.sourceNodes.length, 0);
             verify(state.sourceSelectionMessage !== "");
+        }
+        function test_output_switch_waits_for_actual_default_and_rejects_recycled_ids() {
+            const one = {id: 61, isSink: true, isStream: false, audio: inputAudio, ready: true};
+            const two = {id: 62, isSink: true, isStream: false, audio: outputAudio, ready: true};
+            Pipewire.nodes = {values: [one, two]};
+            Pipewire.ready = true;
+            Pipewire.defaultAudioSink = one;
+            verify(state.selectSink(two));
+            compare(Pipewire.preferredDefaultAudioSink, two);
+            verify(state.outputSelectionBusy);
+            compare(state.sink, one);
+            compare(state.requestSound("volume", "15"), null);
+            verify(!state.selectSink(one));
+            Pipewire.defaultAudioSink = null;
+            verify(state.outputSelectionBusy);
+            Pipewire.defaultAudioSink = two;
+            tryCompare(state, "outputSelectionBusy", false);
+            compare(state.outputSelectionMessage, "");
+            compare(outputAudio.volume, 0.7);
+
+            verify(state.selectSink(one));
+            const replacement = {id: 61, isSink: true, isStream: false, audio: inputAudio, ready: true};
+            Pipewire.nodes = {values: [replacement, two]};
+            tryCompare(state, "outputSelectionBusy", false);
+            verify(state.outputSelectionMessage !== "");
+            Pipewire.preferredDefaultAudioSink = null;
+            verify(!state.selectSink(one));
+            compare(Pipewire.preferredDefaultAudioSink, null);
+            verify(state.selectSink(replacement));
+            Pipewire.ready = false;
+            tryCompare(state, "outputSelectionBusy", false);
+        }
+        function test_output_switch_timeout_and_no_default() {
+            const output = {id: 61, isSink: true, isStream: false, audio: outputAudio, ready: true};
+            Pipewire.nodes = {values: [output]};
+            Pipewire.ready = true;
+            compare(state.sink, null);
+            state.outputSelectionDeadline.interval = 30;
+            verify(state.selectSink(output));
+            tryCompare(state, "outputSelectionBusy", false);
+            verify(state.outputSelectionMessage !== "");
+            compare(state.sink, null);
+            verify(state.selectSink(output));
+            Pipewire.defaultAudioSink = output;
+            tryCompare(state, "outputSelectionBusy", false);
+            compare(state.outputSelectionMessage, "");
         }
         function test_source_only_and_muted_gain() {
             Pipewire.defaultAudioSource = {id: 41, ready: true, audio: inputAudio};

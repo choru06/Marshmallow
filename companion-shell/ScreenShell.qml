@@ -1297,7 +1297,8 @@ Scope {
     property var actionQueue: []
     property var nativeRadioTokens: ({})
     readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
-    readonly property var volumeTarget: liveVolume && liveVolume.sinkReady === true && liveVolume.sink
+    readonly property bool outputSelectionBusy: audioState?.outputSelectionBusy === true
+    readonly property var volumeTarget: outputSelectionBusy ? null : liveVolume && liveVolume.sinkReady === true && liveVolume.sink
         ? liveVolume.sink : liveVolume && liveVolume.defaultSink !== null && liveVolume.defaultSink !== undefined
             ? liveVolume.defaultSink : (device?.defaultSink ?? null)
     onVolumeTargetChanged: {
@@ -1460,6 +1461,7 @@ Scope {
         return true;
     }
     function runAction(verb, arg) {
+        if (outputSelectionBusy && (verb === "volume" || verb === "sound")) return false;
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
             actionMessage = "이 독립 세션에서 아직 지원하지 않는 작업입니다.";

@@ -111,6 +111,11 @@ Item {
         property bool sourceReady: false
         property bool sinkReady: false
         property var outputs: []
+        property bool outputProviderReady: false
+        property var outputNodes: []
+        property bool outputSelectionBusy: false
+        property string outputSelectionMessage: ""
+        property var pendingOutput: null
         property var defaultSink: null
         property var sink: null
         property var source: null
@@ -126,7 +131,13 @@ Item {
             return true;
         }
         function toggleMic() { micMuted = !micMuted; }
-        function selectSink(id) { defaultSink = id; }
+        function selectSink(node) {
+            if (!outputNodes.includes(node) || outputSelectionBusy) return false;
+            pendingOutput = node;
+            outputSelectionBusy = true;
+            outputSelectionMessage = "소리 출력 전환 중…";
+            return true;
+        }
     }
     Component {
         id: freshControlsFactory
@@ -302,6 +313,11 @@ Item {
             pipewire.sourceReady = false;
             pipewire.sinkReady = false;
             pipewire.outputs = [];
+            pipewire.outputProviderReady = false;
+            pipewire.outputNodes = [];
+            pipewire.outputSelectionBusy = false;
+            pipewire.outputSelectionMessage = "";
+            pipewire.pendingOutput = null;
             pipewire.defaultSink = null;
             pipewire.sink = null;
             pipewire.source = null;
@@ -3048,7 +3064,11 @@ Item {
             compare(scene.actions[2], {action: "set-sink", value: "4"});
             verify(!headphones.visible);
 
-            pipewire.outputs = [{id: 5, name: "내장 출력"}, {id: 6, name: "HDMI"}];
+            const internal = {id: 5, name: "내장 출력"};
+            const hdmi = {id: 6, name: "HDMI"};
+            pipewire.outputNodes = [internal, hdmi];
+            pipewire.outputProviderReady = true;
+            pipewire.sink = internal;
             pipewire.defaultSink = 5;
             pipewire.sinkReady = true;
             pipewire.sourceReady = true;
@@ -3060,9 +3080,26 @@ Item {
             activate("audioOutputPicker");
             wait(20);
             activate("audioOutput_6");
-            compare(pipewire.defaultSink, 6);
+            compare(pipewire.pendingOutput, hdmi);
+            compare(pipewire.defaultSink, 5, "preference is not the observed default");
+            verify(pipewire.outputSelectionBusy);
+            verify(!button("audioOutput_6").enabled);
+            verify(!button("volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            verify(picker.activeFocus, "focus returns to the picker while waiting");
+            pipewire.sink = hdmi;
+            pipewire.defaultSink = 6;
+            pipewire.pendingOutput = null;
+            pipewire.outputSelectionBusy = false;
+            pipewire.outputSelectionMessage = "";
             compare(picker.note, "HDMI");
-            verify(picker.activeFocus, "keyboard focus returns to the collapsed picker");
+            verify(button("audioOutput_6").current);
+            const stale = controls.outputChoiceRows[1];
+            const replacement = {id: 6, name: "USB"};
+            pipewire.outputNodes = [internal, replacement];
+            compare(controls.outputChoiceNode(stale), null);
+            compare(controls.outputChoiceNode(controls.outputChoiceRows[1]), replacement);
+            activate("audioOutputPicker");
             compare(scene.actions.length, 3, "live operations did not use the bridge");
 
             scene.liveVolume = null;

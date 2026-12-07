@@ -14,12 +14,15 @@ QtObject {
     readonly property bool ready: sinkReady || (fallbackSound !== null && Number.isFinite(fallbackSound.value))
     readonly property int percent: sinkReady ? Math.round(sink.audio.volume * 100) : ready ? fallbackSound.value : -1
     readonly property bool muted: sinkReady ? sink.audio.muted === true : ready && fallbackSound.muted === true
+    readonly property bool outputProviderReady: Pipewire.ready === true
     readonly property var outputNodes: {
+        if (!outputProviderReady) return [];
         const outputs = [];
         const nodes = (Pipewire.nodes && Pipewire.nodes.values) || [];
         for (let i = 0; i < nodes.length; ++i) {
             const node = nodes[i];
-            if (node && node.isSink && !node.isStream && node.audio) outputs.push(node);
+            if (node && node.isSink === true && node.isStream === false && node.audio
+                    && Number.isInteger(node.id) && node.id > 0) outputs.push(node);
         }
         return outputs;
     }
@@ -110,7 +113,7 @@ QtObject {
             node.audio.volume = level / 100;
             return {source: true, node: node, id: node.id, level: level};
         }
-        if (!sinkReady) return null;
+        if (!sinkReady || outputSelectionBusy) return null;
         const node = sink;
         let level = Math.round(node.audio.volume * 100);
         let mute = node.audio.muted === true;
@@ -135,10 +138,60 @@ QtObject {
         return {matches:current.value === expected.level && current.muted === expected.muted,value:{sound:current}};
     }
 
-    function selectSink(id) {
-        const node = outputNodes.find(output => output.id === id);
-        if (!node || !Pipewire.ready) return false;
-        Pipewire.preferredDefaultAudioSink = node;
+    // The quick picker follows the same observed-default contract as input.
+    // A preference write is not a successful switch; never resolve an old
+    // delegate's recyclable numeric ID into a newly connected device.
+    property bool outputSelectionBusy: false
+    property var pendingOutput: null
+    property string outputSelectionMessage: ""
+    readonly property Timer outputSelectionDeadline: Timer {
+        interval: 5000
+        onTriggered: {
+            state.observeOutputSelection();
+            if (state.outputSelectionBusy)
+                state.finishOutputSelection("소리 출력을 확인하지 못했습니다. 다시 선택하세요.");
+        }
+    }
+    onSinkChanged: observeOutputSelection()
+    onOutputNodesChanged: observeOutputSelection()
+    onOutputProviderReadyChanged: observeOutputSelection()
+
+    function finishOutputSelection(message) {
+        outputSelectionDeadline.stop();
+        pendingOutput = null;
+        outputSelectionBusy = false;
+        outputSelectionMessage = message;
+    }
+    function observeOutputSelection() {
+        if (!outputSelectionBusy) return;
+        if (!outputProviderReady || !pendingOutput || !outputNodes.includes(pendingOutput)) {
+            finishOutputSelection("출력 장치가 연결되어 있지 않습니다. 다시 선택하세요.");
+        } else if (sink === pendingOutput && sinkReady) {
+            finishOutputSelection("");
+        }
+    }
+    onSinkReadyChanged: observeOutputSelection()
+    function selectSink(node) {
+        if (outputSelectionBusy) return false;
+        if (!node || !outputProviderReady || !outputNodes.includes(node)) {
+            outputSelectionMessage = "출력 장치를 다시 선택하세요.";
+            return false;
+        }
+        if (sink === node && sinkReady) {
+            outputSelectionMessage = "";
+            return true;
+        }
+        pendingOutput = node;
+        outputSelectionBusy = true;
+        outputSelectionMessage = "소리 출력 전환 중…";
+        outputSelectionDeadline.restart();
+        try {
+            Pipewire.preferredDefaultAudioSink = node;
+        } catch (_) {
+            finishOutputSelection("소리 출력을 바꾸지 못했습니다. 다시 선택하세요.");
+            return false;
+        }
+        observeOutputSelection();
         return true;
     }
     function setMicMuted(mute) {
