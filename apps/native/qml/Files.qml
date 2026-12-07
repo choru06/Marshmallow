@@ -8,7 +8,23 @@ MallowWindow {
     title: qsTr("마시멜로 파일")
     width: 840
     height: 620
-    property bool gridMode: false
+    readonly property bool gridMode: host.gridMode
+    property bool restoringTab: false
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
+        && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+    function revealTab(index) {
+        const tab = tabRepeater.itemAt(index)
+        if (!tab) return
+        if (tab.x < tabsFlick.contentX)
+            tabsFlick.contentX = tab.x
+        else if (tab.x + tab.width > tabsFlick.contentX + tabsFlick.width)
+            tabsFlick.contentX = Math.max(0, tab.x + tab.width - tabsFlick.width)
+    }
+    function cycleTab(step) {
+        const count = host.tabs.length
+        if (canChangeTabs && count > 1)
+            host.selectTab((host.activeTab + step + count) % count)
+    }
     readonly property bool widePlaces: width >= 800
     property bool placesOpen: false
     readonly property bool showingCompactPlaces: !widePlaces && placesOpen
@@ -149,6 +165,15 @@ MallowWindow {
         function onSnapshotChanged() {
             listing.currentIndex = -1
         }
+        function onActiveTabChanged() {
+            root.restoringTab = true
+            searchField.text = root.host.searchQuery
+            hiddenSwitch.checked = root.host.showHidden
+            root.restoringTab = false
+            root.returnToFiles()
+            listing.forceActiveFocus()
+            Qt.callLater(() => root.revealTab(root.host.activeTab))
+        }
     }
     Shortcut {
         sequence: "Ctrl+L"
@@ -165,6 +190,10 @@ MallowWindow {
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
+    Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -199,6 +228,66 @@ MallowWindow {
                 text: qsTr("새로고침")
                 enabled: !root.host.busy
                 onClicked: root.host.refreshFiles()
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Flickable {
+                id: tabsFlick
+                objectName: "filesTabs"
+                Layout.fillWidth: true
+                Layout.minimumWidth: root.theme.target
+                Layout.preferredHeight: tabRow.implicitHeight
+                clip: true
+                contentWidth: tabRow.implicitWidth
+                contentHeight: tabRow.implicitHeight
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+                onWidthChanged: Qt.callLater(() => root.revealTab(root.host.activeTab))
+                Accessible.name: qsTr("탐색 탭")
+                Row {
+                    id: tabRow
+                    spacing: 4
+                    Repeater {
+                        id: tabRepeater
+                        model: root.host.tabs
+                        delegate: MallowButton {
+                            id: tabButton
+                            required property var modelData
+                            required property int index
+                            objectName: "filesTab" + index
+                            theme: root.theme
+                            width: Math.max(theme.target, Math.min(164, tabsFlick.width))
+                            height: Math.max(theme.target, implicitHeight)
+                            text: modelData.name
+                            primary: index === root.host.activeTab
+                            enabled: root.canChangeTabs
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: primary ? qsTr("%1번째 탭: %2, 선택됨").arg(index + 1).arg(modelData.name)
+                                : qsTr("%1번째 탭: %2").arg(index + 1).arg(modelData.name)
+                            Accessible.description: modelData.path
+                            onClicked: root.host.selectTab(index)
+                            onActiveFocusChanged: if (activeFocus) root.revealTab(index)
+                        }
+                    }
+                }
+            }
+            MallowButton {
+                objectName: "filesNewTab"
+                theme: root.theme
+                text: "+"
+                Accessible.name: qsTr("새 탐색 탭 (Ctrl+T)")
+                enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0
+                onClicked: root.host.newTab()
+            }
+            MallowButton {
+                objectName: "filesCloseTab"
+                theme: root.theme
+                text: "×"
+                Accessible.name: qsTr("현재 탐색 탭 닫기 (Ctrl+W)")
+                enabled: root.canChangeTabs && root.host.tabs.length > 1
+                onClicked: root.host.closeTab()
             }
         }
         RowLayout {
@@ -256,8 +345,8 @@ MallowWindow {
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Layout.fillWidth: true
                 maximumLength: 256
-                onTextEdited: if (!inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
-                onInputMethodComposingChanged: if (!inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
+                onTextEdited: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
+                onInputMethodComposingChanged: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
                 Keys.onEscapePressed: event => {
                     if (inputMethodComposing || !text.length) { event.accepted = false; return }
                     clear()
@@ -270,7 +359,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
-                onClicked: root.gridMode = !root.gridMode
+                onClicked: root.host.setGridMode(!root.gridMode)
             }
         }
         MallowSwitch {
@@ -279,7 +368,7 @@ MallowWindow {
             theme: root.theme
             text: qsTr("숨김 파일 표시")
             Layout.fillWidth: true
-            onToggled: root.host.filterFiles(searchField.text, checked)
+            onToggled: if (!root.restoringTab) root.host.filterFiles(searchField.text, checked)
         }
         MallowLabel {
             theme: root.theme
@@ -305,6 +394,7 @@ MallowWindow {
                 Layout.fillHeight: true
                 ScrollView {
                     id: placesScroll
+                    objectName: "filesPlacesScroll"
                     anchors.fill: parent
                     anchors.margins: 8
                     contentWidth: availableWidth
