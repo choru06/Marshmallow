@@ -156,9 +156,9 @@ Item {
             tryVerify(() => request.running);
             compare(worker.command.slice(-1), ["network-addresses"]);
             const snapshot = {interfaces: [
-                {name: "enp2s0", addresses: [{family: 4, address: "192.0.2.8", prefix: 24},
+                {name: "enp2s0", linkState: "down", addresses: [{family: 4, address: "192.0.2.8", prefix: 24},
                     {family: 6, address: "2001:db8:1234:5678:abcd:ef12:3456:7890", prefix: 64}]},
-                {name: "wg0", addresses: []}
+                {name: "wg0", linkState: "unknown", addresses: []}
             ]};
             function reply(value) {
                 worker.stdout.text = JSON.stringify(value);
@@ -169,6 +169,10 @@ Item {
             reply({ok: true, value: snapshot});
             tryVerify(() => !request.running && card.rows !== null);
             compare(card.rows.length, 2);
+            tryVerify(() => findChild(card, "networkLinkState_enp2s0") !== null);
+            compare(findChild(card, "networkLinkState_enp2s0").text, "링크 연결 안 됨");
+            compare(findChild(card, "networkLinkState_wg0").text, "링크 상태 알 수 없음");
+            verify(card.validatedRows({interfaces: [{name: "bad", linkState: "invalid", addresses: []}]}) === null);
             tryVerify(() => findChild(card, "networkAddressCopy_enp2s0_0") !== null);
             const copy = findChild(card, "networkAddressCopy_enp2s0_0");
             tryVerify(() => copy.visible && copy.enabled);
