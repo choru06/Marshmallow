@@ -47,6 +47,10 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            clipboard = subprocess.run([*argv[:-2], "clipboard", "--check-runtime"], cwd=layout.bundle,
+                                       env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(clipboard.returncode, 0, clipboard.stdout + clipboard.stderr)
+            self.assertIn("runtime check: ok", clipboard.stdout)
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 
