@@ -197,6 +197,29 @@ Item {
             verify(shadowPaints.count <= 2, "reveal paints the current geometry and tone, not the hidden edits");
         }
 
+        function test_shadow_tone_follows_palette_and_high_contrast_without_geometry_changes() {
+            const surface = make();
+            const raster = findChild(surface, "shadowRaster");
+            let shadow = null;
+            for (const child of surface.children)
+                for (const inner of (child.item ? [child.item] : []))
+                    if (inner.depth !== undefined) shadow = inner;
+            verify(shadow && shadow.tone !== undefined);
+            const originalTone = shadow.tone.toString();
+            const originalPadding = shadow.padding;
+            const originalSize = Qt.size(shadow.width, shadow.height);
+            shadowPaints.target = raster;
+            shadowPaints.clear();
+            config.applyOptions({flavour:"Mint"});
+            tryVerify(() => shadow.tone.toString() !== originalTone);
+            tryVerify(() => shadowPaints.count > 0);
+            compare(shadow.padding, originalPadding);
+            compare(Qt.size(shadow.width,shadow.height),originalSize);
+            config.applyOptions({highContrast:true});
+            fuzzyCompare(shadow.tone.r,shadow.tone.g,0.005);
+            fuzzyCompare(shadow.tone.g,shadow.tone.b,0.005);
+            compare(shadow.padding,originalPadding);
+        }
         function test_shadow_cache_tracks_padding_after_throttled_resize() {
             const surface = make();
             let shadow = null;
