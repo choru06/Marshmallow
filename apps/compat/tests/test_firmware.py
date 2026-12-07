@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: MIT
+import fcntl
 import json
 from pathlib import Path
 import tempfile
@@ -48,6 +49,8 @@ class UEFITests(unittest.TestCase):
                          [("fwcode", True), ("fwvars", False)])
         self.assertEqual(nodes[-1]["file"]["filename"], "/dev/fdset/4")
         self.assertNotIn(str(self.vars), plan.argv)
+        self.assertNotIn("-boot", plan.argv)
+        self.assertIn("ide-cd,drive=iso,bus=ide.1,unit=0,bootindex=1", plan.argv)
         bios = self.plan(VMRequest("", str(self.iso), 1024, 1, "tcg", False))
         self.assertEqual(bios.argv[bios.argv.index("-machine")+1], "pc,usb=off")
 
@@ -88,6 +91,43 @@ class UEFITests(unittest.TestCase):
         self.code.write_bytes(b"changed" + bytes(1966073))
         with self.assertRaises(ValueError):
             store.plan(row["id"])
+
+    def test_legacy_v1_profile_is_not_rewritten(self):
+        store = VMProfiles(self.root / "profiles", planner=self.plan)
+        req = VMRequest("", str(self.iso), 1024, 1, "tcg", False)
+        row = store.add("Legacy", req)
+        path = store.root / (row["id"] + ".json")
+        data = json.loads(path.read_text())
+        data["version"] = 1
+        for key in ("code_identity", "vars_identity"):
+            del data[key]
+        for key in ("firmware", "firmware_code", "firmware_vars"):
+            del data["request"][key]
+        path.write_text(json.dumps(data))
+        before = path.read_bytes()
+        self.assertEqual(store.plan(row["id"]).request, req)
+        self.assertEqual(store.list()["profiles"][0]["request"]["firmware"], "bios")
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_nvram_lock_blocks_second_vm(self):
+        plan = self.plan(self.request())
+        with self.vars.open("r+b") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch("apps.compat.vm.os.geteuid", return_value=1000), patch(
+                    "apps.compat.vm.subprocess.run") as run:
+                with self.assertRaises(ValueError):
+                    execute_vm(plan)
+                run.assert_not_called()
+
+    def test_uefi_disk_and_iso_boot_order(self):
+        disk = self.root / "guest.raw"
+        disk.write_bytes(bytes(1024 * 1024))
+        disk.chmod(0o600)
+        plan = self.plan(self.request(disk=str(disk), writable=True))
+        self.assertIn("ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=2", plan.argv)
+        self.assertIn("ide-cd,drive=iso,bus=ide.1,unit=0,bootindex=1", plan.argv)
+        plan = self.plan(self.request(disk=str(disk), writable=True, iso=""))
+        self.assertIn("ide-hd,drive=disk,bus=ide.0,unit=0,bootindex=1", plan.argv)
 
     def test_execution_pins_three_media(self):
         plan = self.plan(self.request())

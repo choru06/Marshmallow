@@ -42,6 +42,12 @@ MallowConfirmDialog {
             MallowLabel {
                 theme: dialog.theme
                 Layout.fillWidth: true
+                text: qsTr("swtpm: %1 · TPM 연결 미지원").arg(dialog.info.swtpm || "—")
+                wrapMode: Text.Wrap
+            }
+            MallowLabel {
+                theme: dialog.theme
+                Layout.fillWidth: true
                 text: qsTr("x86-64 BIOS/UEFI PC입니다. 네트워크, 공유 폴더, USB 패스스루는 연결하지 않습니다. TPM 및 Secure Boot는 아직 지원하지 않습니다.")
                 wrapMode: Text.Wrap
             }

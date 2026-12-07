@@ -60,7 +60,8 @@ def flash_fd(value, writable=False, expected=None):
 
 
 def check_pair(code, variables):
-    if code[1:3] == variables[1:3] or code[5] + variables[5] not in (2 * 1024**2, 4 * 1024**2):
+    if (code[1:3] == variables[1:3] or code[5] <= variables[5]
+            or code[5] + variables[5] not in (2 * 1024**2, 4 * 1024**2)):
         raise CompatError("서로 다른 일치하는 2MiB/4MiB OVMF CODE/VARS 쌍을 선택해 주세요.")
 
 

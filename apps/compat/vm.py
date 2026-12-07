@@ -190,14 +190,17 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
         with media_fd(request.disk, True) as (_, fp):
             identities.append(fp)
         argv += ["-blockdev", block_node("disk", 1, False),
-                 "-device", "ide-hd,drive=disk,bus=ide.0,unit=0"]
+                 "-device", "ide-hd,drive=disk,bus=ide.0,unit=0" +
+                 (",bootindex=2" if request.iso else ",bootindex=1") if request.firmware == "uefi"
+                 else "ide-hd,drive=disk,bus=ide.0,unit=0"]
     if request.iso:
         with media_fd(request.iso, False) as (_, fp):
             if any(x[1:3] == fp[1:3] for x in identities):
                 raise CompatError("서로 다른 미디어 파일을 선택해 주세요.")
             identities.append(fp)
         argv += ["-blockdev", block_node("iso", 2, True),
-                 "-device", "ide-cd,drive=iso,bus=ide.1,unit=0"]
+                 "-device", "ide-cd,drive=iso,bus=ide.1,unit=0" +
+                 (",bootindex=1" if request.firmware == "uefi" else "")]
     if request.firmware == "uefi":
         with flash_fd(request.firmware_code) as (_, code), flash_fd(request.firmware_vars, True) as (_, variables):
             check_pair(code, variables)
@@ -206,8 +209,9 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
             identities.extend((code, variables))
         argv += ["-blockdev", block_node("fwcode", 3, True),
                  "-blockdev", block_node("fwvars", 4, False)]
-    argv += ["-boot", "order=c,once=d,menu=on" if request.disk and request.iso
-             else "order=c,menu=on" if request.disk else "order=d,menu=on"]
+    else:
+        argv += ["-boot", "order=c,once=d,menu=on" if request.disk and request.iso
+                 else "order=c,menu=on" if request.disk else "order=d,menu=on"]
     return VMPlan(request, tuple(argv), tuple(identities))
 
 

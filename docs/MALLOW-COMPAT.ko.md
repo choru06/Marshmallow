@@ -190,7 +190,7 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 ## UEFI/OVMF 부팅 (Phase 0.17)
 
-BIOS 기본값과 기존 v1 프로필을 유지한다. 선택적 `--firmware uefi --firmware-code /절대/CODE.fd --firmware-vars /절대/VM_VARS.fd`는 Q35와 두 개의 명시적 raw pflash 노드를 사용한다. CODE는 읽기 전용, VARS는 사용자 전용 0600 단일 링크 파일로 쓰기 가능하다. 2/4MiB 합계 및 플래시 정렬은 형식 힌트이며 진짜 OVMF 쌍 또는 Secure Boot를 검증하지 않는다. `vm create-vars TEMPLATE.fd DEST.fd`는 신뢰하는 배포판 템플릿을 배타적으로 복사하며 덮어쓰지 않는다. 파일 FD pin, 실행 전 전체 fingerprint 및 협력 NVRAM 잠금을 적용한다. v2 프로필은 CODE 전체 identity 및 NVRAM 안정 identity를 보존하고 정상 게스트 변수 쓰기를 허용한다. v1 BIOS 프로필을 읽기 전용 호환 방식으로 지원한다. GUI에서도 펌웨어 선택 및 NVRAM 복사를 제공한다. swtpm 명령 존재는 진단하되 TPM 장치 연결은 미구현이며 Secure Boot 및 Windows 11 호환성을 보장하지 않는다. 펌웨어 패키지와 일치하는 CODE/VARS 조합은 사용자가 신뢰하는 배포판에서 준비한다.
+BIOS 기본값과 기존 v1 프로필을 유지한다. 선택적 `--firmware uefi --firmware-code /절대/CODE.fd --firmware-vars /절대/VM_VARS.fd`는 Q35와 두 개의 명시적 raw pflash 노드를 사용한다. CODE는 읽기 전용, VARS는 사용자 전용 0600 단일 링크 파일로 쓰기 가능하다. 2/4MiB 합계 및 플래시 정렬은 형식 힌트이며 진짜 OVMF 쌍 또는 Secure Boot를 검증하지 않는다. `vm create-vars TEMPLATE.fd DEST.fd`는 신뢰하는 배포판 템플릿을 배타적으로 복사하며 덮어쓰지 않는다. 파일 FD pin, 실행 전 전체 fingerprint 및 협력 NVRAM 잠금을 적용한다. v2 프로필은 CODE 전체 identity 및 NVRAM 안정 identity를 보존하고 정상 게스트 변수 쓰기를 허용한다. v1 BIOS 프로필을 읽기 전용 호환 방식으로 지원한다. GUI에서도 펌웨어 선택 및 NVRAM 복사를 제공한다. swtpm 명령 존재는 진단하되 TPM 장치 연결은 미구현이며 Secure Boot 및 Windows 11 호환성을 보장하지 않는다. 펌웨어 패키지와 일치하는 CODE/VARS 조합은 사용자가 신뢰하는 배포판에서 준비한다. UEFI는 장치별 bootindex를 사용해 ISO를 우선하고 BIOS의 -boot order/once와 혼합하지 않는다. 설치 후에는 ISO를 분리한 프로필로 부팅한다. [QEMU bootindex 참고](https://www.qemu.org/docs/master/system/bootindex.html).
 
 ## 목표 구조
 
