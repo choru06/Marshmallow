@@ -229,8 +229,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     );
     event_loop.run(Some(Duration::from_millis(16)), &mut state, |state| {
         state.refresh();
-        if state.needs_redraw {
+        if state.primary_dirty {
             state.backend.schedule_redraw();
+        }
+        if let Err(err) = backend::headless::schedule_virtual_frames(state) {
+            state.fail_kms(&err);
         }
     })?;
     if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {

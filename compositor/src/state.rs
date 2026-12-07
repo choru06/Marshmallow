@@ -148,7 +148,10 @@ pub struct State {
     pub idle_inhibitors: HashSet<WlSurface>,
 
     // Rendering
+    /// Scene-wide redraw request, consumed once per dispatch.
     pub needs_redraw: bool,
+    /// Primary output work survives until its own frame is consumed.
+    pub primary_dirty: bool,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub native_cursor_paint: crate::render::CursorPaint,
@@ -347,6 +350,7 @@ impl State {
             suppressed_keys: Vec::new(),
             idle_inhibitors: HashSet::new(),
             needs_redraw: true,
+            primary_dirty: false,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             native_cursor_paint: crate::render::CursorPaint::default(),
@@ -374,8 +378,9 @@ impl State {
         std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
     }
 
-    pub fn mark_virtual_dirty(&mut self) {
-        if self.needs_redraw {
+    pub fn fanout_redraw(&mut self) {
+        if std::mem::take(&mut self.needs_redraw) {
+            self.primary_dirty = true;
             for extra in &mut self.extra_outputs { extra.dirty = true; }
         }
     }
@@ -398,7 +403,7 @@ impl State {
         }
         if lock_surface_removed { self.needs_redraw = true; self.update_focus(); self.refresh_workspace_pointer(); }
         for output in self.outputs() { layer_map_for_output(output).cleanup(); }
-        self.mark_virtual_dirty();
+        self.fanout_redraw();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));

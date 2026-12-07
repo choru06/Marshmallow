@@ -72,7 +72,7 @@ impl Backend {
     pub fn schedule_redraw(&mut self) {
         match self {
             Self::Winit(backend) => backend.schedule_redraw(),
-            // The headless frame timer polls `State::needs_redraw`.
+            // Headless timers are scheduled from the main dispatch callback.
             Self::Headless(_) => {}
         }
     }
@@ -129,8 +129,8 @@ impl State {
             // Keep dirty state while the kernel owns both scanout buffers.
             return;
         }
-        self.mark_virtual_dirty();
-        self.needs_redraw = false;
+        self.fanout_redraw();
+        self.primary_dirty = false;
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let pointer_location = self
@@ -139,7 +139,7 @@ impl State {
             .map(|pointer| pointer.current_location().to_i32_round())
             .unwrap_or_default();
 
-        let pending_lock = matches!(self.lock, LockState::Pending(_));
+        let pending_lock = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
         let lock_epoch = pending_lock.then_some(self.lock_epoch);
         let result = {
             let mut scene = scene!(
@@ -193,7 +193,7 @@ impl State {
                     Backend::Winit(backend) => backend.reset_damage(&self.output),
                     Backend::Headless(backend) => backend.reset_damage(&self.output),
                 }
-                self.needs_redraw = true;
+                self.primary_dirty = true;
                 false
             }
         };
@@ -210,7 +210,7 @@ impl State {
 
         let queued = matches!(&self.backend, Backend::Headless(backend) if backend.busy());
         if pending_lock && !presented && !queued {
-            self.needs_redraw = true;
+            self.primary_dirty = true;
         }
         if presented {
             self.confirm_lock(lock_epoch);
@@ -265,7 +265,7 @@ impl State {
                     time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
                 );
                 self.confirm_lock(pending.lock_epoch);
-                if self.needs_redraw {
+                if self.primary_dirty || self.needs_redraw {
                     self.render_frame();
                 }
             }
@@ -306,7 +306,11 @@ impl State {
                 feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                 if pending { extra.lock_epoch = Some(epoch); }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                // A pending lock requires an actually rendered protected
+                // frame. Keep the retry local to this output.
+                if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
+            }
             Err(err) => {
                 warn!(%err, "virtual output rendering failed");
                 // Never confirm a lock while an output might retain old content.

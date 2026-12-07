@@ -32,7 +32,7 @@ use super::{Backend, PendingPresentation};
 use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 
 const REFRESH_MILLIHERTZ: i32 = 60_000;
-const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+
 
 /// The target is declared before the renderer so GPU storage is dropped first.
 enum RenderTarget {
@@ -51,6 +51,37 @@ pub struct HeadlessBackend {
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     interval: Duration,
+    pacer: FramePacer,
+}
+
+/// Independent demand-driven clock. A clean output has no timer armed.
+/// Pace actual starts rather than replaying missed vblanks after a stall.
+struct FramePacer {
+    period: Duration,
+    last_start: Option<Instant>,
+    armed: bool,
+}
+
+impl FramePacer {
+    fn new(refresh_millihertz: i32) -> Self {
+        debug_assert!(refresh_millihertz > 0);
+        Self {
+            period: Duration::from_nanos(1_000_000_000_000u64.div_ceil(refresh_millihertz as u64)),
+            last_start: None,
+            armed: false,
+        }
+    }
+
+    fn deadline(&mut self, now: Instant, dirty: bool) -> Option<Instant> {
+        if !dirty || self.armed { return None; }
+        self.armed = true;
+        Some(self.last_start.and_then(|start| start.checked_add(self.period)).map_or(now, |next| next.max(now)))
+    }
+
+    fn start(&mut self, now: Instant) {
+        self.armed = false;
+        self.last_start = Some(now);
+    }
 }
 
 impl HeadlessBackend {
@@ -366,7 +397,8 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
         HeadlessBackend {
             target,
             damage_tracker,
-            interval: if refresh == REFRESH_MILLIHERTZ && vkms.is_none() { FRAME_INTERVAL } else { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) },
+            interval: Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)),
+            pacer: FramePacer::new(refresh),
             vkms,
             kms_source: None,
             kms_generation: 0,
@@ -455,31 +487,95 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
         if backend.kms_source.is_some() { return Err("KMS source already registered".into()); }
         backend.kms_source = Some(register_kms_source(handle, file, backend.kms_generation)?);
     }
-    handle
-        .insert_source(Timer::from_duration(interval), move |_, _, state| {
+    // KMS is driven by completion events and still needs a watchdog.
+    // Virtual outputs instead schedule one-shot timers only on demand.
+    if backend.is_kms() {
+        handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
             if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out()) {
                 state.fail_kms("page flip completion timed out");
                 return TimeoutAction::Drop;
             }
-            if state.needs_redraw {
+            if state.primary_dirty || state.needs_redraw {
                 state.render_frame();
             }
-            TimeoutAction::ToDuration(interval)
-        })
-        .map_err(|err| err.to_string())?;
-    for (index, extra) in state.extra_outputs.iter().enumerate() {
-        let interval = extra.backend.interval;
-        handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
-            state.render_virtual(index);
             TimeoutAction::ToDuration(interval)
         }).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
 
+/// Called after dispatch, after the global dirty request is fanned out.
+/// Each output gets at most one timer; callbacks never schedule other
+/// outputs merely because their own refresh period elapsed.
+pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
+    let handle = state.loop_handle.clone();
+    let now = Instant::now();
+    let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
+    if backend.failed() || backend.is_suspended() { return Ok(()); }
+    if !backend.is_kms() {
+        if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
+            handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
+                let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
+                backend.pacer.start(Instant::now());
+                if state.primary_dirty || state.needs_redraw {
+                    state.render_frame();
+                }
+                TimeoutAction::Drop
+            }).map_err(|err| err.to_string())?;
+        }
+    }
+    let pending = matches!(state.lock, crate::state::LockState::Pending(_));
+    let epoch = state.lock_epoch;
+    for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
+        let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
+        if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
+            handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {
+                if let Some(extra) = state.extra_outputs.get_mut(index) {
+                    extra.backend.pacer.start(Instant::now());
+                }
+                if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+                    state.render_virtual(index);
+                }
+                TimeoutAction::Drop
+            }).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{accepts_kms_event, rgba_to_xrgb};
+    use super::{accepts_kms_event, rgba_to_xrgb, FramePacer};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn clean_outputs_do_not_arm_and_dirty_requests_coalesce() {
+        let mut pacer = FramePacer::new(60_000);
+        let now = Instant::now();
+        assert_eq!(pacer.deadline(now, false), None);
+        assert_eq!(pacer.deadline(now, true), Some(now));
+        assert_eq!(pacer.deadline(now, true), None);
+        pacer.start(now);
+        assert_eq!(pacer.deadline(now, false), None);
+        assert_eq!(pacer.deadline(now, true), Some(now + Duration::from_nanos(16_666_667)));
+    }
+
+    #[test]
+    fn independent_refresh_and_no_catchup_after_stall() {
+        let now = Instant::now();
+        let mut slow = FramePacer::new(59_940);
+        let mut fast = FramePacer::new(144_000);
+        slow.start(now);
+        fast.start(now);
+        assert_eq!(slow.deadline(now, true), Some(now + Duration::from_nanos(16_683_351)));
+        assert_eq!(fast.deadline(now, true), Some(now + Duration::from_nanos(6_944_445)));
+        let later = now + Duration::from_secs(2);
+        fast.start(later);
+        assert_eq!(fast.deadline(later, true), Some(later + Duration::from_nanos(6_944_445)));
+        let mut idle = FramePacer::new(240_000);
+        idle.start(now);
+        assert_eq!(idle.deadline(later, true), Some(later));
+    }
 
     #[test]
     fn stale_kms_events_cannot_complete_new_epoch() {

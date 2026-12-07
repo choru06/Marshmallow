@@ -213,3 +213,15 @@ marshmallow-compositor --backend headless --no-autostart --size 1280x800 \
 잠금은 모든 출력에 해당 lock epoch의 보호된 프레임이 성공적으로 합성되기 전 완료되지 않습니다. lock surface가 없는 출력은 검은색입니다. 출력별 lock surface configure 및 screenshot index를 지원합니다. 가상 출력의 presentation feedback은 소프트웨어 렌더링 시각이며 물리 vblank를 뜻하지 않습니다.
 
 이 기능은 CPU headless만 지원하며 GPU/native KMS/VKMS 멀티 출력과의 조합은 거부합니다. 창의 초기 배치, maximize/snap/fullscreen, 절대 포인터 및 터치의 출력 선택 정책은 여전히 primary 중심입니다. 주사율 타이머는 독립이지만 실제 정밀 pacing이나 VRR은 아닙니다. 전체 데스크톱의 per-output workspace/scale/rotation 및 hotplug 재배치도 후속 작업입니다. 기본 CI에 두 wl_output 모드, 보조 layer configure/frame/presentation 및 PNG 색상, 보조 출력 잠금 black screenshot, 포인터 gap clamp 테스트를 추가합니다.
+
+## 요청 기반 가상 출력 프레임 타이머
+
+CPU 가상 다중 출력과 단일 headless EGL/Pixman 출력은 더 이상 각 refresh마다 반복 timer를 실행하지 않습니다. 전역 scene dirty request를 한 번만 primary/secondary 각각의 dirty bit로 전달하고, dirty output별 one-shot timer를 최대 하나 등록합니다. 각 출력의 실제 마지막 렌더 시작과 millihertz 주사율에서 계산한 최소 간격을 사용합니다. 지연된 프레임을 연속 재생하지 않으며 idle 상태에서는 frame timer 자체가 등록되지 않습니다. 보조 출력의 lock retry와 primary render retry도 해당 출력에만 다시 요청합니다.
+
+예시(기본 primary 60 Hz, 보조 144 Hz 및 59.94 Hz):
+```sh
+marshmallow-compositor --backend headless --no-autostart \
+  --size 1280x720 --headless-output 1920x1080@144000 --headless-output 1280x720@59940
+```
+
+기존 KMS completion/timeout watchdog 및 winit host redraw는 유지합니다. event loop 자체의 기존 16 ms dispatch timeout은 남아 있으므로 모든 idle wakeup이 제거되는 것은 아닙니다. 타이머의 시간 해상도, 렌더 비용 및 OS 스케줄링에 따라 실제 프레임 간격은 달라질 수 있습니다. 하드웨어 vblank 동기화, VRR, 물리 다중 출력 스케줄링 또는 정확한 GPU 성능 측정은 별도 작업입니다. 단위 테스트는 dirty coalescing, idle timer 미등록, 59.94/144/240 Hz 간격 및 stall 후 catch-up 방지를 검사합니다.
