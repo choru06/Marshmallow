@@ -16,6 +16,7 @@ usage: marshmallow-compositor [options]
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
+  --group-profiles           read-only JSON inventory of default group profiles (standalone option)
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -58,6 +59,7 @@ impl Default for Options {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(Options),
+    GroupProfiles,
     Help,
     Version,
 }
@@ -98,6 +100,11 @@ pub fn parse<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = OsString>,
 {
+    let args: Vec<_> = args.into_iter().collect();
+    if args.len() == 1 && args[0] == "--group-profiles" { return Ok(Command::GroupProfiles); }
+    if args.iter().any(|arg| arg == "--group-profiles") {
+        return Err("--group-profiles must be used alone".into());
+    }
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -143,6 +150,13 @@ mod tests {
             Command::Run(options) => Ok(options),
             other => Err(format!("unexpected {other:?}")),
         }
+    }
+
+    #[test]
+    fn group_profile_inventory_is_standalone() {
+        assert_eq!(parse(["--group-profiles"].iter().map(OsString::from)),Ok(Command::GroupProfiles));
+        assert!(parse(["--group-profiles","--spawn","bad"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--config","test","--group-profiles"].iter().map(OsString::from)).is_err());
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod state;
 mod wm;
 mod zone_profile;
 mod group_session;
+mod group_inventory;
 
 use std::{io::IsTerminal, process::ExitCode, time::Duration};
 
@@ -40,6 +41,10 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::GroupProfiles) => {
+            println!("{}", group_inventory::default_inventory());
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::Help) => {
             print!("{}", cli::USAGE);
             return ExitCode::SUCCESS;

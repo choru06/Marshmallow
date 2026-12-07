@@ -100,7 +100,7 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split", "zones", "random"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "split", "zones", "profiles", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each

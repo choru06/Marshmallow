@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+const {test}=require("node:test");
+const logic=vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/GroupProfileLogic.js"),"utf8").replace(/^\.pragma library\s*/m,""),logic);
+const sample=()=>({ok:true,enabled:true,profiles:[
+    {name:"",status:"missing",workspace:0,members:[],save:["Super+Alt+Shift+s"],launch:[],restore:["Super+Alt+Shift+r"]},
+    {name:"creative",status:"saved",workspace:3,members:[
+        {appId:"org.blender.Blender",bounds:[0,0,7000,10000],allowed:true},
+        {appId:"org.kde.krita",bounds:[7000,0,10000,10000],allowed:false}
+    ],save:["Super+Ctrl+F1"],launch:["Super+Ctrl+F2"],restore:["Super+Ctrl+F3"]}
+]});
+test("valid inventory and stable selection",()=>{
+    const data=sample();
+    assert.equal(logic.validReply(data),true);
+    assert.equal(logic.validReply({ok:true,enabled:false,profiles:[]}),true);
+    assert.equal(logic.selectIndex(data.profiles,"creative"),1);
+    assert.equal(logic.selectIndex(data.profiles,"gone"),0);
+    assert.equal(logic.selectIndex([],"creative"),-1);
+});
+test("malformed, stale and duplicate rows fail closed",()=>{
+    for(const change of [
+        d=>d.profiles.push(d.profiles[1]),
+        d=>d.profiles[1].workspace=10,
+        d=>d.profiles[1].members[0].bounds=[0,0,0,10000],
+        d=>d.profiles[1].members[0].appId=d.profiles[1].members[1].appId,
+        d=>d.profiles[1].launch=[null],
+        d=>d.profiles[0].members=d.profiles[1].members,
+        d=>d.profiles[1].name="../dev",
+        d=>d.enabled=false,
+    ]) {
+        const data=sample();change(data);assert.equal(logic.validReply(data),false);
+    }
+});
+test("client supplied bidi and control characters cannot spoof labels",()=>{
+    assert.equal(logic.displayId("one\u202etwo\u000a"),"one\ufffdtwo\ufffd");
+    assert.equal(logic.displayId("한글-app"),"한글-app");
+});

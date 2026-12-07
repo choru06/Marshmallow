@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: profilesComponent; Shell.GroupProfileTool { theme: sampleTheme; width: 400; height: 620 } }
     Component { id: zonesComponent; Shell.SnapZoneEditor { theme: sampleTheme; width: 400; height: 620; ready: true } }
     Component { id: surfaceComponent; Shell.Surface { stateModel: sampleState; width: 800; height: 800 } }
     TestCase {
@@ -104,6 +105,23 @@ Item {
             widget.profileSlot=2;
             widget.usePreset();
             compare(widget.rows.length,2);
+        }
+        function test_group_profile_inventory_preserves_selection_and_rejects_bad_refresh() {
+            create(profilesComponent);
+            const legacy={name:"",status:"missing",workspace:0,members:[],save:["Super+S"],launch:[],restore:[]};
+            const creative={name:"creative",status:"saved",workspace:3,members:[
+                {appId:"one",bounds:[0,0,5000,10000],allowed:true},
+                {appId:"two",bounds:[5000,0,10000,10000],allowed:false}
+            ],save:["Super+F1"],launch:["Super+F2"],restore:["Super+F3"]};
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
+            widget.selectedName="creative";
+            compare(widget.selectedIndex,1);
+            verify(widget.acceptReply({ok:true,enabled:true,profiles:[legacy,creative]}));
+            compare(widget.selected.name,"creative");
+            compare(child("groupProfileWorkspace").text,"작업 공간 3 · 앱 2개");
+            verify(!widget.acceptReply({ok:true,enabled:true,profiles:[creative]}));
+            compare(widget.profiles.length,0);
+            verify(!widget.ready);
         }
         function test_snap_zone_editor_preview_and_numeric_edit() {
             create(zonesComponent);
