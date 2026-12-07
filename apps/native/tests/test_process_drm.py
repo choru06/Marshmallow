@@ -71,6 +71,40 @@ class DrmTests(unittest.TestCase):
             self.assertEqual(sample_client_gpu(dict(identity,startTicks=124),root)['status'],'unavailable')
             self.assertEqual(sample_client_gpu(dict(identity,uid=os.getuid()+1),root)['status'],'unavailable')
 
+    def test_complete_empty_scan_returns_without_sampling_delay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); p,identity=fixture(root)
+            (p/'fdinfo/3').write_text('pos: 0\n')
+            before=len(os.listdir('/proc/self/fd'))
+            with patch('apps.native.process_drm.scan_clients', wraps=scan_clients) as scan, \
+                    patch('apps.native.process_drm.time.sleep') as wait:
+                result=sample_client_gpu(identity,root)
+                self.assertEqual(result, {'pid':42,'name':'worker','clients':[],'status':'empty'})
+                scan.assert_called_once_with(identity,root)
+                wait.assert_not_called()
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+            # A subsequent explicit refresh must observe newly opened clients.
+            (p/'fdinfo/4').write_text(fdinfo())
+            with patch('apps.native.process_drm.time.sleep') as wait:
+                self.assertEqual(sample_client_gpu(identity,root)['status'],'ok')
+                wait.assert_called_once_with(0.35)
+
+    def test_incomplete_empty_scan_still_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); p,identity=fixture(root)
+            entry=p/'fdinfo/3'
+            entry.write_text(fdinfo('unsupported'))
+            before=len(os.listdir('/proc/self/fd'))
+            with patch('apps.native.process_drm.scan_clients', wraps=scan_clients) as scan, \
+                    patch('apps.native.process_drm.time.sleep', side_effect=lambda _: entry.write_text(fdinfo())) as wait:
+                result=sample_client_gpu(identity,root)
+            self.assertEqual(scan.call_count,2)
+            wait.assert_called_once_with(0.35)
+            self.assertEqual(result['status'],'limited')
+            self.assertEqual(len(result['clients']),1)
+            self.assertIsNone(result['clients'][0]['engines'][0]['percent'])
+            self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+
     def test_sample_real_fixture_and_disappearance(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);p,identity=fixture(root)
