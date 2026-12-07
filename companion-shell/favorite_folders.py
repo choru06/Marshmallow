@@ -17,7 +17,7 @@ class FolderError(ValueError):
     pass
 
 
-def checked_path(value):
+def _checked_path_text(value):
     if (not isinstance(value, str) or not value.startswith('/') or value.startswith('//')
             or len(value) > 4096 or re.search(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', value)):
         raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
@@ -29,14 +29,18 @@ def checked_path(value):
             raise FolderError('폴더 경로가 너무 깁니다.')
     except UnicodeError as error:
         raise FolderError('폴더 경로를 확인하세요.') from error
-    return Path(value)
+    return value
+
+
+def checked_path(value):
+    return Path(_checked_path_text(value))
 
 
 def directory(value):
     path = checked_path(value)
     try:
         target = path.resolve(strict=True)
-        checked_path(str(target))
+        _checked_path_text(str(target))
         if not target.is_dir() or not os.access(target, os.R_OK | os.X_OK):
             raise FolderError('읽을 수 있는 폴더를 선택하세요.')
         return target
@@ -181,7 +185,7 @@ class FolderScan:
                                 continue
                             target = parent / entry.name
                             try:
-                                checked_path(str(target))
+                                _checked_path_text(str(target))
                                 info = entry.stat(follow_symlinks=False)
                                 is_dir = stat.S_ISDIR(info.st_mode)
                                 if info.st_dev != device:

@@ -32,6 +32,19 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(self.search('ext:png')['rows'], [
             {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])
 
+    def test_scan_validates_entry_paths_without_rebuilding_path_objects(self):
+        from unittest.mock import patch
+        for index in range(20):
+            (self.root / f'model-{index}.blend').touch()
+        for name in ('bad\n.blend', 'bad\u202e.blend'):
+            (self.root / name).touch()
+        with patch.object(favorites, 'Path', wraps=Path) as constructor:
+            rows, limited, skipped = favorites.scan_folder(str(self.root), [], '.blend', 100)
+        self.assertEqual(len(rows), 20)
+        self.assertFalse(limited)
+        self.assertEqual(skipped, 2)
+        self.assertEqual(constructor.call_count, 1)
+
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
         folder.mkdir()
