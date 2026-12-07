@@ -22,4 +22,5 @@ jobs:
           profile=$(mktemp -d)
           trap 'rm -rf -- "$profile"' EXIT
           XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat catalog list
+          XDG_DATA_HOME="$profile/data" python3 -B -m apps.compat prefix list
           test ! -e "$profile/data"

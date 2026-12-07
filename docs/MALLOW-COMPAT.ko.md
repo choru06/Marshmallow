@@ -73,6 +73,18 @@ plan은 읽기 전용이며 run만 명시적으로 선택한 대상을 실행한
 
 Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 준비되었다고 단정하지 않는다. 명시적으로 조회할 때만 외부 명령을 실행하며 자동 시작·설치·권한 변경·정기 조회는 하지 않는다. [설치 조회 계약](MALLOW-COMPAT-INVENTORY.ko.md) 참조.
 
+## Wine 관리 환경 (Phase 0.4)
+
+`python3 -B -m apps.compat prefix create graphics`로 전용 빈 폴더를 만들고, `prefix plan-init graphics`로 계획을 확인한 뒤 `prefix init graphics`로 명시적 초기화를 요청할 수 있다. `prefix list`와 `prefix detail graphics`는 읽기 전용이며 실제 실행 준비/유휴 여부를 판단하지 않는다. 기존 환경 및 앱 데이터는 그대로 유지한다. [Wine 환경 관리 계약](MALLOW-COMPAT-PREFIXES.ko.md) 참조.
+
+## 앱 목록과 자연 종료 대기 (Phase 0.5)
+
+`inventory android-apps`로 실행 중이라고 보고된 Waydroid의 앱 이름과 exact package ID를 조회한다. 정지·동결 상태에서는 조회하지 않는다. `prefix wait graphics --seconds 4`는 선택한 관리 환경의 시스템 wineserver 자연 종료 대기 명령을 호출한다. 둘 다 명시적 1회 요청이며 자동 종료·자동 세션 시작·유휴 polling은 없다. 백업 가능 여부나 완전한 실행 준비를 보장하지 않는다. 관련 문서의 upstream 제한 및 경합 조건을 참조한다.
+
+## 앱별 Wine 호환성 레시피 (Phase 0.6)
+
+`catalog recipe APP_ID`로 설정과 리비전을 조회하고 `catalog configure APP_ID --revision REVISION --graphics native-first --hud fps --dxvk-fps 40`으로 명시적으로 설정한다. DLL load order, Wine debug, DXVK HUD 및 최신 DXVK FPS 제한 설정을 자식 프로세스에 전달한다. 기존 v1 등록을 읽고 변경할 때만 v2로 저장하며, 실제 DXVK 사용/호환성/전력 개선은 미검증이다. [레시피 계약](MALLOW-COMPAT-RECIPES.ko.md) 참조.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

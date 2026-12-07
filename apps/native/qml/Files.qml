@@ -31,6 +31,10 @@ MallowWindow {
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    readonly property bool selectedFile: !!listing.currentItem
+        && listing.currentItem.modelData.kind === "file"
+    readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
     function showPreview() {
         if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
@@ -52,6 +56,17 @@ MallowWindow {
         copyDialog.sourcePath = host.copySource.path
         copyDialog.destinationPath = host.currentPath
         copyDialog.open()
+    }
+
+    function changeOrder(order) {
+        // A row index can refer to a different file after reordering.
+        const path = selectedPath
+        if (!host.sortFiles(order)) return
+        listing.forceLayout()
+        const index = path ? host.rows.findIndex(row => row.path === path) : -1
+        listing.currentIndex = index
+        if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+        else listing.positionViewAtBeginning()
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -204,6 +219,7 @@ MallowWindow {
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canStageCopy; onActivated: root.host.stageCopy(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteCopy; onActivated: root.confirmPaste() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen && !copyDialog.visible; onActivated: root.host.openEntry(root.selectedPath) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -494,6 +510,35 @@ MallowWindow {
                         text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
                             + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
                     }
+                    GridLayout {
+                        objectName: "filesSortGrid"
+                        Layout.fillWidth: true
+                        columns: width >= Math.max(300, root.theme.body * 20) ? 3 : 2
+                        columnSpacing: 4
+                        rowSpacing: 4
+                        Repeater {
+                            model: [
+                                {order: "name", key: "filesSortName", label: qsTr("이름순"), spoken: qsTr("이름 오름차순 정렬")},
+                                {order: "size", key: "filesSortSize", label: qsTr("큰 파일순"), spoken: qsTr("파일 크기 내림차순 정렬")},
+                                {order: "modified", key: "filesSortModified", label: qsTr("최근 수정순"), spoken: qsTr("최근 수정한 파일 먼저 정렬")}
+                            ]
+                            MallowButton {
+                                required property var modelData
+                                objectName: modelData.key
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                enabled: !root.host.busy && !previewDialog.visible
+                                primary: root.host.order === modelData.order
+                                text: modelData.label
+                                Accessible.name: modelData.spoken
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: primary
+                                Accessible.onToggleAction: if (enabled) root.changeOrder(modelData.order)
+                                onClicked: root.changeOrder(modelData.order)
+                            }
+                        }
+                    }
                     GridView {
                         id: listing
                         objectName: "filesListing"
@@ -533,7 +578,9 @@ MallowWindow {
                             Accessible.description: metadata
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
-                                : modelData.kind === "file" ? qsTr("파일 · %1 B").arg(modelData.size)
+                                : modelData.kind === "file" ? (root.host.order === "modified"
+                                    ? qsTr("수정 · %1").arg(Qt.formatDateTime(new Date(modelData.modifiedMs), "yyyy-MM-dd hh:mm"))
+                                    : qsTr("파일 · %1 B").arg(modelData.size))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
                             onClicked: {
@@ -676,6 +723,25 @@ MallowWindow {
                     onClicked: root.host.clearCopy()
                 }
             }
+        }
+        MallowButton {
+            objectName: "filesOpen"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.selectedFile
+            enabled: root.canOpen
+            text: qsTr("기본 앱으로 열기")
+            Accessible.name: text
+            Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
+            onClicked: root.host.openEntry(root.selectedPath)
+        }
+        MallowLabel {
+            objectName: "filesOpenStatus"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.host.openMessage.length > 0
+            text: root.host.openMessage
+            Accessible.role: Accessible.AlertMessage
         }
         RowLayout {
             visible: !root.showingCompactPlaces

@@ -1,12 +1,13 @@
-"""Qt host for the read-only file browser; one scan runs outside the UI thread."""
+"""Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
-from .files import scan_directory, filter_rows
+from .files import scan_directory, filter_rows, SORT_ORDERS
+from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_copy import CopyCancelled, CopyControl, copy_file
@@ -19,6 +20,7 @@ class FilesHost(AppHost):
     previewChanged = Signal()
     placesChanged = Signal()
     copyChanged = Signal()
+    openMessageChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -27,12 +29,16 @@ class FilesHost(AppHost):
         self._rows = []
         self._query = ''
         self._hidden = False
+        self._order = 'name'
         self._error = ''
         self._back = []
         self._forward = []
         self._closed = False
         self._future = None
         self._action = ''
+        self._open_target = ''
+        self._open_message = ''
+        self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -41,6 +47,9 @@ class FilesHost(AppHost):
         self._copy_control = None
         self._copy_message = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        # A cancelled preview may still be reading or decoding. Never queue
+        # folder navigation behind it; each lane admits only one in-flight job.
+        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
@@ -116,6 +125,10 @@ class FilesHost(AppHost):
         return self._rows
 
     @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Property(str, notify=snapshotChanged)
     def error(self):
         return self._error
 
@@ -147,6 +160,7 @@ class FilesHost(AppHost):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        self._set_open_message('')
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._error = ''
@@ -159,6 +173,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'open-file':
+            self._finish_open(future)
+            self.busyChanged.emit()
+            return
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -178,7 +196,7 @@ class FilesHost(AppHost):
             self._back = self._back[-100:]
             self._forward = self._forward[-100:]
             self._snapshot = result
-            self._rows = filter_rows(result['rows'], self._query, self._hidden)
+            self._rows = filter_rows(result['rows'], self._query, self._hidden, self._order)
             if previous != self.currentPath:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
@@ -217,8 +235,65 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._query, self._hidden):
             self._query, self._hidden = query, hidden
-            self._rows = filter_rows(self._snapshot['rows'], query, hidden)
+            self._open_target = ''
+            self._set_open_message('')
+            self._rows = filter_rows(self._snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
+
+    @Property(str, notify=openMessageChanged)
+    def openMessage(self):
+        return self._open_message
+
+    def _set_open_message(self, message):
+        if self._open_message != message:
+            self._open_message = message
+            self.openMessageChanged.emit()
+
+    @Slot(str, result=bool)
+    def openEntry(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        if not any(row['path'] == path and row.get('canOpen') is True for row in self._rows):
+            return False
+        expected = self._snapshot.get('identities', {}).get(path)
+        if expected is None:
+            return False
+        self._open_target = path
+        self._action = 'open-file'
+        self._future = self._pool.submit(validate_open, path, expected)
+        self._set_open_message('파일을 확인하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_open(self, future):
+        target, self._open_target = self._open_target, ''
+        if self._closed or not target or not any(row['path'] == target and row.get('canOpen') is True
+                                                for row in self._rows):
+            return
+        try:
+            if future.result() != target:
+                raise ValueError('unexpected open target')
+        except (OSError, ValueError, RuntimeError):
+            self._set_open_message('파일 상태나 형식이 맞지 않습니다. 새로고침 후 다시 확인하세요.')
+            return
+        # Only a local URL, never an executable command or a shell argument.
+        # openUrl confirms dispatch, not the external application's success.
+        try:
+            accepted = self._open_url(QUrl.fromLocalFile(target))
+        except RuntimeError:
+            accepted = False
+        self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
+                               '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
+
+    @Slot(str, result=bool)
+    def sortFiles(self, order):
+        if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
+            return False
+        self._order = order
+        self._rows = filter_rows(self._snapshot['rows'], self._query, self._hidden, order)
+        self.snapshotChanged.emit()
+        return True
 
     @Slot(str)
     def activateEntry(self, path):
@@ -347,7 +422,7 @@ class FilesHost(AppHost):
             return False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -384,7 +459,9 @@ class FilesHost(AppHost):
             self.cancelCopy()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
+        self._preview_pool.shutdown(wait=True)

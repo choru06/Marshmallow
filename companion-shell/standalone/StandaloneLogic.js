@@ -645,6 +645,13 @@ function currentWindowId(rows, previousKey, activeAppId) {
 }
 
 // Only live, verified logind observations may advertise power actions.
+// A positive lock hint is sufficient to forbid an inhibitor, not to
+// authorize any privileged operation. Managed sessions require fresh state.
+function idleSessionAllowed(lifecycle,managed,lockState,pending) {
+    if (["secure","pending"].includes(lockState) || pending) return false;
+    if (lifecycle === null || lifecycle === undefined) return managed !== true;
+    return lifecycle.active === true && lifecycle.preparingForSleep === false && lifecycle.lockedHint === false;
+}
 function powerActions(p) {
     if (!p || typeof p !== "object" || Array.isArray(p) || p.sessionVerified !== true || p.available !== true
             || !["suspend", "reboot", "powerOff"].every(key => typeof p[key] === "boolean")) return [];

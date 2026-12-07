@@ -226,6 +226,138 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_open_explicit_local_url_and_stale_target(self):
+        from unittest.mock import patch
+        from threading import Event
+        from apps.native.files_open import validate_open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            document = path / "a 한글 # %.txt"
+            document.write_text("hello")
+            blocked = path / "b.desktop"
+            blocked.write_text("[Desktop Entry]")
+            self.load("files", files_home=path)
+            self.window.resize(320, 700)
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.click("fileEntry0")
+            self.assertEqual(opened, [])
+            self.click("filesOpen")
+            settled()
+            self.assertEqual(opened, [str(document)])
+            self.assertIn("전달", self.host.openMessage)
+            self.shortcut(Qt.Key.Key_O)
+            settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.click("fileEntry1")
+            self.assertFalse(self.item("filesOpen").property("enabled"))
+            self.assertFalse(self.host.openEntry(str(blocked)))
+            self.click("fileEntry0")
+            self.host._open_url = lambda url: False
+            self.click("filesOpen")
+            settled()
+            self.assertIn("연결", self.host.openMessage)
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+            gate = Event()
+            def delayed(*args):
+                gate.wait(2)
+                return validate_open(*args)
+            with patch('apps.native.files_host.validate_open', side_effect=delayed):
+                try:
+                    self.assertTrue(self.host.openEntry(str(document)))
+                    self.host.filterFiles("b.desktop", False)
+                finally:
+                    gate.set()
+                settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.host.filterFiles("", False)
+            document.write_text("changed")
+            self.click("fileEntry0")
+            self.click("filesOpen")
+            settled()
+            self.assertEqual(opened, [str(document)] * 2)
+            self.assertIn("새로고침", self.host.openMessage)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_navigation_does_not_wait_for_cancelled_preview(self):
+        from threading import Event
+        from unittest.mock import patch
+
+        started, release = Event(), Event()
+
+        def slow_preview(path, expected):
+            started.set()
+            if not release.wait(15):
+                raise RuntimeError("test preview was not released")
+            return {"kind": "text", "text": "stale preview"}
+
+        def wait_until(condition):
+            for _ in range(150):
+                if condition():
+                    return
+                QTest.qWait(20)
+            self.assertTrue(condition(), "operation did not settle")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "Folder"
+            folder.mkdir()
+            source = path / "a.txt"
+            source.write_text("old", encoding="utf-8")
+            target = folder / "b.txt"
+            target.write_text("new", encoding="utf-8")
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+            wait_until(lambda: not self.host.busy)
+            QTest.qWait(50)
+            with patch("apps.native.files_host.load_preview", side_effect=slow_preview):
+                try:
+                    self.click("fileEntry1")
+                    self.click("filesPreview")
+                    self.assertTrue(started.wait(2))
+                    QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                    wait_until(lambda: not self.host.preview)
+                    self.assertTrue(self.host.previewBusy)
+
+                    # The old decode is deliberately still blocked. Both
+                    # navigation directions must complete without releasing it.
+                    self.host.openDirectory(str(folder))
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, str(folder))
+                    self.assertEqual([r["name"] for r in self.host.rows], ["b.txt"])
+                    self.assertTrue(self.host.canBack)
+                    self.assertTrue(self.host.previewBusy)
+                    self.assertFalse(self.host.requestPreview(str(target)))
+                    self.host.goBack()
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, tmp)
+                    self.host.goForward()
+                    wait_until(lambda: not self.host.busy)
+                    self.assertEqual(self.host.currentPath, str(folder))
+                    self.assertTrue(self.host.previewBusy)
+                finally:
+                    release.set()
+                wait_until(lambda: not self.host.previewBusy)
+                self.assertEqual(self.host.preview, {})
+
+            # No stale payload leaks; a fresh preview uses the new snapshot.
+            self.assertTrue(self.host.requestPreview(str(target)))
+            wait_until(lambda: not self.host.previewBusy)
+            self.assertEqual(self.host.preview["kind"], "text")
+            self.assertEqual(self.host.preview["text"], "new")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -280,6 +412,52 @@ class QmlTests(unittest.TestCase):
             self.window.resize(320, 700)
             QTest.qWait(50)
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_sort_keeps_selected_path_and_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "b.txt").write_text("bbbbbbbb")
+            (path / "c.txt").write_text("cccc")
+            os.utime(path / "a.txt", (100, 100))
+            os.utime(path / "b.txt", (200, 200))
+            os.utime(path / "c.txt", (300, 300))
+            self.load("files", files_home=path)
+            self.window.resize(640, 700)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(40)
+            self.assertEqual(self.host.order, "name")
+            self.click("fileEntry1")
+            selected = str(path / "a.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesSortSize")
+            self.assertEqual(self.host.order, "size")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "b.txt", "c.txt", "a.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), selected)
+            self.click("filesSortModified")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "c.txt", "b.txt", "a.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            self.window.resize(320, 700)
+            QTest.qWait(50)
+            self.click("filesSortName")
+            self.assertEqual(self.host.order, "name")
+            self.assertEqual([row["name"] for row in self.host.rows], ["Folder", "a.txt", "b.txt", "c.txt"])
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText(".txt")
+            self.shortcut(Qt.Key.Key_V)
+            self.click("filesSortSize")
+            self.assertEqual([row["name"] for row in self.host.rows], ["b.txt", "c.txt", "a.txt"])
+            self.assertFalse(self.host.sortFiles("invalid"))
+            self.assertEqual(self.host.order, "size")
             self.assertFalse(self.warnings, self.warnings)
 
     def test_process_manager(self):

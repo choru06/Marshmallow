@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,budget,inspect,inventory,catalog,prefix,plan,run}."""
 import argparse
 import json
 import sys
@@ -8,7 +8,9 @@ from .core import CompatError, RUNTIMES, execute, make_plan, probe
 from .resources import assess_budget, read_host_memory
 from .inspect import inspect_file
 from .catalog import Catalog
-from .inventory import flatpak_inventory, waydroid_status
+from .inventory import android_inventory, flatpak_inventory, waydroid_status
+from .prefixes import PrefixManager
+from .recipes import DEBUG, GRAPHICS, HUD
 
 
 def main(argv=None):
@@ -19,9 +21,17 @@ def main(argv=None):
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
     inventory = sub.add_parser("inventory", help="one-shot installed-app or runtime status query")
-    inventory.add_argument("engine", choices=["flatpak", "waydroid"])
+    inventory.add_argument("engine", choices=["flatpak", "waydroid", "android-apps"])
     inspect = sub.add_parser("inspect", help="read-only local file format and architecture hints")
     inspect.add_argument("target")
+    prefix = sub.add_parser("prefix", help="manage explicit private Wine environments")
+    prefix_sub = prefix.add_subparsers(dest="prefix_action", required=True)
+    prefix_sub.add_parser("list")
+    for action in ("create", "detail", "plan-init", "init"):
+        prefix_sub.add_parser(action).add_argument("name")
+    wait = prefix_sub.add_parser("wait", help="bounded wait for system wineserver; never stop it")
+    wait.add_argument("name")
+    wait.add_argument("--seconds", type=int, default=4)
     catalog = sub.add_parser("catalog", help="explicit local app registrations")
     catalog_sub = catalog.add_subparsers(dest="catalog_action", required=True)
     catalog_sub.add_parser("list")
@@ -30,6 +40,14 @@ def main(argv=None):
     add.add_argument("engine", choices=["auto", *RUNTIMES])
     add.add_argument("target")
     add.add_argument("--prefix")
+    catalog_sub.add_parser("recipe", help="show saved Wine recipe and revision").add_argument("app_id")
+    configure = catalog_sub.add_parser("configure", help="replace a Wine recipe explicitly")
+    configure.add_argument("app_id")
+    configure.add_argument("--revision", required=True)
+    configure.add_argument("--graphics", choices=GRAPHICS, default="default")
+    configure.add_argument("--debug", choices=DEBUG, default="default")
+    configure.add_argument("--hud", choices=HUD, default="default")
+    configure.add_argument("--dxvk-fps", type=int, default=0)
     for action in ("plan", "run", "remove"):
         catalog_sub.add_parser(action).add_argument("app_id")
     for action in ("plan", "run"):
@@ -47,12 +65,31 @@ def main(argv=None):
                              ensure_ascii=False, indent=2))
             return 0
         if args.action == "inventory":
-            result = flatpak_inventory() if args.engine == "flatpak" else waydroid_status()
+            readers = {"flatpak": flatpak_inventory, "waydroid": waydroid_status, "android-apps": android_inventory}
+            result = readers[args.engine]()
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action == "inspect":
             print(json.dumps(inspect_file(args.target), ensure_ascii=False, indent=2))
             return 0
+        if args.action == "prefix":
+            manager = PrefixManager()
+            action = args.prefix_action
+            if action == "list":
+                result = manager.list()
+            elif action == "create":
+                result = manager.create(args.name)
+            elif action == "detail":
+                result = manager.detail(args.name)
+            elif action == "plan-init":
+                result = manager.plan_init(args.name).public()
+            elif action == "wait":
+                result = manager.wait(args.name, args.seconds)
+            else:
+                result = manager.initialize(args.name)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            code = result.get("returncode", 0)
+            return code if code >= 0 else 128 - code
         if args.action == "catalog":
             store = Catalog()
             action = args.catalog_action
@@ -62,6 +99,12 @@ def main(argv=None):
                 result = store.add(args.name, args.engine, args.target, args.prefix)
             elif action == "remove":
                 result = store.remove(args.app_id)
+            elif action == "recipe":
+                result = store.recipe(args.app_id)
+            elif action == "configure":
+                result = store.configure(args.app_id, args.revision, {
+                    "graphics": args.graphics, "debug": args.debug,
+                    "hud": args.hud, "dxvk_fps": args.dxvk_fps})
             else:
                 plan = store.plan(args.app_id)
                 if action == "run":

@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,43 @@ class PlacesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.set('/two', True)
             self.assertEqual(self.path.read_bytes(), data)
+
+    def test_duplicate_json_keys_never_discard_favorites(self):
+        self.store.set('/one', True)
+        for data in (b'{"version":1,"paths":["/one"],"paths":[]}',
+                     b'{"version":2,"version":1,"paths":["/one"]}',
+                     b'{"version":1,"version":1,"paths":["/one"]}'):
+            with self.subTest(data=data):
+                self.path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'duplicate favorites key'):
+                    self.store.list()
+                with self.assertRaisesRegex(ValueError, 'duplicate favorites key'):
+                    self.store.set('/two', True)
+                self.assertEqual(self.path.read_bytes(), data)
+
+    def test_changed_favorites_sync_file_then_directory_but_noop_does_not(self):
+        events = []
+        sync = os.fsync
+        replace = os.replace
+
+        def record_sync(fd):
+            events.append('directory' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
+            sync(fd)
+
+        def record_replace(*args, **kwargs):
+            events.append('replace')
+            replace(*args, **kwargs)
+
+        with patch('apps.native.files_places.os.fsync', side_effect=record_sync), \
+             patch('apps.native.files_places.os.replace', side_effect=record_replace):
+            self.assertEqual(self.store.set('/one', True), ['/one'])
+            self.assertEqual(events, ['file', 'replace', 'directory'])
+            events.clear()
+            self.assertEqual(self.store.set('/one', True), ['/one'])
+            self.assertEqual(events, [])
+            self.assertEqual(self.store.set('/one', False), [])
+            self.assertEqual(events, ['file', 'replace', 'directory'])
+        self.assertEqual(self.store.list(), [])
 
     def test_unsafe_file_and_link_not_followed(self):
         self.store.set('/one', True)
