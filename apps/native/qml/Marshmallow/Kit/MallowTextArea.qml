@@ -6,8 +6,9 @@ TextArea {
     required property var theme
     color: theme.ink
     placeholderTextColor: theme.muted
-    selectionColor: theme.tint
-    selectedTextColor: theme.ink
+    // Use the same contrast-checked selection pair as the window palette.
+    selectionColor: theme.accent
+    selectedTextColor: theme.onAccent
     font.pixelSize: theme.body
     wrapMode: TextEdit.Wrap
     textFormat: TextEdit.PlainText

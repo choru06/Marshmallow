@@ -202,6 +202,7 @@ jobs:
           python -B tests/test_lab_themes.py
           python -B tests/test_app_lab.py
           python -B tests/test_lab_file_io.py
+          python -B tests/test_lab_storage.py
           python -B tests/test_lab_install.py
           python -B tests/test_wallpaper_manifest.py
       - name: 포인터·키보드·저장 경합 / Pointer, keyboard and persistence
