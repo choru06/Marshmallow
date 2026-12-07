@@ -125,6 +125,44 @@ QtObject {
         self.accept({"version":1,"backend":"hyprland","ok":False,"error":"disconnected","sessionEpoch":1})
         self.assertFalse(prop(self.monitor,"workspaceUndoAvailable"))
 
+    def test_window_updates_publish_only_changed_fields(self):
+        signals = ("snapshot", "appIds", "appCounts", "attentionIds", "windows", "capabilities")
+        changes = {key: 0 for key in signals}
+        def changed(key):
+            changes[key] += 1
+        for key in signals:
+            getattr(self.monitor, key + "Changed").connect(lambda k=key: changed(k))
+        snap = {**SNAPSHOT, "sessionEpoch": 1}
+        self.accept(snap)
+        initial = changes.copy()
+        for _ in range(30):
+            self.accept(snap)
+        self.assertEqual(changes, initial)
+        self.accept({**snap, "windows": [{**ROW, "title": "new title"}]})
+        self.assertEqual(changes["snapshot"], initial["snapshot"] + 1)
+        self.assertEqual(changes["windows"], initial["windows"] + 1)
+        for key in ("appIds", "appCounts", "attentionIds", "capabilities"):
+            self.assertEqual(changes[key], initial[key], key)
+        second = {**ROW, "id": "0xdef", "active": False, "urgent": True}
+        self.accept({**snap, "windows": [ROW, second]})
+        self.assertEqual(prop(self.monitor, "appCounts"), {"firefox": 2})
+        self.assertEqual(prop(self.monitor, "attentionIds"), ["firefox"])
+        self.assertEqual(changes["appIds"], initial["appIds"])
+        self.assertEqual(changes["appCounts"], initial["appCounts"] + 1)
+        self.assertEqual(changes["attentionIds"], initial["attentionIds"] + 1)
+        self.accept({**snap, "capabilities": ["window-list"]})
+        self.assertFalse(prop(self.monitor, "canClose"))
+        self.assertFalse(prop(self.monitor, "canActivate"))
+        self.accept({"version": 1, "backend": "hyprland", "ok": False,
+                     "error": "disconnected", "sessionEpoch": 1})
+        self.assertFalse(prop(self.monitor, "ready"))
+        for key in ("appIds", "attentionIds", "windows", "capabilities"):
+            self.assertEqual(prop(self.monitor, key), [], key)
+        self.assertEqual(prop(self.monitor, "appCounts"), {})
+        self.accept({**snap, "sessionEpoch": 2})
+        self.assertTrue(prop(self.monitor, "ready"))
+        self.assertTrue(prop(self.monitor, "canClose"))
+
     def test_auxiliary_lists_publish_only_when_their_content_changes(self):
         ws={"id":"hyprland:1","index":1,"name":"one","output":"DP-1","active":True,"focused":True}
         display={"name":"DP-1","width":1920,"height":1080,"scale":1.25,"refreshHz":60,"transform":"normal"}

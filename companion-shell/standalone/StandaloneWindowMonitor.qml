@@ -23,12 +23,32 @@ QtObject {
     property var nativeFields: ({})
     // Observations only; lockedHint must never authorize a power action.
     readonly property var sessionLifecycle: nativeFields.sessionLifecycle || null
-    readonly property var appIds: ready ? snapshot.appIds : []
-    readonly property var appCounts: ready ? snapshot.appCounts : ({})
-    // Apps with a window asking for attention, for the app bar.
-    readonly property var attentionIds: ready ? snapshot.attentionIds : []
-    readonly property var windows: ready ? snapshot.windows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)})) : []
-    readonly property var capabilities: ready ? snapshot.capabilities : []
+    // A title, workspace or display change must not rebuild every output's
+    // app bar or re-publish unchanged capabilities. Keep independent values.
+    property var publishedAppIds: []
+    property var publishedAppCounts: ({})
+    property var publishedAttentionIds: []
+    property var publishedWindowRows: []
+    property var publishedCapabilities: []
+    readonly property var appIds: publishedAppIds
+    readonly property var appCounts: publishedAppCounts
+    readonly property var attentionIds: publishedAttentionIds
+    // Output mapping still observes live screen geometry independently.
+    readonly property var windows: publishedWindowRows.map(row => Object.assign({}, row, {output: row.output || Logic.outputForGeometry(row.geometry, Quickshell.screens)}))
+    readonly property var capabilities: publishedCapabilities
+    function publishWindowFields() {
+        const next = snapshot;
+        const ids = next ? next.appIds : [];
+        const counts = next ? next.appCounts : ({});
+        const attention = next ? next.attentionIds : [];
+        const rows = next ? next.windows : [];
+        const caps = next ? next.capabilities : [];
+        if (!Logic.sameSnapshotValue(publishedAppIds, ids)) publishedAppIds = ids;
+        if (!Logic.sameSnapshotValue(publishedAppCounts, counts)) publishedAppCounts = counts;
+        if (!Logic.sameSnapshotValue(publishedAttentionIds, attention)) publishedAttentionIds = attention;
+        if (!Logic.sameSnapshotValue(publishedWindowRows, rows)) publishedWindowRows = rows;
+        if (!Logic.sameSnapshotValue(publishedCapabilities, caps)) publishedCapabilities = caps;
+    }
     property var workspaceRows: []
     property var displayRows: []
     readonly property var workspaces: workspaceRows
@@ -37,6 +57,7 @@ QtObject {
     property bool idleInhibitAvailable: false
     property bool idleNotifyAvailable: false
     onSnapshotChanged: {
+        publishWindowFields();
         publishAuxiliary();
         observeWorkspaceUndo();
     }
@@ -488,7 +509,9 @@ QtObject {
             observedEpoch = next.sessionEpoch;
             epochRetired = false;
             initialDeadline.stop();
-            snapshot = next;
+            // Validate the full protocol record and epoch first. Duplicate
+            // snapshots still satisfy the connection handshake and timers.
+            if (!Logic.sameSnapshotValue(snapshot, next)) snapshot = next;
             connectionState = "ready";
             connectionDetail = "";
             if (!stableTimer.running) stableTimer.start();

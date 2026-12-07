@@ -92,6 +92,28 @@ function chooseWindow(windows, appId, output) {
     return rows[(active + 1) % rows.length];
 }
 
+// Compare only decoded, acyclic snapshot data. Object key order is not
+// observable here, but list order, absent fields and null are significant.
+// Bound recursion defensively; deeper unknown data is treated as changed.
+function sameSnapshotValue(a, b, depth = 0) {
+    if (a === b) return true;
+    if (depth >= 8 || !a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    const arrays = Array.isArray(a);
+    if (arrays !== Array.isArray(b)) return false;
+    if (arrays) {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; ++i)
+            if (!sameSnapshotValue(a[i], b[i], depth + 1)) return false;
+        return true;
+    }
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys)
+        if (!Object.prototype.hasOwnProperty.call(b, key) || !sameSnapshotValue(a[key], b[key], depth + 1))
+            return false;
+    return true;
+}
+
 // Keep every other service when a known device record is malformed.
 function updateDeviceRecords(records, value, decoded) {
     if (!value || value.kind !== "device" ||

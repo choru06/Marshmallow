@@ -605,3 +605,28 @@ python3 -B tests/shell_components.py --require-runtime --suite settings
 
 실제 qs/KWin/Qt 실행 환경은 현재 없으므로 실측과 전체 100배 목표는
 미검증이다.
+
+## 24차: 창 데몬 상태 발행의 변경 범위 최소화
+
+StandaloneWindowMonitor는 전체 스냅샷의 검증과 연결 세대/오류 처리를
+유지하되, 정규화된 내용이 같은 스냅샷의 재할당을 생략한다. 앱 ID,
+실행 개수, 주의 요청, 창 목록, 권한을 독립적으로 발행하여 창 제목만
+변할 때 앱 바/권한 관련 바인딩을 다시 알리지 않는다. 창 위치의 출력
+매핑은 기존대로 화면 기하 변경을 관측한다. 배열 순서, null/필드 부재,
+중첩 기하 데이터와 연결 세대를 비교하며 깊이 제한을 넘으면 변경으로
+처리한다. 연결 실패 시 모든 공개 상태를 비우고 새 세대를 다시 받는다.
+명령 요청/응답 및 작업공간 undo 처리 경로는 그대로 유지한다.
+
+실제 decodeValue, sameSnapshotValue, publishWindowFields를 추출한 V8
+검사: 창 제목 1,000회 갱신 시 다섯 공개 필드 중 창 목록만 1,000회
+갱신되고 나머지 네 필드의 추가 할당은 0회. 동일 상태 1,000회 재전송
+시 추가 할당은 0회. 연결 해제 시 목록 초기화도 확인했다. 이는 JS
+할당 횟수 검사이며 실제 QML 바인딩/렌더링 시간이나 전체 로딩 개선율
+측정이 아니다. 정규화된 상태 비교 비용이 추가되는 절충이다.
+Node 및 실제 Qt 모니터의 변경 시그널, 권한 철회, 연결 실패/복구
+회귀 테스트를 추가한다.
+
+```sh
+node --test tests/test_standalone_logic.js
+QT_QPA_PLATFORM=offscreen python3 -B tests/test_standalone_monitor.py
+```

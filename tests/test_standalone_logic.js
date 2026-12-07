@@ -889,3 +889,19 @@ test("idle lease eligibility rejects lock, sleep and inactive managed sessions",
     assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
     assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
 });
+
+
+test("snapshot equality preserves ordering, null, geometry and prototype-like app IDs", () => {
+    const first = context.decodeValue({...base, windows: [{...row, appId: "__proto__"}], sessionEpoch: 1});
+    const same = context.decodeValue({...base, windows: [{...row, appId: "__proto__"}], sessionEpoch: 1});
+    assert.ok(context.sameSnapshotValue(first, same));
+    assert.ok(context.sameSnapshotValue({x: 1, y: 2}, {y: 2, x: 1}));
+    assert.ok(!context.sameSnapshotValue(["a", "b"], ["b", "a"]));
+    assert.ok(!context.sameSnapshotValue({x: null}, {}));
+    assert.ok(!context.sameSnapshotValue({x: null}, {x: false}));
+    assert.ok(!context.sameSnapshotValue({}, []));
+    assert.ok(!context.sameSnapshotValue(first, {...same, sessionEpoch: 2}));
+    assert.ok(!context.sameSnapshotValue(first, {...same, windows: [{...same.windows[0], title: "updated"}]}));
+    assert.ok(!context.sameSnapshotValue({geometry: {x: 1, y: 2}}, {geometry: {x: 2, y: 2}}));
+    assert.ok(!context.sameSnapshotValue(first, {...same, appCounts: {}}));
+});
