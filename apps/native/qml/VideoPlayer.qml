@@ -72,8 +72,12 @@ MallowWindow {
         if (!loaded) { if (queue.length) playIndex(0); else openDialog.open(); return }
         if (player.playing) player.pause()
         else if (player.mediaStatus === MediaPlayer.InvalidMedia) playIndex(currentIndex)
-        else if (player.mediaStatus === MediaPlayer.EndOfMedia) playIndex(currentIndex)
-        else player.play()
+        else if (player.mediaStatus === MediaPlayer.EndOfMedia) {
+            generation += 1
+            statusText = ""
+            if (player.seekable) player.position = 0
+            player.play()
+        } else player.play()
     }
     function seek(delta) {
         if (loaded && player.seekable)
@@ -92,6 +96,16 @@ MallowWindow {
         const seconds = Math.max(0, Math.floor(ms / 1000))
         const pad = n => String(n).padStart(2, "0")
         return pad(Math.floor(seconds / 3600)) + ":" + pad(Math.floor(seconds / 60) % 60) + ":" + pad(seconds % 60)
+    }
+    function loadExternalSubtitle(url, token) {
+        if (!loaded || token !== generation) return false
+        const result = host.openSubtitles(url)
+        if (!result.ok) { statusText = result.error; return false }
+        player.activeSubtitleTrack = -1
+        subtitleName = result.value
+        subtitleRevision += 1
+        statusText = ""
+        return true
     }
     function cycleSubtitle() {
         if (subtitleName.length) {
@@ -116,15 +130,7 @@ MallowWindow {
         fileMode: NativeDialogs.FileDialog.OpenFile
         nameFilters: [qsTr("SRT 자막 (*.srt)")]
         property int targetGeneration: -1
-        onAccepted: {
-            if (!root.loaded || targetGeneration !== root.generation) return
-            const result = root.host.openSubtitles(selectedFile)
-            if (!result.ok) { root.statusText = result.error; return }
-            player.activeSubtitleTrack = -1
-            root.subtitleName = result.value
-            root.subtitleRevision += 1
-            root.statusText = ""
-        }
+        onAccepted: root.loadExternalSubtitle(selectedFile, targetGeneration)
     }
     MediaPlayer {
         id: player
@@ -362,7 +368,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 48
                 primary: true
-                text: player.playing ? qsTr("정지") : qsTr("재생")
+                text: player.playing ? qsTr("일시정지") : qsTr("재생")
                 Accessible.name: player.playing ? qsTr("일시 정지") : qsTr("재생")
                 onClicked: root.togglePlay()
             }
@@ -421,6 +427,7 @@ MallowWindow {
                 Layout.preferredWidth: 48
                 text: root.subtitleName.length ? qsTr("SRT 끄기")
                     : player.activeSubtitleTrack < 0 ? qsTr("자막 끔") : qsTr("자막 %1").arg(player.activeSubtitleTrack + 1)
+                objectName: "videoSubtitleToggle"
                 enabled: root.loaded && (root.subtitleName.length > 0 || player.subtitleTracks.length > 0)
                 Accessible.name: root.subtitleName.length ? qsTr("외부 자막 끄기") : qsTr("내장 자막 전환")
                 onClicked: root.cycleSubtitle()
@@ -450,6 +457,7 @@ MallowWindow {
                     value: audio.volume
                     onMoved: audio.volume = value
                     Accessible.name: qsTr("볼륨")
+                    objectName: "videoVolume"
                 }
             }
         }
