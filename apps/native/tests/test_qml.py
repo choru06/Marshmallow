@@ -182,6 +182,64 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_create_rename_collision_and_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("original")
+            (path / "b.txt").write_text("destination")
+            self.load("files", files_home=path)
+            self.window.resize(320, 700)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            def enter_name(name):
+                field = self.item("filesNameField")
+                field.forceActiveFocus()
+                self.shortcut(Qt.Key.Key_A)
+                self.app.clipboard().setText(name)
+                self.shortcut(Qt.Key.Key_V)
+                self.assertEqual(field.property("text"), name)
+
+            settled()
+            self.click("filesNewFolder")
+            enter_name("새 폴더")
+            self.click("confirmButton")
+            settled()
+            self.assertTrue((path / "새 폴더").is_dir())
+            self.assertIn("만들었습니다", self.host.mutationMessage)
+            self.click("fileEntry1")
+            QTest.keyClick(self.window, Qt.Key.Key_F2)
+            QTest.qWait(50)
+            enter_name("b.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertIn("덮어쓰지", self.host.mutationMessage)
+            self.assertEqual((path / "a.txt").read_text(), "original")
+            self.assertEqual((path / "b.txt").read_text(), "destination")
+            self.click("fileEntry1")
+            self.click("filesRename")
+            enter_name("renamed.txt")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual((path / "renamed.txt").read_text(), "original")
+            self.assertFalse((path / "a.txt").exists())
+            self.click("filesNewFolder")
+            enter_name("cancelled")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(50)
+            self.assertFalse((path / "cancelled").exists())
+            token = self.host.mutationToken
+            self.host.filterFiles("renamed", False)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((path / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

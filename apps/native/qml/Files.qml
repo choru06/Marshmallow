@@ -31,6 +31,18 @@ MallowWindow {
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
+    readonly property bool canMutate: !host.busy && !host.previewBusy
+        && host.mutationToken.length > 0 && !previewDialog.visible && !showingCompactPlaces
+    readonly property bool canRename: canMutate && !!listing.currentItem
+        && ["file", "directory"].includes(listing.currentItem.modelData.kind)
+    function askName(rename) {
+        if (!canMutate || nameDialog.visible || (rename && !canRename)) return
+        nameDialog.targetPath = rename ? selectedPath : ""
+        nameDialog.directory = host.currentPath
+        nameDialog.token = host.mutationToken
+        nameField.text = rename ? listing.currentItem.modelData.name : ""
+        nameDialog.open()
+    }
     function showPreview() {
         if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
@@ -121,6 +133,50 @@ MallowWindow {
             }
         }
     }
+    MallowConfirmDialog {
+        id: nameDialog
+        objectName: "filesNameDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width - 32)
+        property string targetPath: ""
+        property string directory: ""
+        property string token: ""
+        title: targetPath ? qsTr("이름 변경") : qsTr("새 폴더")
+        confirmationText: targetPath ? qsTr("변경") : qsTr("만들기")
+        onAccepted: if (!nameField.inputMethodComposing)
+            root.host.mutateEntry(token, targetPath, nameField.text)
+        onClosed: {
+            token = ""
+            targetPath = ""
+            directory = ""
+            nameField.clear()
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: nameDialog.targetPath || nameDialog.directory
+                wrapMode: Text.WrapAnywhere
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
+            }
+            MallowField {
+                id: nameField
+                objectName: "filesNameField"
+                theme: root.theme
+                Layout.fillWidth: true
+                maximumLength: 255
+                placeholderText: qsTr("새 이름")
+                Accessible.name: qsTr("새 이름")
+            }
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -138,18 +194,20 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
+    Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
     ColumnLayout {
         anchors.fill: parent
@@ -194,7 +252,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -202,7 +260,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -210,7 +268,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -556,6 +614,36 @@ MallowWindow {
             Layout.fillWidth: true
             visible: root.host.placesError.length > 0
             text: root.host.placesError
+        }
+        RowLayout {
+            visible: !root.showingCompactPlaces
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "filesNewFolder"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: root.canMutate
+                text: qsTr("새 폴더")
+                Accessible.description: qsTr("Ctrl+Shift+N")
+                onClicked: root.askName(false)
+            }
+            MallowButton {
+                objectName: "filesRename"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: root.canRename
+                text: qsTr("이름 변경")
+                Accessible.description: qsTr("F2")
+                onClicked: root.askName(true)
+            }
+        }
+        MallowLabel {
+            objectName: "filesMutationStatus"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: !root.showingCompactPlaces && root.host.mutationMessage.length > 0
+            text: root.host.mutationMessage
+            Accessible.role: Accessible.AlertMessage
         }
         RowLayout {
             visible: !root.showingCompactPlaces

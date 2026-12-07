@@ -1,4 +1,5 @@
 """Qt host for the read-only file browser; one scan runs outside the UI thread."""
+import errno
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
 from .files import scan_directory, filter_rows
+from .files_mutations import create_folder, rename_entry, validate_name
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 
@@ -17,6 +19,7 @@ class FilesHost(AppHost):
     busyChanged = Signal()
     previewChanged = Signal()
     placesChanged = Signal()
+    mutationChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -31,6 +34,8 @@ class FilesHost(AppHost):
         self._closed = False
         self._future = None
         self._action = ''
+        self._mutation_serial = 0
+        self._mutation_message = ''
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -138,6 +143,8 @@ class FilesHost(AppHost):
         if self._closed or self.busy:
             return
         self.cancelPreview()
+        if action != 'mutation-refresh':
+            self._set_mutation_message('')
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self._error = ''
@@ -150,6 +157,9 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action in ('mkdir', 'rename'):
+            self._finish_mutation(future)
+            return
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -162,13 +172,14 @@ class FilesHost(AppHost):
             elif self._action == 'forward':
                 self._forward.pop()
                 self._back.append(previous)
-            elif previous and previous != result['path'] and self._action != 'refresh':
+            elif previous and previous != result['path'] and self._action not in ('refresh', 'mutation-refresh'):
                 self._back.append(previous)
                 self._forward.clear()
             # Keep history bounded without touching user data.
             self._back = self._back[-100:]
             self._forward = self._forward[-100:]
             self._snapshot = result
+            self._mutation_serial += 1
             self._rows = filter_rows(result['rows'], self._query, self._hidden)
             if previous != self.currentPath:
                 self.pathChanged.emit()
@@ -208,8 +219,70 @@ class FilesHost(AppHost):
         query = query[:256]
         if (query, hidden) != (self._query, self._hidden):
             self._query, self._hidden = query, hidden
+            self._mutation_serial += 1
             self._rows = filter_rows(self._snapshot['rows'], query, hidden)
             self.snapshotChanged.emit()
+
+    @Property(str, notify=snapshotChanged)
+    def mutationToken(self):
+        return str(self._mutation_serial) if self._snapshot.get('directoryIdentity') else ''
+
+    @Property(str, notify=mutationChanged)
+    def mutationMessage(self):
+        return self._mutation_message
+
+    def _set_mutation_message(self, message):
+        if self._mutation_message != message:
+            self._mutation_message = message
+            self.mutationChanged.emit()
+
+    @Slot(str, str, str, result=bool)
+    def mutateEntry(self, token, target, name):
+        if (self._closed or self.busy or self.previewBusy or self._preview
+                or not token or token != self.mutationToken):
+            self._set_mutation_message('목록이 바뀌었습니다. 다시 선택하세요.')
+            return False
+        try:
+            validate_name(name)
+            if target:
+                row = next((row for row in self._rows
+                            if row['path'] == target and row['kind'] in ('file', 'directory')), None)
+                expected = self._snapshot.get('mutationIdentities', {}).get(target)
+                if row is None or expected is None or validate_name(row['name']) == name:
+                    raise ValueError('invalid source')
+        except ValueError:
+            self._set_mutation_message('이름을 확인하세요. 기존 이름, 경로 구분 문자 및 잘못된 이름은 사용할 수 없습니다.')
+            return False
+        directory = self.currentPath
+        directory_id = self._snapshot['directoryIdentity']
+        if target:
+            self._action = 'rename'
+            self._future = self._pool.submit(rename_entry, directory, directory_id, row['name'], expected, name)
+        else:
+            self._action = 'mkdir'
+            self._future = self._pool.submit(create_folder, directory, directory_id, name)
+        self._set_mutation_message('파일 작업 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_mutation(self, future):
+        try:
+            future.result()
+        except FileExistsError:
+            self._set_mutation_message('같은 이름의 항목이 이미 있습니다. 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, RuntimeError) as error:
+            if isinstance(error, OSError) and error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL):
+                self._set_mutation_message('이 저장소에서는 안전한 작업을 지원하지 않습니다.')
+            else:
+                self._set_mutation_message('작업하지 못했습니다. 권한과 파일 상태를 확인하고 새로고침하세요.')
+        else:
+            self._set_mutation_message('폴더를 만들었습니다.' if self._action == 'mkdir' else '이름을 변경했습니다.')
+            self._snapshot['directoryIdentity'] = None
+            self._mutation_serial += 1
+            self._start(self.currentPath, 'mutation-refresh')
+            return
+        self.busyChanged.emit()
 
     @Slot(str)
     def activateEntry(self, path):
