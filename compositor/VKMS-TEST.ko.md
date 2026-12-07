@@ -123,3 +123,23 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
 ```
 
 기본 CI는 두 빌드 구성과 CLI 검증을 수행하고 실제 장치 시험은 skip합니다. 이 단계에서 GBM allocator, multi-output, session resume, automatic hotplug 및 물리 입력/VT 회귀 시험은 미완료입니다.
+
+## GBM 직접 렌더링 (실험적)
+
+`native-session` 기능의 시스템 의존성에 `libgbm-dev`가 추가됩니다. 기존 native-output의 dumb-buffer 경로는 기본값으로 유지하며 `--native-gbm`으로 명시적으로 선택합니다.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --render-node /dev/dri/renderD128 --native-output /dev/dri/card0 DP-1 --native-gbm
+```
+
+libseat에서 받은 KMS fd의 duplicate로 GBM allocator를 생성합니다. XRGB8888에 대해 DRM primary plane IN_FORMATS 및 EGL render format의 modifier 교집합을 구합니다. vendor modifier, linear, implicit 순서로 시도하고, 요청과 다른 modifier는 거부합니다. IN_FORMATS가 없으면 implicit 후보만 고려합니다. GBM BO 2개를 동일 modifier로 할당하고 각 BO를 AddFB2 framebuffer로 등록, DMA-BUF export, EGL bind 및 검은색으로 GPU 초기화, fence 완료, Atomic TEST_ONLY까지 검증한 뒤 실제 modeset을 진행합니다. 실패한 후보의 framebuffer/BO는 정리하고 다음 후보를 시도합니다. 실제 modeset 실패 후 재시도하지 않습니다. 기존 비동기 page flip 및 input fence 경로에 직접 연결되며 CPU pixel copy는 없습니다. 미지원 시 기존 경로로 자동 fallback하지 않습니다.
+
+```sh
+MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \
+MARSHMALLOW_TEST_NATIVE_CONNECTOR=DP-1 \
+MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/renderD128 \
+cargo test --locked --features native-session --manifest-path compositor/Cargo.toml --test headless \
+  native_gbm_presents_wayland_commits -- --ignored --exact
+```
+전용 활성 VT/미사용 DRM 장치에서만 시험하십시오. 기본 CI는 형식 blob 파서 및 CLI 단위 테스트와 MSRV 빌드를 수행합니다. 실제 modifier 호환성, scanout 색상/방향, 성능, 여러 GPU 및 하드웨어 cursor는 실기기 검증 또는 후속 작업이 필요합니다.

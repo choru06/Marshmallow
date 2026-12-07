@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-native-session = ["smithay/backend_session_libseat", "smithay/backend_libinput"]
+native-session = ["smithay/backend_session_libseat", "smithay/backend_libinput", "smithay/backend_gbm"]
 
 [dependencies]
 png = "0.17"

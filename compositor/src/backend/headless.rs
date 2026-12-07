@@ -226,33 +226,39 @@ fn create_gles(render_node: Option<&Path>) -> Result<GlesRenderer, String> {
 }
 
 pub fn init(size: (i32, i32), gles: bool, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
-    init_output(size, REFRESH_MILLIHERTZ, None, gles, render_node, false)
+    init_output(size, REFRESH_MILLIHERTZ, None, gles, render_node, false, None)
 }
 
 pub fn init_vkms(path: &Path, connector: &str, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
     let vkms = VkmsOutput::open(path, connector).map_err(|err| err.to_string())?;
     let (size, refresh) = vkms.mode();
-    init_output(size, refresh, Some(vkms), gles, render_node, direct)
+    init_output(size, refresh, Some(vkms), gles, render_node, direct, None)
 }
 
 pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
     let output = VkmsOutput::open_leased(socket, connector)?;
     let (size, refresh) = output.mode();
-    init_output(size, refresh, Some(output), true, render_node, true)
+    init_output(size, refresh, Some(output), true, render_node, true, None)
 }
 
 #[cfg(feature = "native-session")]
-pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
-    let output = VkmsOutput::open_native(session, path, connector)?;
+pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, connector: &str, render_node: Option<&Path>, gbm: bool) -> Result<(HeadlessBackend, Output), String> {
+    // GBM requires the EGL render formats before choosing KMS buffer storage.
+    let mut renderer = if gbm { Some(create_gles(render_node)?) } else { None };
+    let output = VkmsOutput::open_native(session, path, connector, renderer.as_mut())?;
     let (size, refresh) = output.mode();
-    init_output(size, refresh, Some(output), true, render_node, true)
+    init_output(size, refresh, Some(output), true, render_node, true, renderer)
 }
 
-fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool) -> Result<(HeadlessBackend, Output), String> {
+fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
+    let gbm = prepared_renderer.is_some();
     let target = if direct {
-        let mut renderer = create_gles(render_node)?;
+        let mut renderer = match prepared_renderer {
+            Some(renderer) => renderer,
+            None => create_gles(render_node)?,
+        };
         let mut images = vkms.as_ref().ok_or("direct output requires VKMS")?
             .export_targets().map_err(|err| err.to_string())?;
         // Verify both framebuffer imports before publishing the Wayland
@@ -283,7 +289,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Marshmallow".into(),
-            model: if native { "Native KMS direct DMA-BUF" } else if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
+            model: if gbm { "Native KMS GBM" } else if native { "Native KMS direct DMA-BUF" } else if leased { "Leased KMS direct DMA-BUF" } else { match (vkms.is_some(), gles, direct) {
                 (_, _, true) => "VKMS direct DMA-BUF",
                 (true, true, false) => "VKMS GLES readback",
                 (true, false, false) => "VKMS CPU scanout",

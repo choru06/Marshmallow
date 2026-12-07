@@ -507,8 +507,24 @@ fn disable_request(device: &ProbeDevice, connector: connector::Handle, crtc: crt
     Ok(disable)
 }
 
+#[cfg(feature = "native-session")]
+use smithay::{
+    backend::{
+        allocator::{dmabuf::AsDmabuf, gbm::{GbmAllocator, GbmBuffer}},
+        renderer::{gles::GlesRenderer, Bind, Frame, Renderer},
+    },
+    reexports::drm::{buffer::PlanarBuffer, control::FbCmd2Flags},
+    utils::{Rectangle, Transform},
+};
+
+enum ScanoutStorage {
+    Dumb(DumbBuffer),
+    #[cfg(feature = "native-session")]
+    Gbm(GbmBuffer),
+}
+
 struct ScanoutBuffer {
-    buffer: DumbBuffer,
+    buffer: ScanoutStorage,
     fb: framebuffer::Handle,
 }
 
@@ -520,7 +536,7 @@ impl ScanoutBuffer {
             device.add_framebuffer(&buffer, 24, 32)
         })();
         match result {
-            Ok(fb) => Ok(Self { buffer, fb }),
+            Ok(fb) => Ok(Self { buffer: ScanoutStorage::Dumb(buffer), fb }),
             Err(err) => {
                 let _ = device.destroy_dumb_buffer(buffer);
                 Err(err)
@@ -528,17 +544,30 @@ impl ScanoutBuffer {
         }
     }
 
+    #[cfg(feature = "native-session")]
+    fn allocate_gbm(device: &ProbeDevice, allocator: &mut GbmAllocator<File>, size: (u32, u32), modifier: Modifier) -> io::Result<Self> {
+        let buffer = crate::gbm_scanout::allocate(allocator, size, modifier)?;
+        let flags = if PlanarBuffer::modifier(&buffer).is_some() { FbCmd2Flags::MODIFIERS } else { FbCmd2Flags::empty() };
+        let fb = device.add_planar_framebuffer(&buffer, flags)?;
+        Ok(Self { buffer: ScanoutStorage::Gbm(buffer), fb })
+    }
+
     /// Export the exact scanout storage, not a second allocation. Dumb
     /// buffers are single-plane linear XRGB8888; the kernel supplies pitch.
     fn export(&self, device: &ProbeDevice) -> io::Result<Dmabuf> {
-        let (width, height) = self.buffer.size();
+        let buffer = match &self.buffer {
+            ScanoutStorage::Dumb(buffer) => buffer,
+            #[cfg(feature = "native-session")]
+            ScanoutStorage::Gbm(buffer) => return buffer.export().map_err(io::Error::other),
+        };
+        let (width, height) = buffer.size();
         let fd = device.buffer_to_prime_fd(
-            self.buffer.handle(), (OFlags::CLOEXEC | OFlags::RDWR).bits(),
+            buffer.handle(), (OFlags::CLOEXEC | OFlags::RDWR).bits(),
         )?;
         let mut builder = Dmabuf::builder(
             (width as i32, height as i32), DrmFourcc::Xrgb8888, Modifier::Linear, DmabufFlags::empty(),
         );
-        if !builder.add_plane(fd, 0, 0, self.buffer.pitch()) {
+        if !builder.add_plane(fd, 0, 0, buffer.pitch()) {
             return Err(invalid("cannot attach scanout DMA-BUF plane"));
         }
         builder.build().ok_or_else(|| invalid("empty scanout DMA-BUF"))
@@ -548,8 +577,14 @@ impl ScanoutBuffer {
         if let Err(err) = device.destroy_framebuffer(self.fb) {
             tracing::warn!(%err, "VKMS framebuffer cleanup failed");
         }
-        if let Err(err) = device.destroy_dumb_buffer(self.buffer) {
-            tracing::warn!(%err, "VKMS buffer cleanup failed");
+        match self.buffer {
+            ScanoutStorage::Dumb(buffer) => {
+                if let Err(err) = device.destroy_dumb_buffer(buffer) {
+                    tracing::warn!(%err, "KMS dumb buffer cleanup failed");
+                }
+            }
+            #[cfg(feature = "native-session")]
+            ScanoutStorage::Gbm(buffer) => drop(buffer),
         }
     }
 }
@@ -598,6 +633,9 @@ pub struct VkmsOutput {
     pending: Option<PendingFlip>,
     poisoned: bool,
     lease: Option<LeaseSession>,
+    // Must outlive the GBM buffer objects, including on error unwinding.
+    #[cfg(feature = "native-session")]
+    gbm_allocator: Option<GbmAllocator<File>>,
     #[cfg(feature = "native-session")]
     seat_device: Option<crate::native_session::SeatDevice>,
 }
@@ -610,24 +648,25 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live CPU scanout is restricted to vkms"));
         }
-        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None)
+        Self::open_device(device, name, None, None, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
     }
 
     pub fn open_leased(socket: &Path, name: &str) -> Result<Self, String> {
         let (lease, file, connector_id) = LeaseSession::acquire(socket, name)?;
         let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|err| err.to_string())?;
         smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|err| err.to_string())?;
-        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, Some(connector_id), Some(lease), #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None).map_err(|err| err.to_string())
     }
 
     #[cfg(feature = "native-session")]
-    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str) -> Result<Self, String> {
+    pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>) -> Result<Self, String> {
         let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
-        Self::open_device(ProbeDevice(file), name, None, None, Some(guard)).map_err(|err| err.to_string())
+        Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer).map_err(|err| err.to_string())
     }
 
     fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
-        #[cfg(feature = "native-session")] seat_device: Option<crate::native_session::SeatDevice>) -> io::Result<Self> {
+        #[cfg(feature = "native-session")] seat_device: Option<crate::native_session::SeatDevice>,
+        #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
         let plan = select_output(&device, name, true, connector_id)?;
         if let Some(id) = connector_id {
@@ -645,28 +684,95 @@ impl VkmsOutput {
         }
         let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
-        let disable = disable_request(&device, plan.connector, plan.crtc, plan.plane)?;
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, lease,
             #[cfg(feature = "native-session")]
             seat_device,
+            #[cfg(feature = "native-session")]
+            gbm_allocator: None,
         };
+        #[cfg(feature = "native-session")]
+        if let Some(renderer) = gbm_renderer {
+            output.prepare_gbm(renderer, size)?;
+            output.activate()?;
+            return Ok(output);
+        }
         for slot in &mut output.buffers {
             *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
         }
-        let fb = output.buffers[0].as_ref().ok_or_else(|| invalid("missing initial framebuffer"))?.fb;
-        let blob = output.device.create_property_blob(&output.plan.mode)?;
+        output.activate()?;
+        Ok(output)
+    }
+
+    /// Allocate and initialize both candidate buffers before any modeset.
+    /// Only retry allocations/binds/TEST_ONLY, never a real modeset failure.
+    #[cfg(feature = "native-session")]
+    fn prepare_gbm(&mut self, renderer: &mut GlesRenderer, size: (u32, u32)) -> io::Result<()> {
+        let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer)
+            .ok_or_else(|| invalid("EGL does not expose DMA-BUF render formats"))?;
+        let candidates = crate::gbm_scanout::candidates(&self.device, self.plan.plane, &formats)?;
+        self.gbm_allocator = Some(crate::gbm_scanout::allocator(self.device.0.try_clone()?)?);
+        let mut last = None;
+        for modifier in candidates {
+            let attempt: io::Result<()> = (|| {
+                let allocator = self.gbm_allocator.as_mut().ok_or_else(|| invalid("missing GBM allocator"))?;
+                for slot in &mut self.buffers {
+                    *slot = Some(ScanoutBuffer::allocate_gbm(&self.device, allocator, size, modifier)?);
+                }
+                let mut images = self.export_targets()?;
+                for image in &mut images {
+                    let mut target = renderer.bind(image).map_err(|err| io::Error::other(err.to_string()))?;
+                    let physical = (size.0 as i32, size.1 as i32).into();
+                    let mut frame = renderer.render(&mut target, physical, Transform::Normal).map_err(|err| io::Error::other(err.to_string()))?;
+                    frame.clear(crate::render::LOCKED_COLOR, &[Rectangle::from_size(physical)]).map_err(|err| io::Error::other(err.to_string()))?;
+                    frame.finish().map_err(|err| io::Error::other(err.to_string()))?.wait().map_err(io::Error::other)?;
+                }
+                self.commit_mode(true, 0)?;
+                self.commit_mode(true, 1)
+            })();
+            match attempt {
+                Ok(()) => {
+                    tracing::info!(?modifier, "GBM scanout modifier selected");
+                    return Ok(());
+                }
+                Err(err) => {
+                    tracing::warn!(?modifier, %err, "GBM scanout candidate rejected");
+                    last = Some(err);
+                    for slot in &mut self.buffers {
+                        if let Some(buffer) = slot.take() {
+                            buffer.destroy(&self.device);
+                        }
+                    }
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| invalid("no usable GBM scanout candidate")))
+    }
+
+    fn commit_mode(&self, test_only: bool, index: usize) -> io::Result<()> {
+        if !self.session_active() {
+            return Err(io::Error::other("native session inactive"));
+        }
+        let fb = self.buffers[index].as_ref().ok_or_else(|| invalid("missing initial framebuffer"))?.fb;
+        let size = (u32::from(self.plan.candidate.width), u32::from(self.plan.candidate.height));
+        let blob = self.device.create_property_blob(&self.plan.mode)?;
         let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
         let result: io::Result<()> = (|| {
-            let request = modeset_request(&output.device, output.plan.connector, output.plan.crtc, output.plan.plane, size, fb, blob)?;
-            output.device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, request.clone())?;
-            output.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)?;
-            output.disable = Some(disable);
-            Ok(())
+            let request = modeset_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane, size, fb, blob)?;
+            let flags = if test_only { AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET } else { AtomicCommitFlags::ALLOW_MODESET };
+            self.device.atomic_commit(flags, request)
         })();
-        result.and(output.device.destroy_property_blob(blob_id))?;
-        Ok(output)
+        result.and(self.device.destroy_property_blob(blob_id))
+    }
+
+    fn activate(&mut self) -> io::Result<()> {
+        let disable = disable_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane)?;
+        self.commit_mode(true, 0)?;
+        // Install cleanup before the real ioctl. Even a blob-destruction error
+        // after a successful commit must not leave the output active.
+        self.disable = Some(disable);
+        self.commit_mode(false, 0)
     }
 
     pub fn is_native(&self) -> bool {
@@ -771,11 +877,16 @@ impl VkmsOutput {
 
     fn present_inner(&mut self, next: usize, pixels: &[u8]) -> io::Result<()> {
         let target = self.buffers[next].as_mut().ok_or_else(|| invalid("missing back buffer"))?;
-        let pitch = target.buffer.pitch() as usize;
+        let buffer = match &mut target.buffer {
+            ScanoutStorage::Dumb(buffer) => buffer,
+            #[cfg(feature = "native-session")]
+            ScanoutStorage::Gbm(_) => return Err(invalid("CPU upload is unavailable for GBM scanout")),
+        };
+        let pitch = buffer.pitch() as usize;
         let width = usize::from(self.plan.candidate.width);
         let height = usize::from(self.plan.candidate.height);
         {
-            let mut map = self.device.map_dumb_buffer(&mut target.buffer)?;
+            let mut map = self.device.map_dumb_buffer(buffer)?;
             copy_rows(pixels, map.as_mut(), width, height, pitch)?;
         }
         self.queue_flip(next, None)

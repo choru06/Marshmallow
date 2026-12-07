@@ -14,6 +14,7 @@ usage: marshmallow-compositor [options]
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --native-output PATH CONNECTOR  libseat native KMS (requires native-session feature)
+  --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --input-device PATH        explicit evdev input path for native session (repeatable)
   --headless-gles            render headless scenes with offscreen EGL/GLES
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
@@ -45,6 +46,7 @@ pub struct Options {
     pub vkms_output: Option<(PathBuf, String)>,
     pub lease_output: Option<(PathBuf, String)>,
     pub native_output: Option<(PathBuf, String)>,
+    pub native_gbm: bool,
     pub input_devices: Vec<PathBuf>,
     pub headless_gles: bool,
     pub vkms_direct: bool,
@@ -66,6 +68,7 @@ impl Default for Options {
             vkms_output: None,
             lease_output: None,
             native_output: None,
+            native_gbm: false,
             input_devices: Vec::new(),
             headless_gles: false,
             vkms_direct: false,
@@ -156,6 +159,7 @@ where
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--native-gbm" => options.native_gbm = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
             "--headless-gles" => options.headless_gles = true,
             "--vkms-direct" => options.vkms_direct = true,
@@ -200,6 +204,9 @@ where
     }
     if options.input_devices.iter().any(|path| !path.is_absolute()) {
         return Err("--input-device requires an absolute evdev path".into());
+    }
+    if options.native_gbm && options.native_output.is_none() {
+        return Err("--native-gbm requires --native-output".into());
     }
     Ok(Command::Run(options))
 }
@@ -272,6 +279,14 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn gbm_is_explicit_and_native_only() {
+        assert!(!Options::default().native_gbm);
+        assert!(run(&["--native-gbm"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--native-gbm"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128", "--native-output", "/dev/dri/card0", "DP-1", "--native-gbm"]).unwrap().native_gbm);
     }
 
     #[test]

@@ -916,11 +916,25 @@ fn native_output_requires_opt_in_build_feature() {
 #[test]
 #[ignore = "requires an active dedicated native libseat session and unused DRM device"]
 fn native_output_presents_wayland_commits() {
+    assert_native_commits(&[]);
+}
+
+#[cfg(feature = "native-session")]
+#[test]
+#[ignore = "requires active dedicated native session and GBM/EGL/KMS modifier support"]
+fn native_gbm_presents_wayland_commits() {
+    assert_native_commits(&["--native-gbm"]);
+}
+
+#[cfg(feature = "native-session")]
+fn assert_native_commits(extra: &[&str]) {
     let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
     let connector = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTOR").expect("set native connector");
     let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set GPU render node");
-    let compositor = Compositor::start(&["--native-output", &device, &connector, "--headless-gles",
-        "--render-node", &render, "--exit-after", "8"]);
+    let mut args = vec!["--native-output", &device, &connector, "--headless-gles",
+        "--render-node", &render, "--exit-after", "8"];
+    args.extend_from_slice(extra);
+    let compositor = Compositor::start(&args);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
     let presentation = Client::global(&client.presentation, "wp_presentation");

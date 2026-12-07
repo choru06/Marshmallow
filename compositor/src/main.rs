@@ -7,6 +7,8 @@ mod cli;
 mod config;
 mod drm_lease;
 mod drm_probe;
+#[cfg(feature = "native-session")]
+mod gbm_scanout;
 mod grabs;
 mod handlers;
 mod input;
@@ -133,7 +135,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let (session, notifier) = native_session::open()?;
                     let input = native_session::input(&session, &options.input_devices)?;
-                    let (backend, output) = backend::headless::init_native(&session, path, connector, options.render_node.as_deref())?;
+                    let (backend, output) = backend::headless::init_native(&session, path, connector, options.render_node.as_deref(), options.native_gbm)?;
                     native_events = Some((session, notifier, input));
                     (Backend::Headless(backend), output)
                 }
