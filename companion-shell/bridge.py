@@ -1915,6 +1915,8 @@ def startup_catalog(api, *, selected=None):
     # the same visibility/executable rules as the settings catalog.
     wanted = None if selected is None else set(selected)
     apps = {}
+    if wanted == set():
+        return apps
     for app in api.AppInfo.get_all():
         key = app.get_id()
         if not startup_valid_id(key) or (wanted is not None and key not in wanted):
@@ -1923,6 +1925,10 @@ def startup_catalog(api, *, selected=None):
             desktop = api.DesktopAppInfo.new(key)
             if desktop is not None and desktop.should_show() and desktop.get_executable():
                 apps[key] = desktop
+                # Keep searching for missing/ineligible IDs, but once every
+                # selected app has passed validation no other row can matter.
+                if wanted is not None and len(apps) == len(wanted):
+                    break
     return apps
 
 
@@ -1934,10 +1940,14 @@ def startup_label(app, key):
 
 
 def startup_snapshot(ids, apps):
-    candidates = sorted(apps, key=lambda key: (startup_label(apps[key], key).casefold(), key))
-    return {"selected": [{"id": key, "label": startup_label(apps.get(key), key), "available": key in apps} for key in ids],
-            "apps": [{"id": key, "label": startup_label(apps[key], key)} for key in candidates if key not in ids][:300],
-            "truncated": len(candidates) - sum(key in apps for key in ids) > 300}
+    # A snapshot uses one sanitized label per app for both sorting and display.
+    labels = {key: startup_label(app, key) for key, app in apps.items()}
+    selected = set(ids)
+    candidates = sorted((key for key in apps if key not in selected),
+                        key=lambda key: (labels[key].casefold(), key))
+    return {"selected": [{"id": key, "label": labels.get(key, key), "available": key in apps} for key in ids],
+            "apps": [{"id": key, "label": labels[key]} for key in candidates[:300]],
+            "truncated": len(candidates) > 300}
 
 
 def startup_save(config, ids):
