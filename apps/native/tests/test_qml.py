@@ -3369,6 +3369,42 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_switch_wraps_label_and_preserves_track_and_keyboard(self):
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        switch = self.item("sampleSwitch")
+        label = switch.property("contentItem")
+        track = switch.property("indicator")
+        long_label = "파일을 열 때 이전에 사용한 폴더를 기억하고 자동으로 복원합니다"
+        switch.setProperty("text", long_label)
+        QTest.qWait(100)
+        self.assertEqual(label.property("text"), long_label)
+        self.assertGreater(label.property("lineCount"), 1)
+        self.assertGreater(switch.height(), 48)
+        self.assertGreaterEqual(label.height() + 1, label.property("contentHeight"))
+        self.assertFalse(label.property("truncated"))
+        self.assertGreaterEqual(switch.property("minimumControlWidth"), 120)
+        self.assertGreaterEqual(track.x(), 0)
+        self.assertLessEqual(track.x() + track.width(), switch.width())
+        self.assertGreaterEqual(track.y(), 0)
+        self.assertLessEqual(track.y() + track.height(), switch.height())
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(switch.property("checked"))
+        self.window.resize(720, 700)
+        QTest.qWait(100)
+        self.assertTrue(switch.property("checked"))
+        self.assertTrue(switch.hasActiveFocus())
+        self.assertEqual(label.property("text"), long_label)
+        self.assertLessEqual(track.x() + track.width(), switch.width())
+        # Even a label-free switch needs its entire 48px track and padding.
+        switch.setProperty("text", "")
+        QTest.qWait(30)
+        self.assertGreaterEqual(switch.property("minimumControlWidth"), 64)
+        self.assertGreaterEqual(switch.property("implicitWidth"), track.width() + 16)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertFalse(switch.property("checked"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_switch_and_tab_use_shared_motion_and_real_input(self):
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
                   appearance_settings={"pressResponse": "squish"})
