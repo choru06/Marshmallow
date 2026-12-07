@@ -189,6 +189,42 @@ Item {
             verify(waitForRendering(surface));
             verify(grabImage(surface).equals(images[0]), "explicit solid fills suppress all finish paint");
         }
+        function test_crystal_finish_quality_and_strength_keep_the_centre_clear() {
+            for (const dark of [false,true]) {
+                config.applyOptions(config.normalized({appearanceMode:dark?"dark":"light",
+                    animationsEnabled:false,graphicsQuality:"balanced"}));
+                const baseColor = dark ? "#403047" : "#EAC7D6";
+                const surface = createTemporaryObject(specimenComponent,root,{
+                    width:420,color:baseColor,materialOverride:"milk",decorationOverride:"none",
+                    effectLayersOverride:["sugar"],effectStrengthOverride:0,
+                    glossOverride:0,textureOverride:0});
+                verify(surface !== null);
+                verify(waitForRendering(surface));
+                wait(30);
+                const plain = grabImage(surface);
+                surface.effectStrengthOverride = 100;
+                tryVerify(() => !grabImage(surface).equals(plain),1000);
+                const balanced = grabImage(surface);
+                fuzzyCompare(balanced.pixel(210,75),baseColor,0.005);
+                for (let i=0;i<3;i++) {
+                    wait(25);
+                    verify(grabImage(surface).equals(balanced),"static crystal positions");
+                }
+                config.applyOptions({graphicsQuality:"detail"});
+                tryVerify(() => !grabImage(surface).equals(balanced),1000);
+                fuzzyCompare(grabImage(surface).pixel(210,75),baseColor,0.005);
+                surface.effectStrengthOverride = 0;
+                tryVerify(() => grabImage(surface).equals(plain),1000);
+                surface.materialOverride = "sorbet";
+                surface.textureOverride = 100;
+                tryVerify(() => !grabImage(surface).equals(plain),1000);
+                fuzzyCompare(grabImage(surface).pixel(210,75),baseColor,0.005);
+                surface.textureOverride = 0;
+                tryVerify(() => grabImage(surface).equals(plain),1000);
+                surface.destroy();
+                wait(0);
+            }
+        }
         function test_every_topping_changes_the_edge_and_can_be_removed() {
             const surface = createTemporaryObject(specimenComponent, root, {
                 materialOverride: "jelly", decorationStrengthOverride: 100, decorationOverride: "none"});
