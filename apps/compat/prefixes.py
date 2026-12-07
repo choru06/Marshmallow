@@ -235,10 +235,10 @@ class PrefixManager:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     return {"name": name, "status": "managed-invocation-active",
-                            "verification": "cooperative-lock-only"}
+                            "verification": "cooperative-lock-only", "safe_to_backup": False}
                 if prefix_state(fd) != "layout-present":
                     return {"name": name, "status": "layout-not-confirmed",
-                            "verification": "not-queried"}
+                            "verification": "not-queried", "safe_to_backup": False}
                 path = self.checked_path(root_fd, fd, name)
                 binary = command("wineserver", self.lookup)
                 plan = guarded_plan("wine", "wait-server", (binary, "--wait"),
@@ -272,7 +272,7 @@ def managed_launch_guard(value):
     if path in (canonical_root, manager.root):
         raise CompatError("Wine 관리 폴더 자체가 아닌 개별 환경을 선택해 주세요.")
     if canonical_root not in path.parents and manager.root not in path.parents:
-        yield
+        yield False
         return
     # Reject nested/aliased managed subdirectories as independent prefixes.
     if path.parent != canonical_root and path.parent != manager.root:
@@ -290,4 +290,4 @@ def managed_launch_guard(value):
                 raise CompatError("Wine 관리 환경이 변경되었습니다.")
             if prefix_state(fd) != "layout-present":
                 raise CompatError("관리 환경의 초기화 상태를 확인해 주세요. 빈 환경은 prefix init으로 초기화합니다.")
-            yield
+            yield True

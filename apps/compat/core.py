@@ -233,11 +233,11 @@ def execute(plan):
     # Import lazily: the managed-prefix module also uses the core planner.
     guard = nullcontext()
     if plan.engine == "wine":
-        from .prefixes import managed_launch_guard
+        from .prefixes import managed_launch_guard, wine_environment
         guard = managed_launch_guard(dict(plan.environment).get("WINEPREFIX"))
-    with guard:
+    with guard as managed:
         validate_plan_identity(plan)
-        env = os.environ.copy()
+        env = wine_environment(dict(plan.environment)['WINEPREFIX']) if managed else os.environ.copy()
         env.update(dict(plan.environment))
         try:
             result = subprocess.run(plan.argv, env=env, shell=False, check=False)

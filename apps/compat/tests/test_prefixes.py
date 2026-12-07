@@ -157,8 +157,14 @@ class PrefixTests(unittest.TestCase):
                     execute(plan)
                 run.assert_not_called()
             run.return_value.returncode = 0
-            self.assertEqual(execute(plan), 0)
+            with patch.dict(os.environ, {"WINEARCH": "win32", "WINESERVER": "/wrong", "WINEDLLOVERRIDES": "custom"}):
+                self.assertEqual(execute(plan), 0)
             run.assert_called_once()
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["WINEPREFIX"], str(path))
+            self.assertNotIn("WINEARCH", env)
+            self.assertNotIn("WINESERVER", env)
+            self.assertNotIn("WINEDLLOVERRIDES", env)
 
     def test_external_prefix_unchanged_and_nested_managed_rejected(self):
         self.create()
@@ -172,8 +178,10 @@ class PrefixTests(unittest.TestCase):
                 patch("apps.compat.core.os.geteuid", return_value=1000), \
                 patch("apps.compat.core.subprocess.run") as run:
             run.return_value.returncode = 0
-            self.assertEqual(execute(make_plan("wine", str(target), str(outside),
-                                              lookup=lambda _: str(self.binary))), 0)
+            with patch.dict(os.environ, {"WINEDLLOVERRIDES": "custom"}):
+                self.assertEqual(execute(make_plan("wine", str(target), str(outside),
+                                                  lookup=lambda _: str(self.binary))), 0)
+            self.assertEqual(run.call_args.kwargs["env"]["WINEDLLOVERRIDES"], "custom")
             with self.assertRaises(CompatError):
                 execute(make_plan("wine", str(target), str(nested), lookup=lambda _: str(self.binary)))
             with self.assertRaises(CompatError):
