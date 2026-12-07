@@ -134,6 +134,20 @@ impl State {
     }
 
     /// Output area left after layer-shell exclusive zones.
+    pub fn output_at(&self, point: Point<f64, Logical>) -> Option<&smithay::output::Output> {
+        self.outputs().find(|output| self.space.output_geometry(output).is_some_and(|rect| {
+            let x = f64::from(rect.loc.x); let y = f64::from(rect.loc.y);
+            point.x >= x && point.y >= y && point.x < x + f64::from(rect.size.w) && point.y < y + f64::from(rect.size.h)
+        }))
+    }
+
+    pub fn usable_area_at(&self, point: Point<f64, Logical>) -> Rectangle<i32, Logical> {
+        let output = self.output_at(point).unwrap_or(&self.output);
+        let mut zone = layer_map_for_output(output).non_exclusive_zone();
+        zone.loc += self.space.output_geometry(output).unwrap_or_default().loc;
+        zone
+    }
+
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {
         let mut zone = layer_map_for_output(&self.output).non_exclusive_zone();
         zone.loc += self.output_geometry().loc;
@@ -153,11 +167,13 @@ impl State {
         if let Some(window) = self.window_for_surface(surface) {
             return self.space.element_geometry(&window);
         }
-        let map = layer_map_for_output(&self.output);
-        let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
-        let mut geometry = map.layer_geometry(layer)?;
-        geometry.loc += self.output_geometry().loc;
-        Some(geometry)
+        self.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
+            let mut geometry = map.layer_geometry(layer)?;
+            geometry.loc += self.space.output_geometry(output)?.loc;
+            Some(geometry)
+        })
     }
 
     pub fn top_fullscreen_window(&self) -> Option<Window> {
@@ -376,14 +392,14 @@ impl State {
 
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
-        let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)
-            .layers()
-            .map(|layer| LayerCandidate {
+        let mut layers: Vec<LayerCandidate<WlSurface>> = Vec::new();
+        for output in self.outputs() {
+            layers.extend(layer_map_for_output(output).layers().map(|layer| LayerCandidate {
                 id: layer.wl_surface().clone(),
                 level: layer_level(layer.layer()),
                 interactivity: interactivity(layer.cached_state().keyboard_interactivity),
-            })
-            .collect();
+            }));
+        }
         let top_window = self
             .stack
             .top_visible()
@@ -487,7 +503,8 @@ impl State {
                 }
                 None => {
                     if let Some(location) = self.space.element_location(&window) {
-                        let clamped = keep_reachable(location, window.geometry().size, usable);
+                        let area = if self.extra_outputs.is_empty() { usable } else { self.usable_area_at((location + Point::from((window.geometry().size.w / 2, window.geometry().size.h / 2))).to_f64()) };
+                        let clamped = keep_reachable(location, window.geometry().size, area);
                         if clamped != location {
                             self.space.map_element(window.clone(), clamped, false);
                         }
@@ -788,12 +805,18 @@ impl State {
     /// What is under `point`, honouring the render order (lock screen,
     /// overlay, fullscreen window, top, windows, bottom, background).
     pub fn hit_test(&self, point: Point<f64, Logical>) -> Option<(Hit, WlSurface, Point<f64, Logical>)> {
+        let output = self.output_at(point)?;
+        let output_loc = self.space.output_geometry(output)?.loc;
         if self.lock.is_locked() {
-            let surface = self.lock_wl_surface()?;
-            return Some((Hit::Lock, surface.clone(), self.output_geometry().loc.to_f64()));
+            let surface = if output == &self.output {
+                self.lock_surface.as_ref()
+            } else {
+                self.extra_outputs.iter().find(|extra| &extra.output == output)?.lock_surface.as_ref()
+            }?;
+            if !surface.wl_surface().is_alive() { return None; }
+            return Some((Hit::Lock, surface.wl_surface().clone(), output_loc.to_f64()));
         }
-        let output_loc = self.output_geometry().loc;
-        let map = layer_map_for_output(&self.output);
+        let map = layer_map_for_output(output);
         let layer_hit = |layer: Layer| {
             let surface = map.layer_under(layer, point - output_loc.to_f64())?;
             let geometry = map.layer_geometry(surface)?;
@@ -819,7 +842,7 @@ impl State {
         if let Some(hit) = layer_hit(Layer::Overlay) {
             return Some(hit);
         }
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = if output == &self.output { self.top_fullscreen_window() } else { None };
         if let Some(hit) = fullscreen.as_ref().and_then(window_hit) {
             return Some(hit);
         }
@@ -843,11 +866,9 @@ impl State {
         match hit {
             Hit::Window(window) => self.activate_window(window),
             Hit::Layer(surface) => {
-                let wants_focus = layer_map_for_output(&self.output)
+                let wants_focus = self.outputs().any(|output| layer_map_for_output(output)
                     .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
-                    .is_some_and(|layer| {
-                        layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None
-                    });
+                    .is_some_and(|layer| layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None));
                 if wants_focus && surface.is_alive() {
                     self.requested_layer = Some(surface.clone());
                     self.update_focus();

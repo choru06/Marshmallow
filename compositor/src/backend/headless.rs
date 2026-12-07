@@ -307,6 +307,11 @@ pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession,
 }
 
 fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>) -> Result<(HeadlessBackend, Output), String> {
+    init_named_output(size, refresh, vkms, gles, render_node, direct, prepared_renderer, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>, name: Option<String>) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
     let gbm = prepared_renderer.is_some();
@@ -340,7 +345,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
     let leased = vkms.as_ref().is_some_and(VkmsOutput::is_leased);
     let native = vkms.as_ref().is_some_and(VkmsOutput::is_native);
     let output = Output::new(
-        if native { "NATIVE-1" } else if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned(),
+        name.unwrap_or_else(|| if native { "NATIVE-1" } else if leased { "LEASED-1" } else if vkms.is_some() { "VKMS-1" } else { "HEADLESS-1" }.to_owned()),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -361,7 +366,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
         HeadlessBackend {
             target,
             damage_tracker,
-            interval: if vkms.is_some() { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) } else { FRAME_INTERVAL },
+            interval: if refresh == REFRESH_MILLIHERTZ && vkms.is_none() { FRAME_INTERVAL } else { Duration::from_nanos(1_000_000_000_000_u64.div_ceil(refresh as u64)) },
             vkms,
             kms_source: None,
             kms_generation: 0,
@@ -371,6 +376,28 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
         },
         output,
     ))
+}
+
+/// Each virtual output owns a render target and independent damage tracker.
+pub struct VirtualOutput {
+    pub output: Output,
+    pub backend: HeadlessBackend,
+    pub lock_surface: Option<smithay::wayland::session_lock::LockSurface>,
+    pub dirty: bool,
+    pub lock_epoch: Option<u64>,
+}
+
+pub fn virtual_outputs(primary: &Output, specs: &[((i32, i32), i32)]) -> Result<Vec<VirtualOutput>, String> {
+    if specs.is_empty() { return Ok(Vec::new()); }
+    let mut x = primary.current_mode().ok_or("missing primary mode")?.size.w;
+    let mut outputs = Vec::new();
+    for (i, &(size, refresh)) in specs.iter().enumerate() {
+        let (backend, output) = init_named_output(size, refresh, None, false, None, false, None, Some(format!("HEADLESS-{}", i+2)))?;
+        output.change_current_state(None, None, None, Some((x,0).into()));
+        x = x.checked_add(size.0).ok_or("virtual output layout overflow")?;
+        outputs.push(VirtualOutput { output, backend, lock_surface: None, dirty: true, lock_epoch: None });
+    }
+    Ok(outputs)
 }
 
 /// Starts the frame clock and advertises the renderer's shm formats.
@@ -440,6 +467,13 @@ pub fn register(state: &mut State, handle: &LoopHandle<'static, State>) -> Resul
             TimeoutAction::ToDuration(interval)
         })
         .map_err(|err| err.to_string())?;
+    for (index, extra) in state.extra_outputs.iter().enumerate() {
+        let interval = extra.backend.interval;
+        handle.insert_source(Timer::from_duration(interval), move |_, _, state| {
+            state.render_virtual(index);
+            TimeoutAction::ToDuration(interval)
+        }).map_err(|err| err.to_string())?;
+    }
     Ok(())
 }
 

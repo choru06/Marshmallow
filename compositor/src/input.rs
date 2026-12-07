@@ -46,7 +46,19 @@ fn clamp_pointer(location: Point<f64, Logical>, output: Rectangle<i32, Logical>)
     Some((location.x.clamp(left, right), location.y.clamp(top, bottom)).into())
 }
 
+fn clamp_to_outputs(location: Point<f64, Logical>, outputs: impl Iterator<Item = Rectangle<i32, Logical>>) -> Option<Point<f64, Logical>> {
+    outputs.filter_map(|rect| clamp_pointer(location, rect)).min_by(|a,b| {
+        let da = (a.x-location.x).powi(2)+(a.y-location.y).powi(2);
+        let db = (b.x-location.x).powi(2)+(b.y-location.y).powi(2);
+        da.total_cmp(&db)
+    })
+}
+
 impl State {
+    fn clamp_desktop_pointer(&self, location: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        clamp_to_outputs(location, self.outputs().filter_map(|output| self.space.output_geometry(output)))
+    }
+
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
@@ -59,7 +71,7 @@ impl State {
                     let delta_unaccel = event.delta_unaccel();
                     let location = pointer.current_location() + delta;
                     if delta_unaccel.x.is_finite() && delta_unaccel.y.is_finite() {
-                        if let Some(location) = clamp_pointer(location, self.output_geometry()) {
+                        if let Some(location) = self.clamp_desktop_pointer(location) {
                             let under = self.hit_test(location).map(|(_, surface, loc)| (surface, loc));
                             pointer.motion(self, under.clone(), &MotionEvent {
                                 location,
@@ -263,7 +275,7 @@ impl State {
     }
 
     fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
-        let Some(location) = clamp_pointer(location, self.output_geometry()) else {
+        let Some(location) = self.clamp_desktop_pointer(location) else {
             return;
         };
         let Some(pointer) = self.seat.get_pointer() else {
@@ -403,6 +415,15 @@ mod tests {
         assert!(clamped.x < 100.0 && clamped.x > 99.0);
         assert_eq!(clamped.y, 100.0);
         assert_eq!(clamp_pointer((-800.0, 200.0).into(), output), Some((-200.0, 200.0).into()));
+    }
+
+    #[test]
+    fn pointer_crosses_outputs_without_entering_empty_desktop_gap() {
+        let outputs = [Rectangle::new((0,0).into(), (1280,800).into()), Rectangle::new((1280,0).into(), (800,600).into())];
+        assert_eq!(clamp_to_outputs((1300.0, 100.0).into(), outputs.into_iter()), Some((1300.0,100.0).into()));
+        let gap = clamp_to_outputs((1500.0,750.0).into(), outputs.into_iter()).unwrap();
+        assert!(gap.y < 600.0 && gap.x == 1500.0);
+        assert!(clamp_to_outputs((f64::NAN,0.0).into(), outputs.into_iter()).is_none());
     }
 
     #[test]

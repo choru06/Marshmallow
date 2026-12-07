@@ -23,7 +23,7 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_keyboard::{self, WlKeyboard},
-        wl_output::WlOutput,
+        wl_output::{self, WlOutput},
         wl_registry::{self, WlRegistry},
         wl_seat::{self, WlSeat},
         wl_shm::{self, WlShm},
@@ -171,6 +171,9 @@ struct Client {
     layer_shell: Option<ZwlrLayerShellV1>,
     lock_manager: Option<ExtSessionLockManagerV1>,
     output: Option<WlOutput>,
+    outputs: Vec<WlOutput>,
+    output_names: std::collections::BTreeMap<u32, String>,
+    output_modes: std::collections::BTreeMap<u32, (i32, i32, i32)>,
     toplevel_list: Option<ExtForeignToplevelListV1>,
     workspace_manager: Option<workspace_manager::ExtWorkspaceManagerV1>,
     workspace_handles: std::collections::BTreeMap<u32, workspace_handle::ExtWorkspaceHandleV1>,
@@ -249,7 +252,11 @@ impl Dispatch<WlRegistry, ()> for Client {
             "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
             "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
             "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
-            "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+            "wl_output" => {
+                let output: WlOutput = registry.bind(name, version.min(4), qh, ());
+                if state.output.is_none() { state.output = Some(output.clone()); }
+                state.outputs.push(output);
+            }
             "wp_presentation" => state.presentation = Some(registry.bind(name, 1, qh, ())),
             "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
             "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
@@ -437,7 +444,18 @@ delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlShmPool);
 delegate_noop!(Client: ignore WlBuffer);
-delegate_noop!(Client: ignore WlOutput);
+impl Dispatch<WlOutput, ()> for Client {
+    fn event(state: &mut Self, output: &WlOutput, event: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let id = output.id().protocol_id();
+        match event {
+            wl_output::Event::Name { name } => { state.output_names.insert(id, name); }
+            wl_output::Event::Mode { flags: WEnum::Value(flags), width, height, refresh } if flags.contains(wl_output::Mode::Current) => {
+                state.output_modes.insert(id, (width,height,refresh));
+            }
+            _ => {}
+        }
+    }
+}
 delegate_noop!(Client: ignore ZwlrLayerShellV1);
 delegate_noop!(Client: ignore ExtSessionLockManagerV1);
 
@@ -953,4 +971,90 @@ fn assert_native_commits(extra: &[&str]) {
     }
     assert!(client.presentation_sequences.windows(2).all(|pair| pair[0] < pair[1]));
     compositor.wait();
+}
+
+#[test]
+fn virtual_output_has_own_mode_layer_presentation_and_pixels() {
+    let dir = std::env::temp_dir().join(format!("mm-multi-shot-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("screenshot directory");
+    let path = dir.join("secondary.png");
+    let compositor = Compositor::start(&["--headless-output", "800x600@144000", "--screenshot-output", "2",
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "3"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    wait_until(&mut queue, &mut client, "two output names and modes", |c| c.output_names.len() == 2 && c.output_modes.len() == 2);
+    let id = *client.output_names.iter().find(|(_, name)| *name == "HEADLESS-2").unwrap().0;
+    assert_eq!(client.output_modes[&id], (800,600,144000));
+    let output = client.outputs.iter().find(|output| output.id().protocol_id() == id).unwrap().clone();
+    let _primary_bar = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_ff_00_00);
+    let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let bar = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(
+        &surface, Some(&output), zwlr_layer_shell_v1::Layer::Top, "secondary-bar".into(), &qh, ());
+    bar.set_size(0, 40);
+    bar.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Right);
+    surface.commit();
+    wait_until(&mut queue, &mut client, "secondary configure", |c| c.layer_configure.is_some());
+    let (serial,width,height) = client.layer_configure.take().unwrap();
+    assert_eq!((width,height), (800,40));
+    bar.ack_configure(serial);
+    let buffer = client.buffer(&qh, 800, 40, 0xff_00_ff_00);
+    let _callback = surface.frame(&qh, ());
+    let _feedback = Client::global(&client.presentation, "wp_presentation").feedback(&surface, &qh, ());
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 800, 40);
+    surface.commit();
+    wait_until(&mut queue, &mut client, "secondary frame and presentation", |c| c.frame_callbacks == 1 && c.presentation_sequences.len() == 1);
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "secondary screenshot missing");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let png = read_png(&path);
+    assert_eq!((png.width,png.height), (800,600));
+    assert_eq!(png.pixel(10,10), [0,255,0,255]);
+    assert_ne!(png.pixel(10,590), [0,255,0,255]);
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn virtual_output_lock_is_black_without_its_own_surface() {
+    let dir = std::env::temp_dir().join(format!("mm-multi-lock-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("screenshot directory");
+    let path = dir.join("locked.png");
+    let compositor = Compositor::start(&["--headless-output", "800x600@1000", "--screenshot-output", "2",
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    wait_until(&mut queue, &mut client, "secondary output name", |c| c.output_names.len() == 2);
+    let id = *client.output_names.iter().find(|(_, name)| *name == "HEADLESS-2").unwrap().0;
+    let output = client.outputs.iter().find(|output| output.id().protocol_id() == id).unwrap().clone();
+    let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
+    let bar = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(
+        &surface, Some(&output), zwlr_layer_shell_v1::Layer::Top, "secret-secondary".into(), &qh, ());
+    bar.set_size(0, 40);
+    bar.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Left | zwlr_layer_surface_v1::Anchor::Right);
+    surface.commit();
+    wait_until(&mut queue, &mut client, "secret configure", |c| c.layer_configure.is_some());
+    let (serial,width,height) = client.layer_configure.take().unwrap();
+    bar.ack_configure(serial);
+    let buffer = client.buffer(&qh, width as i32, height as i32, 0xff_ff_00_00);
+    let _feedback = Client::global(&client.presentation, "wp_presentation").feedback(&surface, &qh, ());
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    wait_until(&mut queue, &mut client, "secret actually presented", |c| c.presentation_sequences.len() == 1);
+    let _lock = Client::global(&client.lock_manager, "ext_session_lock_manager_v1").lock(&qh, ());
+    wait_until(&mut queue, &mut client, "all virtual outputs locked", |c| c.locked);
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "locked screenshot missing");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let png = read_png(&path);
+    assert_eq!((png.width,png.height), (800,600));
+    assert!(png.rgba.chunks_exact(4).all(|pixel| pixel == [0,0,0,255]));
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
 }

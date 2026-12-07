@@ -129,6 +129,7 @@ impl State {
             // Keep dirty state while the kernel owns both scanout buffers.
             return;
         }
+        self.mark_virtual_dirty();
         self.needs_redraw = false;
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
@@ -225,7 +226,16 @@ impl State {
     }
 
     fn confirm_lock(&mut self, epoch: Option<u64>) {
-        if confirms_lock(epoch, self.lock_epoch) && matches!(self.lock, LockState::Pending(_)) {
+        if confirms_lock(epoch, self.lock_epoch) {
+            self.primary_lock_epoch = epoch;
+        }
+        self.finish_multi_lock();
+    }
+
+    fn finish_multi_lock(&mut self) {
+        if self.primary_lock_epoch == Some(self.lock_epoch)
+            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch))
+            && matches!(self.lock, LockState::Pending(_)) {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
                 info!("session locked");
@@ -262,6 +272,70 @@ impl State {
             Ok(Some((_, None))) => self.fail_kms("completion without submitted presentation"),
             Ok(None) => {}
             Err(err) => self.fail_kms(&err),
+        }
+    }
+
+    /// Drive a secondary CPU output on its own refresh timer. Do not consume
+    /// the primary's dirty bit or use another output's frame timestamps.
+    pub fn render_virtual(&mut self, index: usize) {
+        let cursor = self.cursor_surface();
+        let pointer_location = self.seat.get_pointer().map(|p| p.current_location().to_i32_round()).unwrap_or_default();
+        let locked = self.lock.is_locked();
+        let pending = matches!(self.lock, LockState::Pending(_));
+        let epoch = self.lock_epoch;
+        let time = Duration::from(self.clock.now());
+        let Some(extra) = self.extra_outputs.get_mut(index) else { return };
+        if !extra.dirty && !(pending && extra.lock_epoch != Some(epoch)) { return; }
+        extra.dirty = false;
+        let scene = Scene {
+            output: &extra.output,
+            space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: None, // fullscreen policy remains primary-only
+            lock: locked.then_some(extra.lock_surface.as_ref()),
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
+            native_cursor: None,
+            dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer_location)),
+            snap_preview: None,
+        };
+        match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
+            Ok(Some(states)) => {
+                render::update_primary_outputs(&scene, &states);
+                let mut feedback = render::take_presentation_feedback(&scene, &states);
+                let refresh = extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown);
+                feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                if pending { extra.lock_epoch = Some(epoch); }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                warn!(%err, "virtual output rendering failed");
+                // Never confirm a lock while an output might retain old content.
+                self.loop_signal.stop();
+                if let Backend::Headless(backend) = &mut self.backend { backend.mark_failed(); }
+                return;
+            }
+        }
+        render::send_frames(&scene, time);
+        self.finish_multi_lock();
+    }
+
+    pub fn capture_virtual(&mut self, index: usize, path: &Path) {
+        let cursor = self.cursor_surface();
+        let Some(extra) = self.extra_outputs.get_mut(index) else { return };
+        let scene = Scene {
+            output: &extra.output,
+            space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: None,
+            lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
+            native_cursor: None,
+            dnd_icon: None,
+            snap_preview: None,
+        };
+        match extra.backend.capture(&scene, path) {
+            Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
+            Err(err) => warn!(%err, "virtual screenshot failed"),
         }
     }
 

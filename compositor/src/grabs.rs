@@ -188,7 +188,7 @@ impl PointerGrab<State> for MoveGrab {
         }
         let delta = event.location - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let location = keep_reachable(wanted, self.original.size, state.usable_area());
+        let location = keep_reachable(wanted, self.original.size, state.usable_area_at(event.location));
         state.space.map_element(self.window.clone(), location, true);
         state.needs_redraw = true;
     }

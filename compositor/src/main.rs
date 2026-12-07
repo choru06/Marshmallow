@@ -175,12 +175,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let extra_outputs = backend::headless::virtual_outputs(&output, &options.extra_outputs)?;
     let mut state = State::new(InitParams {
         display,
         loop_handle: handle.clone(),
         loop_signal: event_loop.get_signal(),
         backend,
         output,
+        extra_outputs,
         config,
         socket: options.socket.clone(),
     })?;
@@ -203,8 +205,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     if let Some(path) = options.screenshot.clone() {
+        let output_index = options.screenshot_output;
         handle.insert_source(Timer::from_duration(options.screenshot_after), move |_, _, state| {
-            state.take_screenshot(&path);
+            if output_index == 1 { state.take_screenshot(&path); }
+            else { state.capture_virtual(output_index - 2, &path); }
             TimeoutAction::Drop
         })?;
     }

@@ -199,3 +199,17 @@ marshmallow-compositor --verify-vkms-multi /dev/dri/card1 Virtual-1,Virtual-2
 전체 Atomic TEST_ONLY 성공 후에만 초기 blocking modeset을 적용합니다. 각 CRTC에 두 framebuffer를 교대해 독립 nonblocking page flip을 제출하고, 한 DRM event stream에서 각 CRTC의 완료, sequence/timestamp 진행, plane framebuffer 일치를 확인합니다. 세 차례 반복 뒤 전체 출력을 disable합니다. 오류 시에도 disable을 시도하고 disable 실패 시 명시적으로 활성 framebuffer를 파괴하지 않고 fd를 닫습니다. 물리 GPU에서 실제 modeset하는 기능은 허용하지 않습니다. 기존 활성 CRTC, plane 또는 connector가 있으면 두 진단 모두 거부합니다. 합계 32 megapixel 및 최대 8 출력 제한이 있습니다.
 
 기본 CI는 topology matching과 CLI 검사만 수행합니다. 멀티 connector VKMS 환경에서 실제 동시 modeset 및 독립 flip을 검증해야 합니다. 이 진단은 Wayland output layout, 독립적인 화면별 frame scheduling, 서로 다른 주사율의 장기 pacing, GPU buffer per output, multi-output lock 및 hotplug를 구현하지 않습니다.
+
+## 다중 가상 Wayland 출력 (CPU headless 실험)
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --size 1280x800 \
+  --headless-output 800x600@144000 --headless-output 1920x1080@59940 \
+  --screenshot-output 2 --screenshot /tmp/mm-secondary.png
+```
+
+기본 출력은 60 Hz이며 추가 출력은 WxH@millihertz를 지정합니다. 최대 8개, 총 32 megapixel 제한. 출력은 좌→우, 위쪽 정렬로 배치하고 각 wl_output global, Pixman framebuffer, damage tracker 및 독립 timer를 사용합니다. 일반 창/커서의 전역 좌표를 출력 로컬 좌표로 변환하고, 화면별 layer map 및 commit/configure, layer-shell hit test, workspace group의 출력 목록을 갱신합니다. floating drag는 현재 포인터 출력의 usable area를 사용합니다. 상대 포인터는 실제 출력 영역의 합집합에 머물도록 clamp합니다. 기존 기본 단일 출력 경로는 그대로 유지합니다.
+
+잠금은 모든 출력에 해당 lock epoch의 보호된 프레임이 성공적으로 합성되기 전 완료되지 않습니다. lock surface가 없는 출력은 검은색입니다. 출력별 lock surface configure 및 screenshot index를 지원합니다. 가상 출력의 presentation feedback은 소프트웨어 렌더링 시각이며 물리 vblank를 뜻하지 않습니다.
+
+이 기능은 CPU headless만 지원하며 GPU/native KMS/VKMS 멀티 출력과의 조합은 거부합니다. 창의 초기 배치, maximize/snap/fullscreen, 절대 포인터 및 터치의 출력 선택 정책은 여전히 primary 중심입니다. 주사율 타이머는 독립이지만 실제 정밀 pacing이나 VRR은 아닙니다. 전체 데스크톱의 per-output workspace/scale/rotation 및 hotplug 재배치도 후속 작업입니다. 기본 CI에 두 wl_output 모드, 보조 layer configure/frame/presentation 및 PNG 색상, 보조 출력 잠금 black screenshot, 포인터 gap clamp 테스트를 추가합니다.

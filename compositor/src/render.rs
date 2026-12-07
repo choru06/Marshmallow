@@ -238,7 +238,7 @@ where
     elements
 }
 
-fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Vec<Element<R>>
+fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>, origin: Point<i32, Logical>) -> Vec<Element<R>>
 where
     R: Renderer + ImportAll,
     R::TextureId: Clone + Texture + 'static,
@@ -246,7 +246,7 @@ where
     let Some(location) = space.element_location(window) else {
         return Vec::new();
     };
-    let render_location = location - window.geometry().loc;
+    let render_location = location - window.geometry().loc - origin;
     window.render_elements::<Element<R>>(
         renderer,
         render_location.to_physical_precise_round(scale),
@@ -263,6 +263,7 @@ where
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
     let mut elements = Vec::new();
+    let origin = scene.space.output_geometry(scene.output).map(|geometry| geometry.loc).unwrap_or_default();
 
     if let Some(lock_surface) = scene.lock {
         // Do not composite an application's cursor or drag icon over the lock.
@@ -279,28 +280,29 @@ where
     }
 
     if let Some((location, paint)) = scene.native_cursor {
-        elements.extend(paint.elements::<R>(location, scale));
+        elements.extend(paint.elements::<R>(location - origin, scale));
     }
     if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+        elements.extend(surface_tree(renderer, surface, location - origin, scale).into_iter().map(SceneElement::Surface));
     }
     if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+        elements.extend(surface_tree(renderer, surface, location - origin, scale).into_iter().map(SceneElement::Surface));
     }
 
     let output = scene.output;
     elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
     if let Some(window) = scene.fullscreen {
-        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+        elements.extend(window_elements(renderer, scene.space, window, scale, origin).into_iter().map(SceneElement::Surface));
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
-    if let Some((rect, paint)) = scene.snap_preview {
+    if let Some((mut rect, paint)) = scene.snap_preview {
+        rect.loc -= origin;
         elements.extend(paint.elements::<R>(rect, scale));
     }
     for window in scene.windows.iter().rev() {
         if Some(*window) != scene.fullscreen {
-            elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+            elements.extend(window_elements(renderer, scene.space, window, scale, origin).into_iter().map(SceneElement::Surface));
         }
     }
     elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));

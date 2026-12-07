@@ -51,8 +51,8 @@ impl WlrLayerShellHandler for State {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        {
-            let mut map = layer_map_for_output(&self.output);
+        for output in self.outputs() {
+            let mut map = layer_map_for_output(output);
             let layer = map
                 .layers()
                 .find(|layer| layer.layer_surface() == &surface)
@@ -71,13 +71,13 @@ delegate_layer_shell!(State);
 
 impl State {
     pub fn handle_layer_commit(&mut self, surface: &WlSurface) {
-        let is_layer = {
-            let mut map = layer_map_for_output(&self.output);
+        let is_layer = self.outputs().any(|output| {
+            let mut map = layer_map_for_output(output);
             let Some(layer) = map
                 .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
                 .cloned()
             else {
-                return;
+                return false;
             };
             // Re-arranging also sends any configure caused by size/anchor changes.
             map.arrange();
@@ -92,7 +92,7 @@ impl State {
                 layer.layer_surface().send_configure();
             }
             true
-        };
+        });
         if is_layer {
             self.layers_changed();
         }

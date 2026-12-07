@@ -11,6 +11,8 @@ usage: marshmallow-compositor [options]
   --config PATH              config file (default: $XDG_CONFIG_HOME/marshmallow/compositor.toml)
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
+  --headless-output WxH@MILLIHZ  append a CPU virtual output to the right (repeatable)
+  --screenshot-output INDEX  1-based output index (default 1)
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
@@ -47,6 +49,8 @@ pub struct Options {
     pub config: Option<PathBuf>,
     pub socket: Option<String>,
     pub size: (i32, i32),
+    pub extra_outputs: Vec<((i32, i32), i32)>,
+    pub screenshot_output: usize,
     pub vkms_output: Option<(PathBuf, String)>,
     pub lease_output: Option<(PathBuf, String)>,
     pub native_output: Option<(PathBuf, String)>,
@@ -71,6 +75,8 @@ impl Default for Options {
             config: None,
             socket: None,
             size: (1280, 800),
+            extra_outputs: Vec::new(),
+            screenshot_output: 1,
             vkms_output: None,
             lease_output: None,
             native_output: None,
@@ -182,6 +188,14 @@ where
             "--config" => options.config = Some(PathBuf::from(value(&arg)?)),
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
+            "--headless-output" => {
+                let spec = value(&arg)?;
+                let (dimensions, rate) = spec.split_once('@').ok_or("expected WxH@MILLIHZ")?;
+                let refresh = rate.parse::<i32>().ok().filter(|rate| (1000..=1_000_000).contains(rate))
+                    .ok_or("headless refresh must be 1000..1000000 mHz")?;
+                options.extra_outputs.push((size(dimensions)?, refresh));
+            }
+            "--screenshot-output" => options.screenshot_output = value(&arg)?.parse().map_err(|_| "invalid screenshot output index")?,
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
@@ -245,6 +259,22 @@ where
     if options.native_resume && options.native_output.is_none() {
         return Err("--native-resume requires --native-output".into());
     }
+    if !options.extra_outputs.is_empty() {
+        if options.backend != BackendKind::Headless || options.headless_gles || options.native_output.is_some()
+            || options.vkms_output.is_some() || options.lease_output.is_some()
+        {
+            return Err("--headless-output currently requires CPU-only headless rendering".into());
+        }
+        let pixels = u64::try_from(options.size.0).unwrap_or_default() * u64::try_from(options.size.1).unwrap_or_default()
+            + options.extra_outputs.iter().map(|((w,h),_)| (*w as u64) * (*h as u64)).sum::<u64>();
+        if options.extra_outputs.len() > 7 || pixels > 32 * 1024 * 1024 {
+            return Err("virtual outputs limited to 8 total and 32 megapixels".into());
+        }
+    }
+    if options.screenshot_output == 0 || options.screenshot_output > options.extra_outputs.len() + 1
+        || (options.screenshot_output != 1 && options.screenshot.is_none()) {
+        return Err("invalid screenshot output index or missing screenshot path".into());
+    }
     Ok(Command::Run(options))
 }
 
@@ -269,6 +299,17 @@ mod tests {
             assert!(parse_args(&["--test-drm-multi", "/dev/dri/card1", invalid]).is_err());
         }
         assert!(parse_args(&["--verify-vkms-multi", "/dev/dri/card1", "Virtual-1,Virtual-2", "--spawn"]).is_err());
+    }
+
+    #[test]
+    fn virtual_outputs_require_cpu_headless_and_valid_rates() {
+        let args = ["--backend", "headless", "--headless-output", "800x600@144000", "--headless-output", "640x480@59940"];
+        assert_eq!(run(&args).unwrap().extra_outputs, vec![((800,600),144000),((640,480),59940)]);
+        assert!(run(&["--headless-output", "800x600@144000"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-output", "800x600@0"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--headless-output", "800x600@60000"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-output", "16384x16384@60000"]).is_err());
+        assert!(run(&["--screenshot-output", "2"]).is_err());
     }
 
     #[test]

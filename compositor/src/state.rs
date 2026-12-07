@@ -16,7 +16,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle,
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Clock, Logical, Monotonic, Rectangle},
@@ -116,6 +116,8 @@ pub struct State {
 
     // Window model
     pub output: Output,
+    pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
+    pub primary_lock_epoch: Option<u64>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
@@ -197,6 +199,7 @@ pub struct InitParams {
     pub loop_signal: LoopSignal,
     pub backend: Backend,
     pub output: Output,
+    pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
     pub config: Config,
     pub socket: Option<String>,
 }
@@ -209,6 +212,7 @@ impl State {
             loop_signal,
             backend,
             output,
+            extra_outputs,
             config,
             socket,
         } = params;
@@ -306,6 +310,10 @@ impl State {
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
+        for extra in &extra_outputs {
+            let _global = extra.output.create_global::<Self>(&dh);
+            space.map_output(&extra.output, extra.output.current_location());
+        }
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
         info!(socket = ?socket_name, "listening");
@@ -319,6 +327,8 @@ impl State {
             backend,
             config,
             output,
+            extra_outputs,
+            primary_lock_epoch: None,
             space,
             stack: Stack::default(),
             workspace_subscribers: Vec::new(),
@@ -360,11 +370,35 @@ impl State {
         })
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
+    }
+
+    pub fn mark_virtual_dirty(&mut self) {
+        if self.needs_redraw {
+            for extra in &mut self.extra_outputs { extra.dirty = true; }
+        }
+    }
+
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
         self.popups.cleanup();
-        layer_map_for_output(&self.output).cleanup();
+        let mut lock_surface_removed = false;
+        if self.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+            self.lock_surface = None;
+            lock_surface_removed = true;
+        }
+        for extra in &mut self.extra_outputs {
+            if extra.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+                extra.lock_surface = None;
+                extra.dirty = true;
+                lock_surface_removed = true;
+            }
+        }
+        if lock_surface_removed { self.needs_redraw = true; self.update_focus(); self.refresh_workspace_pointer(); }
+        for output in self.outputs() { layer_map_for_output(output).cleanup(); }
+        self.mark_virtual_dirty();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));
