@@ -461,7 +461,7 @@ Item {
             compare(opened,"");
             verify(!stale.run());
             verify(launcher.actions[0].run());
-            finishScoped({ok:true,value:{rows:[{...row,root:"/tmp"}],limited:false,skipped:0,failedRoots:0}});
+            finishScoped({ok:true,value:{rows:[Object.assign({}, row, {root:"/tmp"})],limited:false,skipped:0,failedRoots:0}});
             compare(launcher.scopedRows.length,0);
             verify(launcher.actions[0].run());
             model.page="controls";
