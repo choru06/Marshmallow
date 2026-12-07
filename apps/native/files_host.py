@@ -87,7 +87,7 @@ class FilesHost(AppHost):
 
     @Slot(bool)
     def setGridMode(self, grid):
-        if not self._closed and grid != self._tab.grid:
+        if not self._closed and not self.tabRestoreBusy and grid != self._tab.grid:
             self._tab.grid = grid
             self.viewChanged.emit()
 
@@ -129,6 +129,10 @@ class FilesHost(AppHost):
     @Property(bool, notify=tabsChanged)
     def canReopenTab(self):
         return bool(self._tabs.reopen_path)
+
+    @Property(bool, notify=busyChanged)
+    def tabRestoreBusy(self):
+        return self.busy and self._action == 'reopen-tab'
 
     @Property(str, notify=tabRestoreMessageChanged)
     def tabRestoreMessage(self):
@@ -336,6 +340,10 @@ class FilesHost(AppHost):
 
     @Slot(str, bool)
     def filterFiles(self, query, hidden):
+        # A pending restore will replace the active tab. Do not let edits
+        # made against the old tab be lost or applied to the restored one.
+        if self._closed or self.tabRestoreBusy:
+            return
         query = query[:256]
         if (query, hidden) != (self._tab.query, self._tab.hidden):
             self._tab.query, self._tab.hidden = query, hidden

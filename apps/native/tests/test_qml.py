@@ -233,6 +233,71 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(button.property("text"), "탭 복원")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_reopen_blocks_edits_until_scan_settles(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files import scan_directory
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            folder = path / "작업"
+            folder.mkdir()
+            (folder / "scene.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(folder))
+            settled()
+            self.host.filterFiles("scene", True)
+            self.host.setGridMode(True)
+            self.assertTrue(self.host.closeTab())
+            entered, release = Event(), Event()
+
+            def delayed_scan(target):
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("test scan was not released")
+                return scan_directory(target)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed_scan):
+                try:
+                    self.assertTrue(self.host.reopenTab())
+                    self.assertTrue(entered.wait(2))
+                    QTest.qWait(30)
+                    self.assertTrue(self.host.tabRestoreBusy)
+                    self.assertEqual(self.host.currentPath, tmp)
+                    for name in ("filesSearch", "filesHidden", "filesViewMode", "filesReopenTab"):
+                        self.assertFalse(self.item(name).property("enabled"), name)
+                    self.assertFalse(self.host.reopenTab())
+                    self.assertFalse(self.host.newTab())
+                    self.host.filterFiles("must not replace either query", True)
+                    self.host.setGridMode(True)
+                    self.assertEqual(self.host.searchQuery, "")
+                    self.assertFalse(self.host.showHidden)
+                    self.assertFalse(self.host.gridMode)
+                finally:
+                    release.set()
+                settled()
+            self.assertFalse(self.host.tabRestoreBusy)
+            self.assertEqual(self.host.currentPath, str(folder))
+            self.assertEqual(self.host.searchQuery, "scene")
+            self.assertTrue(self.host.showHidden)
+            self.assertTrue(self.host.gridMode)
+            self.assertTrue(self.item("filesSearch").property("enabled"))
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.searchQuery, "")
+            self.assertFalse(self.host.gridMode)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:

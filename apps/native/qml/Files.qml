@@ -182,7 +182,7 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !previewDialog.visible && !root.host.tabRestoreBusy
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
     Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
@@ -190,9 +190,9 @@ MallowWindow {
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
-    Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
-    Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
-    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canChangeTabs && root.host.canReopenTab; onActivated: root.host.reopenTab() }
+    Shortcut { sequence: "Ctrl+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
+    Shortcut { sequence: "Ctrl+W"; autoRepeat: false; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; autoRepeat: false; enabled: root.canChangeTabs && root.host.canReopenTab; onActivated: root.host.reopenTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(-1) }
 
@@ -356,6 +356,7 @@ MallowWindow {
                 Accessible.name: qsTr("이 폴더의 이름 검색")
                 Layout.fillWidth: true
                 maximumLength: 256
+                enabled: !root.host.tabRestoreBusy
                 onTextEdited: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
                 onInputMethodComposingChanged: if (!root.restoringTab && !inputMethodComposing) root.host.filterFiles(text, hiddenSwitch.checked)
                 Keys.onEscapePressed: event => {
@@ -370,6 +371,7 @@ MallowWindow {
                 theme: root.theme
                 text: root.gridMode ? qsTr("목록") : qsTr("격자")
                 Accessible.name: root.gridMode ? qsTr("목록 보기로 전환") : qsTr("격자 보기로 전환")
+                enabled: !root.host.tabRestoreBusy
                 onClicked: root.host.setGridMode(!root.gridMode)
             }
         }
@@ -378,6 +380,7 @@ MallowWindow {
             objectName: "filesHidden"
             theme: root.theme
             text: qsTr("숨김 파일 표시")
+            enabled: !root.host.tabRestoreBusy
             Layout.fillWidth: true
             onToggled: if (!root.restoringTab) root.host.filterFiles(searchField.text, checked)
         }
