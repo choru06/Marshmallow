@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit, bounded app-ID-only snapshot; never execute data from disk.
-use std::{fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
-    path::Path, sync::atomic::{AtomicU64, Ordering}};
+use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{Duration, Instant}};
 use serde::Deserialize;
 use crate::wm::{geometry::{snap_rect, SizeLimits, SnapSide, SnapZone}, snap_assist::{overlaps, Rect}, stack::WORKSPACE_COUNT};
 
@@ -15,8 +15,52 @@ pub struct Member { pub app_id:String, pub side:SnapSide }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot { pub workspace:u8, pub members:Vec<Member> }
 
-fn valid_id(id:&str)->bool {
+pub(crate) fn valid_id(id:&str)->bool {
     !id.is_empty() && id.len()<=MAX_ID && id.trim()==id && !id.chars().any(char::is_control)
+}
+pub fn valid_profile_name(name:&str)->bool {
+    !name.is_empty() && name.len()<=32
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b==b'-' || b==b'_')
+}
+
+/// Separate files, retaining compatibility with the original unnamed slot.
+pub fn profile_path(legacy:&Path,name:&str)->Option<PathBuf> {
+    valid_profile_name(name).then(|| legacy.with_file_name(format!("snap-group-session-{name}.toml")))
+}
+
+const LAUNCH_COOLDOWN:Duration=Duration::from_secs(30);
+#[derive(Default)]
+pub struct LaunchThrottle {
+    attempts:BTreeMap<String,Instant>,
+}
+impl LaunchThrottle {
+    pub fn ready(&self, plan:&[(String,Vec<String>)], now:Instant)->bool {
+        plan.iter().all(|(id,_)| self.attempts.get(id)
+            .map_or(true, |last| now.saturating_duration_since(*last)>=LAUNCH_COOLDOWN))
+    }
+    pub fn record(&mut self, plan:&[(String,Vec<String>)], now:Instant) {
+        self.attempts.retain(|_,last| now.saturating_duration_since(*last)<LAUNCH_COOLDOWN);
+        for (id,_) in plan { self.attempts.insert(id.clone(),now); }
+    }
+}
+
+/// Resolve only missing apps. The snapshot provides IDs, never argv. A
+/// missing allowlist entry or ambiguous existing ID rejects the whole plan.
+pub fn launch_plan(snapshot:&Snapshot, existing:&[String], allowed:&BTreeMap<String,Vec<String>>)
+    -> Result<Vec<(String,Vec<String>)>> {
+    let mut plan=Vec::new();
+    for member in &snapshot.members {
+        match existing.iter().filter(|id| *id==&member.app_id).count() {
+            0=>{
+                let argv=allowed.get(&member.app_id).filter(|argv| !argv.is_empty())
+                    .ok_or("missing app is not explicitly allowed for this profile")?;
+                plan.push((member.app_id.clone(),argv.clone()));
+            },
+            1=>{},
+            _=>return Err("ambiguous existing app id".into()),
+        }
+    }
+    Ok(plan)
 }
 fn hex(id:&str)->String { id.as_bytes().iter().map(|b|format!("{b:02x}")).collect() }
 fn unhex(s:&str)->Option<String> {
@@ -147,6 +191,42 @@ mod tests {
         Snapshot::new(3,vec![Member{app_id:"org.blender.Blender".into(),side:SnapSide::Left},
             Member{app_id:"한글-app".into(),side:SnapSide::Zone(SnapZone::new([5000,0,10000,10000]).unwrap())}]).unwrap()
     }
+    #[test]
+    fn named_paths_cannot_escape_or_overwrite_the_legacy_slot() {
+        let base=Path::new("/home/test/.config/marshmallow/snap-group-session.toml");
+        assert_eq!(profile_path(base,"creative").unwrap(),base.with_file_name("snap-group-session-creative.toml"));
+        assert_ne!(profile_path(base,"creative"),profile_path(base,"dev"));
+        for name in ["","../dev","/tmp/x","a/b","a.b","대화","UPPER"] {
+            assert!(profile_path(base,name).is_none());
+        }
+    }
+
+    #[test]
+    fn launch_plan_uses_only_profile_allowlist_and_never_relaunches_open_apps() {
+        let snapshot=sample();
+        let mut allowed=BTreeMap::new();
+        allowed.insert("org.blender.Blender".into(),vec!["blender".into()]);
+        assert!(launch_plan(&snapshot,&[],&allowed).is_err());
+        assert_eq!(launch_plan(&snapshot,&["한글-app".into()],&allowed).unwrap(),
+            vec![("org.blender.Blender".into(),vec!["blender".into()])]);
+        assert!(launch_plan(&snapshot,&["한글-app".into(),"한글-app".into()],&allowed).is_err());
+        assert!(launch_plan(&snapshot,&["한글-app".into(),"org.blender.Blender".into()],&allowed).unwrap().is_empty());
+    }
+
+    #[test]
+    fn launch_throttle_blocks_repeat_across_profiles_until_cooldown() {
+        let mut throttle=LaunchThrottle::default();
+        let start=Instant::now();
+        let plan=vec![("app".into(),vec!["one".into()])];
+        let other=vec![("app".into(),vec!["two".into()])];
+        assert!(throttle.ready(&plan,start));
+        throttle.record(&plan,start);
+        assert!(!throttle.ready(&other,start+Duration::from_secs(29)));
+        assert!(throttle.ready(&other,start+LAUNCH_COOLDOWN));
+        throttle.record(&other,start+LAUNCH_COOLDOWN);
+        assert!(!throttle.ready(&plan,start+LAUNCH_COOLDOWN));
+    }
+
     #[test]
     fn roundtrip_unicode_and_custom_region() {
         let s=sample();

@@ -27,6 +27,8 @@ auto_snap_assist = false
 # Opt in to one manually saved snap group (app IDs and relative areas only).
 # Super+Alt+Shift+S saves; Super+Alt+Shift+R restores in the saved workspace.
 snap_group_session = false
+# Optional named slots (max 16). Declare before TOML tables.
+# snap_group_profiles = ["creative", "dev"]
 # Snap groups form when accepting a snap-assist candidate.
 # Super+Alt+G cycles groups; Super+Alt+M minimizes a group;
 # Super+Alt+R restores the last group batch; Super+Alt+Shift+G dissolves a group.
@@ -72,3 +74,17 @@ action = "quit"
 # Manual snap grouping: Super+Alt+J groups adjacent ungrouped snapped windows.
 # Super+Alt+Shift+1..9 moves the focused group to another workspace.
 # Action names: snap-group-create, snap-group-move-to-workspace-1..9.
+
+# Named profile example (uncomment the corresponding top-level profile list):
+# [snap_group_launch.creative]
+# "org.blender.Blender" = ["blender"]
+# "org.kde.krita" = ["krita"]
+# [[binding]]
+# keys = "Super+Ctrl+F1"
+# action = "snap-group-save-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F2"
+# action = "snap-group-launch-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F3"
+# action = "snap-group-restore-profile-creative"
