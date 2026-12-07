@@ -57,6 +57,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_files_batch_copy.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_folder_copy.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_project_copy_integration.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_copy_selection.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_files_copy_plan_integration.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_transfer.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_integration.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_operation_tabs.py -v
