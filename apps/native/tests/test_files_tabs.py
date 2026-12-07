@@ -120,3 +120,17 @@ class BrowserTabsTests(unittest.TestCase):
             self.assertEqual(self.tabs.reopen_path, '/' + str(i))
             self.assertTrue(self.tabs.reopen(snapshot('/' + str(i))))
         self.assertEqual(len(self.tabs._closed_tabs), 1)
+
+    def test_discard_unavailable_tab_keeps_older_history(self):
+        self.tabs.new()
+        self.tabs.active.commit(snapshot('/older'), 'open')
+        self.tabs.close_current()
+        self.tabs.new()
+        self.tabs.active.commit(snapshot('/missing'), 'open')
+        self.tabs.close_current()
+        current = self.tabs.active
+        self.assertTrue(self.tabs.discard_closed())
+        self.assertIs(self.tabs.active, current)
+        self.assertEqual(self.tabs.reopen_path, '/older')
+        self.assertTrue(self.tabs.reopen(snapshot('/older')))
+        self.assertFalse(self.tabs.discard_closed())

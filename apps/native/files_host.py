@@ -37,6 +37,7 @@ class FilesHost(AppHost):
         self._open_target = ''
         self._open_message = ''
         self._tab_restore_message = ''
+        self._tab_restore_failed = False
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -133,10 +134,25 @@ class FilesHost(AppHost):
     def tabRestoreMessage(self):
         return self._tab_restore_message
 
-    def _set_tab_restore_message(self, message):
-        if message != self._tab_restore_message:
+    @Property(bool, notify=tabRestoreMessageChanged)
+    def tabRestoreFailed(self):
+        return self._tab_restore_failed
+
+    def _set_tab_restore_message(self, message, failed=False):
+        if (message, failed) != (self._tab_restore_message, self._tab_restore_failed):
             self._tab_restore_message = message
+            self._tab_restore_failed = failed
             self.tabRestoreMessageChanged.emit()
+
+    @Slot(result=bool)
+    def discardFailedTab(self):
+        if not self._can_change_tabs() or not self._tab_restore_failed:
+            return False
+        if not self._tabs.discard_closed():
+            return False
+        self._set_tab_restore_message('복원 기록에서 제외했습니다.')
+        self.tabsChanged.emit()
+        return True
 
     @Slot(result=bool)
     def reopenTab(self):
@@ -266,7 +282,7 @@ class FilesHost(AppHost):
                 if not self._tabs.reopen(future.result()):
                     raise ValueError('closed folder path changed')
             except (OSError, ValueError, RuntimeError):
-                self._set_tab_restore_message('탭을 복원하지 못했습니다. 폴더 위치와 접근 권한을 확인하세요.')
+                self._set_tab_restore_message('탭을 복원하지 못했습니다. 폴더 위치와 접근 권한을 확인하세요.', failed=True)
             else:
                 self._set_open_message('')
                 self._activate_tab()

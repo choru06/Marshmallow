@@ -382,10 +382,29 @@ MallowWindow {
         MallowLabel {
             theme: root.theme
             objectName: "filesError"
-            visible: text.length > 0
-            text: root.host.tabRestoreMessage || root.host.error
+            visible: root.host.error.length > 0
+            text: root.host.error
             Accessible.role: Accessible.AlertMessage
             Layout.fillWidth: true
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.host.tabRestoreMessage.length > 0
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.tabRestoreMessage
+                Accessible.role: Accessible.AlertMessage
+            }
+            MallowButton {
+                objectName: "filesDiscardFailedTab"
+                theme: root.theme
+                visible: root.host.tabRestoreFailed
+                enabled: root.canChangeTabs && root.host.tabRestoreFailed
+                text: qsTr("건너뛰기")
+                Accessible.name: qsTr("복원에 실패한 탭 기록만 제외")
+                onClicked: root.host.discardFailedTab()
+            }
         }
         RowLayout {
             Layout.fillWidth: true

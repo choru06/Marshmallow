@@ -102,6 +102,12 @@ class BrowserTabs:
             return ''
         return self._closed_tabs[-1].path
 
+    def discard_closed(self):
+        if not self._closed_tabs:
+            return False
+        self._closed_tabs.pop()
+        return True
+
     def reopen(self, snapshot):
         path = self.reopen_path
         if not path or snapshot['path'] != path:
