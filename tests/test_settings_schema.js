@@ -432,4 +432,22 @@ rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {lockPro
 for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(schema.preset(id) || {}, "lockProvider"), false);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
+// Oversized arrays must preserve first occurrence, validation, and output limits.
+const oversizedOptions = Array(2000).fill("invalid").concat(Array(2000).fill("clock"),
+    ["__proto__", "memo", "constructor", "clock", "timer"]);
+equal(schema.unique(oversizedOptions, ["clock", "memo", "timer", "__proto__", "constructor"]),
+    ["clock", "__proto__", "memo", "constructor", "timer"]);
+const oversizedFavorites = ["constructor", "invalid ", "constructor", "a--b",
+    ...Array.from({length: 2000}, (_, i) => "theme-" + i)];
+equal(schema.normalize({favoriteThemes: oversizedFavorites}).favoriteThemes,
+    ["constructor", ...Array.from({length: 31}, (_, i) => "theme-" + i)]);
+for (const length of [63, 64, 65, 1000]) {
+    const input = Array(length).fill("bad value");
+    input[length - 3] = "moon-pearl";
+    input[length - 2] = "moon-pearl";
+    input[length - 1] = "future-theme";
+    equal(schema.favoriteIds(input), ["moon-pearl", "future-theme"]);
+    equal(schema.unique(input, ["moon-pearl", "future-theme"]), ["moon-pearl", "future-theme"]);
+}
+
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

@@ -121,8 +121,18 @@ function normalizePatch(values) {
     return result;
 }
 function unique(values, allowed) {
-    return values.filter(function (value, index) {
-        return typeof value === "string" && allowed.indexOf(value) >= 0 && values.indexOf(value) === index;
+    // Common settings contain only a handful of options. Avoid allocating a
+    // lookup for them; larger imported arrays must not repeatedly scan prefixes.
+    if (values.length <= 64) {
+        return values.filter(function (value, index) {
+            return typeof value === "string" && allowed.indexOf(value) >= 0 && values.indexOf(value) === index;
+        });
+    }
+    var seen = Object.create(null);
+    return values.filter(function (value) {
+        if (typeof value !== "string" || allowed.indexOf(value) < 0 || seen[value]) return false;
+        seen[value] = true;
+        return true;
     });
 }
 function isLegacyWidgetOrder(order) {
@@ -202,10 +212,24 @@ function surfaceOverrides(value) {
     return result;
 }
 function favoriteIds(values) {
-    return Array.isArray(values) ? values.filter(function (id, index) {
-        return typeof id === "string" && id.length <= 80 && id.trim() === id
-            && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
-    }).slice(0, 32) : [];
+    if (!Array.isArray(values)) return [];
+    if (values.length <= 64) {
+        return values.filter(function (id, index) {
+            return typeof id === "string" && id.length <= 80 && id.trim() === id
+                && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && values.indexOf(id) === index;
+        }).slice(0, 32);
+    }
+    // The persisted contract retains only the first 32 distinct valid IDs.
+    // Once full, neither validation nor deduplication of the tail is needed.
+    var seen = Object.create(null), result = [];
+    for (var index = 0; index < values.length && result.length < 32; ++index) {
+        var id = values[index];
+        if (typeof id !== "string" || id.length > 80 || seen[id] || id.trim() !== id
+                || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) continue;
+        seen[id] = true;
+        result.push(id);
+    }
+    return result;
 }
 function isNightHour(hour, start, end) {
     if (start === end) return false;
