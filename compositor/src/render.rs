@@ -481,6 +481,36 @@ mod tests {
     }
 
     #[test]
+    fn strip_drag_marker_and_ghost_use_separate_damage_ids_at_fractional_scales() {
+        use crate::wm::geometry::{strip_drag_preview, strip_drop_target, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
+        let area = Rectangle::new((-40, 20).into(), (1001, 601).into());
+        let limits = [SizeLimits::default(); 4];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 4], 0, 2, 0).unwrap();
+        let target = strip_drop_target(&sides, area.size.w, 0, 1200.0).unwrap();
+        let preview = strip_drag_preview(area, &sides, 0, target, -300, 900.0).unwrap();
+        let marker = preview.marker.unwrap();
+        let ghost_paint = PreviewPaint::default();
+        let marker_paint = PreviewPaint::default();
+        assert!(ghost_paint.ids.iter().all(|id| !marker_paint.ids.contains(id)));
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = Scale::from(factor);
+            let physical_area = preview_physical_rect(area, scale);
+            for rect in [marker, preview.ghost] {
+                let physical = preview_physical_rect(rect, scale);
+                assert!(physical.loc.x >= physical_area.loc.x && physical.loc.y >= physical_area.loc.y);
+                assert!(physical.loc.x + physical.size.w <= physical_area.loc.x + physical_area.size.w);
+                assert!(physical.loc.y + physical.size.h <= physical_area.loc.y + physical_area.size.h);
+                let pieces = preview_pieces(rect);
+                let sum: i32 = pieces.iter().map(|(r, _)| {
+                    let p = preview_physical_rect(*r, scale);
+                    p.size.w * p.size.h
+                }).sum();
+                assert_eq!(sum, physical.size.w * physical.size.h);
+            }
+        }
+    }
+
+    #[test]
     fn preview_pieces_partition_target_without_overlap() {
         let rect = Rectangle::new((19, 41).into(), (501, 351).into());
         let pieces = preview_pieces(rect);

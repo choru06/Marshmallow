@@ -1107,7 +1107,7 @@ pub fn strip_drag_preview(area: Rectangle<i32, Logical>, sides: &[SnapSide], sou
     let right = left + i64::from(area.size.w);
     i32::try_from(right).ok()?;
     i32::try_from(i64::from(area.loc.y) + i64::from(area.size.h)).ok()?;
-    // center is output-local, prior to the temporary scroll translation.
+    // The dragged center is output-local in visual (pointer) coordinates.
     let ghost_left = (center - f64::from(tile.size.w) / 2.0).round();
     let ghost_right = ghost_left + f64::from(tile.size.w);
     let x = (ghost_left + left as f64).max(left as f64).min(right as f64) as i64;
@@ -1718,8 +1718,10 @@ mod tests {
         let limits = [SizeLimits::default(); 4];
         let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
         let sides = viewport_strip_plan(area, &limits, &weights, 1, 2, 200).unwrap();
-        let right = strip_drag_preview(area, &sides, 1, 2, -200, 800.0).unwrap();
-        assert_eq!(right.ghost, rect(510, 20, 450, 600));
+        let target = strip_drop_target(&sides, 1000, 1, 950.0 + 300.0).unwrap();
+        assert_eq!(target, 2);
+        let right = strip_drag_preview(area, &sides, 1, target, -300, 950.0).unwrap();
+        assert_eq!(right.ghost, rect(660, 20, 300, 600));
         assert_eq!(right.marker, Some(rect(954, 32, 6, 576)));
         let left = strip_drag_preview(area, &sides, 1, 0, 200, 100.0).unwrap();
         assert_eq!(left.ghost, rect(-40, 20, 350, 600));
@@ -1738,8 +1740,8 @@ mod tests {
         let weights = [DEFAULT_VIEWPORT_WEIGHT; 4];
         let sides = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
         for offset in [-200, -300, -400, -500] {
-            let target = strip_drop_target(&sides, 1000, 0, 1000.0 - f64::from(offset)).unwrap();
-            assert_eq!(target, 1 + usize::from(offset <= -300));
+            let target = strip_drop_target(&sides, 1000, 0, 800.0 - f64::from(offset)).unwrap();
+            assert_eq!(target, 1 + usize::from(offset <= -500));
             let preview = strip_drag_preview(area, &sides, 0, target, offset, 800.0).unwrap();
             let gap = (target as i32 + 1) * 500 + offset;
             assert_eq!(preview.marker.unwrap().loc.x, (gap - 3).clamp(0, 994));
