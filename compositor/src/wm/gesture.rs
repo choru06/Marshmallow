@@ -13,6 +13,9 @@ pub struct ViewportSwipe {
     width: f64,
     previous: u8,
     next: u8,
+    left_bound: f64,
+    right_bound: f64,
+    strip: bool,
     dx: f64,
     dy: f64,
     velocity: f64,
@@ -26,8 +29,38 @@ impl ViewportSwipe {
             || previous > 15 || next > 15 || u16::from(previous) + u16::from(next) > 15
             || width.checked_mul(i32::from(previous.max(next))).is_none()
         { return None; }
-        Some(Self { device, width: f64::from(width), previous, next, dx: 0.0, dy: 0.0,
+        Some(Self { device, width: f64::from(width), previous, next,
+            left_bound: f64::from(width) * f64::from(next),
+            right_bound: f64::from(width) * f64::from(previous),
+            strip: false, dx: 0.0, dy: 0.0,
             velocity: 0.0, last_time: time, axis: AxisLock::Pending })
+    }
+
+    /// Exact pixel bounds rather than a page count. Positive displacement
+    /// reveals content to the left; negative reveals content to the right.
+    pub fn new_strip(device: String, width: i32, previous: i32, next: i32, time: u32) -> Option<Self> {
+        if width <= 0 || previous < 0 || next < 0 || previous.checked_add(next)? == 0 {
+            return None;
+        }
+        Some(Self { device, width: f64::from(width), previous: 0, next: 0,
+            left_bound: f64::from(next), right_bound: f64::from(previous),
+            strip: true, dx: 0.0, dy: 0.0, velocity: 0.0, last_time: time, axis: AxisLock::Pending })
+    }
+
+    pub fn is_strip(&self) -> bool { self.strip }
+
+    /// Release prediction in logical pixels, bounded by the actual strip.
+    /// Reuse the same velocity filter as page gestures; a stopped or
+    /// reversed finger cannot add momentum in the previous direction.
+    pub fn strip_release(&self, cancelled: bool, time: u32) -> Option<i32> {
+        if !self.strip || cancelled || self.axis != AxisLock::Horizontal { return None; }
+        let dx = self.displacement();
+        if dx.abs() < 12.0_f64.min(self.width * 0.25) { return None; }
+        let recent = time.wrapping_sub(self.last_time) <= 100;
+        let momentum = if recent && self.velocity.abs() >= 0.65 && self.velocity.signum() == dx.signum() {
+            (self.velocity * 120.0).clamp(-self.width, self.width)
+        } else { 0.0 };
+        Some((dx + momentum).clamp(-self.left_bound, self.right_bound).round() as i32)
     }
 
     pub fn owns_device(&self, device: &str) -> bool { self.device == device }
@@ -35,10 +68,10 @@ impl ViewportSwipe {
     pub fn update(&mut self, dx: f64, dy: f64, time: u32) {
         if !dx.is_finite() || !dy.is_finite() || self.axis == AxisLock::Rejected { return; }
         // Keep accumulation bounded even for synthetic or malformed input.
-        let bound = self.width * f64::from(self.previous.max(self.next));
+        let bound = self.left_bound.max(self.right_bound).max(self.width.min(40.0));
         let dx = dx.clamp(-bound, bound);
-        let min = -self.width * f64::from(self.next);
-        let max = self.width * f64::from(self.previous);
+        let min = -self.left_bound;
+        let max = self.right_bound;
         // Saturate the displacement itself rather than retaining invisible
         // overscroll debt. Reversing at an edge moves immediately.
         self.dx = if self.axis == AxisLock::Horizontal {
@@ -72,8 +105,8 @@ impl ViewportSwipe {
 
     fn displacement(&self) -> f64 {
         if self.axis != AxisLock::Horizontal { return 0.0; }
-        let min = -self.width * f64::from(self.next);
-        let max = self.width * f64::from(self.previous);
+        let min = -self.left_bound;
+        let max = self.right_bound;
         self.dx.clamp(min, max)
     }
 
@@ -83,7 +116,7 @@ impl ViewportSwipe {
     /// A recent same-direction flick predicts up to one extra page of
     /// travel; stale velocity and reversal never add momentum.
     pub fn target(&self, cancelled: bool, time: u32) -> Option<i8> {
-        if cancelled || self.axis != AxisLock::Horizontal { return None; }
+        if self.strip || cancelled || self.axis != AxisLock::Horizontal { return None; }
         let dx = self.displacement();
         if dx == 0.0 { return None; }
         let threshold = (self.width * 0.2).clamp(48.0, 160.0).min(self.width * 0.5);
@@ -104,6 +137,38 @@ impl ViewportSwipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_swipe_has_exact_pixel_bounds_and_velocity_projection() {
+        let mut swipe = ViewportSwipe::new_strip("strip".into(), 1000, 237, 1683, u32::MAX - 9).unwrap();
+        assert!(swipe.is_strip());
+        swipe.update(-350.0, 2.0, 10);
+        assert_eq!(swipe.offset(), -350);
+        assert_eq!(swipe.strip_release(false, 20), Some(-662));
+        assert_eq!(swipe.strip_release(false, 150), Some(-350));
+        assert_eq!(swipe.target(false, 20), None);
+        swipe.update(-5000.0, 0.0, 30);
+        assert_eq!(swipe.offset(), -1683);
+        swipe.update(20.0, 0.0, 50);
+        assert_eq!(swipe.offset(), -1663);
+        assert_eq!(swipe.strip_release(false, 50), Some(-1663));
+        assert_eq!(swipe.strip_release(true, 50), None);
+        swipe.update(5000.0, 0.0, 70);
+        assert_eq!(swipe.offset(), 237);
+        assert_eq!(swipe.strip_release(false, 70), Some(237));
+        assert!(ViewportSwipe::new_strip("strip".into(), 1000, 0, 0, 0).is_none());
+        assert!(ViewportSwipe::new_strip("strip".into(), 1000, i32::MAX, 1, 0).is_none());
+    }
+
+    #[test]
+    fn strip_swipe_rejects_vertical_and_tiny_motions() {
+        for (dx, dy) in [(1.0, 1.0), (10.0, 40.0), (50.0, 50.0)] {
+            let mut swipe = ViewportSwipe::new_strip("strip".into(), 1000, 200, 300, 0).unwrap();
+            swipe.update(dx, dy, 20);
+            assert_eq!(swipe.offset(), 0);
+            assert_eq!(swipe.strip_release(false, 20), None);
+        }
+    }
 
     #[test]
     fn reversing_or_stopping_discards_momentum_and_small_outputs_remain_navigable() {
