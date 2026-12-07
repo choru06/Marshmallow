@@ -673,3 +673,27 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
+
+test('window search skips unused title conversions and caches needed conversions per row', () => {
+    const row = {id:'1', title:'Blender 캐릭터 리깅 장면', appId:'blender', icon:'blender'};
+    const originalInitials = logic.initials, originalKeyboard = logic.keyboardText;
+    let initialCalls = 0, keyboardCalls = [];
+    logic.initials = function(value) {
+        if (value === row.title.toLowerCase()) initialCalls++;
+        return originalInitials(value);
+    };
+    logic.keyboardText = function(value) { keyboardCalls.push(value); return originalKeyboard(value); };
+    try {
+        assert.equal(logic.matchesWindow(row,'blender'),true);
+        assert.equal(initialCalls,0);
+        assert.deepEqual(keyboardCalls,[]);
+        assert.equal(logic.matchesWindow(row,'ㅋㄹㅌ ㄹㄱ'),true);
+        assert.equal(initialCalls,1);
+        assert.equal(keyboardCalls.filter(word => ['blender','캐릭터','리깅','장면'].includes(word)).length,0);
+        keyboardCalls = [];
+        assert.equal(logic.matchesWindow(row,'zoflrxj flrld'),true);
+        for (const word of ['blender','캐릭터','리깅','장면'])
+            assert.equal(keyboardCalls.filter(value => value === word).length,1,word);
+        assert.equal(logic.matchesWindow(row,'캐릭터리깅'),true);
+    } finally { logic.initials = originalInitials; logic.keyboardText = originalKeyboard; }
+});
