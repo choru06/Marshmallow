@@ -45,6 +45,9 @@ MallowWindow {
     onWidePlacesChanged: if (widePlaces) placesOpen = false
     property string copyStatus: ""
     readonly property string selectedPath: listing.currentItem ? listing.currentItem.modelData.path : ""
+    readonly property string copyTargetPath: selectedPath || host.currentPath
+    readonly property bool canCopyPath: copyTargetPath.length > 0 && !host.busy
+        && !previewDialog.visible && !showingCompactPlaces
     readonly property bool canPreview: listing.currentItem !== null && listing.currentItem !== undefined
         && !!listing.currentItem.modelData.previewKind && !host.busy && !host.previewBusy
     readonly property bool selectedFile: !!listing.currentItem
@@ -73,8 +76,9 @@ MallowWindow {
         if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
         else listing.positionViewAtBeginning()
     }
-    function copyPath() {
-        copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
+    function copyPath(path) {
+        // The preview supplies its own captured target, never a new selection.
+        copyStatus = host.copyEntryPath(path)
                    ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
         copyTimer.restart()
     }
@@ -94,7 +98,7 @@ MallowWindow {
         title: qsTr("빠른 미리보기")
         cancelText: qsTr("닫기")
         confirmationText: qsTr("경로 복사")
-        onAccepted: root.host.copyEntryPath(targetPath)
+        onAccepted: root.copyPath(targetPath)
         onClosed: {
             root.host.cancelPreview()
             if (root.visible) listing.forceActiveFocus()
@@ -189,6 +193,13 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: listing.activeFocus && root.canCopyPath
+            && !pathField.inputMethodComposing && !searchField.inputMethodComposing
+        autoRepeat: false
+        onActivated: root.copyPath(root.copyTargetPath)
+    }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
@@ -718,6 +729,7 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
+                objectName: "filesCopyStatus"
                 text: root.copyStatus || qsTr("%1개 항목").arg(listing.count)
                 color: root.theme.muted
             }
@@ -733,8 +745,9 @@ MallowWindow {
                 theme: root.theme
                 text: qsTr("경로 복사")
                 Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
-                enabled: !root.host.busy && root.host.currentPath.length > 0
-                onClicked: root.copyPath()
+                Accessible.description: qsTr("목록에서 Ctrl+Shift+C")
+                enabled: root.canCopyPath
+                onClicked: root.copyPath(root.copyTargetPath)
             }
         }
     }
