@@ -89,7 +89,10 @@ MaterialSurface {
     // The same pressure clock that squashes the face also changes its lighting.
     // A lifted edge catches light; a compressed edge becomes a soft inner lip.
     // Keep semantic fills, plain controls, reduced motion and low-power modes exact.
-    readonly property bool tactileRimAllowed: animatePress && !pull.suppressed && visible && enabled
+    // A cancelled pointer suppresses that contact, not later mouse hover.
+    // After motion is re-enabled a fresh hover must work without a click.
+    readonly property bool tactileRimAllowed: animatePress
+        && (!pull.suppressed || (hovered && !visualPressed)) && visible && enabled
         && width >= 8 && height >= 8 && !strong && !selected && !keyboardFocus
         && theme.highContrast !== true && baseColor.a === 1 && color.a === 1
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"

@@ -148,8 +148,12 @@ Item {
             const rim = part(face, "pressTactileRim");
             const origin = button.mapToItem(root, 0, 0);
             compare(rim.visible, false);
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            theme.setOption("reducedMotion", false);
+            settleSettings();
             mouseMove(button, 40, 36);
-            tryVerify(() => face.rimLift > 0.9);
+            tryVerify(() => face.rimLift > 0.9, 2000, "hover lighting recovers without a new press");
             compare(rim.visible, true);
             pressButton();
             tryVerify(() => face.rimPress > 0.9);
