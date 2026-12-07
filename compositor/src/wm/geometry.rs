@@ -872,6 +872,8 @@ pub fn strip_swipe_target(sides: &[SnapSide], width: i32, source: usize, displac
     if source >= sides.len() || displacement == 0 { return None; }
     let maximum = i64::from(before) + i64::from(after);
     let projected = (i64::from(before) - i64::from(displacement)).clamp(0, maximum);
+    if displacement > 0 && projected == 0 { return Some((0, 0)); }
+    if displacement < 0 && projected == maximum { return Some((sides.len() - 1, i32::try_from(maximum).ok()?)); }
     let center = 2 * projected + i64::from(width);
     let (target, start, end, _) = sides.iter().enumerate().filter_map(|(index, side)| {
         if (displacement < 0 && index < source) || (displacement > 0 && index > source) { return None; }

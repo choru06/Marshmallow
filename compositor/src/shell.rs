@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -937,7 +937,7 @@ impl State {
     }
 
     fn can_swipe_viewport(&self) -> bool {
-        self.config.viewport_swipe && self.stack.viewport_enabled() && !self.stack.strip_enabled()
+        self.config.viewport_swipe && self.stack.viewport_enabled()
             && !self.auto_layout_dirty && self.can_toggle_auto_layout()
             && self.focused_window().is_some()
     }
@@ -951,8 +951,14 @@ impl State {
             return;
         }
         let Some((_, sides, _)) = self.viewport_focus_plan() else { return; };
-        let Some((previous, next)) = viewport_page_range(&sides) else { return; };
-        self.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(device, self.usable_area().size.w, previous, next, time);
+        let width = self.usable_area().size.w;
+        self.viewport_swipe = if self.stack.strip_enabled() {
+            let Some((previous, next)) = strip_scroll_bounds(&sides, width) else { return; };
+            crate::wm::gesture::ViewportSwipe::new_strip(device, width, previous, next, time)
+        } else {
+            let Some((previous, next)) = viewport_page_range(&sides) else { return; };
+            crate::wm::gesture::ViewportSwipe::new(device, width, previous, next, time)
+        };
     }
 
     pub fn update_viewport_swipe(&mut self, dx: f64, dy: f64, time: u32) {
@@ -973,13 +979,17 @@ impl State {
     pub fn end_viewport_swipe(&mut self, cancelled: bool, time: u32) {
         let offset = self.viewport_offset();
         let Some(swipe) = self.viewport_swipe.take() else { return; };
-        let valid = self.can_swipe_viewport();
+        let valid = self.can_swipe_viewport() && swipe.is_strip() == self.stack.strip_enabled();
         // The same offset becomes the initial settling animation. If the
         // page changes, focus_page_at adds the full old-to-new translation.
         self.viewport_slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
         self.viewport_slide_tick = std::time::Instant::now();
         if valid {
-            if let Some(delta) = swipe.target(cancelled, time) {
+            if swipe.is_strip() {
+                if let Some(displacement) = swipe.strip_release(cancelled, time) {
+                    self.settle_strip_swipe(displacement);
+                }
+            } else if let Some(delta) = swipe.target(cancelled, time) {
                 self.focus_page_at(delta);
             }
         } else {
@@ -987,6 +997,38 @@ impl State {
         }
         self.needs_redraw = true;
         self.refresh_workspace_pointer();
+    }
+
+    /// Commit the selected strip origin and focus in the same dispatch.
+    /// The old visual displacement plus the logical relocation gives the
+    /// first animation frame, including when focus does not change.
+    fn settle_strip_swipe(&mut self, displacement: i32) {
+        let Some((windows, sides, source)) = self.viewport_focus_plan() else { return; };
+        let area = self.usable_area();
+        let Some((target, scroll)) = strip_swipe_target(&sides, area.size.w, source, displacement) else { return; };
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
+        // Revalidate the current topology and size hints before committing.
+        if viewport_strip_plan(area, &limits, &weights, source, self.stack.viewport_columns(),
+            strip_scroll_origin(sides.first().copied())).as_deref() != Some(sides.as_slice()) { return; }
+        let Some(plan) = viewport_strip_plan(area, &limits, &weights, target, self.stack.viewport_columns(), scroll) else { return; };
+        let shift = if plan == sides { 0 } else {
+            let Some(shift) = viewport_translation(&sides, &plan, area.size.w) else { return; };
+            shift
+        };
+        let initial = self.viewport_offset().checked_add(shift).unwrap_or(0);
+        self.activate_window(&windows[target]);
+        // All geometry was validated above; no event dispatch happens
+        // between activation and applying these placements.
+        let mut changed = false;
+        for (window, side) in windows.into_iter().zip(plan) {
+            changed |= self.apply_snap(&window, side, None, false);
+        }
+        self.auto_layout_dirty = false;
+        self.viewport_slide_requested = false;
+        self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
+        self.viewport_slide_tick = std::time::Instant::now();
+        if changed { self.sync_space(); }
     }
 
     pub fn abort_viewport_swipe(&mut self) {
@@ -1013,7 +1055,7 @@ impl State {
         let now = std::time::Instant::now();
         let delta = now.saturating_duration_since(self.viewport_slide_tick);
         self.viewport_slide_tick = now;
-        if self.viewport_swipe.is_some() && !self.can_swipe_viewport() {
+        if self.viewport_swipe.as_ref().is_some_and(|swipe| !self.can_swipe_viewport() || swipe.is_strip() != self.stack.strip_enabled()) {
             self.cancel_viewport_slide();
             self.refresh_workspace_pointer();
             return;
