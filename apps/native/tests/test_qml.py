@@ -772,9 +772,27 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(writer.write(image))
             with self.assertRaisesRegex(ValueError, "image dimensions"):
                 load_preview(str(progressive), file_identity(progressive.stat()))
-            oversized = path / "oversized.png"
-            self.assertTrue(image.save(str(oversized)))
+            large_png = path / "texture8k.png"
+            self.assertTrue(image.save(str(large_png)))
             del image
+            preview(large_png, 8192, 8192, False)
+            # The 8K path must bypass the original-size Qt image reader.
+            from unittest.mock import patch
+            with patch('apps.native.files_image_preview.QImageReader',
+                       side_effect=AssertionError("full-size Qt decode")):
+                result = load_preview(str(large_png), file_identity(large_png.stat()))
+            self.assertEqual(result["imageInfo"]["sampling"], "nearest")
+            decoded = QImage.fromData(b64decode(result["source"].split(",", 1)[1]))
+            self.assertEqual(decoded.pixelColor(0, 0).red(), 128)
+            self.assertEqual(decoded.pixelColor(1023, 1023).red(), 128)
+
+            # Oversized headers are rejected before allocating any raster.
+            import struct
+            import zlib
+            oversized = path / "oversized.png"
+            header = b'IHDR' + struct.pack('>IIBBBBB', 8193, 8192, 8, 6, 0, 0, 0)
+            oversized.write_bytes(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13)
+                                  + header + struct.pack('>I', zlib.crc32(header)))
             with self.assertRaisesRegex(ValueError, "image dimensions"):
                 load_preview(str(oversized), file_identity(oversized.stat()))
 
