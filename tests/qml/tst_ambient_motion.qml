@@ -19,6 +19,10 @@ Item {
         property color secondary: "#7b5d66"
         property color ink: "#493239"
         property bool isDark: false
+        property bool highContrast: false
+        property string graphicsQuality: "balanced"
+        property int glossStrength: 60
+        property int textureStrength: 45
         property bool animationsEnabled: true
         property bool motionEnabled: true
         property bool reducedMotion: false
@@ -98,6 +102,10 @@ Item {
         when: windowShown
 
         function init() {
+            ambientTheme.highContrast = false;
+            ambientTheme.graphicsQuality = "balanced";
+            ambientTheme.glossStrength = 60;
+            ambientTheme.textureStrength = 45;
             ambientTheme.animationsEnabled = true;
             ambientTheme.motionEnabled = true;
             ambientTheme.reducedMotion = false;
@@ -118,6 +126,81 @@ Item {
             verify(item !== null);
             waitForRendering(item);
             return item;
+        }
+        function test_mascot_expressions_are_distinct_even_without_motion() {
+            ambientTheme.reducedMotion = true;
+            const mascot = make(mascotComponent);
+            const eye = findChild(mascot, "mascotLeftEye");
+            const mouth = findChild(mascot, "mascotMouth");
+            const shine = findChild(mascot, "mascotLeftCatchlight");
+            const smile = findChild(mascot, "mascotSmileHighlight");
+            compare(eye.height, 7);
+            compare(mouth.width, 7);
+            compare(shine.visible, true);
+            mascot.mood = "sleep";
+            compare(eye.height, 2);
+            compare(mouth.width, 4);
+            compare(shine.visible, false);
+            mascot.mood = "happy";
+            compare(eye.height, 8);
+            compare(mouth.width, 12);
+            compare(smile.visible, true);
+            compare(mascot.celebrating, false);
+            compare(findChild(mascot, "mascotBlink").running, false);
+            compare(findChild(mascot, "mascotBreathing").running, false);
+        }
+        function test_mascot_contact_shadow_stays_on_the_ground() {
+            const mascot = make(mascotComponent);
+            const shadow = findChild(mascot, "mascotContactShadow");
+            const artwork = findChild(mascot, "mascotArtwork");
+            const figure = findChild(mascot, "mascotFigure");
+            const ground = shadow.mapToItem(root, shadow.width / 2, shadow.height);
+            compare(shadow.parent, artwork);
+            compare(figure.parent, artwork);
+            mascot.cheer();
+            tryVerify(() => mascot.lift > 1, 2000);
+            fuzzyCompare(shadow.mapToItem(root, shadow.width / 2, shadow.height).y, ground.y, 0.001);
+            verify(shadow.opacity < 0.55);
+            verify(shadow.width > 68, "the airborne shadow diffuses outward");
+            tryCompare(mascot, "celebrating", false, 3000);
+            compare(mascot.lift, 0);
+            fuzzyCompare(shadow.opacity, 0.55, 0.001);
+            fuzzyCompare(shadow.width, 68, 0.001);
+            mascot.cheer();
+            mascot.presentationActive = false;
+            compare(mascot.celebrating, false);
+            compare(mascot.lift, 0);
+            compare(mascot.cheerPhase, 0);
+        }
+        function test_mascot_scales_and_obeys_finish_preferences() {
+            ambientTheme.reducedMotion = true;
+            const mascot = make(mascotComponent, {width: 38, height: 30});
+            const art = findChild(mascot, "mascotArtwork");
+            const body = findChild(mascot, "mascotBody");
+            const eye = findChild(mascot, "mascotLeftEye");
+            compare(art.scale, 0.5);
+            compare(art.mapToItem(mascot, 38, 60).y, 30);
+            verify(body.gradient !== null);
+            ambientTheme.graphicsQuality = "simple";
+            compare(mascot.richFinish, false);
+            compare(body.gradient, null);
+            ambientTheme.graphicsQuality = "balanced";
+            ambientTheme.glossStrength = 0;
+            ambientTheme.textureStrength = 0;
+            compare(body.gradient, null);
+            ambientTheme.glossStrength = 60;
+            ambientTheme.textureStrength = 45;
+            verify(body.gradient !== null);
+            ambientTheme.highContrast = true;
+            compare(body.gradient, null);
+            compare(body.border.width, 2);
+            compare(body.border.color, mascot.ink);
+            compare(eye.color, mascot.ink);
+            compare(findChild(mascot, "mascotContactShadow").visible, false);
+            mascot.width = 152;
+            mascot.height = 120;
+            compare(art.scale, 2);
+            compare(art.mapToItem(mascot, 38, 60).y, 120);
         }
         function test_recipe_change_stops_a_celebration_at_rest() {
             const mascot = make(mascotComponent);

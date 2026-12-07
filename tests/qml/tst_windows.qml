@@ -351,6 +351,72 @@ Item {
             tryCompare(page,"readOnlyList",true);
             tryCompare(part("windowLayoutBar"),"visible",false);
         }
+        function test_window_state_preview_waits_for_observed_flags() {
+            root.width = 320;
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-minimize","window-maximize","window-fullscreen"];
+            const a = Object.assign(windowRow("a"), {minimized:false,maximized:false,fullscreen:false});
+            const b = windowRow("b");
+            open([a,b], "");
+            verify(page.focusCard(0, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "a");
+            const preview = part("windowStatePreview");
+            const label = part("windowStatePreviewLabel");
+            const shape = part("windowStatePreviewShape");
+            compare(preview.kind, "visible");
+            compare(label.text, "창이 열려 있습니다");
+            verify(preview.visible);
+            mouseClick(part("windowLayout-minimize"));
+            compare(lastCall().action, "minimize");
+            compare(preview.kind, "visible", "request alone cannot change the preview");
+            windowState.windows = [Object.assign({}, a, {minimized:true}),b];
+            tryCompare(preview, "kind", "minimized");
+            compare(label.text, "최소화됨");
+            fuzzyCompare(shape.height, shape.parent.height * 0.16, 0.01);
+            windowState.windows = [Object.assign({}, a, {maximized:true}),b];
+            tryCompare(preview, "kind", "maximized");
+            compare(label.text, "최대화됨");
+            windowState.windows = [Object.assign({}, a, {maximized:true,fullscreen:true}),b];
+            tryCompare(preview, "kind", "fullscreen");
+            compare(label.text, "전체화면");
+            compare(shape.width, shape.parent.width);
+            verify(page.focusCard(1, Qt.TabFocusReason));
+            tryVerify(() => page.selectedWindow && page.selectedWindow.id === "b");
+            compare(preview.kind, "");
+            compare(preview.visible, false);
+            compare(label.visible, false);
+        }
+        function test_window_state_preview_interruptions_keep_shape_contained() {
+            root.height = 650;
+            windowState.standaloneMode = true;
+            windowState.standaloneWindowCapabilities = ["window-list","window-minimize","window-maximize"];
+            const a = Object.assign(windowRow("a"), {minimized:false,maximized:false});
+            open([a], "");
+            verify(page.focusCard(0, Qt.TabFocusReason));
+            theme.applyOptions(theme.normalized({animationsEnabled:true, speed:0.5,
+                motionOverrides:{sheetFactor:2}}));
+            const preview = part("windowStatePreview");
+            const anim = part("windowStatePreviewMotion");
+            const shape = part("windowStatePreviewShape");
+            windowState.windows = [Object.assign({},a,{maximized:true})];
+            tryCompare(anim, "running", true);
+            wait(30);
+            windowState.windows = [Object.assign({},a,{minimized:true})];
+            for (let i = 0; i < 8; ++i) {
+                verify(shape.x >= 0 && shape.y >= 0);
+                verify(shape.x + shape.width <= shape.parent.width + 0.01);
+                verify(shape.y + shape.height <= shape.parent.height + 0.01);
+                wait(16);
+            }
+            theme.applyOptions(theme.normalized({animationsEnabled:true,reducedMotion:true}));
+            tryCompare(anim, "running", false);
+            fuzzyCompare(preview.paintHeight, 0.16, 0.001);
+            windowState.windows = [a];
+            tryCompare(preview, "kind", "visible");
+            compare(anim.running, false);
+            fuzzyCompare(preview.paintHeight, 0.66, 0.001);
+        }
         function test_monitor_filter_keeps_unknown_windows_in_all_and_resets_on_disconnect() {
             root.width = 320;
             root.height = 650;
