@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "ToolMath.js" as MathTools
+import "TextureMath.js" as TextureMath
 
 ToolPage {
     id: tool
@@ -10,6 +11,8 @@ ToolPage {
     signal copyRequested(string text)
     property string axis: "width"
     property bool allowUpscale: false
+    property bool textureOpen: false
+    property bool textureMipmaps: false
     readonly property bool fitting: axis === "fit"
     readonly property bool scaling: axis === "scale"
     readonly property bool cropping: axis === "crop"
@@ -197,6 +200,86 @@ ToolPage {
         text: "자르기 좌표 복사"
         label: visible ? text + ", " + tool.result.coordinates : text
         onClicked: if (tool.cropping && tool.result.ok) tool.copyRequested(tool.result.coordinates)
+    }
+    TouchButton {
+        objectName: "ratioTextureToggle"
+        theme: tool.theme
+        Layout.fillWidth: true
+        plain: !tool.textureOpen
+        accent: tool.textureOpen
+        text: tool.textureOpen ? "텍스처 용량 접기" : "텍스처 용량 계산"
+        Accessible.role: Accessible.CheckBox
+        Accessible.checkable: true
+        Accessible.checked: tool.textureOpen
+        onClicked: tool.textureOpen = !tool.textureOpen
+    }
+    ColumnLayout {
+        id: texturePanel
+        visible: tool.textureOpen
+        Layout.fillWidth: true
+        spacing: 8
+        readonly property var estimate: visible && tool.result.ok
+            ? TextureMath.estimate(tool.result.width, tool.result.height,
+                Number(textureChannels.currentValue), Number(textureBits.currentValue),
+                tool.textureMipmaps, MathTools.number(textureCount.text)) : null
+        ToolLabel { theme: tool.theme; heading: true; text: "비압축 2D 텍스처" }
+        ToolLabel {
+            theme: tool.theme
+            text: tool.result.ok ? "계산된 크기: " + tool.result.text + " px" : "먼저 올바른 크기를 계산하세요."
+        }
+        ToolChoice {
+            id: textureChannels
+            objectName: "textureChannels"
+            theme: tool.theme
+            label: "채널 수"
+            model: [{id:"1",label:"R · 1채널"},{id:"2",label:"RG · 2채널"},
+                {id:"3",label:"RGB · 3채널"},{id:"4",label:"RGBA · 4채널"}]
+            currentIndex: 3
+        }
+        ToolChoice {
+            id: textureBits
+            objectName: "textureBits"
+            theme: tool.theme
+            label: "채널당 비트"
+            model: [{id:"8",label:"8비트 / 채널"},{id:"16",label:"16비트 / 채널"},{id:"32",label:"32비트 / 채널"}]
+        }
+        ToolField {
+            id: textureCount
+            objectName: "textureCount"
+            theme: tool.theme
+            label: "같은 크기·형식 텍스처 수 (1~1000)"
+            text: "1"
+            inputMethodHints: Qt.ImhDigitsOnly
+        }
+        TouchButton {
+            objectName: "textureMipmaps"
+            theme: tool.theme
+            Layout.fillWidth: true
+            plain: !tool.textureMipmaps
+            accent: tool.textureMipmaps
+            text: tool.textureMipmaps ? "✓ 전체 밉맵 포함" : "전체 밉맵 포함"
+            Accessible.role: Accessible.CheckBox
+            Accessible.checkable: true
+            Accessible.checked: tool.textureMipmaps
+            onClicked: tool.textureMipmaps = !tool.textureMipmaps
+        }
+        ToolResult {
+            objectName: "textureResult"
+            theme: tool.theme
+            valid: texturePanel.estimate !== null
+            value: valid ? TextureMath.displayBytes(texturePanel.estimate.totalBytes) : ""
+            detail: valid ? texturePanel.estimate.totalBytes + " B · 텍스처당 "
+                + TextureMath.displayBytes(texturePanel.estimate.textureBytes) + " · "
+                + texturePanel.estimate.levels + " 레벨" : ""
+            copyValue: valid ? String(texturePanel.estimate.totalBytes) : ""
+            copyLabel: "텍스처 전체 바이트 수 복사"
+            error: tool.result.ok ? "텍스처 수와 계산 범위를 확인하세요." : "먼저 올바른 크기를 계산하세요."
+            onCopyRequested: text => tool.copyRequested(text)
+        }
+        ToolLabel {
+            theme: tool.theme
+            text: "압축·행 정렬·GPU 패딩·드라이버 오버헤드를 제외한 픽셀 데이터 크기입니다. 실제 VRAM 또는 파일 용량과 다를 수 있습니다."
+        }
     }
     ToolLabel { theme: tool.theme; heading: true; text: "백분율"; Layout.topMargin: 8 }
     ToolChoice {
