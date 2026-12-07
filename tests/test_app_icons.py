@@ -306,6 +306,41 @@ Context=Applications
         self.assertEqual(icons.original_icons(), {str(good): good.as_uri()})
 
 
+    def test_desktop_icon_fast_path_matches_original_parser(self):
+        import random
+        import re
+
+        def reference(content):
+            escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+            main = False
+            for raw_line in content.splitlines():
+                line = raw_line.strip()
+                if line.startswith("["):
+                    main = line == "[Desktop Entry]"
+                    continue
+                if not main or line.startswith("#"):
+                    continue
+                key, separator, value = line.partition("=")
+                if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
+                    yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+
+        rng = random.Random(92)
+        keys = ['Icon', 'Icon[ko]', 'Icon[]', 'Icon[ ]', 'Icon[[]',
+                'Icon[ko]]', 'Icon [ko]', 'Iconx', 'Icon\t', 'icon',
+                'Name', 'Icon[ko_KR.UTF-8]', 'Icon[é]', 'Icon[=]']
+        values = ['/tmp/한글.svg', r'/tmp/a\sb.svg', r'file:///tmp/a\\b.png',
+                  r'a\q\n\r\t', '', '  named.svg  ', 'a=b']
+        lines = ['[Desktop Entry]']
+        for i in range(20000):
+            lines.append(rng.choice(['', ' ', '\t', '\u3000']) + rng.choice(keys)
+                         + rng.choice(['=', ' = ', '\t=', '']) + rng.choice(values))
+            if i % 137 == 0:
+                lines.extend(['[Desktop Action Other]', 'Icon=ignore', '[Desktop Entry]'])
+        for start in range(0, len(lines), 200):
+            content = '[Desktop Entry]\n' + '\n'.join(lines[start:start+200])
+            path = self.desktop("generated.desktop", content)
+            self.assertEqual(list(icons.desktop_icon_names(path)), list(reference(content)))
+
     def test_icon_basename_fast_path_matches_pathlib(self):
         import random
         rng = random.Random(25)

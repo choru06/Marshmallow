@@ -177,11 +177,15 @@ def desktop_icon_names(desktop):
         if line.startswith("["):
             main = line == "[Desktop Entry]"
             continue
-        if not main or line.startswith("#"):
+        # Most desktop entries contain many localized Name/Comment fields.
+        # Only Icon fields can contribute to the original-artwork index.
+        if not main or not line.startswith("Icon"):
             continue
         key, separator, value = line.partition("=")
-        if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
-            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+        key = key.strip()
+        if separator and (key == "Icon" or (key.startswith("Icon[") and re.fullmatch(r"Icon\[[^\]]+\]", key))):
+            value = value.strip()
+            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value) if "\\" in value else value
 
 
 def desktop_files(folder):
