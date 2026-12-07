@@ -625,8 +625,13 @@ class QmlTests(unittest.TestCase):
             preview = self.item("filesPreviewImage")
             viewport = self.item("filesPreviewViewport")
             original_url = preview.property("source")
+            composite = QImage.fromData(b64decode(self.host.preview["source"].split(",", 1)[1]))
+            pixel = composite.pixelColor(3, 1)
+            overlay = self.item("filesPreviewChannelImage")
+            self.assertFalse(overlay.isVisible())
             self.click("filesPreviewZoomIn")
-            for mode, sample in (("r", 32), ("g", 96), ("b", 192), ("a", 128)):
+            for mode, sample in (("r", pixel.red()), ("g", pixel.green()),
+                                 ("b", pixel.blue()), ("a", pixel.alpha())):
                 self.click("filesPreviewChannelMode")
                 settled()
                 self.assertEqual(self.host.preview["channelMode"], mode)
@@ -635,11 +640,18 @@ class QmlTests(unittest.TestCase):
                 self.assertFalse(channel.isNull())
                 self.assertEqual(channel.size(), image.size())
                 self.assertEqual(channel.pixelColor(3, 1), QColor(sample, sample, sample, 255))
+                for _ in range(100):
+                    if overlay.isVisible():
+                        break
+                    QTest.qWait(20)
+                self.assertTrue(overlay.isVisible())
                 self.assertEqual(preview.property("source"), original_url)
                 self.assertEqual(viewport.property("zoom"), 1.5)
             self.click("filesPreviewChannelMode")
             self.assertEqual(self.host.preview["channelMode"], "rgba")
             self.assertNotIn("channelSource", self.host.preview)
+            QTest.qWait(30)
+            self.assertFalse(overlay.isVisible())
             self.assertFalse(self.host.requestPreviewChannel("invalid"))
             self.assertTrue(self.host.requestPreviewChannel("a"))
             self.assertFalse(self.host.requestPreviewChannel("b"))
