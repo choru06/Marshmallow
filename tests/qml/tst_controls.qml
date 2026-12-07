@@ -127,6 +127,24 @@ Item {
         }
         function toggleMic() { micMuted = !micMuted; }
         function selectSink(id) { defaultSink = id; }
+        property bool outputChoicesAvailable: false
+        property var outputChoiceRows: []
+        property bool outputSelectionBusy: false
+        property string outputSelectionMessage: ""
+        property var pendingSink: null
+        property var outputNodes: []
+        function outputChoiceNode(row) {
+            return row && row.revision === 1 && row.native === true && outputNodes[row.index]
+                && outputNodes[row.index].id === row.id ? outputNodes[row.index] : null;
+        }
+        function selectSinkChoice(row) {
+            const node = outputChoiceNode(row);
+            if (!node || outputSelectionBusy) return false;
+            pendingSink = node;
+            outputSelectionBusy = true;
+            outputSelectionMessage = "출력 전환 중…";
+            return true;
+        }
     }
     Component {
         id: freshControlsFactory
@@ -302,6 +320,12 @@ Item {
             pipewire.sourceReady = false;
             pipewire.sinkReady = false;
             pipewire.outputs = [];
+            pipewire.outputChoicesAvailable = false;
+            pipewire.outputChoiceRows = [];
+            pipewire.outputNodes = [];
+            pipewire.outputSelectionBusy = false;
+            pipewire.outputSelectionMessage = "";
+            pipewire.pendingSink = null;
             pipewire.defaultSink = null;
             pipewire.sink = null;
             pipewire.source = null;
@@ -3073,6 +3097,48 @@ Item {
             scene.device = {sinks: [{id: 3}], defaultSink: 3};
             verify(picker.visible);
             compare(picker.note, "기본 출력");
+        }
+        function test_quick_output_picker_keeps_observed_state_and_failure_visible() {
+            const first = {id:61}, second = {id:62};
+            pipewire.outputNodes = [first, second];
+            pipewire.outputChoiceRows = [{native:true,id:61,index:0,revision:1,name:"스피커"},
+                {native:true,id:62,index:1,revision:1,name:"HDMI"}];
+            pipewire.sink = first;
+            pipewire.defaultSink = 61;
+            pipewire.sinkReady = true;
+            pipewire.outputChoicesAvailable = true;
+            scene.audioState = pipewire;
+            scene.liveVolume = pipewire;
+            const picker = button("audioOutputPicker");
+            activate("audioOutputPicker");
+            tryVerify(()=>button("audioOutput_62").visible);
+            activate("audioOutput_62");
+            verify(picker.expanded);
+            verify(picker.activeFocus);
+            compare(pipewire.pendingSink, second);
+            compare(picker.note, "스피커");
+            verify(!button("audioOutput_62").enabled);
+            verify(!button("volumeSlider").enabled);
+            verify(!button("muteToggle").enabled);
+            compare(findChild(controls,"audioOutputSelectionMessage").text, "출력 전환 중…");
+            // liveVolume can disappear while the provider still offers devices.
+            scene.liveVolume = null;
+            pipewire.sink = null;
+            compare(picker.note,"기본 출력 미확인");
+            verify(picker.expanded);
+            pipewire.pendingSink = null;
+            pipewire.outputSelectionMessage = "출력 전환을 확인하지 못했습니다. 다시 선택하세요.";
+            pipewire.outputSelectionBusy = false;
+            verify(button("audioOutput_62").enabled);
+            verify(findChild(controls,"audioOutputSelectionMessage").visible);
+            activate("audioOutput_62");
+            pipewire.sink = second;
+            pipewire.pendingSink = null;
+            pipewire.outputSelectionMessage = "";
+            pipewire.outputSelectionBusy = false;
+            compare(picker.note,"HDMI");
+            verify(picker.expanded);
+            compare(scene.actions.length,0,"native path must not dispatch a bridge write");
         }
         function test_audio_device_section_loads_only_while_open() {
             const toggle = findChild(controls, "audioDevicesToggle");

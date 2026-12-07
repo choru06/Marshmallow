@@ -2870,6 +2870,8 @@ Item {
                                             outputPicker.forceActiveFocus(Qt.TabFocusReason);
                                         return;
                                     }
+                                    // A bridge row from before PipeWire appeared must not select a live ID.
+                                    if (controls.nativeOutputChoices) return;
                                     const id = modelData.id;
                                     if (activeFocus) outputPicker.forceActiveFocus(focusReason);
                                     outputPicker.expanded = false;
