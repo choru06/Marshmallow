@@ -338,7 +338,6 @@ class ProcessHost(AppHost):
             self._resources = result.get("resources", {})
             self._resource_history = append_history(self._resource_history, self._resources,
                                                     result.get("resourceStamp", time.monotonic()))
-            self.resourcesChanged.emit()
             self._identities = result.get("identities", {})
             self._collapsed = current_collapses(self._collapsed, self._identities)
             self._failed = False
@@ -349,7 +348,6 @@ class ProcessHost(AppHost):
             self._rows = []
             self._resources = {}
             self._resource_history = append_history(self._resource_history, {}, time.monotonic())
-            self.resourcesChanged.emit()
             self._identities = {}
             self._collapsed.clear()
             self._failed = True
@@ -358,6 +356,8 @@ class ProcessHost(AppHost):
             self._future = None
             self._generation += 1
             self._renew_selection()
+            # Publish resources only after rows, identities and generation agree.
+            self.resourcesChanged.emit()
             self.busyChanged.emit()
             self.snapshotChanged.emit()
 
