@@ -2219,6 +2219,30 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_compact_resume_keeps_preview_and_body_search(self):
+        self.load("notes")
+        self.click("newNote")
+        editor = self.item("noteBody")
+        editor.setProperty("text", "# 한글\n한글")
+        self.click("toggleNotePreview")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.click("backToNotes")
+        self.click("resumeDraft")
+        self.assertTrue(self.window.property("previewOpen"))
+        self.assertTrue(self.item("notePreview").hasActiveFocus())
+        self.click("toggleNotePreview")
+        self.click("openBodySearch")
+        search = self.item("bodySearchField")
+        search.setProperty("text", "한글")
+        self.assertTrue(self.window.property("bodySearchOpen"))
+        self.click("backToNotes")
+        self.click("resumeDraft")
+        self.assertTrue(search.hasActiveFocus())
+        self.assertEqual(search.property("text"), "한글")
+        self.assertEqual(editor.property("text"), "# 한글\n한글")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_compact_back_animates_only_the_navigation_slot(self):
         from PySide6.QtCore import QObject
         self.load("notes", reduced_motion=False, motion_settings={"speed": 0.5})
