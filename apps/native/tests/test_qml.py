@@ -80,6 +80,53 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_center_catalog_and_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            app = root / "app.jar"
+            app.write_bytes(b"fixture")
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            self.assertEqual(self.host.apps, [])
+            self.assertTrue(self.host.registerApp("Java 앱", "java", str(app), ""))
+            settled()
+            self.assertEqual(len(self.host.apps), 1)
+            self.assertEqual(self.host.apps[0]["name"], "Java 앱")
+            app_id = self.host.apps[0]["id"]
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn:
+                spawn.return_value.poll.return_value = None
+                self.assertFalse(self.host.confirmLaunch())
+                self.assertTrue(self.host.prepareLaunch(app_id))
+                settled()
+                self.assertEqual(self.host.plan["engine"], "java")
+                spawn.assert_not_called()
+                self.assertTrue(self.host.confirmLaunch())
+                self.assertFalse(self.host.confirmLaunch())
+                spawn.assert_called_once()
+            self.assertTrue(self.host.unregisterApp(app_id))
+            settled()
+            self.assertEqual(self.host.apps, [])
+            self.assertTrue(app.exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
