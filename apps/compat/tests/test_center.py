@@ -60,6 +60,17 @@ class CenterTests(unittest.TestCase):
         with self.assertRaises(CompatError):
             self.controller.confirm(proposal["token"])
 
+    def test_confirmation_expiry_during_revalidation(self):
+        app = self.registered()
+        proposal = self.controller.prepare(app["id"])
+        original = self.store.plan
+        def slow(app_id):
+            self.now += 61
+            return original(app_id)
+        with patch.object(self.store, "plan", side_effect=slow):
+            with self.assertRaises(CompatError):
+                self.controller.confirm(proposal["token"])
+
     def test_refresh_and_new_selection_invalidate(self):
         app = self.registered()
         proposal = self.controller.prepare(app["id"])

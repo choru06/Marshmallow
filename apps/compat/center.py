@@ -93,6 +93,8 @@ class Center:
         general_user()
         _, app_id, digest, _ = pending
         plan = prepare_plan(self.store, app_id)
+        if self.clock() >= pending[3]:
+            raise CompatError("실행 확인이 만료되었습니다.")
         if plan_digest(plan) != digest:
             raise CompatError("실행 계획이 변경되었습니다. 다시 확인해 주세요.")
         # Only the registered ID and digest cross the detached process boundary.

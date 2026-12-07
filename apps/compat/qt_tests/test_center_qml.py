@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -61,9 +62,24 @@ class CenterQmlTests(unittest.TestCase):
                 return
         self.fail("worker did not complete")
 
+    def click(self, name):
+        pending = [self.window.contentItem()]
+        while pending:
+            item = pending.pop()
+            if item.objectName() == name:
+                point = item.mapToScene(item.boundingRect().center())
+                self.assertTrue(item.isVisible())
+                QTest.mouseClick(self.window, Qt.MouseButton.LeftButton,
+                                 Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(point.x()), round(point.y())))
+                QTest.qWait(20)
+                return
+            pending.extend(item.childItems())
+        self.fail("missing visual item: " + name)
+
     def test_load_refresh_register_and_confirm(self):
         self.assertFalse(self.store.root.exists())
-        self.host.refresh()
+        self.click("refreshButton")
         self.wait()
         self.assertFalse(self.store.root.exists())
         self.host.registerApp("Demo", "appimage", str(self.target), "")
@@ -77,7 +93,7 @@ class CenterQmlTests(unittest.TestCase):
         token = self.host.proposal["token"]
         self.host.confirmApp("invalid")
         self.start.assert_not_called()
-        self.host.confirmApp(token)
+        self.click("confirmLaunch")
         self.wait()
         self.start.assert_called_once()
         self.assertIn("구동 여부는 확인되지", self.host.status)

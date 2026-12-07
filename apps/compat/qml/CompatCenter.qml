@@ -10,8 +10,8 @@ MallowWindow {
     height: 720
     minimumWidth: 360
     readonly property var overviewData: host.overview
-    onClosing: function(close) {
-        if (host.busy) close.accepted = false
+    onClosing: function(event) {
+        if (host.busy) event.accepted = false
         else host.cancelProposal()
     }
 
