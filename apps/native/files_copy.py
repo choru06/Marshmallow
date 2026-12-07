@@ -9,6 +9,7 @@ from .files_preview import file_identity
 from .files_mutations import directory_identity
 
 CHUNK = 1024 * 1024
+KERNEL_COPY_MIN = 8 * CHUNK
 
 
 class CopyCancelled(RuntimeError):
@@ -39,6 +40,30 @@ def _copy_range(src, out, done, end, cancel, progress):
     return done
 
 
+def _copy_kernel(src, out, size, cancel, progress):
+    """Try bounded in-kernel transfers; return the completed logical offset."""
+    done = 0
+    while done < size:
+        check_cancel(cancel)
+        try:
+            count = os.copy_file_range(src, out, min(CHUNK, size - done))
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS):
+                raise
+            break
+        if not count:
+            # Some filesystems return zero instead of an unsupported error.
+            # The streaming path will detect a genuinely shortened source.
+            break
+        done += count
+        if progress is not None:
+            progress(done)
+    if done < size:
+        os.lseek(src, done, os.SEEK_SET)
+        os.lseek(out, done, os.SEEK_SET)
+    return done
+
+
 def _data_range(src, offset, size):
     try:
         start = os.lseek(src, offset, os.SEEK_DATA)
@@ -56,8 +81,8 @@ def _data_range(src, offset, size):
 def _copy_payload(src, out, before, cancel, progress):
     size = before.st_size
     done = 0
-    # Ordinary dense files keep the existing streaming path. Only try extent
-    # queries when the source reports fewer allocated bytes than logical size.
+    # Only query extents when fewer allocated bytes than logical size are
+    # reported. Preserve the sparse path independently of kernel copy.
     if (before.st_blocks * 512 < size and hasattr(os, 'SEEK_DATA')
             and hasattr(os, 'SEEK_HOLE')):
         while done < size:
@@ -84,6 +109,10 @@ def _copy_payload(src, out, before, cancel, progress):
             # Seeking alone does not extend a trailing hole or all-hole file.
             os.ftruncate(out, size)
             return
+    elif (size >= KERNEL_COPY_MIN and before.st_blocks * 512 >= size
+            and hasattr(os, 'copy_file_range') and os.fstat(out).st_dev == before.st_dev):
+        # Restrict the fast path to regular files on the same filesystem.
+        done = _copy_kernel(src, out, size, cancel, progress)
     _copy_range(src, out, done, size, cancel, progress)
 
 
