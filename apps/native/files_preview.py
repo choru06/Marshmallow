@@ -95,3 +95,27 @@ def channel_png(pixels, width, height, mode):
             + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(raw, 1))
             + chunk(b'IEND', b''))
+
+
+def image_preview_info(width, height, preview_width, preview_height, file_bytes, image_format, has_alpha):
+    """Describe the verified input and the actual decoded preview separately."""
+    from math import gcd
+
+    if (any(type(value) is not int or value < 1 for value in
+            (width, height, preview_width, preview_height, file_bytes))
+            or width * height > 16_000_000 or max(preview_width, preview_height) > 1024
+            or file_bytes > IMAGE_LIMIT or image_format not in ('png', 'jpeg')
+            or type(has_alpha) is not bool):
+        raise ValueError('invalid image metadata')
+    if file_bytes < 1000:
+        label = f'{file_bytes} B'
+    elif round(file_bytes / 1000, 2) < 1000:
+        label = f'{file_bytes / 1000:.2f}'.rstrip('0').rstrip('.') + ' KB'
+    else:
+        label = f'{file_bytes / 1000000:.2f}'.rstrip('0').rstrip('.') + ' MB'
+    divisor = gcd(width, height)
+    return {'format': image_format.upper(), 'fileBytes': file_bytes,
+            'fileSizeLabel': label, 'aspectRatio': f'{width // divisor}:{height // divisor}',
+            'previewWidth': preview_width, 'previewHeight': preview_height,
+            'previewHasAlpha': has_alpha,
+            'powerOfTwo': (width & (width - 1)) == 0 and (height & (height - 1)) == 0}
