@@ -7,13 +7,14 @@
 // Steps that turn the rows of a keyed list model into `next`, keeping every
 // row whose key stays so views keep its delegate, scroll position and timers.
 function keyedPatch(current, next) {
+    const original = Array.from(current);
     const wanted = Array.from(new Set(next));
     const wantedKeys = new Set(wanted);
     const steps = [];
     const rows = [];
     // Descending removal indices remain valid without mutating a shadow array.
-    for (let index = current.length - 1; index >= 0; --index) {
-        const key = current[index];
+    for (let index = original.length - 1; index >= 0; --index) {
+        const key = original[index];
         if (!wantedKeys.has(key)) steps.push({op: "remove", index: index});
         else rows.push(key);
     }

@@ -44,6 +44,26 @@ def contrast(a, b):
     return (y + 0.05) / (x + 0.05)
 
 
+def _snapshot_contrast():
+    # A palette or opacity calculation revisits the same backgrounds and
+    # foregrounds many times. Keep only the colors of this calculation;
+    # no process-wide cache or stale theme state.
+    values = {}
+
+    def cached_luminance(color):
+        if type(color) is not str:
+            return luminance(color)
+        if color not in values:
+            values[color] = luminance(color)
+        return values[color]
+
+    def compare(a, b):
+        x, y = sorted((cached_luminance(a), cached_luminance(b)))
+        return (y + 0.05) / (x + 0.05)
+
+    return compare
+
+
 def accessible_palette(colors, dark, minimum=4.5):
     """Repair actual opaque native surfaces, including high-contrast fallback.
 
@@ -51,6 +71,7 @@ def accessible_palette(colors, dark, minimum=4.5):
     toward its semantic light/dark pole as far as needed for readable paint.
     Never discard the user's accessibility choice with a failed custom palette.
     """
+    contrast = _snapshot_contrast()
     result = dict(colors)
     backgrounds = ("window", "view", "card", "controlSurface", "tint")
     white, black = "#FFFFFF", "#000000"
@@ -138,6 +159,7 @@ def effective_graphics_quality(quality, simplify_on_battery, battery):
 
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
+    contrast = _snapshot_contrast()
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
     for step in range(round(limit * 100), -1, -1):
         alpha = step / 100

@@ -147,3 +147,9 @@ test('initial and order-preserving loads need no per-row index search or splice'
         assert.deepEqual(result, keys);
     }
 });
+
+test('keyed planning still accepts iterable current and next keys', () => {
+    const steps = sync.keyedPatch(new Set(['a', 'c']), new Set(['a', 'b', 'c']));
+    assert.deepEqual(Array.from(steps, step => Object.assign({}, step)),
+        [{op: 'insert', index: 1, key: 'b'}]);
+});

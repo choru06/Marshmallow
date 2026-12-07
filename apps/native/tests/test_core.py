@@ -126,6 +126,23 @@ class ThemeTests(unittest.TestCase):
                         expected = resolve()
                     self.assertEqual(resolve(), expected)
 
+
+    def test_snapshot_contrast_reuses_each_color_without_global_state(self):
+        from collections import Counter
+        from unittest.mock import patch
+        from apps.native import core
+        roles = ("window", "view", "card", "controlSurface", "tint", "ink",
+                 "muted", "accent", "pressed", "pressedStrong")
+        palette = dict.fromkeys(roles, "#777777")
+        for work in (lambda: accessible_palette(palette, False, 7),
+                     lambda: material_opacity("#999999", ("#000000", "#333333"))):
+            for _ in range(2):
+                with patch.object(core, "luminance", wraps=core.luminance) as measured:
+                    work()
+                    counts = Counter(call.args[0] for call in measured.call_args_list)
+                    self.assertTrue(counts)
+                    self.assertEqual(max(counts.values()), 1)
+
     def test_shell_preferences_are_read_only_and_whitelisted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
