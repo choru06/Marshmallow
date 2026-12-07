@@ -122,3 +122,38 @@ class ViewCacheTests(unittest.TestCase):
         self.assertEqual(first.visible_rows('size'), rows[:1])
         with self.assertRaises(ValueError):
             first.visible_rows('invalid')
+
+
+class SearchIndexTests(unittest.TestCase):
+    def test_search_reuses_normalized_names_across_queries(self):
+        from apps.native.files import _key
+        rows = [row(f'Cafe\u0301_한글_{i:04d}.blend') for i in range(200)]
+        tab = BrowserTabs().active
+        tab.commit(make_snapshot('/work', rows), 'open')
+        queries = ('c', 'ca', 'CAFÉ', '한글', '0001', '', 'blend')
+        expected = [filter_rows(rows, query, False) for query in queries]
+        with patch('apps.native.files._key', wraps=_key) as normalize:
+            for query, wanted in zip(queries, expected):
+                tab.query = query
+                self.assertEqual(tab.visible_rows('name'), wanted)
+            self.assertEqual(normalize.call_count, len(rows) + len(queries))
+
+    def test_search_index_refresh_and_tab_isolation(self):
+        rows = [row('Cafe\u0301.txt', size=1, modified=10),
+                row('.CAFÉ.txt', size=2, modified=20),
+                row('Straße.txt', size=3, modified=30)]
+        tabs = BrowserTabs()
+        first = tabs.active
+        first.commit(make_snapshot('/work', rows), 'open')
+        first.query = 'CAFÉ'
+        self.assertEqual(first.visible_rows('name'), rows[:1])
+        self.assertTrue(tabs.new())
+        second = tabs.active
+        second.query = 'STRASSE'
+        self.assertEqual(second.visible_rows('modified'), rows[2:])
+        first.hidden = True
+        self.assertEqual(first.visible_rows('size'), [rows[1], rows[0]])
+        updated = [row('CAFÉ-new.txt', size=3, modified=30)]
+        first.commit(make_snapshot('/work', updated), 'refresh')
+        self.assertEqual(first.visible_rows('name'), updated)
+        self.assertEqual(second.visible_rows('modified'), rows[2:])
