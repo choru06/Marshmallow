@@ -73,4 +73,37 @@ test("an empty board and a single narrow area stay valid", () => {
     assert.equal(layout.maxColumns(200, 368, 12), 1);
     assert.equal(layout.maxColumns(0, 368, 12), 1);
 });
+
+test("single-pass fitting matches repeated prefix packing, including zero heights", () => {
+    function reference(ids, heights, limit, maxColumns, gap) {
+        let shown = ids.filter(id => (heights[id] || 0) <= limit);
+        while (true) {
+            const result = layout.pack(shown.map(id => heights[id] || 0), limit, maxColumns, gap);
+            if (result) {
+                const positions = {};
+                shown.forEach((id, index) => positions[id] = result.positions[index]);
+                return {shown, omitted: ids.filter(id => shown.indexOf(id) < 0),
+                    columns: result.columns, positions, height: result.height};
+            }
+            shown = shown.slice(0, -1);
+        }
+    }
+    let seed = 27;
+    const rnd = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+    for (let i = 0; i < 12000; i++) {
+        const ids = Array.from({length: rnd(40)}, (_, k) => "id" + k);
+        const heights = Object.fromEntries(ids.map(id => [id, rnd(300) - 10]));
+        const limit = rnd(600) - 5, columns = rnd(6), gap = rnd(25) - 5;
+        assert.deepEqual(layout.fit(ids, heights, limit, columns, gap),
+            reference(ids, heights, limit, columns, gap));
+    }
+    for (const limit of [0, 10, Infinity]) {
+        const ids = ["zero", "tooTall", "small", "last"];
+        const heights = {zero: 0, tooTall: 99, small: 5, last: 6};
+        assert.deepEqual(layout.fit(ids, heights, limit, 1, 1),
+            reference(ids, heights, limit, 1, 1));
+    }
+    assert.equal(layout.pack([5, 5], 5, 1, 1), null, "strict packing still fails on overflow");
+});
+
 console.log(`${count} widget layout tests passed`);
