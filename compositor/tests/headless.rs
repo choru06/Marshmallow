@@ -529,6 +529,52 @@ fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
 }
 
 #[test]
+fn app_workspace_rules_route_new_windows_without_stealing_focus() {
+    let config = std::env::temp_dir().join(format!("mm-app-workspace-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "[app_workspaces]\nblender = 3\neditor = 2\n").expect("write app rules");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let _ = fs::remove_file(config);
+    let qh = queue.handle();
+
+    let current = create_toplevel(&client, &qh, "current");
+    map_toplevel(&mut queue, &mut client, &current, (300,200), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial focus", |c| c.keyboard_focus.as_ref()==Some(&current.surface) && c.membership_rows.len()==1);
+    let current_id = client.membership_rows.keys().next().unwrap().clone();
+
+    let routed = create_toplevel(&client, &qh, "Blender");
+    routed.toplevel.set_app_id("blender".into());
+    map_toplevel(&mut queue, &mut client, &routed, (300,200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "routed workspace", |c| c.membership_rows.len()==2);
+    let routed_id = client.membership_rows.keys().find(|id| *id != &current_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&routed_id],3);
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+    assert!(!client.membership_can_move);
+
+    let dialog = create_toplevel(&client, &qh, "dialog");
+    dialog.toplevel.set_parent(Some(&routed.toplevel));
+    dialog.toplevel.set_app_id("editor".into());
+    map_toplevel(&mut queue, &mut client, &dialog, (200,100), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "dialog membership", |c| c.membership_rows.len()==3);
+    let dialog_id = client.membership_rows.keys().find(|id| *id != &current_id && *id != &routed_id).unwrap().clone();
+    assert_eq!(client.membership_rows[&dialog_id],3);
+    assert_eq!(client.keyboard_focus.as_ref(),Some(&current.surface));
+
+    // The app ID is a placement hint, not a live relocation rule.
+    routed.toplevel.set_app_id("editor".into());
+    queue.roundtrip(&mut client).expect("app ID change");
+    assert_eq!(client.membership_rows[&routed_id],3);
+
+    let manager = Client::global(&client.workspace_manager,"ext_workspace_manager_v1");
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str()=="marshmallow:3").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    manager.commit();
+    wait_until(&mut queue, &mut client, "routed window visible", |c| c.workspace_committed==["marshmallow:3"]
+        && c.keyboard_focus.as_ref()==Some(&dialog.surface));
+}
+
+#[test]
 fn workspace_activation_commits_atomically_and_updates_both_clients() {
     let compositor = Compositor::start(&[]);
     let (_connection, mut queue, mut client) = compositor.connect();

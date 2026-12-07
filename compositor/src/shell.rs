@@ -178,6 +178,12 @@ impl State {
 
     pub fn map_window(&mut self, window: Window) {
         self.unmapped.retain(|other| other != &window);
+        let (title, app_id) = title_and_app_id(&window);
+        let parent_workspace = window.toplevel().and_then(|toplevel| toplevel.parent())
+            .map(|surface| self.window_for_surface(&surface)
+                .and_then(|parent| self.stack.workspace_of(&parent)));
+        let active = self.stack.active_workspace();
+        let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
         let output = self.output_geometry();
         let usable = self.usable_area();
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
@@ -187,18 +193,29 @@ impl State {
         } else {
             let occupied: Vec<_> = self
                 .stack
-                .visible_bottom_to_top()
-                .filter_map(|other| self.space.element_location(other))
+                .all()
+                .filter(|other| self.stack.workspace_of(other) == Some(workspace)
+                    && !self.stack.is_minimized(other))
+                .filter_map(|other| self.space.element_location(other)
+                    .or_else(|| with_extra(other, |extra| extra.minimized_at)))
                 .collect();
             place_new_window(usable, window.geometry().size, &occupied)
         };
-        self.space.map_element(window.clone(), location, false);
         self.stack.push(window.clone());
+        if workspace != active {
+            // Set membership before publishing the foreign handle. Never map
+            // a background window into Space even for a single frame.
+            self.stack.move_to_workspace(&window, workspace);
+            with_extra(&window, |extra| extra.minimized_at = Some(location));
+        } else {
+            self.space.map_element(window.clone(), location, false);
+        }
         self.publish_toplevel(&window);
-        let (title, app_id) = title_and_app_id(&window);
-        debug!(title, app_id, x = location.x, y = location.y, "window mapped");
-        self.sync_space();
-        self.update_focus();
+        debug!(title, app_id, workspace, x = location.x, y = location.y, "window mapped");
+        if workspace == active {
+            self.sync_space();
+            self.update_focus();
+        }
     }
 
     /// The client removed its buffer; it may map again later.

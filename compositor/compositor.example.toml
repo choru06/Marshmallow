@@ -38,3 +38,11 @@ command = ["kitty"]
 [[binding]]
 keys = "Ctrl+Alt+BackSpace"
 action = "quit"
+
+
+# Optional exact xdg_toplevel app ID -> initial numbered workspace rules.
+# Matching apps open on the target workspace without switching to it.
+# Quote dotted IDs to keep them as a single TOML key. Empty table disables rules.
+# [app_workspaces]
+# "blender" = 3
+# "org.example.Editor" = 2

@@ -7,6 +7,7 @@
 //! way to quit.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
 };
@@ -91,6 +92,8 @@ pub struct Config {
     pub drag_snap: bool,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
+    /// Exact, case-sensitive xdg app IDs assigned to initial workspaces.
+    pub app_workspaces: BTreeMap<String, u8>,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -102,6 +105,7 @@ impl Default for Config {
             bindings: default_bindings(),
             drag_snap: true,
             workspace_window_control: false,
+            app_workspaces: BTreeMap::new(),
             autostart: Vec::new(),
         }
     }
@@ -137,6 +141,8 @@ struct RawConfig {
     drag_snap: bool,
     #[serde(default)]
     workspace_window_control: bool,
+    #[serde(default)]
+    app_workspaces: BTreeMap<String, u8>,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -176,6 +182,19 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let raw: RawConfig = toml::from_str(text).map_err(|err| ConfigError::Toml(err.to_string()))?;
+    if raw.app_workspaces.len() > 128 {
+        return Err(ConfigError::Toml("app_workspaces accepts at most 128 entries".into()));
+    }
+    for (app_id, workspace) in &raw.app_workspaces {
+        if app_id.is_empty() || app_id.len() > 256 || app_id.trim() != app_id
+            || app_id.chars().any(char::is_control)
+            || !(1..=WORKSPACE_COUNT).contains(workspace)
+        {
+            return Err(ConfigError::Toml(format!(
+                "invalid app_workspaces entry {app_id:?}: expected a nonempty exact app ID (up to 256 bytes) and workspace 1..={WORKSPACE_COUNT}"
+            )));
+        }
+    }
     let mut bindings = if raw.default_bindings {
         default_bindings()
     } else {
@@ -197,8 +216,24 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         bindings,
         drag_snap: raw.drag_snap,
         workspace_window_control: raw.workspace_window_control,
+        app_workspaces: raw.app_workspaces,
         autostart,
     })
+}
+
+impl Config {
+    /// Parent placement takes precedence whenever routing is enabled. An
+    /// unmapped/unknown parent falls back to the current workspace, never to
+    /// the child's app rule. With no rules, preserve the previous behaviour.
+    pub fn initial_workspace(&self, app_id: &str, parent_workspace: Option<Option<u8>>, current: u8) -> u8 {
+        if self.app_workspaces.is_empty() {
+            return current;
+        }
+        match parent_workspace {
+            Some(parent) => parent.unwrap_or(current),
+            None => self.app_workspaces.get(app_id).copied().unwrap_or(current),
+        }
+    }
 }
 
 fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
@@ -353,6 +388,46 @@ mod tests {
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
         find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).map(|b| b.action.clone())
+    }
+
+    #[test]
+    fn app_workspace_rules_are_opt_in_exact_and_parent_aware() {
+        let default = Config::default();
+        assert_eq!(default.initial_workspace("blender", Some(Some(3)), 1), 1);
+        let config = parse(r#"
+            [app_workspaces]
+            "blender" = 3
+            "org.example.Editor" = 2
+            "#).unwrap();
+        assert_eq!(config.initial_workspace("blender", None, 1), 3);
+        assert_eq!(config.initial_workspace("org.example.Editor", None, 1), 2);
+        assert_eq!(config.initial_workspace("Blender", None, 1), 1);
+        assert_eq!(config.initial_workspace("", None, 4), 4);
+        assert_eq!(config.initial_workspace("other", None, 4), 4);
+        assert_eq!(config.initial_workspace("blender", Some(Some(6)), 1), 6);
+        assert_eq!(config.initial_workspace("blender", Some(None), 1), 1);
+        assert_eq!(config.initial_workspace("other", Some(Some(6)), 1), 6);
+        assert!(!config.workspace_window_control);
+    }
+
+    #[test]
+    fn app_workspace_rules_reject_invalid_entries_and_duplicates() {
+        for text in [
+            "[app_workspaces]\nblender = 0",
+            "[app_workspaces]\nblender = 10",
+            "[app_workspaces]\nblender = -1",
+            "[app_workspaces]\nblender = \"3\"",
+            "[app_workspaces]\nblender = 3.0",
+            "[app_workspaces]\n\"\" = 3",
+            "[app_workspaces]\n\" blender\" = 3",
+            "[app_workspaces]\n\"bad\\nname\" = 3",
+            "[app_workspaces]\nblender = 3\nblender = 4",
+        ] {
+            assert!(parse(text).is_err(), "accepted {text:?}");
+        }
+        assert!(parse(&format!("[app_workspaces]\n\"{}\" = 1", "a".repeat(257))).is_err());
+        let oversized = (0..129).map(|i| format!("app{i} = 1\n")).collect::<String>();
+        assert!(parse(&format!("[app_workspaces]\n{oversized}")).is_err());
     }
 
     #[test]
