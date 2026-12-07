@@ -41,7 +41,10 @@ ColumnLayout {
         if (family === 4 || !/^[0-9a-f:]+$/i.test(host)) return false;
         const sides = host.split("::");
         if (sides.length > 2) return false;
-        const groups = sides.flatMap(side => side === "" ? [] : side.split(":"));
+        let groups = [];
+        for (const side of sides) {
+            if (side !== "") groups = groups.concat(side.split(":"));
+        }
         return groups.every(group => /^[0-9a-f]{1,4}$/i.test(group))
             && (sides.length === 2 ? groups.length < 8 : groups.length === 8);
     }
