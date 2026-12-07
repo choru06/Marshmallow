@@ -190,6 +190,7 @@ impl DmabufHandler for State {
             Backend::Winit(backend) => backend.renderer().import_dmabuf(&dmabuf, None).is_ok(),
             Backend::Headless(backend) => backend.import_dmabuf(&dmabuf),
         };
+        let imported = imported && self.extra_outputs.iter_mut().filter(|extra| extra.backend.is_gles()).all(|extra| extra.backend.import_dmabuf(&dmabuf));
         if imported {
             let _ = notifier.successful::<State>();
         } else {

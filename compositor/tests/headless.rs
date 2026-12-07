@@ -1065,13 +1065,30 @@ fn multi_vkms_live_outputs_present_independently_and_lock() {
     let device = std::env::var("MARSHMALLOW_TEST_VKMS_DEVICE").expect("set VKMS device");
     let connectors = std::env::var("MARSHMALLOW_TEST_VKMS_CONNECTORS").expect("set two comma-separated VKMS connectors");
     assert_eq!(connectors.split(',').count(), 2);
-    let compositor = Compositor::start(&["--vkms-multi-output", &device, &connectors, "--exit-after", "12"]);
+    assert_multi_output_commits(&["--vkms-multi-output", &device, &connectors, "--exit-after", "12"], ["VKMS-1", "VKMS-2"]);
+}
+
+#[cfg(feature = "native-session")]
+#[test]
+#[ignore = "requires an active dedicated native session with two idle GBM-compatible displays"]
+fn multi_native_gbm_outputs_present_independently_and_lock() {
+    let device = std::env::var("MARSHMALLOW_TEST_NATIVE_DEVICE").expect("set DRM primary node");
+    let connectors = std::env::var("MARSHMALLOW_TEST_NATIVE_CONNECTORS").expect("set two comma-separated native connectors");
+    let render = std::env::var("MARSHMALLOW_TEST_RENDER_NODE").expect("set matching GPU render node");
+    let names: Vec<_> = connectors.split(',').collect();
+    assert_eq!(names.len(), 2);
+    assert_multi_output_commits(&["--native-multi-output", &device, &connectors, "--headless-gles", "--native-gbm",
+        "--render-node", &render, "--exit-after", "12"], [names[0], names[1]]);
+}
+
+fn assert_multi_output_commits(args: &[&str], names: [&str; 2]) {
+    let compositor = Compositor::start(args);
     let (_connection, mut queue, mut client) = compositor.connect();
     let qh = queue.handle();
-    wait_until(&mut queue, &mut client, "two live VKMS outputs", |c| c.output_names.len() == 2 && c.output_modes.len() == 2);
+    wait_until(&mut queue, &mut client, "two live KMS outputs", |c| c.output_names.len() == 2 && c.output_modes.len() == 2);
     let mut bars = Vec::new();
-    for name in ["VKMS-1", "VKMS-2"] {
-        let id = *client.output_names.iter().find(|(_, value)| value.as_str() == name).expect("named VKMS output").0;
+    for name in names {
+        let id = *client.output_names.iter().find(|(_, value)| value.as_str() == name).expect("named KMS output").0;
         let output = client.outputs.iter().find(|output| output.id().protocol_id() == id).unwrap().clone();
         let surface = Client::global(&client.compositor, "wl_compositor").create_surface(&qh, ());
         let bar = Client::global(&client.layer_shell, "zwlr_layer_shell_v1").get_layer_surface(

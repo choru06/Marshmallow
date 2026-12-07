@@ -950,7 +950,7 @@ pub struct VkmsOutput {
     #[cfg(feature = "native-session")]
     gbm_allocator: Option<GbmAllocator<File>>,
     #[cfg(feature = "native-session")]
-    seat_device: Option<crate::native_session::SeatDevice>,
+    seat_device: Option<std::rc::Rc<crate::native_session::SeatDevice>>,
 }
 
 impl VkmsOutput {
@@ -973,6 +973,25 @@ impl VkmsOutput {
         if !is_virtual_test_driver(device.get_driver()?.name()) {
             return Err(invalid("live multi-output runtime is restricted to vkms"));
         }
+        Self::open_multi_device(device, names, #[cfg(feature = "native-session")] None, #[cfg(feature = "native-session")] None)
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn open_multi_native(
+        session: &smithay::backend::session::libseat::LibSeatSession,
+        path: &Path, names: &[String], renderers: &mut [GlesRenderer],
+    ) -> Result<Vec<Self>, String> {
+        if renderers.len() != names.len() { return Err("one GLES renderer required per output".into()); }
+        let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
+        Self::open_multi_device(ProbeDevice(file), names, Some(std::rc::Rc::new(guard)), Some(renderers))
+            .map_err(|err| err.to_string())
+    }
+
+    fn open_multi_device(
+        device: ProbeDevice, names: &[String],
+        #[cfg(feature = "native-session")] seat_device: Option<std::rc::Rc<crate::native_session::SeatDevice>>,
+        #[cfg(feature = "native-session")] mut renderers: Option<&mut [GlesRenderer]>,
+    ) -> io::Result<Vec<Self>> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
         let plans = plan_multi(&device, names)?;
         let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
@@ -990,12 +1009,18 @@ impl VkmsOutput {
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
                     poisoned: false, lease: None,
                     #[cfg(feature = "native-session")]
-                    seat_device: None,
+                    seat_device: seat_device.clone(),
                     #[cfg(feature = "native-session")]
                     gbm_allocator: None,
                 };
-                for slot in &mut output.buffers {
-                    *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
+                #[cfg(feature = "native-session")]
+                if let Some(renderers) = renderers.as_deref_mut() {
+                    output.prepare_gbm(&mut renderers[outputs.len()], size)?;
+                }
+                if output.buffers[0].is_none() {
+                    for slot in &mut output.buffers {
+                        *slot = Some(ScanoutBuffer::allocate(&output.device, size)?);
+                    }
                 }
                 let plan = &output.plan;
                 let blob = device.create_property_blob(&plan.mode)?;
@@ -1008,6 +1033,9 @@ impl VkmsOutput {
             }
             device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, front.clone())?;
             device.atomic_commit(AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET, back)?;
+            if outputs.iter().any(|output| !output.session_active()) {
+                return Err(invalid("native session became inactive before combined modeset"));
+            }
             device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, front)?;
             // Arm cleanup immediately after a successful combined commit.
             for (output, disable) in outputs.iter_mut().zip(disables) {
@@ -1034,14 +1062,14 @@ impl VkmsOutput {
     #[cfg(feature = "native-session")]
     pub fn open_native(session: &smithay::backend::session::libseat::LibSeatSession, path: &Path, name: &str, gbm_renderer: Option<&mut GlesRenderer>, expected_mode: Option<drm::control::Mode>) -> Result<Self, String> {
         let (guard, file) = crate::native_session::SeatDevice::open(session, path)?;
-        let output = Self::open_device(ProbeDevice(file), name, None, None, Some(guard), gbm_renderer, expected_mode).map_err(|err| err.to_string())?;
+        let output = Self::open_device(ProbeDevice(file), name, None, None, Some(std::rc::Rc::new(guard)), gbm_renderer, expected_mode).map_err(|err| err.to_string())?;
         let mut bytes = [0u8; 1024];
         drain_stale_events(|| (&output.device.0).read(&mut bytes)).map_err(|err| err.to_string())?;
         Ok(output)
     }
 
     fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>,
-        #[cfg(feature = "native-session")] seat_device: Option<crate::native_session::SeatDevice>,
+        #[cfg(feature = "native-session")] seat_device: Option<std::rc::Rc<crate::native_session::SeatDevice>>,
         #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>,
         #[cfg(feature = "native-session")] expected_mode: Option<drm::control::Mode>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;

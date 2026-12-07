@@ -245,3 +245,26 @@ cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
 ```
 
 실제 장치 시험은 두 wl_output의 layer surface, 양쪽 CRTC frame/presentation 완료 및 lock 확정을 확인합니다. 물리 GPU/GBM 다중 출력, 다중 GPU, runtime hotplug, output-specific window placement 및 direct client scanout은 아직 구현되지 않습니다. CPU readback/copy 경로이고 초기 32 MP/8 출력 제한을 유지합니다. 기본 CI는 이 실기기 시험을 실행하지 않습니다.
+
+## 물리 GPU GBM 다중 출력 (실험적)
+
+전용 활성 VT 및 완전히 미사용인 단일 DRM 장치에서만 실행하십시오. `native-session` 빌드의 libseat, libinput, libudev, GBM 의존성이 필요합니다.
+
+```sh
+marshmallow-compositor --backend headless --no-autostart --headless-gles \
+  --native-multi-output auto DP-1,HDMI-A-1 --render-node auto --native-gbm --input-auto
+```
+
+2~8개 connector의 CRTC/primary plane을 중복 없이 할당하고, 각 출력의 XRGB8888 GBM modifier를 협상합니다. 두 framebuffer를 GPU로 검은색 초기화하고 출력별 TEST_ONLY 후 전체 front/back 조합의 Atomic TEST_ONLY를 수행합니다. 모두 성공할 때만 하나의 blocking modeset을 제출합니다. 다른 modifier 조합을 전체적으로 탐색하지는 않습니다. 각 출력은 같은 EGL display의 별도 EGL context, GBM scanout target, damage tracker, frame pacer를 사용합니다. 각 화면의 DMA-BUF 합성 및 GPU input fence 경로는 기존 single-output 구현을 재사용합니다. CPU framebuffer upload는 수행하지 않습니다. 클라이언트 DMA-BUF import는 모든 GLES 출력에서 검증합니다.
+
+모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실 시에도 전체 세션을 종료합니다. 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
+
+```sh
+MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \
+MARSHMALLOW_TEST_NATIVE_CONNECTORS=DP-1,HDMI-A-1 \
+MARSHMALLOW_TEST_RENDER_NODE=/dev/dri/renderD128 \
+cargo test --locked --features native-session --manifest-path compositor/Cargo.toml --test headless \
+  multi_native_gbm_outputs_present_independently_and_lock -- --ignored --exact
+```
+
+테스트는 두 Wayland output의 layer surface, 개별 frame/presentation 완료 및 lock 확정을 검증합니다. 실제 GPU와 VT, 물리 색상 및 방향, modifier 호환성, 독립 주사율의 장기 성능 및 DMA-BUF 클라이언트의 복수 context 동작은 별도 실기기 시험이 필요합니다. 다중 GPU, 자동 모드 변경/재연결, multi-output VT 복귀, direct client scanout 및 VRR/HDR은 미지원입니다.

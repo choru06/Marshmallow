@@ -354,6 +354,44 @@ pub fn init_multi_vkms(path: &Path, names: &[String]) -> Result<(HeadlessBackend
     Ok((backend, output, extra))
 }
 
+/// Physical multi-output uses one seat-owned DRM file and a distinct
+/// EGL context for each output, all on the same EGL display/render node.
+#[cfg(feature = "native-session")]
+#[allow(unsafe_code)]
+pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSession,
+    path: &Path, names: &[String], render_node: &Path,
+) -> Result<(HeadlessBackend, Output, Vec<VirtualOutput>), String> {
+    use smithay::backend::drm::{DrmNode, NodeType};
+    let node = DrmNode::from_path(path).map_err(|err| err.to_string())?;
+    let sibling = node.dev_path_with_type(NodeType::Render).ok_or("native GPU has no sibling render node")?
+        .canonicalize().map_err(|err| err.to_string())?;
+    if sibling != render_node.canonicalize().map_err(|err| err.to_string())? {
+        return Err("native multi-output requires the KMS GPU's own render node".into());
+    }
+    let mut renderers = vec![create_gles(Some(render_node))?];
+    for _ in 1..names.len() {
+        let context = EGLContext::new(renderers[0].egl_context().display()).map_err(|err| err.to_string())?;
+        // SAFETY: freshly created unshared context, event-loop thread only.
+        // EGLDisplay is the same Smithay-owned handle for every output.
+        renderers.push(unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())?);
+    }
+    let kms = VkmsOutput::open_multi_native(session, path, names, &mut renderers)?;
+    let mut outputs = kms.into_iter().zip(renderers).zip(names);
+    let ((primary, renderer), name) = outputs.next().ok_or("missing primary native output")?;
+    let (size, refresh) = primary.mode();
+    let (backend, output) = init_named_output(size, refresh, Some(primary), true, Some(render_node), true, Some(renderer), Some(name.clone()))?;
+    let mut x = size.0;
+    let mut extra = Vec::new();
+    for ((kms, renderer), name) in outputs {
+        let (size, refresh) = kms.mode();
+        let (backend, output) = init_named_output(size, refresh, Some(kms), true, Some(render_node), true, Some(renderer), Some(name.clone()))?;
+        output.change_current_state(None, None, None, Some((x, 0).into()));
+        x = x.checked_add(size.0).ok_or("multi-output layout overflow")?;
+        extra.push(VirtualOutput { output, backend, lock_surface: None, dirty: true, lock_epoch: None });
+    }
+    Ok((backend, output, extra))
+}
+
 pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
     let output = VkmsOutput::open_leased(socket, connector)?;
     let (size, refresh) = output.mode();

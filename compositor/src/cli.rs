@@ -17,6 +17,7 @@ usage: marshmallow-compositor [options]
   --vkms-multi-output PATH A,B[,C]  live Wayland outputs on idle multi-connector VKMS
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
   --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
+  --native-multi-output PATH|auto A,B[,C]  same-GPU GBM multi-output (requires --native-gbm)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --native-resume            opt-in VT suspend/resume with fresh KMS buffers
   --input-device PATH        explicit evdev input path for native session (repeatable)
@@ -56,6 +57,7 @@ pub struct Options {
     pub vkms_multi_output: Option<(PathBuf, Vec<String>)>,
     pub lease_output: Option<(PathBuf, String)>,
     pub native_output: Option<(PathBuf, String)>,
+    pub native_multi_connectors: Vec<String>,
     pub native_gbm: bool,
     pub native_resume: bool,
     pub input_devices: Vec<PathBuf>,
@@ -83,6 +85,7 @@ impl Default for Options {
             vkms_multi_output: None,
             lease_output: None,
             native_output: None,
+            native_multi_connectors: Vec::new(),
             native_gbm: false,
             native_resume: false,
             input_devices: Vec::new(),
@@ -202,7 +205,17 @@ where
             "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
             "--vkms-multi-output" => options.vkms_multi_output = Some((PathBuf::from(value(&arg)?), connectors(&value(&arg)?)?)),
             "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
-            "--native-output" => options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--native-output" => {
+                if options.native_output.is_some() { return Err("duplicate native output configuration".into()); }
+                options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?));
+            }
+            "--native-multi-output" => {
+                if options.native_output.is_some() { return Err("duplicate native output configuration".into()); }
+                let path = PathBuf::from(value(&arg)?);
+                let names = connectors(&value(&arg)?)?;
+                options.native_output = Some((path, names[0].clone()));
+                options.native_multi_connectors = names;
+            }
             "--native-gbm" => options.native_gbm = true,
             "--native-resume" => options.native_resume = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
@@ -260,6 +273,9 @@ where
     if options.native_gbm && options.native_output.is_none() {
         return Err("--native-gbm requires --native-output".into());
     }
+    if !options.native_multi_connectors.is_empty() && (!options.native_gbm || options.native_resume) {
+        return Err("native multi-output requires --native-gbm and does not yet support --native-resume".into());
+    }
     if options.native_resume && options.native_output.is_none() {
         return Err("--native-resume requires --native-output".into());
     }
@@ -283,7 +299,9 @@ where
             return Err("--vkms-multi-output requires CPU headless --no-autostart, an absolute device path, and no other output options".into());
         }
     }
-    let output_count = options.vkms_multi_output.as_ref().map_or(options.extra_outputs.len() + 1, |(_, names)| names.len());
+    let output_count = if options.native_multi_connectors.is_empty() {
+        options.vkms_multi_output.as_ref().map_or(options.extra_outputs.len() + 1, |(_, names)| names.len())
+    } else { options.native_multi_connectors.len() };
     if options.screenshot_output == 0 || options.screenshot_output > output_count
         || (options.screenshot_output != 1 && options.screenshot.is_none()) {
         return Err("invalid screenshot output index or missing screenshot path".into());
@@ -300,6 +318,20 @@ mod tests {
             Command::Run(options) => Ok(options),
             other => Err(format!("unexpected {other:?}")),
         }
+    }
+
+    #[test]
+    fn native_multi_output_requires_gbm_and_disallows_resume() {
+        let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-multi-output", "auto", "DP-1,HDMI-A-1", "--native-gbm", "--input-auto"];
+        let parsed = run(&args).unwrap();
+        assert_eq!(parsed.native_multi_connectors, vec!["DP-1", "HDMI-A-1"]);
+        assert!(run(&args[..args.len()-2]).is_err());
+        let mut resume = args.to_vec();
+        resume.push("--native-resume");
+        assert!(run(&resume).is_err());
+        let mut duplicate = args.to_vec();
+        duplicate.extend(["--native-output", "auto", "DP-1"]);
+        assert!(run(&duplicate).is_err());
     }
 
     #[test]

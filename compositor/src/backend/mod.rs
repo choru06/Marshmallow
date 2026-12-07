@@ -346,7 +346,9 @@ impl State {
             fullscreen: None, // fullscreen policy remains primary-only
             lock: locked.then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            native_cursor: None,
+            native_cursor: if extra.backend.is_native() && matches!(self.cursor_status, CursorImageStatus::Named(_)) {
+                Some((pointer_location, &self.native_cursor_paint))
+            } else { None },
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer_location)),
             snap_preview: None,
         };
@@ -388,7 +390,9 @@ impl State {
             fullscreen: None,
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
-            native_cursor: None,
+            native_cursor: if extra.backend.is_native() && matches!(self.cursor_status, CursorImageStatus::Named(_)) {
+                self.seat.get_pointer().map(|pointer| (pointer.current_location().to_i32_round(), &self.native_cursor_paint))
+            } else { None },
             dnd_icon: None,
             snap_preview: None,
         };

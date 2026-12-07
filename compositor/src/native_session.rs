@@ -170,6 +170,7 @@ pub fn register(
                 tracker.borrow_mut().reset(state);
                 if resume.is_none() {
                     if let Backend::Headless(backend) = &mut state.backend { backend.pause_native(); }
+                    for extra in &mut state.extra_outputs { extra.backend.pause_native(); }
                     state.fail_kms("libseat session paused; native session must be restarted");
                     return;
                 }
@@ -219,6 +220,7 @@ pub fn register(
                 if let Backend::Headless(backend) = &mut state.backend {
                     backend.pause_native();
                 }
+                for extra in &mut state.extra_outputs { extra.backend.pause_native(); }
                 state.fail_kms("native DRM device removed");
             }
             UdevEvent::Changed { device_id: id } if id as u64 == device_id => {
@@ -228,6 +230,7 @@ pub fn register(
                     Backend::Headless(backend) => backend.check_native_connector(),
                     _ => return,
                 };
+                let result = result.and_then(|_| state.extra_outputs.iter().try_for_each(|extra| extra.backend.check_native_connector()));
                 if let Err(err) = result {
                     state.fail_kms(&err);
                 }
