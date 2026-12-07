@@ -104,3 +104,27 @@ test("indexed validation never accepts duplicate identities or stale observation
     assert.equal(logic.plan(onlyA,{...first,windows:[b]}),null);
     assert.deepEqual(plain(logic.plan(onlyA,first)),[]);
 });
+
+
+test("named checkpoints keep identities, reject stale edits and reset to defaults",()=>{
+    const original=logic.capture(first);
+    const slots=[original,null,null];
+    const named=logic.renameSlot(slots,0,original,"  3D 작업 🎨  ");
+    assert.equal(named[0].name,"3D 작업 🎨");
+    assert.equal(named[0].entries,original.entries);
+    assert.equal(logic.slotLabel(named[0],0),"배치 1 · 3D 작업 🎨 · 창 2개");
+    assert.equal(logic.slotLabel(null,1),"배치 2 · 비어 있음");
+    assert.equal(logic.slotName(original),"");
+    assert.equal(logic.renameSlot(named,0,original,"stale"),named);
+    assert.equal(logic.renameSlot(named,1,null,"empty"),named);
+    assert.equal(logic.renameSlot(named,0,named[0],"3D 작업 🎨"),named);
+    assert.equal(logic.slotName(logic.renameSlot(named,0,named[0]," ")[0]),"");
+    assert.deepEqual(plain(logic.plan(named[0],first)),[]);
+    assert.deepEqual(plain(logic.retainSlots(named,null)),[null,null,null]);
+});
+test("name validation bounds input and rejects controls and bidi overrides",()=>{
+    assert.equal(logic.normalizedName("한글 작업"),"한글 작업");
+    assert.equal(logic.normalizedName("x".repeat(32)),"x".repeat(32));
+    for (const value of [null,3,"x".repeat(33),"x\ny","x\u202ey","x\u0000y","x\u2028y","x\u2066y"])
+        assert.equal(logic.normalizedName(value),null);
+});

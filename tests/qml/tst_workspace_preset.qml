@@ -78,6 +78,36 @@ Item {
             verify(preset.selectSlot(0));
             compare(preset.savedCount,2);
         }
+        function test_names_follow_live_checkpoint_and_reject_stale_edits() {
+            const old=preset.preset;
+            verify(preset.rename(0,old,"  3D 작업  "));
+            compare(preset.presetName,"3D 작업");
+            compare(preset.slotChoices[0].label,"배치 1 · 3D 작업 · 창 2개");
+            verify(!preset.rename(0,old,"stale"));
+            verify(preset.save());
+            compare(preset.presetName,"3D 작업");
+            const named=preset.preset;
+            verify(preset.selectSlot(1));
+            verify(!preset.rename(0,named,"wrong slot"));
+            verify(preset.save());
+            compare(preset.presetName,"");
+            verify(preset.selectSlot(0));
+            compare(preset.presetName,"3D 작업");
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            verify(preset.restore());
+            verify(!preset.rename(0,named,"busy"));
+            preset.stop();
+            fixture.ack(true);
+            verify(preset.rename(0,preset.preset,""));
+            compare(preset.presetName,"");
+            verify(preset.rename(0,preset.preset,"개발"));
+            fixture.snapshot=null;
+            compare(preset.presetName,"");
+            verify(!preset.canRename);
+            fixture.snapshot=root.snapshot("niri:1","niri:2");
+            verify(preset.save());
+            compare(preset.presetName,"");
+        }
         function test_unselected_slot_is_invalidated_without_discarding_valid_slot() {
             verify(preset.selectSlot(1));
             let one=root.snapshot("niri:2","niri:1");
