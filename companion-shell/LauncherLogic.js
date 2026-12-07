@@ -384,7 +384,7 @@ var settingPages = [
     // Brightness needs a controllable backlight; the other display settings do not.
     {id:"startup-apps", name:"자동 시작 앱", keywords:["자동 시작","시작 프로그램","로그인 앱","로그인 시 실행","startup apps","autostart","login items"], page:"controls", hint:"제어 센터 · 기기 정보 · 자동 시작 앱", feature:"startupApps", focusTarget:"startupAppsToggle"},
     {id:"brightness", name:"화면 밝기", keywords:["밝기","백라이트","brightness","backlight"], page:"controls", hint:"제어 센터 · 화면 밝기", feature:"brightness", focusTarget:"brightnessSlider"},
-    {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","display","screen","scale","rotation"], page:"controls", hint:"제어 센터 · 화면"},
+    {id:"display", name:"화면 설정", keywords:["화면","배율","모니터","해상도","주사율","화면 회전","화면 방향","디스플레이","display","screen","scale","rotation","resolution","refresh rate","orientation"], page:"controls", hint:"제어 센터 · 화면"},
     {id:"sound", name:"소리와 마이크", keywords:["음량","볼륨","음소거","오디오","마이크","volume","audio","sound","microphone"], page:"controls", hint:"제어 센터 · 소리", focusTarget:"volumeSlider"},
     {id:"network", name:"인터넷과 Wi-Fi", keywords:["네트워크","무선","와이파이","wifi","wi-fi","network","internet"], page:"controls", hint:"제어 센터 · 인터넷", focusTarget:"wifiToggle"},
     {id:"bluetooth", name:"블루투스", keywords:["블루투스","이어폰","bluetooth"], page:"controls", hint:"제어 센터 · 블루투스", focusTarget:"bluetoothToggle"},
@@ -406,9 +406,10 @@ var settingPages = [
     {id:"weather", name:"날씨와 배경", keywords:["날씨","지역","배경화면","잠금화면","weather","wallpaper","location"], page:"weather", hint:"날씨와 배경"},
     {id:"app-lab", name:"앱 아이콘과 앱별 테마", keywords:["실험실","아이콘","앱 꾸미기","app lab","icon","application theme"], page:"app-lab", hint:"앱 꾸미기 실험실"},
     {id:"notifications", name:"알림과 방해 금지", keywords:["알림","방해 금지","방해금지","notifications","dnd","do not disturb"], page:"controls", hint:"제어 센터 · 알림"},
+    {id:"do-not-disturb", name:"방해 금지", keywords:["방해 금지","방해금지","알림 끄기","알림 일시 중지","dnd","do not disturb","silence notifications"], page:"controls", hint:"제어 센터 · 방해 금지", focusTarget:"dndToggle"},
     {id:"auto-lock", name:"자동 잠금", keywords:["자동 잠금","화면 잠금","유휴 잠금","잠금 시간","auto lock","automatic lock","screen lock","idle lock"], page:"controls", hint:"제어 센터 · 자동 잠금", feature:"autoLock", focusTarget:"autoLockToggle"},
     {id:"system-time", name:"날짜와 시간", keywords:["날짜와 시간","날짜 설정","시간 설정","시간대","표준시","자동 시간 동기화","시간 동기화","date and time","time zone","timezone","ntp","time synchronization"], page:"controls", hint:"제어 센터 · 날짜와 시간", feature:"standalone", focusTarget:"systemTimeToggle"},
-    {id:"home-storage", name:"저장 공간", keywords:["저장 용량","디스크 공간","남은 용량","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
+    {id:"home-storage", name:"저장 공간", keywords:["저장 용량","저장공간","디스크 공간","디스크 용량","남은 용량","storage","disk space","storage capacity","free space"], page:"controls", hint:"제어 센터 · 기기 정보 · 내 파일 저장 공간", focusTarget:"homeStorageRefresh"},
     {id:"external-storage", name:"외부 저장 장치", keywords:["usb","외장 하드","이동식 디스크","usb drive","removable drive","external storage"], page:"controls", hint:"제어 센터 · 기기 정보 · 외부 저장 장치", focusTarget:"externalStorageRefresh"},
     {id:"recent-files", name:"최근 파일", keywords:["최근 문서","최근 사용한 파일","recent files","recent documents"], page:"controls", hint:"제어 센터 · 최근 파일", focusTarget:"recentFilesToggle"},
     {id:"device-info", name:"기기 정보와 문제 해결", keywords:["기기 정보","시스템 정보","문제 해결","device information","system information","troubleshooting"], page:"controls", hint:"제어 센터 · 기기 정보", focusTarget:"deviceInfoToggle"},
@@ -507,7 +508,7 @@ function settingSuggestions(text, features, taken) {
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
     "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
-    "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle"];
+    "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle", "dndToggle"];
 function settingFocusTarget(entry) {
     if (entry && entry.module && entry.module === entry.focusTarget && inputSettingModules.includes(entry.module))
         return entry.focusTarget;

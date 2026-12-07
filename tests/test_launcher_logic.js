@@ -224,7 +224,7 @@ test('settings only name allowlisted focus targets', () => {
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',
-        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle'});
+        'device-info':'deviceInfoToggle', 'session-diagnostics':'standaloneDiagnosticsToggle', 'do-not-disturb':'dndToggle'});
     assert.equal(logic.settingFocusTarget({focusTarget: 'resetCustomization'}), '');
     assert.equal(logic.settingFocusTarget(null), '');
 });
@@ -672,4 +672,21 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
+});
+
+test('common system setting names find display, storage and quiet controls', () => {
+    for (const query of ['해상도', '주사율', '화면 회전', 'resolution', 'refresh rate', 'orientation']) {
+        assert.equal(logic.settingMatches(query, {})[0].id, 'display', query);
+        assert.ok(logic.settingSuggestions(query, {}).some(entry => entry.id === 'display'), query);
+    }
+    for (const query of ['저장공간', '디스크 용량', 'storage']) {
+        assert.ok(logic.settingMatches(query, {}).some(entry => entry.id === 'home-storage'), query);
+    }
+    for (const query of ['방해 금지', '알림 일시 중지', 'do not disturb']) {
+        const entry = logic.settingMatches(query, {}).find(row => row.id === 'do-not-disturb');
+        assert.ok(entry, query);
+        assert.equal(logic.settingFocusTarget(entry), 'dndToggle');
+        assert.equal(entry.run, undefined);
+    }
+    assert.equal(logic.settingMatches('방해 금지', {})[0].id, 'do-not-disturb');
 });
