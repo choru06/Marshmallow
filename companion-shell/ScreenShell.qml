@@ -9,6 +9,7 @@ import Quickshell.Wayland
 import "design.js" as Design
 import "ActionQueue.js" as ActionQueue
 import "ListSync.js" as ListSync
+import "DockEntries.js" as DockEntries
 import "FavoriteFolderLogic.js" as Folders
 import "icons/Fluent.js" as Fluent
 import "app-icons" as Artwork
@@ -21,6 +22,7 @@ Scope {
     required property var targetScreen
     required property var theme
     required property var clock
+    required property var capabilityMonitor
     property var startupReveal: null
     function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
@@ -80,18 +82,18 @@ Scope {
         if (deviceState) deviceState.watch(scene, page === "controls" || page === "appearance");
         if (page !== "" && (!capabilitiesComplete || (standaloneMode && page === "controls"))) probeCapabilities();
     }
-    property var shortcuts: []
-    property string homeAction: ""
-    property var modules: []
+    readonly property var shortcuts: capabilityMonitor.state.shortcuts
+    readonly property string homeAction: capabilityMonitor.state.homeAction
+    readonly property var modules: capabilityMonitor.state.modules
     // The bridge's verified session actions, plus "lock" (and "suspend" with
     // the bridge's permission) when the Marshmallow lock is the provider.
-    property var bridgeSessionActions: []
-    property bool nativeSuspendReady: false
+    readonly property var bridgeSessionActions: capabilityMonitor.state.session
+    readonly property bool nativeSuspendReady: capabilityMonitor.state.nativeSuspend
     // standalone/LockRouter.qml, shared by every output (standalone only).
     property var lockRouter: null
     readonly property bool nativeLockEffective: standaloneMode && !!lockRouter && lockRouter.nativeEffective === true
     property var sessionActions: StandaloneLogic.lockSessionActions(bridgeSessionActions, nativeLockEffective, nativeSuspendReady)
-    property bool captureReady: false
+    readonly property bool captureReady: capabilityMonitor.state.capture
     property bool calendarOpen: false
     property var captureTool: null
     property var recordingTool: null
@@ -195,10 +197,11 @@ Scope {
             else if (verb === "focus-workspace") scene.showNotice("작업공간 전환 요청을 전달했습니다.");
         }
     }
-    property bool pairingVerified: false
+    readonly property bool pairingVerified: capabilityMonitor.state.pairing
+        && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin")
     property bool pairingRequested: false
     property string initialQuery: ""
-    property bool windowStateModule: false
+    readonly property bool windowStateModule: capabilityMonitor.state.windowState
     required property var shellFocus
     required property var shellTimer
     required property var deviceState
@@ -373,6 +376,7 @@ Scope {
     // One player choice for every output (shell.qml), so "다른 플레이어" on one
     // output changes the island and widgets on the others too. This output's
     // own MediaState is only a fallback when none is shared.
+    property var sharedSpectrum: null
     property var sharedMedia: null
     Loader { id: mediaState; active: scene.sharedMedia === null; source: Qt.resolvedUrl("MediaState.qml") }
     readonly property var shellMedia: sharedMedia || mediaState.item
@@ -505,7 +509,7 @@ Scope {
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
     readonly property bool flatClock: expandedWindow && !fullscreenWindow
-    property bool notificationModule: false
+    readonly property bool notificationModule: capabilityMonitor.state.notifications
     property string notificationPhase: "idle"
     readonly property bool notificationBusy: notificationPhase !== "idle"
     // Volume, brightness and radios, read while the control center is open.
@@ -522,19 +526,7 @@ Scope {
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
-    readonly property var pinnedEntries: {
-        const rows = [];
-        const add = (id, pinned) => {
-            const entry = Artwork.AppIcons.entries[String(id).toLowerCase()];
-            if (!entry || rows.some(row => row.entry === entry)) return;
-            const own = String(entry.id).toLowerCase();
-            const live = runningIds.find(open => open === own || Artwork.AppIcons.entries[open] === entry);
-            if (pinned || live) rows.push({entry: entry, pinned: pinned, running: live || ""});
-        };
-        for (const id of theme.pinnedApps || []) add(id, true);
-        for (const id of runningIds) add(id, false);
-        return rows;
-    }
+    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -1103,6 +1095,10 @@ Scope {
         function closePage(): void { scene.closeSheet(); }
         // For checks: the open page, and whether its sheet has actually been built.
         function pageState(): string { return scene.page + ":" + (content.item ? "ready" : "empty"); }
+        function pageLoadState(): string {
+            if (scene.page === "") return content.item ? ":closing" : ":empty";
+            return scene.page + (content.item && content.item.pageReady ? ":ready" : ":loading");
+        }
         // For checks: the window state this screen follows, and where it came from.
         function windowReport(): string {
             const live = windowState.item;
@@ -1739,70 +1735,14 @@ Scope {
         }
     }
 
-    // KDE services can still be starting when the shell starts at login.
-    // Until the shortcuts are known, ask again a little later each time, and
-    // when a sheet opens. A later answer never turns a found feature off.
-    property bool capabilitiesComplete: false
-    property int capabilityAttempts: 0
-    // Waits before each retry while a probe is pending, growing to a minute.
-    readonly property var capabilityBackoff: [2000, 4000, 8000, 15000, 30000, 60000]
+    // Capabilities are session-wide. Each output reads the same snapshot,
+    // while explicit refresh and standalone control-center opens still probe.
+    readonly property bool capabilitiesComplete: capabilityMonitor.state.complete
     function probeCapabilities() {
-        if (capabilityProbe.running || (capabilitiesComplete && !(standaloneMode && page === "controls"))) return;
-        if (capabilitiesComplete) capabilityAttempts = 0;
-        capabilityAttempts += 1;
-        capabilityProbe.running = true;
+        capabilityMonitor.probe(standaloneMode && page === "controls");
     }
-    // An explicit "check again" probes even after a complete answer. A probe
-    // already running may predate the change, so another one follows it.
-    property bool capabilityRefreshQueued: false
     function refreshCapabilities() {
-        capabilityRetry.stop();
-        capabilityAttempts = 0;
-        if (capabilityProbe.running) {
-            capabilityRefreshQueued = true;
-            return;
-        }
-        capabilityAttempts = 1;
-        capabilityProbe.running = true;
-    }
-    property var capabilityState: ({})
-    function applyCapabilities(text) {
-        const known = ActionQueue.capabilities(capabilityState, parse(text), standaloneMode);
-        capabilityState = known;
-        shortcuts = known.shortcuts;
-        homeAction = known.homeAction;
-        modules = known.modules;
-        bridgeSessionActions = known.session;
-        nativeSuspendReady = known.nativeSuspend === true;
-        captureReady = known.capture;
-        if (captureTool) captureTool.available = captureReady;
-        pairingVerified = known.pairing && (!standaloneMode || Quickshell.env("MARSHMALLOW_COMPOSITOR") === "kwin");
-        windowStateModule = known.windowState;
-        notificationModule = known.notifications;
-        capabilitiesComplete = known.complete;
-    }
-    function capabilityProbeEnded() {
-        if (capabilityRefreshQueued && !capabilityProbe.running) {
-            capabilityRefreshQueued = false;
-            refreshCapabilities();
-            return;
-        }
-        if (capabilitiesComplete || capabilityProbe.running) return;
-        if (capabilityAttempts <= capabilityBackoff.length) {
-            capabilityRetry.interval = capabilityBackoff[capabilityAttempts - 1];
-            capabilityRetry.restart();
-        }
-    }
-    Timer { id: capabilityRetry; onTriggered: scene.probeCapabilities() }
-    Process {
-        id: capabilityProbe
-        command: ["python3", scene.helper, "capabilities"]
-        Component.onCompleted: scene.probeCapabilities()
-        // The answer and the exit can arrive in either order.
-        onRunningChanged: if (!running) Qt.callLater(scene.capabilityProbeEnded)
-        stdout: StdioCollector {
-            onStreamFinished: scene.applyCapabilities(text)
-        }
+        capabilityMonitor.refresh();
     }
     Process {
         id: readWindows
@@ -2283,6 +2223,7 @@ Scope {
             gesturesEnabled: scene.gesturesEnabled
             timer: scene.shellTimer
             media: scene.shellMedia
+            sharedSpectrum: scene.sharedSpectrum
             level: scene.shownLevel
             levelMuted: audioState ? audioState.muted === true : false
             notice: scene.islandNotice
@@ -2783,7 +2724,7 @@ Scope {
         // settings save, updates only the rows it changes, so the other icons
         // keep their press, keyboard focus and long-press menu.
         ListModel { id: pinnedRows }
-        readonly property var entryByKey: ({})
+        readonly property var entryByKey: Object.create(null)
         property int entryVersion: 0
         property bool pinnedReady: false
         readonly property bool canPresentIconOrder: scene.dockShown && dockMotion.spatial
@@ -2823,11 +2764,19 @@ Scope {
         }
         function syncPinned() {
             const keys = [];
-            const values = {};
+            const accepted = new Set();
+            const values = Object.create(null);
+            const oldKeys = [];
+            const versions = new Map();
+            for (let i = 0; i < pinnedRows.count; ++i) {
+                const row = pinnedRows.get(i);
+                oldKeys.push(row.appKey);
+                versions.set(row.appKey, row.entryVersion);
+            }
             let overflow = 0;
             for (const row of scene.pinnedEntries) {
                 const key = String(row.entry.id).toLowerCase();
-                if (keys.includes(key)) continue;
+                if (accepted.has(key)) continue;
                 if (row.pinned !== true && keys.length >= iconCap) {
                     overflow += 1;
                     continue;
@@ -2840,11 +2789,10 @@ Scope {
                     values[key] = {entryVersion: entryVersion};
                 }
                 keys.push(key);
-                values[key] = Object.assign({entryVersion: pinnedVersion(key)}, values[key] || {},
+                accepted.add(key);
+                values[key] = Object.assign({entryVersion: versions.get(key) || 0}, values[key] || {},
                                             {running: row.running || "", isPinned: row.pinned === true});
             }
-            const oldKeys = [];
-            for (let i = 0; i < pinnedRows.count; ++i) oldKeys.push(pinnedRows.get(i).appKey);
             const changed = oldKeys.length !== keys.length || oldKeys.some((key, i) => key !== keys[i]);
             const poses = changed ? snapshotIconOrder() : null;
             ListSync.syncKeyed(pinnedRows, "appKey", keys, values);
@@ -2856,19 +2804,12 @@ Scope {
             } else if (changed) settleIconOrder();
             pinnedReady = true;
             overflowCount = overflow;
-            for (const key of Object.keys(entryByKey)) if (!keys.includes(key)) delete entryByKey[key];
+            for (const key of Object.keys(entryByKey)) if (!accepted.has(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
                 const key = String(bubbleRow.entry.id).toLowerCase();
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
                 else hideBubble();
             }
-        }
-        function pinnedVersion(key) {
-            for (let index = 0; index < pinnedRows.count; ++index) {
-                const row = pinnedRows.get(index);
-                if (row.appKey === key) return row.entryVersion;
-            }
-            return 0;
         }
         Connections {
             target: scene

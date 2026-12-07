@@ -258,30 +258,76 @@ Item {
     }
 
     // ---- weather -------------------------------------------------------
-    Weather.WeatherScene {
-        id: scene
-        objectName: "nativeWallpaperWeather"
+    Loader {
+        id: weatherLoader
+        objectName: "nativeWallpaperWeatherLoader"
         anchors.fill: parent
+        // Default theme and local media need no weather geometry, particles
+        // or Canvas objects. Retain an opened scene to preserve elapsed time
+        // and accumulated snow across mode switches.
+        property bool visited: false
+        active: visited || root.effectiveMode === "weather"
         visible: root.effectiveMode === "weather"
-        scene: root.weatherScene
-        isDay: root.isDay
-        animated: !!root.theme && root.theme.weatherAnimations !== false && root.animationsEnabled
-        reducedMotion: root.reducedMotion
-        active: root.active && visible
-        intensity: root.theme && root.theme.weatherIntensity !== undefined ? root.theme.weatherIntensity / 100 : 0.6
-        colors: ({paper: root.paper, card: root.card, tint: root.tint, berry: root.accent, ink: root.ink,
-                  secondary: root.role("secondary", "#7B5D66")})
+        Connections {
+            target: root
+            function onEffectiveModeChanged() {
+                if (root.effectiveMode === "weather") weatherLoader.visited = true;
+            }
+        }
+        sourceComponent: Weather.WeatherScene {
+            objectName: "nativeWallpaperWeather"
+            scene: root.weatherScene
+            isDay: root.isDay
+            animated: !!root.theme && root.theme.weatherAnimations !== false && root.animationsEnabled
+            reducedMotion: root.reducedMotion
+            active: root.active && weatherLoader.visible
+            intensity: root.theme && root.theme.weatherIntensity !== undefined ? root.theme.weatherIntensity / 100 : 0.6
+            colors: ({paper: root.paper, card: root.card, tint: root.tint, berry: root.accent, ink: root.ink,
+                      secondary: root.role("secondary", "#7B5D66")})
+        }
     }
 
     // ---- media ---------------------------------------------------------
-    // Decoded at most at the output's size; the file itself stays on disk.
-    readonly property size decodeSize: Qt.size(Math.max(1, Math.min(3840, Math.ceil(width * (preview ? 2 : 1)))),
-                                               Math.max(1, Math.min(3840, Math.ceil(height * (preview ? 2 : 1)))))
+    // Changing Image.sourceSize reloads the source, even if its URL is
+    // unchanged. Keep the existing resolution cap and preview scale but
+    // commit the final size only after a resize burst settles. No source is
+    // submitted at a transient zero-sized layout.
+    readonly property size targetDecodeSize: Qt.size(Math.max(1, Math.min(3840, Math.ceil(width * (preview ? 2 : 1)))),
+                                                     Math.max(1, Math.min(3840, Math.ceil(height * (preview ? 2 : 1)))))
+    readonly property bool decodeEnabled: effectiveMode === "media" && !!media.source && width > 0 && height > 0
+    property size decodeSize: Qt.size(0, 0)
+    readonly property bool decodeReady: decodeEnabled && decodeSize.width > 0 && decodeSize.height > 0
+    function commitDecodeSize() {
+        if (decodeTimer) decodeTimer.stop();
+        if (decodeEnabled && (decodeSize.width !== targetDecodeSize.width || decodeSize.height !== targetDecodeSize.height))
+            decodeSize = targetDecodeSize;
+    }
+    function queueDecodeSize() {
+        if (!decodeTimer) return;
+        if (!decodeEnabled || (decodeSize.width === targetDecodeSize.width && decodeSize.height === targetDecodeSize.height)) {
+            decodeTimer.stop();
+            return;
+        }
+        if (decodeSize.width === 0 || decodeSize.height === 0) commitDecodeSize();
+        else decodeTimer.restart();
+    }
+    onDecodeEnabledChanged: commitDecodeSize()
+    onTargetDecodeSizeChanged: queueDecodeSize()
+    Component.onCompleted: {
+        weatherLoader.visited = effectiveMode === "weather";
+        commitDecodeSize();
+    }
+    Timer {
+        id: decodeTimer
+        objectName: "nativeWallpaperDecodeTimer"
+        interval: 120
+        onTriggered: root.commitDecodeSize()
+    }
     Image {
         id: still
         objectName: "nativeWallpaperImage"
         anchors.fill: parent
-        source: root.effectiveMode === "media" && root.media.kind === "image" ? root.media.source : ""
+        source: root.decodeReady && root.media.kind === "image" ? root.media.source : ""
         visible: status === Image.Ready
         opacity: 0
         function settle() {
@@ -319,7 +365,7 @@ Item {
         id: gif
         objectName: "nativeWallpaperGif"
         anchors.fill: parent
-        source: root.effectiveMode === "media" && root.media.kind === "gif" ? root.media.source : ""
+        source: root.decodeReady && root.media.kind === "gif" ? root.media.source : ""
         visible: status === Image.Ready
         fillMode: Image.PreserveAspectCrop
         sourceSize: root.decodeSize

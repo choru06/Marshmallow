@@ -5,7 +5,23 @@ const path = require("node:path");
 const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/motion.js"), "utf8");
 const motion = new Function(source.replace(/^\s*\.pragma library\s*$/m, "")
-    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight,frameReportJSON,pressResponsePose};")();
+    + "\nreturn {resolve,channels,bases,desserts,islandOverlayHeight,frameReportJSON,pressResponsePose,controls,choices,definition,value};")();
+
+test("indexed motion definitions preserve every numeric and choice default", () => {
+    for (const control of motion.controls) {
+        assert.equal(motion.definition(control.key), control);
+        assert.equal(motion.value({}, control.key), control.defaultValue, control.key);
+    }
+    for (const choice of motion.choices) {
+        assert.equal(motion.value({}, choice.key), "auto", choice.key);
+        for (const option of choice.options)
+            assert.equal(motion.value({motionOverrides: {[choice.key]: option.id}}, choice.key), option.id);
+    }
+    for (const key of ["__proto__", "constructor", "unknown", ["speed"], null]) {
+        assert.equal(motion.definition(key), undefined);
+        assert.equal(motion.value({}, key), undefined);
+    }
+});
 
 test("HIG geometry and accessibility policy covers every shipped recipe and channel", () => {
     let count = 0;

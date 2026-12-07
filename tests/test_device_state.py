@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Q_RETURN_ARG, QUrl, QEvent, QCoreApplication, qInstallMessageHandler
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QTest, QSignalSpy
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -109,8 +109,9 @@ Shell.DeviceState {
         self.reader = self.transport.findChild(QObject, "bridgeWorker")
         self.assertIsNotNone(self.reader)
         self.owners = [QObject(), QObject(), QObject()]
-        QTest.qWait(10)
         self.assertEqual(self.reader.property("starts"), 1, "\n".join(self.warnings))
+        QTest.qWait(10)
+        self.assertEqual(self.reader.property("starts"), 1, "initial read must not be duplicated by a timer")
         self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
         self.assertEqual(value(self.reader, "environment"), {})
 
@@ -238,6 +239,45 @@ Shell.DeviceState {
         for owner in self.owners:
             call(self.state, "forget", owner)
         self.assertFalse(self.state.property("detailed"))
+
+    def test_second_detailed_viewer_reuses_completed_snapshot(self):
+        self.initialize()
+        call(self.state, "watch", self.owners[0], True)
+        self.complete(FULL)
+        starts = self.reader.property("starts")
+        for owner in self.owners[1:]:
+            call(self.state, "watch", owner, True)
+        self.assertEqual(self.reader.property("starts"), starts)
+        for owner in self.owners:
+            call(self.state, "forget", owner)
+        call(self.state, "watch", self.owners[0], True)
+        self.assertEqual(self.reader.property("starts"), starts + 1)
+        self.complete(FULL)
+
+    def test_live_skip_list_changes_only_when_provider_presence_changes(self):
+        self.initialize()
+        spy = QSignalSpy(self.state.liveRadiosChanged)
+        def events(fields):
+            result = self.engine.evaluate("deviceStateUnderTest.eventFields = JSON.parse("
+                                          + json.dumps(json.dumps(fields)) + ")")
+            self.assertFalse(result.isError(), result.toString())
+        events({"wifi": {"enabled": True, "name": "one"},
+                "sound": {"value": 20, "muted": False}})
+        QTest.qWait(10)
+        count = spy.count()
+        self.assertGreater(count, 0)
+        for level in range(21, 31):
+            events({"wifi": {"enabled": True, "name": "two"},
+                    "sound": {"value": level, "muted": False}})
+        QTest.qWait(10)
+        self.assertEqual(spy.count(), count)
+        self.assertEqual(value(self.state, "liveRadios"), ["wifi", "sound"])
+        events({"wifi": None})
+        QTest.qWait(10)
+        self.assertGreater(spy.count(), count)
+        self.assertEqual(value(self.state, "liveRadios"), ["wifi"])
+        self.assertEqual(value(self.reader, "command")[-2:], ["status-live", "wifi"])
+        self.complete({**FULL, "wifi": None})
 
     def test_full_request_queued_during_glance_is_preserved(self):
         self.initialize()

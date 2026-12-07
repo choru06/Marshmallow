@@ -227,6 +227,32 @@ Item {
             verify(!completed.signalArguments[0][1].ok);
             verify(completed.signalArguments[0][1].outcomeUnknown);
         }
+        function test_deferred_native_catalog_requests_once_even_when_empty() {
+            const state = createTemporaryObject(nativeState, root, {preloadApps: false});
+            verify(state !== null);
+            tryVerify(() => state.transport !== null);
+            const child = findChild(state.transport, "appLabProcess");
+            verify(child !== null);
+            wait(20);
+            verify(!state.busy && !child.running && !state.listRequested);
+            verify(state.ensureInitialList());
+            verify(state.listRequested && state.busy && child.running);
+            verify(!state.ensureInitialList());
+            child.stdout.text = '{"ok":true,"apps":[]}';
+            child.stdout.streamFinished();
+            child.running = false;
+            child.exited(0, 0);
+            verify(!state.busy);
+            compare(state.apps.length, 0);
+            verify(!state.ensureInitialList());
+            verify(state.refresh(), "manual refresh must not be blocked by the initial latch");
+            child.stdout.text = '{"ok":true,"apps":[]}';
+            child.stdout.streamFinished();
+            child.running = false;
+            child.exited(0, 0);
+            verify(!state.busy);
+        }
+
         function test_native_state_loads_its_transport_and_requests_the_catalog() {
             const state = nativeState.createObject(root);
             verify(state !== null);

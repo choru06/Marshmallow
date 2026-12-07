@@ -1,6 +1,7 @@
 """Offscreen production recovery window, real Qt inputs, no compositor actions."""
 import os
 import json
+import time
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path

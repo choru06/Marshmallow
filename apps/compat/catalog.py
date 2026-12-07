@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Explicit local application registry. No app installation or background scan."""
+from dataclasses import replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,7 @@ import uuid
 
 from .core import CompatError, make_plan, validate_plan_identity
 from .identity import optional_fingerprint
+from .recipes import WineRecipe, apply_recipe
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
@@ -30,14 +33,35 @@ def name_value(name):
     return name.strip()
 
 
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise CompatError("저장된 앱 정보에 중복 항목이 있습니다.")
+        result[key] = value
+    return result
+
+
+def revision_of(record):
+    # The immutable v1 ID serves as the initial compare-and-swap revision.
+    return record["id"] if record["version"] == 1 else record["revision"]
+
+
 def check_record(record, app_id):
     fields = {"version", "id", "name", "engine", "target", "prefix", "file_identity", "prefix_identity"}
+    if isinstance(record, dict) and type(record.get("version")) is int and record["version"] == 2:
+        fields |= {"revision", "recipe"}
     if (not isinstance(record, dict) or set(record) != fields or type(record["version"]) is not int
-            or record["version"] != 1 or record["id"] != app_id
+            or record["version"] not in (1, 2) or record["id"] != app_id
             or not isinstance(record["engine"], str) or record["engine"] not in ENGINES
             or not isinstance(record["target"], str) or not 0 < len(record["target"]) <= 4096 or "\0" in record["target"]):
         raise CompatError("저장된 앱 정보 형식이 올바르지 않습니다.")
     name_value(record["name"])
+    if record["version"] == 2:
+        if (record["engine"] != "wine" or not isinstance(record["revision"], str)
+                or not ID.fullmatch(record["revision"])):
+            raise CompatError("Wine 레시피의 리비전 정보가 올바르지 않습니다.")
+        WineRecipe.parse(record["recipe"])
     if record["engine"] == "wine":
         if not isinstance(record["prefix"], str) or not os.path.isabs(record["prefix"]) or len(record["prefix"]) > 4096 or "\0" in record["prefix"]:
             raise CompatError("저장된 Wine prefix가 올바르지 않습니다.")
@@ -101,7 +125,7 @@ class Catalog:
                 raw = stream.read(MAX_RECORD + 1)
             if len(raw) > MAX_RECORD:
                 raise CompatError("등록 파일이 너무 큽니다.")
-            return check_record(json.loads(raw), app_id)
+            return check_record(json.loads(raw, object_pairs_hook=strict_object), app_id)
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             if isinstance(exc, CompatError):
                 raise
@@ -199,13 +223,90 @@ class Catalog:
                     pass
             os.close(fd)
 
-    def plan(self, app_id):
+    @staticmethod
+    def lock_write(fd):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise CompatError("다른 앱 등록 변경이 진행 중입니다. 다시 확인해 주세요.") from exc
+
+    def recipe(self, app_id):
         self.filename(app_id)
         fd = self.open_dir()
         if fd is None:
             raise CompatError("등록된 앱이 없습니다.")
         try:
             record = self.read(fd, app_id)
+            if record["engine"] != "wine":
+                raise CompatError("Wine 앱만 레시피를 설정할 수 있습니다.")
+            return {"id": app_id, "revision": revision_of(record),
+                    "recipe": record.get("recipe", WineRecipe().public()),
+                    "verification": "configuration-only"}
+        finally:
+            os.close(fd)
+
+    def configure(self, app_id, expected_revision, recipe):
+        name = self.filename(app_id)
+        if not isinstance(expected_revision, str) or not ID.fullmatch(expected_revision):
+            raise CompatError("현재 앱 레시피 리비전을 확인해 주세요.")
+        recipe = WineRecipe.parse(recipe).public()
+        fd = self.open_dir()
+        if fd is None:
+            raise CompatError("등록된 앱이 없습니다.")
+        temp = ".tmp-" + uuid.uuid4().hex
+        created = False
+        try:
+            self.lock_write(fd)
+            record = self.read(fd, app_id)
+            if record["engine"] != "wine":
+                raise CompatError("Wine 앱만 레시피를 설정할 수 있습니다.")
+            if revision_of(record) != expected_revision:
+                raise CompatError("레시피가 변경되었습니다. 다시 조회한 뒤 설정해 주세요.")
+            if recipe == record.get("recipe", WineRecipe().public()):
+                return {"id": app_id, "revision": expected_revision, "recipe": recipe, "changed": False}
+            # Preserve registration target and identity evidence verbatim.
+            updated = dict(record, version=2, revision=uuid.uuid4().hex, recipe=recipe)
+            check_record(updated, app_id)
+            raw = json.dumps(updated, ensure_ascii=False).encode("utf-8")
+            if len(raw) > MAX_RECORD:
+                raise CompatError("등록 정보가 너무 큽니다.")
+            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            0o600, dir_fd=fd)
+            created = True
+            with os.fdopen(child, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            # Coordinating writers hold the directory lock. External same-uid
+            # mutation is not a supported concurrent writer or trust boundary.
+            if self.read(fd, app_id) != record:
+                raise CompatError("저장된 앱 정보가 바뀌었습니다.")
+            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+            created = False
+            os.fsync(fd)
+            return {"id": app_id, "revision": updated["revision"], "recipe": recipe, "changed": True}
+        except OSError as exc:
+            raise CompatError("레시피 저장을 완료하지 못했습니다. 현재 정보를 다시 확인해 주세요.") from exc
+        finally:
+            if created:
+                try:
+                    os.unlink(temp, dir_fd=fd)
+                except OSError:
+                    pass
+            os.close(fd)
+
+    def plan(self, app_id):
+        self.filename(app_id)
+        fd = self.open_dir()
+        if fd is None:
+            raise CompatError("등록된 앱이 없습니다.")
+        try:
+            path = self.root / self.filename(app_id)
+            before = optional_fingerprint(path)
+            record = self.read(fd, app_id)
+            after = optional_fingerprint(path)
+            if before is None or after != before:
+                raise CompatError("앱 등록 정보가 바뀌었습니다. 다시 실행 계획을 만들어 주세요.")
         finally:
             os.close(fd)
         if record["file_identity"] is not None:
@@ -227,7 +328,9 @@ class Catalog:
             expected = tuple(record["prefix_identity"])
             if not any(directory and fp == expected for _, directory, fp in plan.identities):
                 raise CompatError("실행 계획을 만드는 동안 Wine prefix가 변경되었습니다.")
-        return plan
+        if record["version"] == 2:
+            plan = apply_recipe(plan, WineRecipe.parse(record["recipe"]))
+        return replace(plan, identities=plan.identities + ((str(path), False, before),))
 
     def remove(self, app_id):
         name = self.filename(app_id)
@@ -235,6 +338,7 @@ class Catalog:
         if fd is None:
             raise CompatError("등록된 앱이 없습니다.")
         try:
+            self.lock_write(fd)
             self.read(fd, app_id)
             os.unlink(name, dir_fd=fd)
             os.fsync(fd)

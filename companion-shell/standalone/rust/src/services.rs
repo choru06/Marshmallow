@@ -187,9 +187,14 @@ fn label(service: &str) -> &str {
 
 pub(crate) async fn unique_owner(conn: &Connection, service: &str) -> zbus::Result<Option<String>> {
     let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-    let present: bool = proxy.call("NameHasOwner", &(service,)).await?;
-    if !present {return Ok(None);}
-    let owner: String = proxy.call("GetNameOwner", &(service,)).await?;
+    // GetNameOwner itself reports absence. A preceding NameHasOwner adds
+    // a round trip for every live service and creates an ownership race.
+    let owner: String = match proxy.call("GetNameOwner", &(service,)).await {
+        Ok(owner) => owner,
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" => return Ok(None),
+        Err(error) => return Err(error),
+    };
     // Never address a well-known activatable name after an ownership race.
     if !owner.starts_with(':') {return Err(zbus::Error::Failure("expected unique bus owner".into()));}
     Ok(Some(owner))
@@ -436,16 +441,30 @@ fn relevant_logind(message: &Message) -> bool {
     fields.iter().any(|field| changed.contains_key(*field) || invalidated.iter().any(|s| s == *field))
 }
 
+async fn session_service_status(conn: &Connection) -> zbus::Result<serde_json::Map<String, Value>> {
+    let proxy = Proxy::new(conn, BUS, "/org/freedesktop/DBus", BUS).await?;
+    // One coherent snapshot instead of four sequential ownership requests.
+    // Never publish other bus names, and do not activate any service.
+    let names: zbus::Result<Vec<String>> = proxy.call("ListNames", &()).await;
+    if let Ok(names) = names {
+        return Ok(SESSION_SERVICES.into_iter().map(|(key, name)| {
+            let state = if names.iter().any(|owned| owned == name) { "owned" } else { "unowned" };
+            (key.into(), json!(state))
+        }).collect());
+    }
+    // A restricted bus may refuse ListNames while allowing specific queries.
+    let mut services = serde_json::Map::new();
+    for (key, name) in SESSION_SERVICES {
+        let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
+        services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
+    }
+    Ok(services)
+}
+
 async fn session_services() -> Value {
     let result = tokio::time::timeout(DEADLINE, async {
         let conn = Connection::session().await?;
-        let proxy = Proxy::new(&conn, BUS, "/org/freedesktop/DBus", BUS).await?;
-        let mut services = serde_json::Map::new();
-        for (key, name) in SESSION_SERVICES {
-            let owned: zbus::Result<bool> = proxy.call("NameHasOwner", &(name,)).await;
-            services.insert(key.into(), json!(match owned { Ok(true) => "owned", Ok(false) => "unowned", Err(_) => "unavailable" }));
-        }
-        Ok::<_, zbus::Error>(services)
+        session_service_status(&conn).await
     }).await;
     let (available, services) = match result {
         Ok(Ok(services)) => (true, services),
@@ -1257,6 +1276,30 @@ mod tests {
         pub(super) async fn client(&self)->Connection{
             zbus::connection::Builder::address(self.address.as_str()).unwrap().build().await.unwrap()
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+    async fn private_bus_owner_and_session_snapshot_follow_live_names() {
+        let bus = PrivateBus::start();
+        let client = bus.client().await;
+        let name = SESSION_SERVICES[0].1;
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        let empty = session_service_status(&client).await.unwrap();
+        assert_eq!(empty.len(), SESSION_SERVICES.len());
+        assert!(empty.values().all(|value| value == "unowned"));
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap()
+            .name(name).unwrap().build().await.unwrap();
+        let owner = unique_owner(&client, name).await.unwrap().unwrap();
+        assert_eq!(owner.as_str(), server.unique_name().unwrap().as_str());
+        let owned = session_service_status(&client).await.unwrap();
+        assert_eq!(owned[SESSION_SERVICES[0].0], "owned");
+        for (key, _) in SESSION_SERVICES.into_iter().skip(1) {
+            assert_eq!(owned[key], "unowned");
+        }
+        server.release_name(name).await.unwrap();
+        assert_eq!(unique_owner(&client, name).await.unwrap(), None);
+        assert_eq!(session_service_status(&client).await.unwrap(), empty);
     }
 
     use std::sync::{Arc,atomic::{AtomicBool,AtomicUsize,Ordering}};

@@ -7,6 +7,7 @@ import "app-icons" as Artwork
 import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
+import "launcher-catalog" as Catalog
 import "FavoriteFolderLogic.js" as Folders
 import "ScopedFileSearch.js" as Scoped
 import "design.js" as Design
@@ -135,7 +136,7 @@ ColumnLayout {
         ["AudioVideo", "미디어"], ["Network", "인터넷"], ["Development", "개발"],
         ["Game", "게임"], ["Utility", "도구"], ["Settings", "설정"]
     ]
-    readonly property var searchIndex: Logic.buildIndex(Array.from(DesktopEntries.applications.values))
+    readonly property var searchIndex: Catalog.LauncherCatalog.index
     property string searchScope: ""
     readonly property bool filePlacesAvailable: typeof stateModel.openFilePlace === "function"
     readonly property bool favoritesAvailable: typeof stateModel.openFavoriteFolder === "function"
@@ -202,7 +203,7 @@ ColumnLayout {
     onScopedRootsChanged: if (motionReady) resetScopedSearch()
     readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching || scopedSearching
     onRecentQueryChanged: if (motionReady) resetRecentSearch()
-    readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
+    readonly property var ranking: navigationSearching ? [] : Catalog.LauncherCatalog.ranker(search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1

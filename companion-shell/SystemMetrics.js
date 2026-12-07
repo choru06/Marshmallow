@@ -5,7 +5,10 @@
 // The aggregate "cpu" line. Guest time is already inside user/nice, so only
 // the first eight counters make up the total; idle and iowait count as idle.
 function parseCpu(text) {
-    var fields = String(text || "").split("\n")[0].trim().split(/\s+/);
+    // /proc/stat also contains every CPU and interrupt counter. Only the
+    // aggregate first line is needed; do not split the remaining text.
+    var source = String(text || ""), end = source.indexOf("\n");
+    var fields = (end < 0 ? source : source.slice(0, end)).trim().split(/\s+/);
     if (fields[0] !== "cpu" || fields.length < 5) return null;
     var total = 0, idle = 0, counters = [];
     for (var index = 1; index <= 8 && index < fields.length; index++) {

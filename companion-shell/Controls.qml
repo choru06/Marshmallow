@@ -414,6 +414,8 @@ Item {
     }
     function runSession(kind) {
         if (!sessionActions.includes(kind) || sessionRequest.running) return;
+        if (standaloneVisible && idleInhibit && ["lock","suspend","logout","reboot","poweroff"].includes(kind))
+            idleInhibit.revoke();
         // The Marshmallow lock (standalone/LockRouter.qml) when it is the
         // provider; swaylock keeps the direct bridge request below.
         const router = standaloneVisible ? stateModel.lockRouter : null;
@@ -649,6 +651,7 @@ Item {
     // ONE "화면 켜 두기" row: the standalone session's idle inhibitor (screen
     // first, system idle as the fallback) or the Plasma keep-awake helper.
     readonly property bool keepAwakeAvailable: idleInhibit !== null || !!extras
+    readonly property bool keepAwakeAllowed: !idleInhibit || idleInhibit.sessionAllowed !== false
     readonly property bool keepAwakeActive: idleInhibit ? idleInhibit.busy === true
         : !!extras && extras.awakeRequested === true
     readonly property int keepAwakeMinutes: idleInhibit ? (idleInhibit.busy ? idleInhibit.minutes : 0)
@@ -665,6 +668,7 @@ Item {
                 return remaining > 0 ? "시스템 유휴 억제 · 약 " + remaining + "분 남음"
                     : "시스템 유휴 억제 · 해제 확인 중";
             }
+            if (!keepAwakeAllowed) return "활성 상태의 잠금 해제된 세션에서만 사용할 수 있습니다";
             return String(idleInhibit.message || "").includes("사용할 수 없") ? "이 기기에서는 사용할 수 없습니다"
                 : "화면이 저절로 꺼지지 않게 합니다";
         }
@@ -676,7 +680,7 @@ Item {
         return "";
     }
     function startKeepAwake(minutes) {
-        if (keepAwakeActive) return false;
+        if (keepAwakeActive || !keepAwakeAllowed) return false;
         if (idleInhibit) {
             if (stateModel.screenIdleReady === true && idleInhibit.startScreen(minutes)) return true;
             return idleInhibit.start(minutes);
@@ -2041,7 +2045,13 @@ Item {
                     {id:"connected",label: controls.btFresh && controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
                     {id:"disconnected",label: controls.btFresh && controls.btSummary ? qsTr("연결 안 됨 · %1개").arg(controls.btSummary.disconnected) : qsTr("연결 안 됨")}
                 ]
-                onExpandedChanged: if (!expanded) { clearNearby(); controls.endBtSession(); }
+                // Do not build saved-network/device delegates before the user
+                // first opens the drawer. Retain them for focus and exit motion.
+                property bool rowsBuilt: false
+                onExpandedChanged: {
+                    if (expanded) rowsBuilt = true;
+                    else { clearNearby(); controls.endBtSession(); }
+                }
                 onIsWifiChanged: if (!isWifi) clearNearby(); else controls.endBtSession()
                 onRadioOnChanged: if (!radioOn) { clearNearby(); if (!isWifi) controls.endBtSession(); }
 
@@ -2247,7 +2257,8 @@ Item {
                             width: radioList.width
                             spacing: 0
                             Repeater {
-                                model: radioDrawer.radioOn ? (radioDrawer.isWifi ? radioDrawer.entries || [] : radioDrawer.shownBtRows) : []
+                                model: (radioDrawer.expanded || radioDrawer.rowsBuilt) && radioDrawer.radioOn
+                                    ? (radioDrawer.isWifi ? radioDrawer.entries || [] : radioDrawer.shownBtRows) : []
                                 RowLayout {
                                     id: entryRow
                                     required property var modelData
@@ -2805,8 +2816,11 @@ Item {
                     }
                 }
                 Reveal {
+                    id: audioOutputDrawer
                     objectName: "audioOutputDrawer"
                     expanded: outputPicker.expanded
+                    property bool rowsBuilt: false
+                    onExpandedChanged: if (expanded) rowsBuilt = true
                     Group {
                         theme: controls.theme
                         DrawerMessage {
@@ -2818,7 +2832,7 @@ Item {
                             }
                         }
                         Repeater {
-                            model: controls.outputs
+                            model: audioOutputDrawer.expanded || audioOutputDrawer.rowsBuilt ? controls.outputs : []
                             DrawerRow {
                                 id: output
                                 required property var modelData
@@ -3425,7 +3439,7 @@ Item {
                                     text: modelData[1]
                                     label: "화면 " + modelData[1] + " 켜 두기"
                                     selected: controls.keepAwakeActive && controls.keepAwakeMinutes === modelData[0]
-                                    enabled: !controls.keepAwakeActive || selected
+                                    enabled: controls.keepAwakeAllowed && (!controls.keepAwakeActive || selected)
                                     onClicked: if (!selected) controls.startKeepAwake(modelData[0])
                                 }
                             }
@@ -3573,8 +3587,20 @@ Item {
                     id: sessionCard
                     objectName: "sessionExtrasLoader"
                     Layout.fillWidth: true
-                    active: !!controls.stateModel.sessionExtras
+                    // Keep the shared session state running, but construct its
+                    // expensive UI only on disclosure or a direct clipboard request.
+                    active: false
                     visible: active
+                    readonly property bool hasExtras: !!controls.stateModel.sessionExtras
+                    readonly property bool requested: moreSection.expanded
+                        || Number(controls.stateModel.sessionExtrasRequest) > 0
+                    function syncActivation() {
+                        const next = hasExtras && (active || requested);
+                        if (active !== next) active = next;
+                    }
+                    onHasExtrasChanged: syncActivation()
+                    onRequestedChanged: syncActivation()
+                    Component.onCompleted: syncActivation()
                     property int handledRequest: 0
                     property bool scrollPending: false
                     function revealRequested() {
@@ -3599,7 +3625,7 @@ Item {
                         handledRequest = 0;
                         scrollPending = false;
                     }
-                    onLoaded: revealRequested()
+                    onLoaded: Qt.callLater(sessionCard.revealRequested)
                     Connections {
                         target: controls.stateModel
                         ignoreUnknownSignals: true
@@ -4016,6 +4042,11 @@ Item {
                 objectName: "deviceInfoSection"
                 expanded: controls.infoExpanded && infoToggle.visible
                 opener: () => { controls.infoExpanded = true; }
+                // Keep named settings shortcuts available to focusControl(),
+                // but defer non-navigation display rows until the first visit.
+                property bool displayRowsBuilt: false
+                onExpandedChanged: if (expanded) displayRowsBuilt = true
+                readonly property bool displayRowsRequested: expanded || displayRowsBuilt
 
                 Group {
                     objectName: "keyboardShortcutsGroup"
@@ -4452,7 +4483,7 @@ Item {
                         implicitHeight: visible ? 154 : 0
                         Accessible.role: Accessible.Graphic
                         Accessible.name: qsTr("화면 배치")
-                        readonly property var preview: Standalone.layoutPreview(controls.displayLayout,width,height,12)
+                        readonly property var preview: infoSection.displayRowsRequested ? Standalone.layoutPreview(controls.displayLayout,width,height,12) : []
                         Repeater {
                             model: displayMap.preview
                             Rectangle {
@@ -4481,7 +4512,7 @@ Item {
                         }
                     }
                     Repeater {
-                        model: controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name))
+                        model: infoSection.displayRowsRequested ? controls.displayLayout.filter(row=>!controls.displays.some(detail=>detail.name===row.name)) : []
                         Item {
                             required property var modelData
                             objectName: "standaloneDisplayFallback-" + modelData.name
@@ -4504,7 +4535,7 @@ Item {
                         }
                     }
                     Repeater {
-                        model: controls.displays
+                        model: infoSection.displayRowsRequested ? controls.displays : []
                         Item {
                             required property var modelData
                             objectName: "standaloneDisplay-" + modelData.name
