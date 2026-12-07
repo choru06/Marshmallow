@@ -11,6 +11,7 @@ Item {
     EverydayTheme { id: sampleTheme }
     EverydayState { id: sampleState; theme: sampleTheme }
     Component { id: toolsComponent; Shell.ToolsPanel { stateModel: sampleState; width: 400; height: 620 } }
+    Component { id: zonesComponent; Shell.SnapZoneEditor { theme: sampleTheme; width: 400; height: 620; ready: true } }
     Component { id: surfaceComponent; Shell.Surface { stateModel: sampleState; width: 800; height: 800 } }
     TestCase {
         id: suite
@@ -84,6 +85,27 @@ Item {
             for (let i = 0; i < 3 && mode.currentIndex !== index; i++)
                 keyClick(mode.currentIndex < index ? Qt.Key_Down : Qt.Key_Up);
             compare(mode.currentIndex, index);
+        }
+        function test_snap_zone_editor_preview_and_numeric_edit() {
+            create(zonesComponent);
+            click(child("zoneAdd"));
+            compare(widget.rows.length,1);
+            compare(widget.rows[0].name,"zone1");
+            verify(widget.dirty);
+            child("zoneName").text="main";
+            child("zoneCoordinate2").text="70.25";
+            click(child("zoneApply"));
+            compare(widget.rows[0].name,"main");
+            compare(widget.rows[0].bounds[2],7025);
+            child("zoneCoordinate2").text="0";
+            verify(!widget.applyFields());
+            compare(widget.rows[0].bounds[2],7025);
+            widget.beginDraw();
+            widget.addBounds([7025,0,10000,10000]);
+            compare(widget.rows.length,2);
+            compare(widget.rows[1].bounds[0],7025);
+            widget.select(0);
+            compare(child("zoneCoordinate2").text,"70.25");
         }
         function test_shared_tool_geometry_tracks_theme_radius_and_touch_minimum() {
             create(toolsComponent);

@@ -30,7 +30,10 @@ ToolPage {
             message="프로필을 읽지 못했어요.";
     }
     function saveProfile() {
-        if (!editable||!dirty||!Logic.validRows(rows)) return;
+        if (!editable) return;
+        // Do not silently discard text still present in the selected fields.
+        if (current && !applyFields()) return;
+        if (!dirty||!Logic.validRows(rows)) return;
         select(-1);
         operation="save";
         if (!request.startWithEnvironment(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"save"],
@@ -67,14 +70,15 @@ ToolPage {
         }
     }
     function applyFields() {
-        if (!editable||!current) return;
+        if (!editable||!current) return false;
         const values=[];
         for (let i=0;i<4;i++) values.push(Logic.percent(coords.itemAt(i).text));
         const next=Logic.put(rows,selected,nameField.text,values);
-        if (!next) { message="이름 중복 또는 좌표 범위를 확인하세요."; return; }
+        if (!next) { message="이름 중복 또는 좌표 범위를 확인하세요."; return false; }
         rows=next;
         select(selected);
         message="영역을 수정했어요.";
+        return true;
     }
     onActiveChanged: {
         if (active&&!ready&&!request.running) readProfile();
@@ -207,7 +211,7 @@ ToolPage {
     GridLayout {
         Layout.fillWidth: true
         columns: width>=250?2:1
-        TouchButton { objectName: "zoneSave"; theme: editor.theme; Layout.fillWidth: true; text: "프로필 저장"; enabled: editor.editable&&editor.dirty; onClicked: editor.saveProfile() }
+        TouchButton { objectName: "zoneSave"; theme: editor.theme; Layout.fillWidth: true; text: "프로필 저장"; enabled: editor.editable&&(editor.dirty||!!editor.current); onClicked: editor.saveProfile() }
         TouchButton { theme: editor.theme; Layout.fillWidth: true; text: editor.dirty?"초안 버리고 다시 읽기":"다시 읽기"; enabled: !request.running; onClicked: editor.readProfile() }
     }
     ToolLabel { theme: editor.theme; text: editor.message; visible: text!==""; Accessible.role: Accessible.AlertMessage }
