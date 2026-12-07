@@ -7,4 +7,5 @@
 pub mod animation;
 pub mod focus;
 pub mod geometry;
+pub mod gesture;
 pub mod stack;

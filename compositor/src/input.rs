@@ -7,6 +7,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::{
@@ -36,6 +37,7 @@ impl State {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
+                if event.state() == KeyState::Pressed { self.abort_viewport_swipe(); }
                 self.on_key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
@@ -44,10 +46,19 @@ impl State {
                 self.on_pointer_motion(location, event.time_msec());
             }
             InputEvent::PointerButton { event } => {
+                if event.state() == ButtonState::Pressed { self.abort_viewport_swipe(); }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
+            InputEvent::PointerAxis { event } => {
+                self.abort_viewport_swipe();
+                self.on_pointer_axis::<B>(&event);
+            }
+            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeUpdate { event } => self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec()),
+            InputEvent::GestureSwipeEnd { event } => self.end_viewport_swipe(event.cancelled(), event.time_msec()),
+            InputEvent::DeviceRemoved { .. } => self.abort_viewport_swipe(),
             InputEvent::TouchDown { event } => {
+                self.abort_viewport_swipe();
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 self.on_touch_down(event.slot(), location, event.time_msec());
@@ -90,8 +101,8 @@ impl State {
                     touch.cancel(self);
                 }
             }
-            // Relative motion, gestures, tablets and switches arrive with the
-            // libinput backend in stage 1/2.
+            // Other gesture types, relative motion, tablets and switches
+            // retain the existing stage-0 routing policy.
             _ => {}
         }
     }

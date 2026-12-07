@@ -46,6 +46,8 @@ viewport_workspaces = []
 viewport_columns = 2
 # Keyboard page-slide duration in milliseconds (0 disables motion, max 500).
 viewport_animation_ms = 180
+# Three-finger horizontal swipe in viewport workspaces (requires swipe-capable backend).
+viewport_swipe = true
 
 [keyboard]
 layout = "kr"

@@ -802,13 +802,74 @@ impl State {
         }
     }
 
+    fn can_swipe_viewport(&self) -> bool {
+        self.config.viewport_swipe && self.stack.viewport_enabled()
+            && !self.auto_layout_dirty && self.can_toggle_auto_layout()
+            && self.focused_window().is_some()
+    }
+
+    pub fn begin_viewport_swipe(&mut self, fingers: u32, time: u32) {
+        self.abort_viewport_swipe();
+        // Reserve only an eligible three-finger sequence. A slide already
+        // in progress must finish rather than jumping to another origin.
+        if fingers != 3 || !self.can_swipe_viewport() || self.viewport_slide.is_some() {
+            return;
+        }
+        let previous = self.page_focus_target(false).is_some();
+        let next = self.page_focus_target(true).is_some();
+        self.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(self.usable_area().size.w, previous, next, time);
+    }
+
+    pub fn update_viewport_swipe(&mut self, dx: f64, dy: f64, time: u32) {
+        if self.viewport_swipe.is_none() { return; }
+        if !self.can_swipe_viewport() {
+            self.cancel_viewport_slide();
+            self.refresh_workspace_pointer();
+            return;
+        }
+        let old = self.viewport_offset();
+        if let Some(swipe) = self.viewport_swipe.as_mut() { swipe.update(dx, dy, time); }
+        if old != self.viewport_offset() {
+            self.needs_redraw = true;
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    pub fn end_viewport_swipe(&mut self, cancelled: bool, time: u32) {
+        let offset = self.viewport_offset();
+        let Some(swipe) = self.viewport_swipe.take() else { return; };
+        let valid = self.can_swipe_viewport();
+        // The same offset becomes the initial settling animation. If the
+        // page changes, focus_page adds the old-to-new page translation.
+        self.viewport_slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
+        self.viewport_slide_tick = std::time::Instant::now();
+        if valid {
+            if let Some(next) = swipe.target(cancelled, time) {
+                self.focus_page(next);
+            }
+        } else {
+            self.cancel_viewport_slide();
+        }
+        self.needs_redraw = true;
+        self.refresh_workspace_pointer();
+    }
+
+    pub fn abort_viewport_swipe(&mut self) {
+        if self.viewport_swipe.is_some() { self.end_viewport_swipe(true, 0); }
+    }
+
     pub fn viewport_offset(&self) -> i32 {
+        if let Some(swipe) = &self.viewport_swipe {
+            return if self.config.viewport_animation_ms == 0 { 0 } else { swipe.offset() };
+        }
         self.viewport_slide.as_ref().map_or(0, |slide| slide.offset())
     }
 
     fn cancel_viewport_slide(&mut self) {
         self.viewport_slide_requested = false;
-        if self.viewport_slide.take().is_some() { self.needs_redraw = true; }
+        let swipe = self.viewport_swipe.take().is_some();
+        let slide = self.viewport_slide.take().is_some();
+        if swipe || slide { self.needs_redraw = true; }
     }
 
     /// Sample once per dispatch and share that offset between render and hit
@@ -817,6 +878,11 @@ impl State {
         let now = std::time::Instant::now();
         let delta = now.saturating_duration_since(self.viewport_slide_tick);
         self.viewport_slide_tick = now;
+        if self.viewport_swipe.is_some() && !self.can_swipe_viewport() {
+            self.cancel_viewport_slide();
+            self.refresh_workspace_pointer();
+            return;
+        }
         if self.viewport_slide.is_none() { return; }
         if self.lock.is_locked() || !self.stack.viewport_enabled()
             || matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
@@ -857,6 +923,8 @@ impl State {
             return;
         }
         self.auto_layout_dirty = false;
+        let interrupted_swipe = self.viewport_swipe.take().is_some();
+        if interrupted_swipe { self.needs_redraw = true; }
         let animate = std::mem::take(&mut self.viewport_slide_requested);
         let Some(windows) = self.stack.layout_candidates() else {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
@@ -904,7 +972,7 @@ impl State {
             changed |= self.apply_snap(&window, side, None, false);
         }
         if changed { self.sync_space(); }
-        if changed || previous_offset != self.viewport_offset() {
+        if changed || interrupted_swipe || previous_offset != self.viewport_offset() {
             self.refresh_workspace_pointer();
         }
     }

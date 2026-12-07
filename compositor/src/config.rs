@@ -173,6 +173,7 @@ pub struct Config {
     pub viewport_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_columns: u8,
     pub viewport_animation_ms: u16,
+    pub viewport_swipe: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -188,6 +189,7 @@ impl Default for Config {
             viewport_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
+            viewport_swipe: true,
             autostart: Vec::new(),
         }
     }
@@ -231,6 +233,8 @@ struct RawConfig {
     viewport_columns: u8,
     #[serde(default = "default_viewport_animation_ms")]
     viewport_animation_ms: u16,
+    #[serde(default = "default_true")]
+    viewport_swipe: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -326,6 +330,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         viewport_workspaces,
         viewport_columns: raw.viewport_columns,
         viewport_animation_ms: raw.viewport_animation_ms,
+        viewport_swipe: raw.viewport_swipe,
         autostart,
     })
 }
@@ -645,6 +650,14 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_swipe_can_be_disabled_and_rejects_non_boolean_values() {
+        assert!(parse("").unwrap().viewport_swipe);
+        assert!(!parse("viewport_swipe = false").unwrap().viewport_swipe);
+        assert!(parse("viewport_swipe = 1").is_err());
+        assert!(parse("viewport_swipe = \"true\"").is_err());
     }
 
     #[test]

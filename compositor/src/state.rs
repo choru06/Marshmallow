@@ -121,6 +121,7 @@ pub struct State {
     /// Coalesce membership/geometry changes until event-loop refresh.
     pub auto_layout_dirty: bool,
     pub viewport_slide_requested: bool,
+    pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub viewport_slide_tick: std::time::Instant,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
@@ -326,6 +327,7 @@ impl State {
             stack,
             auto_layout_dirty: false,
             viewport_slide_requested: false,
+            viewport_swipe: None,
             viewport_slide: None,
             viewport_slide_tick: std::time::Instant::now(),
             workspace_subscribers: Vec::new(),
