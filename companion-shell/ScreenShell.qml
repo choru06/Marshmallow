@@ -2467,7 +2467,8 @@ Scope {
             contentItem: null
             background: null
             // A pointer press on the bell and its count opens the notifications
-            // directly; anywhere else on the chip, and Space or Enter, opens Controls.
+            // directly; a press on the battery jumps to its power information.
+            // Anywhere else on the chip, and Space or Enter, opens Controls.
             // A key press reports the chip's centre as its press point, so the
             // pointer's own position is read by a passive handler instead.
             property bool bellPressed: false

@@ -36,7 +36,12 @@ Item {
         }
     }
     function batteryEstimateLabel(reading) {
-        return BatteryLogic.estimateLabel(reading);
+        const parts = BatteryLogic.estimateParts(reading);
+        if (!parts) return "";
+        const hours = parts.hours, rest = parts.minutes;
+        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
+            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
+        return parts.charging ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
     }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.

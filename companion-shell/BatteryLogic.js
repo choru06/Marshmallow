@@ -54,12 +54,16 @@ function gauge(value) {
     return valid(value) ? {fraction:value.percent / 100, externalPower:value.plugged,
         low:!value.plugged && value.percent <= 20} : null;
 }
-function estimateLabel(value) {
+function estimateParts(value) {
     const data = presentation(value);
-    if (!data || !data.minutes) return "";
-    const hours = Math.floor(data.minutes / 60), rest = data.minutes % 60;
-    const duration = [hours ? hours + "시간" : "", rest ? rest + "분" : ""].filter(Boolean).join(" ");
-    return data.state === "charging" ? "완충까지 약 " + duration : "약 " + duration + " 사용 가능";
+    return data && data.minutes ? {hours:Math.floor(data.minutes / 60), minutes:data.minutes % 60,
+        charging:data.state === "charging"} : null;
+}
+function estimateLabel(value) {
+    const parts = estimateParts(value);
+    if (!parts) return "";
+    const duration = [parts.hours ? parts.hours + "시간" : "", parts.minutes ? parts.minutes + "분" : ""].filter(Boolean).join(" ");
+    return parts.charging ? "완충까지 약 " + duration : "약 " + duration + " 사용 가능";
 }
 function detailSummary(value) {
     const summary = spokenSummary(value);
