@@ -6,6 +6,8 @@ from PySide6.QtGui import QDesktopServices
 from .host import AppHost
 from .reader_core import ReaderStore, data_path, https_url
 from .reader_network import fetch_feed
+from .reader_opml import load_opml, import_subscriptions, encode_opml, save_opml
+import xml.etree.ElementTree as ET
 
 
 class ReaderHost(AppHost):
@@ -20,6 +22,9 @@ class ReaderHost(AppHost):
         self._status = ''
         self._future = None
         self._job = None
+        self._batch = None
+        self._batch_done = self._batch_failed = self._batch_total = 0
+        self._batch_cancelled = False
         self._fetcher = reader_fetcher if reader_fetcher is not None else fetch_feed
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
         self._poll = QTimer(self)
@@ -40,7 +45,15 @@ class ReaderHost(AppHost):
 
     @Property(bool, notify=readerStateChanged)
     def readerBusy(self):
-        return self._future is not None
+        return self._future is not None or self._batch is not None
+
+    @Property(bool, notify=readerStateChanged)
+    def readerBatch(self):
+        return self._batch is not None
+
+    @Property(bool, notify=readerStateChanged)
+    def readerBatchCanStop(self):
+        return self._batch is not None and not self._batch_cancelled
 
     @Property(str, notify=readerStateChanged)
     def readerStatus(self):
@@ -84,8 +97,8 @@ class ReaderHost(AppHost):
         except (ValueError, sqlite3.Error):
             return {}
 
-    def _start(self, url, existing):
-        if self._store is None or self.readerBusy:
+    def _start(self, url, existing, *, batch=False):
+        if self._store is None or self._future is not None or (self._batch is not None and not batch):
             return False
         try:
             https_url(url)
@@ -94,7 +107,7 @@ class ReaderHost(AppHost):
             return False
         self._job = (url, existing)
         self._future = self._pool.submit(self._fetcher, url)
-        self._message('피드를 가져오는 중…')
+        self._message(f'전체 갱신 {self._batch_done + 1}/{self._batch_total}…' if batch else '피드를 가져오는 중…')
         self._poll.start()
         return True
 
@@ -113,6 +126,78 @@ class ReaderHost(AppHost):
             self._message('구독을 읽지 못했습니다.')
             return False
 
+    @Slot(result=bool)
+    def refreshAllReader(self):
+        if self._store is None or self.readerBusy:
+            return False
+        try:
+            urls = [row['url'] for row in self._store.feeds()]
+        except (ValueError, sqlite3.Error):
+            self._message('구독을 읽지 못했습니다.')
+            return False
+        if not urls:
+            return False
+        self._batch = urls
+        self._batch_done = self._batch_failed = 0
+        self._batch_total = len(urls)
+        self._batch_cancelled = False
+        self._next_batch()
+        return True
+
+    def _next_batch(self):
+        while self._batch and not self._batch_cancelled:
+            url = self._batch.pop(0)
+            if self._start(url, True, batch=True):
+                return
+            self._batch_done += 1
+            self._batch_failed += 1
+        cancelled = self._batch_cancelled
+        done, failed, total = self._batch_done, self._batch_failed, self._batch_total
+        self._batch = None
+        self._message(f'전체 갱신 {"중단" if cancelled else "완료"} · 성공 {done-failed} · 실패 {failed} · 미실행 {total-done}')
+
+    @Slot()
+    def stopReaderBatch(self):
+        if self._batch is not None:
+            self._batch_cancelled = True
+            self._message('현재 요청이 끝나면 나머지 갱신을 중단합니다.')
+
+    @staticmethod
+    def _local_opml(url):
+        if not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+            raise ValueError('local path required')
+        return url.toLocalFile()
+
+    @Slot(QUrl, result=bool)
+    def importReaderOpml(self, url):
+        if self._store is None or self.readerBusy:
+            return False
+        try:
+            added = import_subscriptions(self._store, load_opml(self._local_opml(url)))
+            self._reload()
+            self._message(f'구독 {added}개 추가 · 아직 네트워크 요청을 하지 않았습니다.')
+            return True
+        except (OSError, ValueError, ET.ParseError, sqlite3.Error):
+            self._message('OPML을 가져오지 못했습니다. UTF-8, HTTPS 주소 및 최대 32개 구독 한도를 확인하세요. 기존 구독은 유지됩니다.')
+            return False
+
+    @Slot(QUrl, result=bool)
+    def exportReaderOpml(self, url):
+        if self._store is None or self.readerBusy:
+            return False
+        try:
+            rows = self._store.feeds()
+            if not rows:
+                raise ValueError('empty-opml')
+            durable = save_opml(self._local_opml(url), encode_opml(rows))
+            self._message('OPML을 저장했습니다.' if durable else 'OPML은 공개됐지만 동기화 또는 정리를 확인하지 못했습니다.')
+            return True
+        except FileExistsError:
+            self._message('같은 이름의 파일이 있습니다. 기존 파일을 덮어쓰지 않았습니다.')
+        except (OSError, ValueError, sqlite3.Error):
+            self._message('OPML을 저장하지 못했습니다.')
+        return False
+
     def _finish(self):
         if self._future is None or not self._future.done():
             return
@@ -120,14 +205,23 @@ class ReaderHost(AppHost):
         future, self._future = self._future, None
         url, existing = self._job
         self._job = None
+        batch = self._batch is not None
         try:
             title, items, truncated = future.result()
             feed = self._store.merge(url, title, items, existing=existing)
             self._reload()
-            self._message(f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else ''))
-            self.readerFetched.emit(feed)
+            if not batch:
+                self._message(f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else ''))
+                self.readerFetched.emit(feed)
         except Exception:
-            self._message('피드를 가져오지 못했습니다. HTTPS 주소, 공개 서버, 응답 형식 및 용량을 확인하세요. 이전 기록은 유지됩니다.')
+            if batch:
+                self._batch_failed += 1
+            else:
+                self._message('피드를 가져오지 못했습니다. HTTPS 주소, 공개 서버, 응답 형식 및 용량을 확인하세요. 이전 기록은 유지됩니다.')
+        finally:
+            if batch:
+                self._batch_done += 1
+                self._next_batch()
 
     @Slot(str, str, bool, result=bool)
     def flagReader(self, aid, field, value):
@@ -175,6 +269,7 @@ class ReaderHost(AppHost):
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None
         self._job = None
+        self._batch = None
         if self._store is not None:
             self._store.close()
             self._store = None

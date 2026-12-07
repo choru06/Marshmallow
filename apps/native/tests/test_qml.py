@@ -1435,6 +1435,21 @@ class QmlTests(unittest.TestCase):
             self.window.resize(320, 700)
             QTest.qWait(100)
             self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.window.resize(1060, 760)
+            from PySide6.QtCore import QUrl
+            opml = Path(tmp) / "import.opml"
+            opml.write_text('<opml><body><outline text="Other" xmlUrl="https://example.com/rss"/></body></opml>')
+            previous = len(calls)
+            self.assertTrue(self.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+            self.assertEqual(len(calls), previous)
+            self.assertEqual(len(self.host.readerFeeds), 2)
+            export = Path(tmp) / "export.opml"
+            self.assertTrue(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertFalse(self.host.exportReaderOpml(QUrl.fromLocalFile(str(export))))
+            self.assertTrue(self.host.refreshAllReader())
+            settle()
+            self.assertEqual(len(calls), previous + 2)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
             self.host.close_reader()
 

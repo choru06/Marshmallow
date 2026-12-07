@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
 import Marshmallow.Kit 1.0
 
 MallowWindow {
@@ -20,6 +21,10 @@ MallowWindow {
     property string pendingArticle: ""
     property string pendingLink: ""
 
+    function requestRefresh() {
+        if (feed) host.refreshReader(feed)
+        else refreshAllDialog.open()
+    }
     function refresh() {
         debounce.stop()
         if (search.inputMethodComposing) return
@@ -56,13 +61,68 @@ MallowWindow {
     Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
     Shortcut {
         sequence: StandardKey.Find
-        enabled: !addDialog.visible && !removeDialog.visible && !originalDialog.visible
+        enabled: !addDialog.visible && !removeDialog.visible && !originalDialog.visible && !refreshAllDialog.visible && !opmlDialog.visible && !importDialog.visible && !exportDialog.visible
         onActivated: search.forceActiveFocus()
     }
     Shortcut {
         sequence: "F5"
-        enabled: !!root.feed && !root.host.readerBusy && !addDialog.visible && !removeDialog.visible && !originalDialog.visible
-        onActivated: root.host.refreshReader(root.feed)
+        enabled: root.feeds.length > 0 && !root.host.readerBusy && !addDialog.visible && !removeDialog.visible && !originalDialog.visible && !refreshAllDialog.visible && !opmlDialog.visible && !importDialog.visible && !exportDialog.visible
+        onActivated: root.requestRefresh()
+    }
+    NativeDialogs.FileDialog {
+        id: importDialog
+        title: qsTr("구독 목록 가져오기 · 네트워크 요청 없음")
+        nameFilters: [qsTr("OPML (*.opml *.xml)")]
+        onAccepted: root.host.importReaderOpml(selectedFile)
+    }
+    NativeDialogs.FileDialog {
+        id: exportDialog
+        title: qsTr("새 OPML 파일 저장")
+        fileMode: NativeDialogs.FileDialog.SaveFile
+        defaultSuffix: "opml"
+        nameFilters: [qsTr("OPML (*.opml)")]
+        onAccepted: root.host.exportReaderOpml(selectedFile)
+    }
+    MallowConfirmDialog {
+        id: refreshAllDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("모든 구독 갱신")
+        message: qsTr("%1개 피드의 서버에 순차적으로 요청합니다. 각 서버에 IP 주소가 노출될 수 있습니다. 진행 중 나머지 요청을 중단할 수 있습니다.").arg(root.feeds.length)
+        confirmationText: qsTr("갱신")
+        onAccepted: root.host.refreshAllReader()
+    }
+    MallowConfirmDialog {
+        id: opmlDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(460, parent.width-24)
+        title: qsTr("구독 목록 관리")
+        confirmationVisible: false
+        cancelText: qsTr("닫기")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 가져오기는 구독 주소만 추가하며 네트워크 요청을 하지 않습니다. 내보내기는 구독 URL과 이름만 저장하며 읽음 상태 및 즐겨찾기를 포함하지 않습니다. URL에 포함된 비공개 값도 저장될 수 있습니다.")
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 가져오기")
+                objectName: "readerImportOpml"
+                onClicked: { opmlDialog.close(); importDialog.open() }
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("OPML 내보내기")
+                objectName: "readerExportOpml"
+                enabled: root.feeds.length > 0
+                onClicked: { opmlDialog.close(); exportDialog.open() }
+            }
+        }
     }
     MallowConfirmDialog {
         id: addDialog
@@ -145,9 +205,9 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 objectName: "readerRefresh"
-                text: qsTr("갱신")
-                enabled: !!root.feed && !root.host.readerBusy
-                onClicked: root.host.refreshReader(root.feed)
+                text: root.host.readerBatch ? qsTr("중단") : root.feed ? qsTr("갱신") : qsTr("전체 갱신")
+                enabled: root.host.readerBatch ? root.host.readerBatchCanStop : root.feeds.length > 0 && !root.host.readerBusy
+                onClicked: root.host.readerBatch ? root.host.stopReaderBatch() : root.requestRefresh()
             }
         }
         RowLayout {
@@ -167,6 +227,14 @@ MallowWindow {
                     root.feed = index > 0 ? root.feeds[index-1].id : ""
                     root.resetSelection()
                 }
+            }
+            MallowButton {
+                theme: root.theme
+                text: qsTr("목록")
+                objectName: "readerOpml"
+                Accessible.name: qsTr("구독 목록 관리")
+                enabled: root.host.readerAvailable && !root.host.readerBusy
+                onClicked: opmlDialog.open()
             }
             MallowButton {
                 theme: root.theme
