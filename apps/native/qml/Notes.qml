@@ -1402,6 +1402,7 @@ MallowWindow {
                                 placeholderText: qsTr("제목")
                                 Accessible.name: qsTr("메모 제목")
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: root.theme.target
                                 onTextChanged: root.scheduleDraft()
                             }
                             MallowButton {
@@ -1412,27 +1413,22 @@ MallowWindow {
                                 enabled: !root.composing && !bodySearchField.inputMethodComposing
                                 onClicked: root.previewOpen ? root.closePreview(true) : root.openPreview()
                             }
-                        }
-                        RowLayout {
-                            visible: root.selected && (!pane.compact || pane.detailSelected || root.focusMode)
-                            Layout.fillWidth: true
                             MallowButton {
                                 theme: root.theme
                                 objectName: "openNoteOutline"
                                 text: qsTr("목차")
                                 Accessible.name: qsTr("Markdown 문서 목차")
-                                Layout.fillWidth: true
                                 enabled: !root.composing && !root.dialogOpen
                                 onClicked: root.openOutline()
                             }
-                            MallowButton {
-                                theme: root.theme
-                                objectName: "focusTools"
-                                visible: root.focusMode
-                                text: root.focusTools ? qsTr("도구 숨기기") : qsTr("편집 도구")
-                                Layout.fillWidth: true
-                                onClicked: root.focusTools = !root.focusTools
-                            }
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "focusTools"
+                            visible: root.selected && root.focusMode && !root.previewOpen && !root.bodySearchOpen
+                            text: root.focusTools ? qsTr("도구 숨기기") : qsTr("편집 도구")
+                            Layout.fillWidth: true
+                            onClicked: root.focusTools = !root.focusTools
                         }
                         RowLayout {
                             id: editTools
