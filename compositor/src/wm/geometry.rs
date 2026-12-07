@@ -240,6 +240,7 @@ pub struct ViewportCell {
 
 impl ViewportCell {
     pub fn offscreen(self) -> bool { self.page_delta != 0 }
+    pub fn same_slot(self, other: Self) -> bool { self.cell == other.cell }
 }
 
 /// Half-, quarter-, third-screen or grid placements within the usable area.
@@ -477,10 +478,14 @@ pub fn auto_tile_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits]) ->
 /// otherwise use one full usable area per window. Keep stable order and
 /// anchor the selected window's page at zero. Validate ALL cells, including
 /// parked cells, before committing any placement.
-pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize) -> Option<Vec<SnapSide>> {
+pub const MAX_VIEWPORT_COLUMNS: u8 = 3;
+pub const DEFAULT_VIEWPORT_COLUMNS: u8 = 2;
+
+pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], focus: usize, preferred_columns: u8) -> Option<Vec<SnapSide>> {
+    if !(1..=MAX_VIEWPORT_COLUMNS).contains(&preferred_columns) { return None; }
     if limits.is_empty() { return Some(Vec::new()); }
     if limits.len() > MAX_AUTO_WINDOWS || focus >= limits.len() { return None; }
-    for per_page in [2usize, 1] {
+    for per_page in (1..=usize::from(preferred_columns)).rev() {
         let mut plan = Vec::with_capacity(limits.len());
         for (index, limit) in limits.iter().enumerate() {
             let page = index / per_page;
@@ -496,6 +501,18 @@ pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], foc
         if plan.len() == limits.len() { return Some(plan); }
     }
     None
+}
+
+/// Jump to the adjacent page, preserving the column index when possible.
+/// The actual plan (including fallback density) determines page membership.
+pub fn viewport_page_target(sides: &[SnapSide], source: usize, next: bool) -> Option<usize> {
+    let SnapSide::Viewport(current) = *sides.get(source)? else { return None; };
+    if current.offscreen() { return None; }
+    let wanted = if next { 1 } else { -1 };
+    sides.iter().enumerate().filter_map(|(index, &side)| {
+        let SnapSide::Viewport(cell) = side else { return None; };
+        (cell.page_delta == wanted).then_some((index, current.cell.column.abs_diff(cell.cell.column)))
+    }).min_by_key(|&(_, distance)| distance).map(|(index, _)| index)
 }
 
 /// Find the nearest tile by its allocated geometry, not its client's
@@ -940,12 +957,43 @@ mod tests {
     }
 
     #[test]
+    fn viewport_density_and_page_navigation_follow_actual_columns() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 7];
+        for columns in 1..=3 {
+            let per_page = usize::from(columns);
+            for focus in 0..limits.len() {
+                let sides = viewport_plan(area, &limits, focus, columns).unwrap();
+                let mut width = 0;
+                for (index, side) in sides.iter().copied().enumerate() {
+                    let SnapSide::Viewport(cell) = side else { panic!("viewport cell"); };
+                    assert_eq!(cell.offscreen(), index / per_page != focus / per_page);
+                    if !cell.offscreen() { width += snap_rect(area, side, limits[index]).unwrap().size.w; }
+                }
+                assert_eq!(width, area.size.w);
+                let base = focus / per_page * per_page;
+                let col = focus % per_page;
+                let previous = if base >= per_page { Some(base - per_page + col) } else { None };
+                let next = if base + per_page < limits.len() { Some((base + per_page + col).min(limits.len() - 1)) } else { None };
+                assert_eq!(viewport_page_target(&sides, focus, false), previous);
+                assert_eq!(viewport_page_target(&sides, focus, true), next);
+            }
+        }
+        let wide = SizeLimits { min: (450, 0).into(), max: (0, 0).into() };
+        let sides = viewport_plan(area, &[wide; 7], 1, 3).unwrap();
+        assert_eq!(viewport_page_target(&sides, 1, true), Some(3));
+        assert_eq!(viewport_page_target(&sides, 2, true), None);
+        assert_eq!(viewport_plan(area, &limits, 0, 0), None);
+        assert_eq!(viewport_plan(area, &limits, 0, 4), None);
+    }
+
+    #[test]
     fn viewport_follows_focus_and_covers_each_page_without_holes() {
         let area = rect(-40, 20, 1001, 701);
         for count in 1..=MAX_AUTO_WINDOWS {
             let limits = vec![SizeLimits::default(); count];
             for focus in 0..count {
-                let plan = viewport_plan(area, &limits, focus).unwrap();
+                let plan = viewport_plan(area, &limits, focus, 2).unwrap();
                 let mut width = 0;
                 for (index, side) in plan.into_iter().enumerate() {
                     let SnapSide::Viewport(cell) = side else { panic!("viewport cell"); };
@@ -967,15 +1015,15 @@ mod tests {
         let area = rect(0, 0, 1000, 600);
         let normal = SizeLimits::default();
         let wide = SizeLimits { min: (700, 0).into(), max: (0, 0).into() };
-        let plan = viewport_plan(area, &[normal, wide, normal], 1).unwrap();
+        let plan = viewport_plan(area, &[normal, wide, normal], 1, 2).unwrap();
         assert_eq!(snap_rect(area, plan[0], normal), Some(rect(-1000, 0, 1000, 600)));
         assert_eq!(snap_rect(area, plan[1], wide), Some(area));
         assert_eq!(snap_rect(area, plan[2], normal), Some(rect(1000, 0, 1000, 600)));
         let impossible = SizeLimits { min: (1001, 0).into(), max: (0, 0).into() };
-        assert_eq!(viewport_plan(area, &[normal, impossible], 0), None);
-        assert_eq!(viewport_plan(area, &[normal; 17], 0), None);
-        assert_eq!(viewport_plan(area, &[normal], 1), None);
-        assert_eq!(viewport_plan(area, &[], 0), Some(Vec::new()));
+        assert_eq!(viewport_plan(area, &[normal, impossible], 0, 2), None);
+        assert_eq!(viewport_plan(area, &[normal; 17], 0, 2), None);
+        assert_eq!(viewport_plan(area, &[normal], 1, 2), None);
+        assert_eq!(viewport_plan(area, &[], 0, 2), Some(Vec::new()));
     }
 
     #[test]

@@ -307,7 +307,7 @@ impl State {
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
-        let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces);
+        let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
         Ok(Self {

@@ -4,7 +4,7 @@
 //! The stack is the single source of truth for z-order; the Smithay `Space`
 //! is re-synchronised from it after every change.
 
-use super::geometry::MAX_AUTO_WINDOWS;
+use super::geometry::{DEFAULT_VIEWPORT_COLUMNS, MAX_AUTO_WINDOWS, MAX_VIEWPORT_COLUMNS};
 
 #[derive(Debug, Clone)]
 struct Entry<T> {
@@ -25,6 +25,7 @@ pub struct Stack<T> {
     last_workspace: Option<u8>,
     auto_layout: [bool; WORKSPACE_COUNT as usize],
     viewport_layout: [bool; WORKSPACE_COUNT as usize],
+    viewport_columns: [u8; WORKSPACE_COUNT as usize],
     next_layout_order: u64,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
@@ -47,6 +48,7 @@ impl<T> Default for Stack<T> {
             last_workspace: None,
             auto_layout: [false; WORKSPACE_COUNT as usize],
             viewport_layout: [false; WORKSPACE_COUNT as usize],
+            viewport_columns: [DEFAULT_VIEWPORT_COLUMNS; WORKSPACE_COUNT as usize],
             next_layout_order: 0,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
@@ -80,11 +82,12 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
-    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], viewport_layout: [bool; WORKSPACE_COUNT as usize]) -> Self {
+    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], viewport_layout: [bool; WORKSPACE_COUNT as usize], viewport_columns: u8) -> Self {
         for (enabled, viewport) in auto_layout.iter_mut().zip(viewport_layout) {
             *enabled |= viewport;
         }
-        Self { auto_layout, viewport_layout, ..Self::default() }
+        let viewport_columns = [viewport_columns.clamp(1, MAX_VIEWPORT_COLUMNS); WORKSPACE_COUNT as usize];
+        Self { auto_layout, viewport_layout, viewport_columns, ..Self::default() }
     }
 
     pub fn auto_layout_enabled(&self) -> bool {
@@ -99,6 +102,20 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     pub fn viewport_enabled(&self) -> bool {
         self.viewport_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn viewport_columns(&self) -> u8 {
+        self.viewport_columns[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn set_viewport_columns(&mut self, columns: u8) -> bool {
+        if !self.viewport_enabled() || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns) {
+            return false;
+        }
+        let value = &mut self.viewport_columns[usize::from(self.active_workspace - 1)];
+        if *value == columns { return false; }
+        *value = columns;
+        true
     }
 
     pub fn enable_viewport(&mut self) {
@@ -353,6 +370,24 @@ mod tests {
 
     fn visible(stack: &Stack<u32>) -> Vec<u32> {
         stack.visible_bottom_to_top().copied().collect()
+    }
+
+    #[test]
+    fn viewport_density_is_local_and_survives_mode_toggles() {
+        let mut stack = Stack::<u32>::with_auto_layout([false; 9], [true; 9], 3);
+        assert_eq!(stack.viewport_columns(), 3);
+        assert!(stack.set_viewport_columns(1));
+        assert!(!stack.set_viewport_columns(0));
+        assert!(!stack.set_viewport_columns(4));
+        stack.switch_workspace(2);
+        assert_eq!(stack.viewport_columns(), 3);
+        assert!(stack.set_viewport_columns(2));
+        stack.switch_workspace(1);
+        assert_eq!(stack.viewport_columns(), 1);
+        stack.set_auto_layout(false);
+        assert!(!stack.set_viewport_columns(3));
+        stack.enable_viewport();
+        assert_eq!(stack.viewport_columns(), 1);
     }
 
     #[test]

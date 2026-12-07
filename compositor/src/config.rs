@@ -17,7 +17,7 @@ use smithay::input::keyboard::{
     Keysym, ModifiersState,
 };
 
-use crate::wm::{geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{FocusDirection, GridCell, SnapSide, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS}, stack::WORKSPACE_COUNT};
 
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub enum Action {
     RestoreSnapped,
     ToggleAutoLayout,
     ToggleViewport,
+    FocusPage { next: bool },
+    CycleViewportColumns,
 }
 
 impl Action {
@@ -97,6 +99,9 @@ impl Action {
             Action::RestoreSnapped => "restore-snapped",
             Action::ToggleAutoLayout => "toggle-auto-layout",
             Action::ToggleViewport => "toggle-viewport",
+            Action::FocusPage { next: false } => "focus-page-previous",
+            Action::FocusPage { next: true } => "focus-page-next",
+            Action::CycleViewportColumns => "cycle-viewport-columns",
             Action::Snap(SnapSide::Viewport(_)) => "internal-viewport",
             Action::Snap(SnapSide::Fill) => "snap-fill",
             Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
@@ -166,6 +171,7 @@ pub struct Config {
     /// Explicit startup opt-in per numbered workspace.
     pub auto_layout_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_workspaces: [bool; WORKSPACE_COUNT as usize],
+    pub viewport_columns: u8,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -179,6 +185,7 @@ impl Default for Config {
             workspace_window_control: false,
             auto_layout_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_workspaces: [false; WORKSPACE_COUNT as usize],
+            viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             autostart: Vec::new(),
         }
     }
@@ -218,6 +225,8 @@ struct RawConfig {
     auto_layout_workspaces: Vec<u8>,
     #[serde(default)]
     viewport_workspaces: Vec<u8>,
+    #[serde(default = "default_viewport_columns")]
+    viewport_columns: u8,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -232,6 +241,8 @@ struct RawBinding {
     #[serde(default)]
     command: Vec<String>,
 }
+
+fn default_viewport_columns() -> u8 { DEFAULT_VIEWPORT_COLUMNS }
 
 fn default_true() -> bool {
     true
@@ -295,6 +306,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         }
         viewport_workspaces[index] = true;
     }
+    if !(1..=MAX_VIEWPORT_COLUMNS).contains(&raw.viewport_columns) {
+        return Err(ConfigError::Toml(format!("viewport_columns must be 1..={MAX_VIEWPORT_COLUMNS}")));
+    }
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -302,6 +316,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         workspace_window_control: raw.workspace_window_control,
         auto_layout_workspaces,
         viewport_workspaces,
+        viewport_columns: raw.viewport_columns,
         autostart,
     })
 }
@@ -363,6 +378,9 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "restore-snapped" => Action::RestoreSnapped,
         "toggle-auto-layout" => Action::ToggleAutoLayout,
         "toggle-viewport" => Action::ToggleViewport,
+        "focus-page-previous" => Action::FocusPage { next: false },
+        "focus-page-next" => Action::FocusPage { next: true },
+        "cycle-viewport-columns" => Action::CycleViewportColumns,
         "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
         "spawn" if raw.command.is_empty() => return Err(error("spawn needs a non-empty command")),
@@ -464,7 +482,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 49] = [
+    let table: [(&str, Action); 52] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -513,6 +531,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+R", Action::RestoreSnapped),
         ("Super+Shift+T", Action::ToggleAutoLayout),
         ("Super+Shift+V", Action::ToggleViewport),
+        ("Super+Ctrl+Page_Up", Action::FocusPage { next: false }),
+        ("Super+Ctrl+Page_Down", Action::FocusPage { next: true }),
+        ("Super+Ctrl+V", Action::CycleViewportColumns),
         ("Super+Down", Action::RestoreFloating),
     ];
     let mut bindings: Vec<_> = table
@@ -615,6 +636,28 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_density_and_page_actions_are_validated_and_rebindable() {
+        assert_eq!(parse("").unwrap().viewport_columns, 2);
+        for columns in 1..=3 {
+            assert_eq!(parse(&format!("viewport_columns = {columns}")).unwrap().viewport_columns, columns);
+        }
+        for invalid in ["0", "4", "-1", "\"2\"", "true"] {
+            assert!(parse(&format!("viewport_columns = {invalid}")).is_err());
+        }
+        let config = Config::default();
+        for (keys, action, name) in [
+            ("Super+Ctrl+Page_Up", Action::FocusPage { next: false }, "focus-page-previous"),
+            ("Super+Ctrl+Page_Down", Action::FocusPage { next: true }, "focus-page-next"),
+            ("Super+Ctrl+V", Action::CycleViewportColumns, "cycle-viewport-columns"),
+        ] {
+            assert_eq!(action_for(&config, keys), Some(action.clone()));
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+            assert_eq!(binding_report(&custom), format!("keys\taction\nAlt+F1\t{name}\n"));
+        }
     }
 
     #[test]

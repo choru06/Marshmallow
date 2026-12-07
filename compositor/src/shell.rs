@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_plan, FocusDirection, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, FocusDirection, MAX_VIEWPORT_COLUMNS, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -426,9 +426,49 @@ impl State {
         Some(target)
     }
 
+    /// Select the same column on the neighboring *actual* page. Never
+    /// navigate from stale placements or intercept keys at the boundaries.
+    pub fn page_focus_target(&self, next: bool) -> Option<Window> {
+        if !self.stack.viewport_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
+            return None;
+        }
+        let focused = self.focused_window()?;
+        let windows = self.stack.layout_candidates()?;
+        let source = windows.iter().position(|window| window == &focused)?;
+        let sides: Vec<_> = windows.iter().map(|window| {
+            self.space.element_location(window)?;
+            with_extra(window, |extra| extra.placement.side())
+        }).collect::<Option<Vec<_>>>()?;
+        if sides.iter().any(|side| !matches!(side, SnapSide::Viewport(_))) { return None; }
+        let target = viewport_page_target(&sides, source, next)?;
+        Some(windows[target].clone())
+    }
+
+    pub fn focus_page(&mut self, next: bool) {
+        if let Some(target) = self.page_focus_target(next) {
+            self.activate_window(&target);
+            // Complete page relocation before re-hit-testing the pointer.
+            self.refresh_auto_layout();
+            self.refresh_workspace_pointer();
+        }
+    }
+
+    pub fn can_cycle_viewport_columns(&self) -> bool {
+        self.stack.viewport_enabled() && self.can_toggle_auto_layout()
+    }
+
+    pub fn cycle_viewport_columns(&mut self) {
+        if !self.can_cycle_viewport_columns() { return; }
+        let next = self.stack.viewport_columns() % MAX_VIEWPORT_COLUMNS + 1;
+        if self.stack.set_viewport_columns(next) {
+            self.request_auto_layout();
+        }
+    }
+
     pub fn focus_tile(&mut self, next: bool) {
         if let Some(target) = self.ordered_tile_focus_target(next) {
             self.activate_window(&target);
+            if self.stack.viewport_enabled() { self.refresh_auto_layout(); }
             self.refresh_workspace_pointer();
         }
     }
@@ -783,7 +823,7 @@ impl State {
         }).collect();
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
-            viewport_plan(self.usable_area(), &limits, focus)
+            viewport_plan(self.usable_area(), &limits, focus, self.stack.viewport_columns())
         } else {
             auto_tile_plan(self.usable_area(), &limits)
         };
@@ -893,6 +933,19 @@ impl State {
             return false;
         };
         let Some(toplevel) = window.toplevel() else { return false; };
+        if let (Some(SnapSide::Viewport(old)), SnapSide::Viewport(new)) = (previous, side) {
+            if old.same_slot(new) && toplevel.with_pending_state(|state| {
+                state.size == Some(rect.size)
+                    && !state.states.contains(xdg_toplevel::State::Maximized)
+                    && !state.states.contains(xdg_toplevel::State::Resizing)
+            }) {
+                // Only page position changed. Keep the pending configure,
+                // restore memory and resize tracking unchanged.
+                with_extra(window, |extra| extra.placement.enter(None, Some(side)));
+                self.move_or_remember(window, rect.loc);
+                return true;
+            }
+        }
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| extra.placement.enter(current, Some(side)));
         crate::grabs::clear_resize_tracking(window);
