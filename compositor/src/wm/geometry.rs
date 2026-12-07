@@ -546,7 +546,7 @@ pub fn viewport_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], foc
     None
 }
 
-/// Verify an adjacent-page translation without any change to cell sizes or
+/// Verify a uniform page translation without any change to cell sizes or
 /// membership. Return old minus new origin, the visual offset needed to
 /// keep every window in the same apparent position at the start of a slide.
 pub fn viewport_translation(old: &[SnapSide], new: &[SnapSide], width: i32) -> Option<i32> {
@@ -556,18 +556,41 @@ pub fn viewport_translation(old: &[SnapSide], new: &[SnapSide], width: i32) -> O
         let (SnapSide::Viewport(a), SnapSide::Viewport(b)) = (old, new) else { return None; };
         if !a.same_slot(b) { return None; }
         let shift = i32::from(a.page_delta) - i32::from(b.page_delta);
-        if shift.abs() != 1 || delta.is_some_and(|previous| previous != shift) { return None; }
+        if shift == 0 || shift.abs() >= MAX_AUTO_WINDOWS as i32 || delta.is_some_and(|previous| previous != shift) { return None; }
         delta = Some(shift);
     }
     width.checked_mul(delta?)
 }
 
+/// Available pages on either side of the current page. Reject inconsistent
+/// plans rather than allowing a gesture into an empty page.
+pub fn viewport_page_range(sides: &[SnapSide]) -> Option<(u8, u8)> {
+    if sides.is_empty() || sides.len() > MAX_AUTO_WINDOWS { return None; }
+    let mut pages = [false; MAX_AUTO_WINDOWS * 2 - 1];
+    let center = MAX_AUTO_WINDOWS as i32 - 1;
+    let (mut first, mut last) = (0i32, 0i32);
+    for &side in sides {
+        let SnapSide::Viewport(cell) = side else { return None; };
+        let page = i32::from(cell.page_delta);
+        let index = usize::try_from(center + page).ok()?;
+        *pages.get_mut(index)? = true;
+        first = first.min(page);
+        last = last.max(page);
+    }
+    if last - first >= MAX_AUTO_WINDOWS as i32 { return None; }
+    if (first..=last).any(|page| !pages[(center + page) as usize]) { return None; }
+    Some(((-first) as u8, last as u8))
+}
+
 /// Jump to the adjacent page, preserving the column index when possible.
-/// The actual plan (including fallback density) determines page membership.
 pub fn viewport_page_target(sides: &[SnapSide], source: usize, next: bool) -> Option<usize> {
+    viewport_page_target_at(sides, source, if next { 1 } else { -1 })
+}
+
+/// The actual plan (including fallback density) determines page membership.
+pub fn viewport_page_target_at(sides: &[SnapSide], source: usize, wanted: i8) -> Option<usize> {
     let SnapSide::Viewport(current) = *sides.get(source)? else { return None; };
-    if current.offscreen() { return None; }
-    let wanted = if next { 1 } else { -1 };
+    if current.offscreen() || wanted == 0 { return None; }
     sides.iter().enumerate().filter_map(|(index, &side)| {
         let SnapSide::Viewport(cell) = side else { return None; };
         (cell.page_delta == wanted).then_some((index, current.cell.column.abs_diff(cell.cell.column)))
@@ -1013,6 +1036,46 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn multipage_translation_and_target_use_real_page_range() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 10];
+        for density in 1..=3 {
+            let k = usize::from(density);
+            let pages = (limits.len() + k - 1) / k;
+            for focus in 0..limits.len() {
+                let plan = viewport_plan(area, &limits, focus, density).unwrap();
+                let page = focus / k;
+                assert_eq!(viewport_page_range(&plan), Some((page as u8, (pages - 1 - page) as u8)));
+                for target_page in 0..pages {
+                    let delta = target_page as i8 - page as i8;
+                    if delta == 0 { continue; }
+                    let target = viewport_page_target_at(&plan, focus, delta).unwrap();
+                    assert_eq!(target, (target_page * k + focus % k).min(limits.len() - 1));
+                    let next = viewport_plan(area, &limits, target, density).unwrap();
+                    assert_eq!(viewport_translation(&plan, &next, area.size.w), Some(i32::from(delta) * area.size.w));
+                    for step in 0..=10 {
+                        let offset = i32::from(delta) * area.size.w * step / 10;
+                        let mut cursor = area.loc.x;
+                        for side in &next {
+                            if let ViewportClip::Cell(cell) = ViewportClip::for_side_at_offset(area, Some(*side), offset) {
+                                assert_eq!(cell.loc.x, cursor);
+                                cursor += cell.size.w;
+                            }
+                        }
+                        assert_eq!(cursor, area.loc.x + area.size.w);
+                    }
+                }
+                assert_eq!(viewport_page_target_at(&plan, focus, 0), None);
+                assert_eq!(viewport_page_target_at(&plan, focus, 15), None);
+            }
+        }
+        assert_eq!(viewport_page_range(&[]), None);
+        assert_eq!(viewport_page_range(&[SnapSide::Left]), None);
+        let plan = viewport_plan(area, &limits, 0, 1).unwrap();
+        assert_eq!(viewport_page_range(&[plan[0], plan[2]]), None);
     }
 
     #[test]

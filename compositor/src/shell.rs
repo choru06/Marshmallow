@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, viewport_translation, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_plan, viewport_translation, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -437,7 +437,7 @@ impl State {
 
     /// Select the same column on the neighboring *actual* page. Never
     /// navigate from stale placements or intercept keys at the boundaries.
-    pub fn page_focus_target(&self, next: bool) -> Option<Window> {
+    fn viewport_focus_plan(&self) -> Option<(Vec<Window>, Vec<SnapSide>, usize)> {
         if !self.stack.viewport_enabled() || self.auto_layout_dirty || !self.can_arrange_workspace() {
             return None;
         }
@@ -449,12 +449,25 @@ impl State {
             with_extra(window, |extra| extra.placement.side())
         }).collect::<Option<Vec<_>>>()?;
         if sides.iter().any(|side| !matches!(side, SnapSide::Viewport(_))) { return None; }
-        let target = viewport_page_target(&sides, source, next)?;
+        Some((windows, sides, source))
+    }
+
+    pub fn page_focus_target(&self, next: bool) -> Option<Window> {
+        self.page_focus_target_at(if next { 1 } else { -1 })
+    }
+
+    fn page_focus_target_at(&self, delta: i8) -> Option<Window> {
+        let (windows, sides, source) = self.viewport_focus_plan()?;
+        let target = viewport_page_target_at(&sides, source, delta)?;
         Some(windows[target].clone())
     }
 
     pub fn focus_page(&mut self, next: bool) {
-        if let Some(target) = self.page_focus_target(next) {
+        self.focus_page_at(if next { 1 } else { -1 });
+    }
+
+    fn focus_page_at(&mut self, delta: i8) {
+        if let Some(target) = self.page_focus_target_at(delta) {
             self.viewport_slide_requested = true;
             self.activate_window(&target);
             // Complete page relocation before re-hit-testing the pointer.
@@ -816,8 +829,8 @@ impl State {
         if fingers != 3 || !self.can_swipe_viewport() || self.viewport_slide.is_some() {
             return;
         }
-        let previous = self.page_focus_target(false).is_some();
-        let next = self.page_focus_target(true).is_some();
+        let Some((_, sides, _)) = self.viewport_focus_plan() else { return; };
+        let Some((previous, next)) = viewport_page_range(&sides) else { return; };
         self.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(device, self.usable_area().size.w, previous, next, time);
     }
 
@@ -841,12 +854,12 @@ impl State {
         let Some(swipe) = self.viewport_swipe.take() else { return; };
         let valid = self.can_swipe_viewport();
         // The same offset becomes the initial settling animation. If the
-        // page changes, focus_page adds the old-to-new page translation.
+        // page changes, focus_page_at adds the full old-to-new translation.
         self.viewport_slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
         self.viewport_slide_tick = std::time::Instant::now();
         if valid {
-            if let Some(next) = swipe.target(cancelled, time) {
-                self.focus_page(next);
+            if let Some(delta) = swipe.target(cancelled, time) {
+                self.focus_page_at(delta);
             }
         } else {
             self.cancel_viewport_slide();

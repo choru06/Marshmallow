@@ -11,8 +11,8 @@ enum AxisLock {
 pub struct ViewportSwipe {
     device: String,
     width: f64,
-    previous: bool,
-    next: bool,
+    previous: u8,
+    next: u8,
     dx: f64,
     dy: f64,
     velocity: f64,
@@ -21,8 +21,11 @@ pub struct ViewportSwipe {
 }
 
 impl ViewportSwipe {
-    pub fn new(device: String, width: i32, previous: bool, next: bool, time: u32) -> Option<Self> {
-        if width <= 0 || !(previous || next) { return None; }
+    pub fn new(device: String, width: i32, previous: u8, next: u8, time: u32) -> Option<Self> {
+        if width <= 0 || (previous == 0 && next == 0)
+            || previous > 15 || next > 15 || u16::from(previous) + u16::from(next) > 15
+            || width.checked_mul(i32::from(previous.max(next))).is_none()
+        { return None; }
         Some(Self { device, width: f64::from(width), previous, next, dx: 0.0, dy: 0.0,
             velocity: 0.0, last_time: time, axis: AxisLock::Pending })
     }
@@ -32,9 +35,17 @@ impl ViewportSwipe {
     pub fn update(&mut self, dx: f64, dy: f64, time: u32) {
         if !dx.is_finite() || !dy.is_finite() || self.axis == AxisLock::Rejected { return; }
         // Keep accumulation bounded even for synthetic or malformed input.
-        let bound = self.width * 2.0;
+        let bound = self.width * f64::from(self.previous.max(self.next));
         let dx = dx.clamp(-bound, bound);
-        self.dx = (self.dx + dx).clamp(-bound, bound);
+        let min = -self.width * f64::from(self.next);
+        let max = self.width * f64::from(self.previous);
+        // Saturate the displacement itself rather than retaining invisible
+        // overscroll debt. Reversing at an edge moves immediately.
+        self.dx = if self.axis == AxisLock::Horizontal {
+            (self.dx + dx).clamp(min, max)
+        } else {
+            (self.dx + dx).clamp(-bound, bound)
+        };
         self.dy = (self.dy + dy.clamp(-bound, bound)).clamp(-bound, bound);
         let dt = time.wrapping_sub(self.last_time);
         if (1..=100).contains(&dt) {
@@ -46,6 +57,7 @@ impl ViewportSwipe {
         if self.axis == AxisLock::Pending && self.dx.abs().max(self.dy.abs()) >= 12.0 {
             if self.dx.abs() >= self.dy.abs() * 1.25 {
                 self.axis = AxisLock::Horizontal;
+                self.dx = self.dx.clamp(min, max);
             } else if self.dy.abs() >= self.dx.abs() * 1.25 || self.dx.abs().max(self.dy.abs()) >= 40.0 {
                 self.axis = AxisLock::Rejected;
             }
@@ -54,17 +66,17 @@ impl ViewportSwipe {
 
     fn displacement(&self) -> f64 {
         if self.axis != AxisLock::Horizontal { return 0.0; }
-        let min = if self.next { -self.width } else { 0.0 };
-        let max = if self.previous { self.width } else { 0.0 };
+        let min = -self.width * f64::from(self.next);
+        let max = self.width * f64::from(self.previous);
         self.dx.clamp(min, max)
     }
 
     pub fn offset(&self) -> i32 { self.displacement().round() as i32 }
 
-    /// Some(true) = next, Some(false) = previous, None = settle back.
-    /// A recent fast flick can finish a short swipe, but a stale velocity,
-    /// a reversal, or a cancelled gesture cannot select another direction.
-    pub fn target(&self, cancelled: bool, time: u32) -> Option<bool> {
+    /// Signed relative page number: positive is next, negative previous.
+    /// A recent same-direction flick predicts up to one extra page of
+    /// travel; stale velocity and reversal never add momentum.
+    pub fn target(&self, cancelled: bool, time: u32) -> Option<i8> {
         if cancelled || self.axis != AxisLock::Horizontal { return None; }
         let dx = self.displacement();
         if dx == 0.0 { return None; }
@@ -74,7 +86,12 @@ impl ViewportSwipe {
             && self.velocity.signum() == dx.signum()
             && dx.abs() >= 24.0_f64.min(threshold)
             && dx.abs() + self.velocity.abs() * 120.0 >= threshold;
-        (dx.abs() >= threshold || flick).then_some(dx < 0.0)
+        if dx.abs() < threshold && !flick { return None; }
+        let projection = if flick { (self.velocity.abs() * 120.0).min(self.width) } else { 0.0 };
+        let available = if dx < 0.0 { self.next } else { self.previous };
+        let pages = ((dx.abs() + projection) / self.width).round()
+            .clamp(1.0, f64::from(available)) as i8;
+        Some(if dx < 0.0 { pages } else { -pages })
     }
 }
 
@@ -83,8 +100,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multipage_swipe_selects_nearest_page_and_clamps_momentum() {
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, 2, 4, 0).unwrap();
+        swipe.update(-2600.0, 0.0, 200);
+        assert_eq!(swipe.offset(), -2600);
+        assert_eq!(swipe.target(false, 200), Some(3));
+        swipe.update(-5000.0, 0.0, 220);
+        assert_eq!(swipe.offset(), -4000);
+        assert_eq!(swipe.target(false, 220), Some(4));
+        // No debt after hitting the limit: reverse by exactly 200 pixels.
+        swipe.update(200.0, 0.0, 240);
+        assert_eq!(swipe.offset(), -3800);
+        assert_eq!(swipe.target(true, 240), None);
+
+        let mut previous = ViewportSwipe::new("test".into(), 1000, 3, 0, 0).unwrap();
+        previous.update(1600.0, 0.0, 200);
+        assert_eq!(previous.target(false, 200), Some(-2));
+        assert_eq!(previous.target(false, 350), Some(-2));
+
+        let mut flick = ViewportSwipe::new("test".into(), 1000, 0, 4, 0).unwrap();
+        flick.update(-1400.0, 0.0, 20);
+        assert_eq!(flick.target(false, 20), Some(2));
+        assert_eq!(flick.target(false, 150), Some(1));
+        assert!(ViewportSwipe::new("test".into(), i32::MAX, 0, 2, 0).is_none());
+        assert!(ViewportSwipe::new("test".into(), 1000, 8, 8, 0).is_none());
+    }
+
+    #[test]
     fn swipe_identity_does_not_accept_other_device_events() {
-        let swipe = ViewportSwipe::new("touchpad-a".into(), 1000, true, true, 0).unwrap();
+        let swipe = ViewportSwipe::new("touchpad-a".into(), 1000, 1, 1, 0).unwrap();
         assert!(swipe.owns_device("touchpad-a"));
         assert!(!swipe.owns_device("touchpad-b"));
     }
@@ -92,29 +136,29 @@ mod tests {
     #[test]
     fn horizontal_lock_rejects_vertical_diagonal_and_small_motion() {
         for (dx, dy) in [(1.0, 1.0), (10.0, 40.0), (50.0, 50.0)] {
-            let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
+            let mut swipe = ViewportSwipe::new("test".into(), 1000, 1, 1, 0).unwrap();
             swipe.update(dx, dy, 20);
             assert_eq!(swipe.offset(), 0);
             assert_eq!(swipe.target(false, 20), None);
         }
-        let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, 1, 1, 0).unwrap();
         swipe.update(20.0, 3.0, 20);
         swipe.update(200.0, 300.0, 80);
         assert_eq!(swipe.offset(), 220);
-        assert_eq!(swipe.target(false, 80), Some(false));
+        assert_eq!(swipe.target(false, 80), Some(-1));
     }
 
     #[test]
     fn swipe_clamps_to_adjacent_page_and_cancels_at_edges() {
-        assert!(ViewportSwipe::new("test".into(), 0, true, true, 0).is_none());
-        assert!(ViewportSwipe::new("test".into(), 1000, false, false, 0).is_none());
-        let mut swipe = ViewportSwipe::new("test".into(), 1000, false, true, 0).unwrap();
+        assert!(ViewportSwipe::new("test".into(), 0, 1, 1, 0).is_none());
+        assert!(ViewportSwipe::new("test".into(), 1000, 0, 0, 0).is_none());
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, 0, 1, 0).unwrap();
         swipe.update(300.0, 0.0, 20);
         assert_eq!(swipe.offset(), 0);
         assert_eq!(swipe.target(false, 20), None);
         swipe.update(-5000.0, 0.0, 40);
         assert_eq!(swipe.offset(), -1000);
-        assert_eq!(swipe.target(false, 40), Some(true));
+        assert_eq!(swipe.target(false, 40), Some(1));
         assert_eq!(swipe.target(true, 40), None);
         swipe.update(f64::NAN, f64::INFINITY, 50);
         assert_eq!(swipe.offset(), -1000);
@@ -122,17 +166,17 @@ mod tests {
 
     #[test]
     fn fast_flick_settles_but_stale_velocity_or_reversal_does_not() {
-        let mut swipe = ViewportSwipe::new("test".into(), 1000, true, true, u32::MAX - 9).unwrap();
+        let mut swipe = ViewportSwipe::new("test".into(), 1000, 1, 1, u32::MAX - 9).unwrap();
         swipe.update(-60.0, 0.0, 10);
-        assert_eq!(swipe.target(false, 20), Some(true));
+        assert_eq!(swipe.target(false, 20), Some(1));
         assert_eq!(swipe.target(false, 150), None);
         swipe.update(30.0, 0.0, 30);
         assert_eq!(swipe.offset(), -30);
         assert_eq!(swipe.target(false, 30), None);
-        let mut slow = ViewportSwipe::new("test".into(), 1000, true, true, 0).unwrap();
+        let mut slow = ViewportSwipe::new("test".into(), 1000, 1, 1, 0).unwrap();
         slow.update(-100.0, 0.0, 200);
         assert_eq!(slow.target(false, 200), None);
         slow.update(-80.0, 0.0, 400);
-        assert_eq!(slow.target(false, 400), Some(true));
+        assert_eq!(slow.target(false, 400), Some(1));
     }
 }
