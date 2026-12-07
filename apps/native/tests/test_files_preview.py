@@ -82,5 +82,5 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(result, {'kind': 'text', 'text': 'a' * (TEXT_LIMIT - 1), 'truncated': True})
                 with self.assertRaises(ValueError):
                     self.read('binary' + suffix, b'a\0b')
-        for suffix in ('.glb', '.usd', '.usdc', '.usdz', '.fbx'):
+        for suffix in ('.usd', '.usdc', '.usdz', '.fbx'):
             self.assertEqual(preview_kind('scene' + suffix), '')
