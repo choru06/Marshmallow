@@ -247,6 +247,23 @@ Item {
             compare(child("unitAmount").text, "1.5");
             compare(result.value, "0.025 시간");
         }
+        function test_data_rate_conversion_and_reverse_are_keyboard_accessible() {
+            create(toolsComponent);
+            const category = child("unitCategory");
+            category.forceActiveFocus(Qt.TabFocusReason);
+            for (let i = 0; i < 9; ++i) keyClick(Qt.Key_Down);
+            tryCompare(category, "currentValue", "data-rate");
+            tryCompare(child("unitFrom"), "currentValue", "Mbps");
+            tryCompare(child("unitTo"), "currentValue", "MB/s");
+            typeInto("unitAmount", "100");
+            const result = child("unitResult");
+            compare(result.value, "12.5 MB/s");
+            click(findChild(result, "copyResult"));
+            compare(Quickshell.clipboardText, "12.5");
+            click(child("unitReverseResult"));
+            compare(child("unitAmount").text, "12.5");
+            compare(result.value, "100 Mbps");
+        }
         function test_copy_feedback_empty_input_and_discount_labels() {
             create(toolsComponent);
             typeInto("unitAmount", "25.4");

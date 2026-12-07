@@ -564,4 +564,25 @@ test("center crop invariants for small dimensions and aspect ratios", () => {
         }
 });
 
+
+test("data transfer rates distinguish bits, bytes, decimal and binary prefixes", () => {
+    for (const [input, from, to, expected] of [
+        [100,"Mbps","MB/s",12.5], [1,"Gbps","MB/s",125],
+        [8,"bps","B/s",1], [1,"kbps","B/s",125],
+        [1,"MB/s","Mbps",8], [1,"GB/s","Gbps",8],
+        [1,"KiB/s","B/s",1024], [1,"MiB/s","Mbps",8.388608],
+        [1,"GiB/s","MiB/s",1024], [0,"Mbps","MB/s",0]
+    ]) {
+        const result = math.convert(input,"data-rate",from,to);
+        assert.equal(result.ok,true,from+" → "+to);
+        near(result.value,expected);
+        assert.equal(result.symbol,to);
+    }
+    assert.equal(math.convert("１００","data-rate","Mbps","MB/s").copy,"12.5");
+    assert.equal(math.reverseConversion("100","data-rate","Mbps","MB/s").input,"12.5");
+    assert.equal(math.convert(1,"data-rate","MB","MB/s").ok,false);
+    assert.equal(math.convert(1,"data","Mbps","MB").ok,false);
+    assert.equal(math.convert("5e-324","data-rate","bps","Gbps").ok,false);
+});
+
 console.log(`${count} calculation cases passed`);
