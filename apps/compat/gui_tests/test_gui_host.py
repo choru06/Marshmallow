@@ -51,6 +51,62 @@ class GuiHostTests(unittest.TestCase):
         self.until(lambda: not self.host.busy)
         self.assertEqual(len(self.host.apps), 1)
 
+    def wine_recipe_fixture(self):
+        self.store.list.return_value["apps"][0]["engine"] = "wine"
+        self.store.recipe.return_value = {"id": self.app_id, "revision": self.app_id,
+            "recipe": {"graphics": "default", "debug": "default", "hud": "default", "dxvk_fps": 0}}
+        self.refresh()
+
+    def test_recipe_load_save_cancels_launch_approval(self):
+        self.wine_recipe_fixture()
+        self.store.plan.return_value = Plan("wine", "launch", ("/wine", "/test.exe"))
+        self.host.prepareLaunch(self.app_id)
+        self.until(lambda: not self.host.busy)
+        self.assertTrue(self.host.approval)
+        self.host.loadRecipe(self.app_id)
+        self.until(lambda: not self.host.busy)
+        self.assertFalse(self.host.approval)
+        self.assertEqual(self.host.recipeEditor["revision"], self.app_id)
+        revision = "b" * 32
+        self.store.configure.return_value = {"id": self.app_id, "revision": revision, "changed": True,
+            "recipe": {"graphics": "native-first", "debug": "quiet", "hud": "fps", "dxvk_fps": 40}}
+        self.host.saveRecipe(self.app_id, "c" * 32, "native-first", "quiet", "fps", 40)
+        self.store.configure.assert_not_called()
+        self.host.saveRecipe(self.app_id, self.app_id, "native-first", "quiet", "fps", 40)
+        self.until(lambda: not self.host.busy)
+        self.store.configure.assert_called_once_with(self.app_id, self.app_id, self.store.configure.return_value["recipe"])
+        self.assertEqual(self.host.recipeEditor["revision"], revision)
+        self.starter.assert_not_called()
+        self.executor.assert_not_called()
+
+    def test_recipe_conflict_clears_editor_no_retry(self):
+        from apps.compat.core import CompatError
+        self.wine_recipe_fixture()
+        self.host.loadRecipe(self.app_id)
+        self.until(lambda: not self.host.busy)
+        self.store.configure.side_effect = CompatError("레시피가 변경되었습니다.")
+        self.host.saveRecipe(self.app_id, self.app_id, "default", "quiet", "fps", 60)
+        self.until(lambda: not self.host.busy)
+        self.assertFalse(self.host.recipeEditor)
+        self.store.configure.assert_called_once()
+        self.assertIn("변경", self.host.status)
+
+    def test_clear_during_async_recipe_read_does_not_reopen(self):
+        self.wine_recipe_fixture()
+        gate = threading.Event()
+        original = self.model.load_recipe
+        def delayed(*args):
+            gate.wait(2)
+            return original(*args)
+        self.model.load_recipe = delayed
+        self.host.loadRecipe(self.app_id)
+        try:
+            self.host.clearRecipe()
+        finally:
+            gate.set()
+        self.until(lambda: not self.host.busy)
+        self.assertFalse(self.host.recipeEditor)
+
     def test_real_qml_load_and_initial_snapshot(self):
         engine, url = create_engine(self.host)
         warnings = []

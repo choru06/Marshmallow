@@ -9,12 +9,13 @@ ColumnLayout {
     required property var theme
     readonly property var record: host.recipeEditor
     readonly property bool loaded: !!record.id
-    readonly property bool validFps: fps.value === 0 || fps.value >= 15
+    readonly property int fpsValue: /^[0-9]{1,3}$/.test(fps.text) ? Number(fps.text) : -1
+    readonly property bool validFps: !fps.inputMethodComposing && (fpsValue === 0 || (fpsValue >= 15 && fpsValue <= 240))
     readonly property bool dirty: loaded && (
         graphics.currentValue !== record.recipe.graphics
         || debug.currentValue !== record.recipe.debug
         || hud.currentValue !== record.recipe.hud
-        || fps.value !== record.recipe.dxvk_fps)
+        || fpsValue !== record.recipe.dxvk_fps)
     spacing: 8
 
     function resetControls() {
@@ -22,7 +23,7 @@ ColumnLayout {
         graphics.currentIndex = graphics.indexOfValue(recipe.graphics)
         debug.currentIndex = debug.indexOfValue(recipe.debug)
         hud.currentIndex = hud.indexOfValue(recipe.hud)
-        fps.value = recipe.dxvk_fps
+        fps.text = String(recipe.dxvk_fps)
     }
 
     Connections {
@@ -95,7 +96,7 @@ ColumnLayout {
                 valueRole: "value"
                 model: [
                     {"label": qsTr("기본 (추가 override 없음)"), "value": "default"},
-                    {"label": qsTr("Wine 내장 DLL 우선"), "value": "builtin"},
+                    {"label": qsTr("Wine 내장 DLL만"), "value": "builtin"},
                     {"label": qsTr("외부 DLL 우선, 내장 대체"), "value": "native-first"}
                 ]
                 Accessible.name: qsTr("그래픽 DLL 우선순위")
@@ -143,14 +144,13 @@ ColumnLayout {
                 Layout.fillWidth: true
                 text: qsTr("DXVK FPS 제한 (0: 추가 제한 없음, 15~240)")
             }
-            SpinBox {
+            MallowField {
                 id: fps
                 objectName: "compatRecipeFps"
+                theme: editor.theme
                 Layout.fillWidth: true
-                from: 0
-                to: 240
-                stepSize: 1
-                editable: true
+                maximumLength: 3
+                inputMethodHints: Qt.ImhDigitsOnly
                 enabled: editor.loaded && !editor.host.busy
                 Accessible.name: qsTr("DXVK FPS 제한")
             }
@@ -177,7 +177,7 @@ ColumnLayout {
                         graphics.currentIndex = 0
                         debug.currentIndex = 0
                         hud.currentIndex = 0
-                        fps.value = 0
+                        fps.text = "0"
                     }
                 }
                 MallowButton {
@@ -195,7 +195,7 @@ ColumnLayout {
                     text: qsTr("설정 저장 (실행 안 함)")
                     enabled: editor.dirty && editor.validFps && !editor.host.busy
                     onClicked: editor.host.saveRecipe(editor.record.id, editor.record.revision,
-                        graphics.currentValue, debug.currentValue, hud.currentValue, fps.value)
+                        graphics.currentValue, debug.currentValue, hud.currentValue, editor.fpsValue)
                 }
             }
         }
