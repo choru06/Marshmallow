@@ -13,6 +13,21 @@ class ThumbnailWindow:
         self.generation += 1
         self.visible.clear()
 
+    def retain_current(self, identities):
+        """Keep viewport entries only while their scanned identities match."""
+        def current(key):
+            return identities.get(key[0]) == key[1]
+
+        # Retire an obsolete pending result even if its key later reappears.
+        # Keep the occupied slot until the worker actually finishes.
+        if self.pending is not None and not current(self.pending[1]):
+            self.generation += 1
+        desired = {key: value for key, value in self.visible.items() if current(key)}
+        if len(desired) == len(self.visible):
+            return False
+        self.visible = desired
+        return True
+
     def set_visible(self, keys):
         desired = {}
         for key in keys:
