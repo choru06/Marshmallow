@@ -34,6 +34,10 @@ class ThumbnailWindow:
             if len(desired) >= MAX_VISIBLE:
                 break
             desired[key] = self.visible.get(key)
+        # A job that leaves the viewport is retired even if the same key
+        # returns before the worker finishes. Keep its occupied slot until then.
+        if self.pending is not None and self.pending[1] not in desired:
+            self.generation += 1
         if list(desired) == list(self.visible):
             return False
         self.visible = desired
