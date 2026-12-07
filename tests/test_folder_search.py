@@ -29,7 +29,9 @@ class FolderSearchTests(unittest.TestCase):
             result = favorites.search_folder(str(self.scope), 'CAFÉ 모델')
         self.assertEqual(result, {'rows': [{'path': str(target), 'kind': 'file'}], 'limited': False, 'skipped': 0})
         self.assertEqual(favorites.resolve_result(str(self.scope), str(target), 'file'), {'uri': folder.as_uri()})
-        self.assertEqual(favorites.search_folder(str(self.scope), 'assets')['rows'], [{'path': str(folder), 'kind': 'folder'}])
+        # Relative parent matches remain searchable after the exact folder match.
+        self.assertEqual(favorites.search_folder(str(self.scope), 'assets')['rows'],
+                         [{'path': str(folder), 'kind': 'folder'}, {'path': str(target), 'kind': 'file'}])
         self.assertEqual(favorites.resolve_result(str(self.scope), str(folder), 'folder'), {'uri': folder.as_uri()})
 
     def test_no_hidden_symlinks_special_files_or_escape(self):
@@ -55,7 +57,8 @@ class FolderSearchTests(unittest.TestCase):
         with patch.object(favorites, 'SEARCH_RESULTS', 2):
             result = favorites.search_folder(str(self.scope), 'match')
         self.assertTrue(result['limited'])
-        self.assertEqual([Path(row['path']).name for row in result['rows']], ['match-more.txt', 'match.txt'])
+        # The exact stem outranks a name prefix under recent_files.search_rank.
+        self.assertEqual([Path(row['path']).name for row in result['rows']], ['match.txt', 'match-more.txt'])
         with patch.object(favorites, 'SEARCH_SCAN', 1):
             self.assertTrue(favorites.search_folder(str(self.scope), 'match')['limited'])
         for query in ('', '  ', 'x' * 121, 'a\n', 'a\u202e'):
