@@ -558,6 +558,64 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn continuous_strip_reveals_wide_focused_tile_and_preserves_partially_visible_neighbor() {
+    let dir = std::env::temp_dir().join(format!("mm-strip-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("strip dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("strip.png");
+    fs::write(&config, "strip_workspaces = [1]\nviewport_columns = 2\nviewport_animation_ms = 0\n").expect("strip config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_tile(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("strip configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("strip buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let first = create_toplevel(&ac, &aq.handle(), "strip red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    let half = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    wait_until(&mut aq, &mut ac, "strip first independent width", |c| {
+        c.toplevel_size == Some(half) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_tile(&mut aq, &mut ac, &first, half, 0xff_ff_00_00);
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "strip wide green");
+    let wide = (OUTPUT_SIZE.0 * 3 / 4, OUTPUT_SIZE.1);
+    second.toplevel.set_min_size(wide.0, 0);
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut bq, &mut bc, "strip focused wide tile", |c| {
+        c.toplevel_size == Some(wide) && c.keyboard_focus.as_ref() == Some(&second.surface)
+    });
+    commit_tile(&mut bq, &mut bc, &second, wide, 0xff_00_ff_00);
+    aq.roundtrip(&mut ac).expect("first remains half width");
+    assert_eq!(ac.toplevel_size, Some(half));
+    assert!(!path.exists(), "capture must follow both commits");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "strip screenshot missing");
+        bq.roundtrip(&mut bc).expect("strip roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    let divider = (OUTPUT_SIZE.0 / 4) as u32;
+    assert_eq!(image.pixel(10, 100), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(divider - 1, 100), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(divider, 100), [0, 255, 0, 255]);
+    assert_eq!(image.pixel(image.width - 10, 100), [0, 255, 0, 255]);
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn viewport_clips_oversized_current_page_buffer_to_its_assigned_cell() {
     let dir = std::env::temp_dir().join(format!("mm-viewport-clip-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::create_dir_all(&dir).expect("clip dir");
