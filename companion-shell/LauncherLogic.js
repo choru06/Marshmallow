@@ -328,6 +328,11 @@ function calculate(text) {
         offset += operator[0].length;
     }
     let at = 0;
+    // Reject invalid intermediate values before another operation can hide them.
+    function finite(value) {
+        if (!Number.isFinite(value)) throw new Error("Non-finite result");
+        return value;
+    }
     function primary() {
         const token = tokens[at++];
         if (typeof token === "number") return token;
@@ -340,7 +345,7 @@ function calculate(text) {
         const base = primary();
         if (tokens[at] !== "^" && tokens[at] !== "**") return base;
         at++;
-        return Math.pow(base, unary());
+        return finite(Math.pow(base, unary()));
     }
     function unary() {
         if (tokens[at] === "+") { at++; return unary(); }
@@ -352,7 +357,7 @@ function calculate(text) {
         while (["*", "/", "%"].includes(tokens[at])) {
             const operation = tokens[at++];
             const right = unary();
-            value = operation === "*" ? value * right : operation === "/" ? value / right : value % right;
+            value = finite(operation === "*" ? value * right : operation === "/" ? value / right : value % right);
         }
         return value;
     }
@@ -361,7 +366,7 @@ function calculate(text) {
         while (tokens[at] === "+" || tokens[at] === "-") {
             const operation = tokens[at++];
             const right = product();
-            value = operation === "+" ? value + right : value - right;
+            value = finite(operation === "+" ? value + right : value - right);
         }
         return value;
     }
