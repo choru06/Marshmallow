@@ -143,6 +143,29 @@ Item {
                          - indicator.mapToItem(segmented, 0, 0).x, indicator.width, 0.01);
         }
 
+        function test_tactile_light_follows_the_real_button_without_moving_its_hit_area() {
+            const face = button.background;
+            const rim = part(face, "pressTactileRim");
+            const origin = button.mapToItem(root, 0, 0);
+            compare(rim.visible, false);
+            mouseMove(button, 40, 36);
+            tryVerify(() => face.rimLift > 0.9);
+            compare(rim.visible, true);
+            pressButton();
+            tryVerify(() => face.rimPress > 0.9);
+            verify(face.rimLift < 0.1);
+            compare(rim.visible, true);
+            compare(button.mapToItem(root, 0, 0), origin);
+            compare(button.width, 180);
+            compare(button.height, 72);
+            releaseButton();
+            compare(clicks.count, 1);
+            mouseMove(root, root.width - 1, root.height - 1);
+            tryVerify(() => face.rimPress === 0 && face.rimLift === 0);
+            compare(rim.visible, false);
+            compare(button.mapToItem(root, 0, 0), origin);
+        }
+
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
             theme.setMotionOption("pressRipple", 1);
             theme.setMotionOption("speed", 0.5);

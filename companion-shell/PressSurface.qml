@@ -86,6 +86,28 @@ MaterialSurface {
     readonly property real offsetScale: 6 / Math.max(6, Math.hypot(pull.offset.x, pressDepth + pull.offset.y + responseLift))
     readonly property real contentOffsetX: animatePress ? pull.offset.x * offsetScale : 0
     readonly property real contentOffset: animatePress ? (pressDepth + pull.offset.y + responseLift) * offsetScale : 0
+    // The same pressure clock that squashes the face also changes its lighting.
+    // A lifted edge catches light; a compressed edge becomes a soft inner lip.
+    // Keep semantic fills, plain controls, reduced motion and low-power modes exact.
+    readonly property bool tactileRimAllowed: animatePress && !pull.suppressed && visible && enabled
+        && width >= 8 && height >= 8 && !strong && !selected && !keyboardFocus
+        && theme.highContrast !== true && baseColor.a === 1 && color.a === 1
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+    readonly property real rimPress: tactileRimAllowed ? responsePressure : 0
+    readonly property real rimLift: tactileRimAllowed
+        ? Math.max(responseHover, Math.max(0, Math.min(1, -effectivePressure * 2))) * (1 - rimPress) : 0
+    readonly property real rimGloss: setting(glossOverride, "glossStrength", 60) / 100
+    readonly property real rimTexture: setting(textureOverride, "textureStrength", 45) / 100
+    function rimTone(lightWeight, shadeWeight) {
+        const light = theme.isDark ? theme.ink : theme.paper;
+        const shade = theme.isDark ? theme.paper : theme.ink;
+        const a = lightWeight + shadeWeight;
+        if (a <= 0) return "transparent";
+        return Qt.rgba((light.r * lightWeight + shade.r * shadeWeight) / a,
+                       (light.g * lightWeight + shade.g * shadeWeight) / a,
+                       (light.b * lightWeight + shade.b * shadeWeight) / a,
+                       Math.min(1, a));
+    }
     radius: Math.max(0, Math.min(curve, width / 2, height / 2))
     border.width: theme.highContrast ? 2 : 0
     border.color: theme.stroke || theme.berry
@@ -116,6 +138,37 @@ MaterialSurface {
         theme: surface.theme
         pressed: surface.pressed
         onSuppressedChanged: if (suppressed) surface.stopRipple()
+    }
+    // A native rounded gradient, not a Canvas, layer capture or separate
+    // animation. Only the outer six logical pixels change; the label's
+    // background remains the existing state colour. It follows the painted
+    // face through the same transform, never the fixed input plane.
+    Rectangle {
+        id: tactileRim
+        objectName: "pressTactileRim"
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Math.max(0, surface.radius - 1)
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: (surface.rimPress > 0.005 || surface.rimLift > 0.005)
+                 && (surface.rimGloss > 0 || surface.rimTexture > 0)
+        readonly property real edgeFraction: Math.min(0.16, 6 / Math.max(1, height))
+        gradient: Gradient {
+            GradientStop {
+                position: 0
+                color: surface.rimTone(0.45 * surface.rimGloss * surface.rimLift,
+                                       0.32 * surface.rimTexture * surface.rimPress)
+            }
+            GradientStop { position: tactileRim.edgeFraction; color: "transparent" }
+            GradientStop { position: 1 - tactileRim.edgeFraction; color: "transparent" }
+            GradientStop {
+                position: 1
+                color: surface.rimTone(0.42 * surface.rimGloss * surface.rimPress,
+                                       0.20 * surface.rimTexture * surface.rimLift)
+            }
+        }
     }
     Rectangle {
         objectName: "pressRippleRing"

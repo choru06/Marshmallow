@@ -47,6 +47,45 @@ Item {
             wait(400);
             verify(finishPaints.count <= 1, "repainted " + finishPaints.count + " times for colour changes");
         }
+        function test_tactile_rim_respects_quality_and_semantic_states() {
+            const surface = make();
+            config.applyOptions({material: "milk"});
+            const rim = findChild(surface, "pressTactileRim");
+            verify(rim !== null);
+            compare(rim.visible, false);
+            surface.pressed = true;
+            tryVerify(() => surface.rimPress > 0.9);
+            compare(rim.visible, true);
+            verify(rim.edgeFraction * rim.height <= 6.001);
+            compare(findChild(surface, "materialFinish").visible, false,
+                    "the default milk face has no animated raster finish");
+            surface.strong = true;
+            compare(rim.visible, false);
+            surface.strong = false;
+            surface.selected = true;
+            compare(rim.visible, false);
+            surface.selected = false;
+            surface.keyboardFocus = true;
+            compare(rim.visible, false);
+            surface.keyboardFocus = false;
+            surface.baseColor = "transparent";
+            compare(rim.visible, false);
+            surface.baseColor = config.card;
+            compare(rim.visible, true);
+            config.applyOptions({graphicsQuality: "simple"});
+            compare(rim.visible, false);
+            config.applyOptions({graphicsQuality: "balanced"});
+            compare(rim.visible, true);
+            config.applyOptions({glossStrength: 0, textureStrength: 0});
+            compare(rim.visible, false);
+            config.applyOptions({glossStrength: 60, textureStrength: 45});
+            compare(rim.visible, true);
+            config.applyOptions({reducedMotion: true});
+            compare(rim.visible, false);
+            compare(surface.rimPress, 0);
+            compare(surface.rimLift, 0);
+        }
+
         // A finish that paints quickly follows every frame: never a stretched texture.
         function test_cheap_finish_is_never_stretched_while_resizing() {
             const surface = make();
