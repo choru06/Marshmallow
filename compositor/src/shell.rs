@@ -212,6 +212,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
         self.clear_drag_snap_for(window);
         if self.is_snapped(window) {
             with_extra(window, |extra| { extra.placement = PlacementMemory::default(); });
@@ -231,6 +232,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.clear_snap_assist_for(window);
         self.clear_drag_snap_for(window);
         self.space.unmap_elem(window);
         self.stack.remove(window);
@@ -408,6 +410,7 @@ impl State {
             return;
         }
         debug!(?target, "keyboard focus");
+        self.clear_snap_assist();
         self.focus = target.clone();
         if self.drag_snap.as_ref().is_some_and(|drag| self.focused_window().as_ref() != Some(&drag.window)) {
             self.clear_drag_snap();
@@ -589,7 +592,9 @@ impl State {
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
         self.clear_snap_assist();
         self.apply_snap(window, side, None);
-        if self.config.auto_snap_assist && self.is_snapped(window) {
+        if self.config.auto_snap_assist
+            && with_extra(window, |extra| extra.placement.side()) == Some(side)
+            && self.focused_window().as_ref() == Some(window) {
             self.next_snap_assist();
         }
     }
@@ -598,7 +603,9 @@ impl State {
         self.clear_snap_assist();
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
             self.apply_snap(window, side, Some(original));
-            if self.config.auto_snap_assist && self.is_snapped(window) {
+            if self.config.auto_snap_assist
+            && with_extra(window, |extra| extra.placement.side()) == Some(side)
+            && self.focused_window().as_ref() == Some(window) {
                 self.next_snap_assist();
             }
         }
@@ -607,6 +614,12 @@ impl State {
     pub fn clear_snap_assist(&mut self) {
         if self.snap_assist.take().is_some() {
             self.needs_redraw = true;
+        }
+    }
+
+    fn clear_snap_assist_for(&mut self, window: &Window) {
+        if self.snap_assist.as_ref().is_some_and(|session| &session.anchor == window || &session.selected.window == window) {
+            self.clear_snap_assist();
         }
     }
 
@@ -682,9 +695,12 @@ impl State {
         }
         let selected = &session.selected;
         let candidate = self.assist_candidate(&selected.window)?;
+        // Recheck only the selected pair, not the full ranking, on each
+        // render/dispatch. The selection remains immutable until accepted.
         if candidate.source != selected.source
             || snap_rect(self.usable_area(), selected.side, candidate.limits) != Some(selected.target)
-            || !self.assist_targets(side).contains(&(selected.side, selected.target)) {
+            || !snap_assist::family(side, self.config.snap_zones.values().copied()).contains(&selected.side)
+            || self.assist_occupied().iter().any(|rect| snap_assist::overlaps(selected.target, *rect)) {
             return None;
         }
         Some(session)
