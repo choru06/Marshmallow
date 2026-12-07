@@ -116,3 +116,9 @@ def read_preview(path, expected):
     if any(ord(c) < 32 and c not in '\n\r\t' for c in text):
         raise ValueError('binary content')
     return {'kind': 'text', 'text': text, 'truncated': truncated}
+
+
+def preview_for_display(path, expected, result):
+    """Check a completed explicit preview before publishing it to the UI."""
+    verify_path_identity(path, expected)
+    return dict(result, name=Path(path).name)
