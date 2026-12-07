@@ -44,6 +44,7 @@ pub enum Action {
     RestoreSnapped,
     ToggleAutoLayout,
     ToggleViewport,
+    ToggleStrip,
     FocusPage { next: bool },
     CycleViewportColumns,
     AdjustViewportWidth(ViewportWidthChange),
@@ -100,6 +101,7 @@ impl Action {
             Action::RestoreSnapped => "restore-snapped",
             Action::ToggleAutoLayout => "toggle-auto-layout",
             Action::ToggleViewport => "toggle-viewport",
+            Action::ToggleStrip => "toggle-strip",
             Action::FocusPage { next: false } => "focus-page-previous",
             Action::FocusPage { next: true } => "focus-page-next",
             Action::CycleViewportColumns => "cycle-viewport-columns",
@@ -175,6 +177,7 @@ pub struct Config {
     /// Explicit startup opt-in per numbered workspace.
     pub auto_layout_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_workspaces: [bool; WORKSPACE_COUNT as usize],
+    pub strip_workspaces: [bool; WORKSPACE_COUNT as usize],
     pub viewport_columns: u8,
     pub viewport_animation_ms: u16,
     pub viewport_swipe: bool,
@@ -192,6 +195,7 @@ impl Default for Config {
             workspace_window_control: false,
             auto_layout_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_workspaces: [false; WORKSPACE_COUNT as usize],
+            strip_workspaces: [false; WORKSPACE_COUNT as usize],
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
             viewport_swipe: true,
@@ -235,6 +239,8 @@ struct RawConfig {
     auto_layout_workspaces: Vec<u8>,
     #[serde(default)]
     viewport_workspaces: Vec<u8>,
+    #[serde(default)]
+    strip_workspaces: Vec<u8>,
     #[serde(default = "default_viewport_columns")]
     viewport_columns: u8,
     #[serde(default = "default_viewport_animation_ms")]
@@ -323,6 +329,17 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         }
         viewport_workspaces[index] = true;
     }
+    let mut strip_workspaces = [false; WORKSPACE_COUNT as usize];
+    for number in raw.strip_workspaces {
+        if !(1..=WORKSPACE_COUNT).contains(&number) {
+            return Err(ConfigError::Toml(format!("strip_workspaces: invalid workspace {number}")));
+        }
+        let index = usize::from(number - 1);
+        if strip_workspaces[index] || viewport_workspaces[index] || auto_layout_workspaces[index] {
+            return Err(ConfigError::Toml(format!("strip_workspaces: duplicate or conflicting workspace {number}")));
+        }
+        strip_workspaces[index] = true;
+    }
     if !(1..=MAX_VIEWPORT_COLUMNS).contains(&raw.viewport_columns) {
         return Err(ConfigError::Toml(format!("viewport_columns must be 1..={MAX_VIEWPORT_COLUMNS}")));
     }
@@ -336,6 +353,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         workspace_window_control: raw.workspace_window_control,
         auto_layout_workspaces,
         viewport_workspaces,
+        strip_workspaces,
         viewport_columns: raw.viewport_columns,
         viewport_animation_ms: raw.viewport_animation_ms,
         viewport_swipe: raw.viewport_swipe,
@@ -401,6 +419,7 @@ fn parse_binding(raw: &RawBinding) -> Result<Binding, ConfigError> {
         "restore-snapped" => Action::RestoreSnapped,
         "toggle-auto-layout" => Action::ToggleAutoLayout,
         "toggle-viewport" => Action::ToggleViewport,
+        "toggle-strip" => Action::ToggleStrip,
         "focus-page-previous" => Action::FocusPage { next: false },
         "focus-page-next" => Action::FocusPage { next: true },
         "cycle-viewport-columns" => Action::CycleViewportColumns,
@@ -508,7 +527,7 @@ pub fn find_binding<'a>(
 }
 
 fn default_bindings() -> Vec<Binding> {
-    let table: [(&str, Action); 55] = [
+    let table: [(&str, Action); 56] = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
@@ -557,6 +576,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+R", Action::RestoreSnapped),
         ("Super+Shift+T", Action::ToggleAutoLayout),
         ("Super+Shift+V", Action::ToggleViewport),
+        ("Super+Shift+B", Action::ToggleStrip),
         ("Super+Ctrl+Page_Up", Action::FocusPage { next: false }),
         ("Super+Ctrl+Page_Down", Action::FocusPage { next: true }),
         ("Super+Ctrl+V", Action::CycleViewportColumns),
@@ -728,6 +748,19 @@ mod tests {
             assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
             assert_eq!(binding_report(&custom), format!("keys\taction\nAlt+F1\t{name}\n"));
         }
+    }
+
+    #[test]
+    fn strip_startup_settings_and_toggle_are_validated() {
+        let config = parse("strip_workspaces = [1, 9]\nviewport_workspaces = [2]\nauto_layout_workspaces = [3]").unwrap();
+        assert!(config.strip_workspaces[0] && config.strip_workspaces[8]);
+        assert_eq!(action_for(&config, "Super+Shift+B"), Some(Action::ToggleStrip));
+        for invalid in ["strip_workspaces = [0]", "strip_workspaces = [10]", "strip_workspaces = [1, 1]",
+            "strip_workspaces = [1]\nviewport_workspaces = [1]", "strip_workspaces = [1]\nauto_layout_workspaces = [1]"] {
+            assert!(parse(invalid).is_err());
+        }
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-strip\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleStrip));
     }
 
     #[test]

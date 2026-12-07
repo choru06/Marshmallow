@@ -25,6 +25,7 @@ pub struct Stack<T> {
     last_workspace: Option<u8>,
     auto_layout: [bool; WORKSPACE_COUNT as usize],
     viewport_layout: [bool; WORKSPACE_COUNT as usize],
+    strip_layout: [bool; WORKSPACE_COUNT as usize],
     viewport_columns: [u8; WORKSPACE_COUNT as usize],
     next_layout_order: u64,
     /// Minimized windows, most recently minimized last.
@@ -48,6 +49,7 @@ impl<T> Default for Stack<T> {
             last_workspace: None,
             auto_layout: [false; WORKSPACE_COUNT as usize],
             viewport_layout: [false; WORKSPACE_COUNT as usize],
+            strip_layout: [false; WORKSPACE_COUNT as usize],
             viewport_columns: [DEFAULT_VIEWPORT_COLUMNS; WORKSPACE_COUNT as usize],
             next_layout_order: 0,
             minimize_order: Vec::new(),
@@ -82,12 +84,13 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
     }
 
-    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], viewport_layout: [bool; WORKSPACE_COUNT as usize], viewport_columns: u8) -> Self {
-        for (enabled, viewport) in auto_layout.iter_mut().zip(viewport_layout) {
-            *enabled |= viewport;
+    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], mut viewport_layout: [bool; WORKSPACE_COUNT as usize], strip_layout: [bool; WORKSPACE_COUNT as usize], viewport_columns: u8) -> Self {
+        for ((enabled, viewport), strip) in auto_layout.iter_mut().zip(viewport_layout.iter_mut()).zip(strip_layout) {
+            *viewport |= strip;
+            *enabled |= *viewport;
         }
         let viewport_columns = [viewport_columns.clamp(1, MAX_VIEWPORT_COLUMNS); WORKSPACE_COUNT as usize];
-        Self { auto_layout, viewport_layout, viewport_columns, ..Self::default() }
+        Self { auto_layout, viewport_layout, strip_layout, viewport_columns, ..Self::default() }
     }
 
     pub fn auto_layout_enabled(&self) -> bool {
@@ -98,6 +101,7 @@ impl<T: Clone + PartialEq> Stack<T> {
         let index = usize::from(self.active_workspace - 1);
         self.auto_layout[index] = enabled;
         self.viewport_layout[index] = false;
+        self.strip_layout[index] = false;
     }
 
     pub fn viewport_enabled(&self) -> bool {
@@ -122,6 +126,16 @@ impl<T: Clone + PartialEq> Stack<T> {
         let index = usize::from(self.active_workspace - 1);
         self.auto_layout[index] = true;
         self.viewport_layout[index] = true;
+        self.strip_layout[index] = false;
+    }
+
+    pub fn strip_enabled(&self) -> bool {
+        self.strip_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn enable_strip(&mut self) {
+        self.enable_viewport();
+        self.strip_layout[usize::from(self.active_workspace - 1)] = true;
     }
 
     /// Stable map order independent of the z-order. Bound sorting and cloning
@@ -374,7 +388,7 @@ mod tests {
 
     #[test]
     fn viewport_density_is_local_and_survives_mode_toggles() {
-        let mut stack = Stack::<u32>::with_auto_layout([false; 9], [true; 9], 3);
+        let mut stack = Stack::<u32>::with_auto_layout([false; 9], [true; 9], [false; 9], 3);
         assert_eq!(stack.viewport_columns(), 3);
         assert!(stack.set_viewport_columns(1));
         assert!(!stack.set_viewport_columns(0));
@@ -388,6 +402,23 @@ mod tests {
         assert!(!stack.set_viewport_columns(3));
         stack.enable_viewport();
         assert_eq!(stack.viewport_columns(), 1);
+    }
+
+    #[test]
+    fn strip_mode_is_workspace_local_and_exclusive() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.enable_strip();
+        assert!(stack.auto_layout_enabled() && stack.viewport_enabled() && stack.strip_enabled());
+        stack.switch_workspace(2);
+        stack.enable_viewport();
+        assert!(stack.viewport_enabled() && !stack.strip_enabled());
+        stack.switch_workspace(1);
+        assert!(stack.strip_enabled());
+        stack.enable_viewport();
+        assert!(!stack.strip_enabled() && stack.viewport_enabled());
+        stack.enable_strip();
+        stack.set_auto_layout(false);
+        assert!(!stack.strip_enabled() && !stack.viewport_enabled() && !stack.auto_layout_enabled());
     }
 
     #[test]

@@ -211,7 +211,7 @@ impl State {
             if binding.action == Action::RestoreSnapped && !state.can_restore_snapped() {
                 return FilterResult::Forward;
             }
-            if matches!(&binding.action, Action::ToggleAutoLayout | Action::ToggleViewport) && !state.can_toggle_auto_layout() {
+            if matches!(&binding.action, Action::ToggleAutoLayout | Action::ToggleViewport | Action::ToggleStrip) && !state.can_toggle_auto_layout() {
                 return FilterResult::Forward;
             }
             state.suppressed_keys.push(keycode);
@@ -265,6 +265,7 @@ impl State {
             Action::RestoreSnapped => self.restore_snapped_workspace(),
             Action::ToggleAutoLayout => self.toggle_auto_layout(),
             Action::ToggleViewport => self.toggle_viewport(),
+            Action::ToggleStrip => self.toggle_strip(),
             Action::FocusPage { next } => self.focus_page(next),
             Action::CycleViewportColumns => self.cycle_viewport_columns(),
             Action::AdjustViewportWidth(change) => self.adjust_viewport_width(change),

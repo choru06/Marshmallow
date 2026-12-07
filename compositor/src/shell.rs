@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -413,8 +413,10 @@ impl State {
             return;
         }
         if self.stack.cycle_visible(reverse) {
+            self.viewport_slide_requested = self.stack.strip_enabled();
             self.sync_space();
             self.update_focus();
+            if self.stack.strip_enabled() { self.refresh_auto_layout(); }
         }
     }
 
@@ -426,6 +428,13 @@ impl State {
             || self.top_fullscreen_window().is_some()
         {
             return None;
+        }
+        if self.stack.strip_enabled() {
+            return match direction {
+                FocusDirection::Left => self.ordered_tile_focus_target(false),
+                FocusDirection::Right => self.ordered_tile_focus_target(true),
+                _ => None,
+            };
         }
         let focused = self.focused_window()?;
         let origin = self.space.element_geometry(&focused)?;
@@ -474,6 +483,7 @@ impl State {
 
     fn page_focus_target_at(&self, delta: i8) -> Option<Window> {
         let (windows, sides, source) = self.viewport_focus_plan()?;
+        if self.stack.strip_enabled() { return None; }
         let target = viewport_page_target_at(&sides, source, delta)?;
         Some(windows[target].clone())
     }
@@ -499,12 +509,16 @@ impl State {
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
-        let (weight, plan) = viewport_width_change(self.usable_area(), &limits, &weights, &sides, source, change)?;
+        let (weight, plan) = if self.stack.strip_enabled() {
+            viewport_strip_width_change(self.usable_area(), &limits, &weights, &sides, source, self.stack.viewport_columns(), change)?
+        } else {
+            viewport_width_change(self.usable_area(), &limits, &weights, &sides, source, change)?
+        };
         Some((windows[source].clone(), weight, windows, plan))
     }
 
     pub(crate) fn viewport_boundary_drag(&self, hit: &Window, point: Point<f64, Logical>) -> Option<ViewportBoundaryDrag> {
-        if !self.config.viewport_boundary_resize || !self.can_toggle_auto_layout()
+        if self.stack.strip_enabled() || !self.config.viewport_boundary_resize || !self.can_toggle_auto_layout()
             || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let index = windows.iter().position(|window| window == hit)?;
@@ -629,7 +643,9 @@ impl State {
 
     pub fn focus_direction(&mut self, direction: FocusDirection) {
         if let Some(window) = self.directional_focus_target(direction) {
+            self.viewport_slide_requested = self.stack.strip_enabled();
             self.activate_window(&window);
+            if self.stack.strip_enabled() { self.refresh_auto_layout(); }
             self.refresh_workspace_pointer();
         }
     }
@@ -884,11 +900,24 @@ impl State {
 
     pub fn toggle_viewport(&mut self) {
         if !self.can_toggle_auto_layout() { return; }
-        if self.stack.viewport_enabled() {
+        if self.stack.viewport_enabled() && !self.stack.strip_enabled() {
             self.disable_auto_layout();
             self.refresh_workspace_pointer();
         } else {
+            self.cancel_viewport_slide();
             self.stack.enable_viewport();
+            self.request_auto_layout();
+        }
+    }
+
+    pub fn toggle_strip(&mut self) {
+        if !self.can_toggle_auto_layout() { return; }
+        if self.stack.strip_enabled() {
+            self.disable_auto_layout();
+            self.refresh_workspace_pointer();
+        } else {
+            self.cancel_viewport_slide();
+            self.stack.enable_strip();
             self.request_auto_layout();
         }
     }
@@ -908,7 +937,7 @@ impl State {
     }
 
     fn can_swipe_viewport(&self) -> bool {
-        self.config.viewport_swipe && self.stack.viewport_enabled()
+        self.config.viewport_swipe && self.stack.viewport_enabled() && !self.stack.strip_enabled()
             && !self.auto_layout_dirty && self.can_toggle_auto_layout()
             && self.focused_window().is_some()
     }
@@ -1054,7 +1083,12 @@ impl State {
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
             let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
-            viewport_weighted_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns())
+            if self.stack.strip_enabled() {
+                let first = windows.first().and_then(|window| with_extra(window, |extra| extra.placement.side()));
+                viewport_strip_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns(), strip_scroll_origin(first))
+            } else {
+                viewport_weighted_plan(self.usable_area(), &limits, &weights, focus, self.stack.viewport_columns())
+            }
         } else {
             auto_tile_plan(self.usable_area(), &limits)
         };
