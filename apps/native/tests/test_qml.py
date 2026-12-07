@@ -51,6 +51,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_reader"):
+            self.host.close_reader()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -1389,6 +1391,52 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("noteTrashed"))
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_reader_subscription_flags_and_narrow(self):
+        from apps.native.reader_core import parse_feed
+        raw = b'<rss version="2.0"><channel><title>Fixture</title><item><guid>id</guid><title>Article</title><description>&lt;b&gt;Body&lt;/b&gt;</description></item></channel></rss>'
+        calls = []
+
+        def fixture(url):
+            calls.append(url)
+            return parse_feed(raw, url)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.load("reader", reader_path=Path(tmp)/"private/feeds.sqlite3", reader_fetcher=fixture)
+            self.window.resize(1060, 760)
+            QTest.qWait(100)
+            self.assertEqual(calls, [])
+            self.click("readerSubscribe")
+            self.item("readerFeedUrl").setProperty("text", "https://example.org/feed")
+            self.click("confirmButton")
+
+            def settle():
+                for _ in range(100):
+                    if not self.host.readerBusy:
+                        break
+                    QTest.qWait(40)
+                self.assertFalse(self.host.readerBusy)
+                QTest.qWait(80)
+
+            settle()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.click("readerStar")
+            self.click("readerMarkRead")
+            self.click("readerRefresh")
+            settle()
+            self.click("readerFilter_unread")
+            self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.click("readerFilter_starred")
+            self.assertEqual(self.item("readerRows").property("count"), 1)
+            self.click("readerRow0")
+            self.window.resize(320, 700)
+            QTest.qWait(100)
+            self.assertEqual(self.item("readerArticleBody").property("text"), "Body")
+            self.assertFalse(self.warnings, self.warnings)
+            self.host.close_reader()
 
     def test_notes(self):
         self.load("notes")
