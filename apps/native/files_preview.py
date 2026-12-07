@@ -73,3 +73,25 @@ def read_preview(path, expected):
     if any(ord(c) < 32 and c not in '\n\r\t' for c in text):
         raise ValueError('binary content')
     return {'kind': 'text', 'text': text, 'truncated': truncated}
+
+
+def channel_png(pixels, width, height, mode):
+    """Encode one straight RGBA8 channel as a bounded opaque grayscale PNG."""
+    import struct
+    import zlib
+
+    if mode not in ('r', 'g', 'b', 'a') or not (1 <= width <= 1024 and 1 <= height <= 1024):
+        raise ValueError('invalid channel')
+    if len(pixels) != width * height * 4:
+        raise ValueError('invalid RGBA size')
+    samples = pixels['rgba'.index(mode)::4]
+    raw = b''.join(b'\0' + samples[i:i + width] for i in range(0, len(samples), width))
+
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 1))
+            + chunk(b'IEND', b''))
