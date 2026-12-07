@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import "FavoriteFolderLogic.js" as Folders
+import "RecentFileView.js" as FileView
 
 Group {
     id: card
@@ -15,11 +16,38 @@ Group {
     property int searchGeneration: 0
     property var searchRows: []
     property string searchMessage: ""
+    property string previewPath: ""
+    property var previewValue: null
+    property string previewError: ""
+    function clearPreview() {
+        previewPath = "";
+        previewValue = null;
+        previewError = "";
+    }
+    function previewKind(row) {
+        return row && row.kind === "file"
+            ? FileView.previewKind({name: row.path.split("/").pop(), canOpen: true}) : "";
+    }
+    function togglePreview(path) {
+        if (!requested) return false;
+        if (previewPath === path) {
+            clearPreview();
+            return true;
+        }
+        const row = currentResult(path, "file");
+        if (busy || !previewKind(row)) return false;
+        clearPreview();
+        previewPath = path;
+        if (start("preview-result", searchFolder, path, [path])) return true;
+        clearPreview();
+        return false;
+    }
     onSearchFolderChanged: invalidateSearch()
     onFoldersChanged: if (searchFolder && !folders.includes(searchFolder)) closeSearch()
 
     function invalidateSearch() {
         searchGeneration++;
+        clearPreview();
         searchRows = [];
         searchMessage = "";
     }
@@ -180,9 +208,23 @@ Group {
         property string resultKind: ""
         onFinished: result => {
             if (!card.requested || generation !== card.generation) return;
-            if (kind === "search" || kind === "resolve-result") {
+            if (kind === "search" || kind === "resolve-result" || kind === "preview-result") {
                 if (searchGeneration !== card.searchGeneration || card.searchFolder !== path
                         || !card.folders.includes(path) || searchField.inputMethodComposing) return;
+                if (kind === "preview-result") {
+                    if (card.previewPath !== inputText) return;
+                    const row = card.currentResult(inputText, "file");
+                    if (!row) { card.clearPreview(); return; }
+                    if (result.ok && result.value && result.value.path === inputText
+                            && FileView.validPreviewContent(result.value, card.previewKind(row))) {
+                        card.previewValue = result.value;
+                        card.previewError = "";
+                    } else {
+                        card.previewValue = null;
+                        card.previewError = result.message || qsTr("미리보기를 확인하지 못했습니다.");
+                    }
+                    return;
+                }
                 if (!result.ok || !result.value) {
                     card.searchMessage = result.message || qsTr("검색 결과를 확인하지 못했습니다. 다시 시도하세요.");
                     return;
@@ -367,6 +409,70 @@ Group {
                             text: qsTr("경로 복사")
                             label: hit.modelData.path + " " + text
                             onClicked: card.copySearchResult(hit.modelData.path, hit.modelData.kind)
+                        }
+                        TouchButton {
+                            objectName: "favoriteSearchPreview_" + hit.index
+                            theme: card.theme
+                            Layout.fillWidth: true
+                            visible: !!card.previewKind(hit.modelData)
+                            enabled: !card.busy || card.previewPath === hit.modelData.path
+                            text: card.previewPath === hit.modelData.path ? qsTr("미리보기 닫기") : qsTr("미리보기")
+                            label: hit.modelData.path + " " + text
+                            property string pressedPath: ""
+                            onPressed: pressedPath = hit.modelData.path
+                            onCanceled: pressedPath = ""
+                            onClicked: {
+                                const path = pressedPath || hit.modelData.path;
+                                pressedPath = "";
+                                if (path === hit.modelData.path) card.togglePreview(path);
+                            }
+                            Keys.onEscapePressed: if (card.previewPath === hit.modelData.path) card.clearPreview()
+                        }
+                    }
+                    ColumnLayout {
+                        id: previewPanel
+                        Layout.fillWidth: true
+                        visible: card.previewPath === hit.modelData.path
+                        readonly property var value: visible ? card.previewValue : null
+                        spacing: 4
+                        ToolLabel {
+                            theme: card.theme
+                            text: !previewPanel.visible ? "" : card.previewError || (!previewPanel.value ? qsTr("미리보는 중…")
+                                : previewPanel.value.kind === "text" ? qsTr("텍스트 앞부분")
+                                : previewPanel.value.kind === "pdf" ? qsTr("첫 페이지")
+                                : previewPanel.value.width + " × " + previewPanel.value.height + " px")
+                            Accessible.role: card.previewError ? Accessible.AlertMessage : Accessible.StaticText
+                        }
+                        ToolLabel {
+                            objectName: "favoriteSearchPreviewText_" + hit.index
+                            theme: card.theme
+                            visible: !!previewPanel.value && previewPanel.value.kind === "text"
+                            text: visible ? (previewPanel.value.text || qsTr("빈 파일")) : ""
+                            wrapMode: Text.WrapAnywhere
+                            maximumLineCount: 16
+                            elide: Text.ElideRight
+                        }
+                        Image {
+                            id: thumbnail
+                            objectName: "favoriteSearchPreviewImage_" + hit.index
+                            visible: !!previewPanel.value && ["image", "pdf"].includes(previewPanel.value.kind)
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 200
+                            fillMode: Image.PreserveAspectFit
+                            source: visible ? "data:image/png;base64," + previewPanel.value.png : ""
+                            sourceSize.width: 320
+                            sourceSize.height: 320
+                            cache: false
+                            asynchronous: true
+                            Accessible.role: Accessible.Graphic
+                            Accessible.name: hit.modelData.path.split("/").pop() + qsTr(" 미리보기")
+                        }
+                        ToolLabel {
+                            theme: card.theme
+                            visible: thumbnail.visible && thumbnail.status === Image.Error
+                            text: qsTr("이미지를 표시하지 못했습니다. 포함 폴더에서 확인하세요.")
+                            Accessible.role: Accessible.AlertMessage
                         }
                     }
                 }

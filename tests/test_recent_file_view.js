@@ -204,3 +204,13 @@ test('PDF preview is explicitly typed, bounded to a first-page thumbnail and bou
         assert.equal(validPreview(invalid,row), false);
     assert.equal(validPreview(value,{...row,name:'texture.png'}), false);
 });
+
+
+test('shared preview content validation is independent of recent identity', () => {
+    const {validPreviewContent: validate} = load('RecentFileView.js');
+    assert.equal(validate({kind:'text',text:'plain',truncated:false},'text'),true);
+    assert.equal(validate({kind:'pdf',width:320,height:160,png:'iVBORw0KGgo='},'pdf'),true);
+    assert.equal(validate({kind:'pdf',width:321,height:160,png:'iVBORw0KGgo='},'pdf'),false);
+    assert.equal(validate({kind:'text',text:'plain',truncated:false},'pdf'),false);
+    assert.equal(validate({kind:'unknown'},'unknown'),false);
+});
