@@ -448,6 +448,61 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_keyboard_search_and_page_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(120):
+                (path / f"asset-{index:03d}.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            search = self.item("filesSearch")
+            self.shortcut(Qt.Key.Key_F)
+            self.app.clipboard().setText("missing")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(listing.property("count"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(search.hasActiveFocus())
+            self.shortcut(Qt.Key.Key_A)
+            self.app.clipboard().setText("asset")
+            self.shortcut(Qt.Key.Key_V)
+            self.assertEqual(listing.property("count"), 120)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertTrue(listing.property("activeFocus"))
+            self.assertEqual(listing.property("currentIndex"), 0)
+
+            for grid in (False, True):
+                if grid:
+                    self.click("filesViewMode")
+                    listing.forceActiveFocus()
+                self.assertEqual(self.window.property("gridMode"), grid)
+                QTest.keyClick(self.window, Qt.Key.Key_Home)
+                self.assertEqual(listing.property("currentIndex"), 0)
+                columns = max(1, int(listing.width() / listing.property("cellWidth") + 0.0001))
+                rows = max(1, int(listing.height() / listing.property("cellHeight")))
+                step = min(119, columns * rows)
+                QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+                self.assertEqual(listing.property("currentIndex"), step)
+                QTest.keyClick(self.window, Qt.Key.Key_PageUp)
+                self.assertEqual(listing.property("currentIndex"), 0)
+                QTest.keyClick(self.window, Qt.Key.Key_End)
+                self.assertEqual(listing.property("currentIndex"), 119)
+                QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+                self.assertEqual(listing.property("currentIndex"), 119)
+                QTest.keyClick(self.window, Qt.Key.Key_Home)
+                self.assertEqual(listing.property("currentIndex"), 0)
+                self.assertEqual(self.host.currentPath, tmp)
+                self.assertFalse(self.host.previewBusy)
+                self.assertFalse(self.host.preview)
+            self.assertEqual(search.property("text"), "asset")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
