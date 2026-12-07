@@ -552,7 +552,7 @@ node --test tests/test_launcher_logic.js
 node tests/benchmark_launcher_reopen.js
 python3 -B tests/test_app_lab.py
 python3 -B tests/shell_components.py --require-runtime --suite launcher --suite launcher_search --suite app_icon_refresh
-````
+```
 
 벤치마크는 5,000개 앱, 최근 앱 8개, 캐시 적중 재개방 모델 준비 비용만 비교한다.
 새 카탈로그 생성, Qt 객체 생성, 이미지 I/O, 첫 페인트 및 Wayland 시작은 포함하지 않는다.
@@ -615,4 +615,22 @@ Qt 런타임이 없는 환경에서는 위 QML 회귀와 전체 로딩 100배 �
 ```sh
 python3 -B -m unittest discover -s apps/native/tests -p test_files.py -v
 python3 -B -m unittest discover -s apps/native/tests -p test_files_tabs.py -v
+```
+
+
+## 공용 ListModel 초기 구성 및 끝 추가 경로
+
+ListSync.keyedPatch는 기존 행이 목표 순서의 접두사인 경우(빈 모델 포함),
+최장 증가 부분 수열(LIS) 및 반복적인 앵커 탐색/배열 삽입 없이 끝에 추가한다.
+삭제 이후 남은 행이 접두사인 경우에도 적용한다. 중복 제거 및 기존 행의
+정체성, 삭제/삽입/이동의 최소 개수와 일반 재정렬 경로는 유지한다.
+창 목록, 독, 알림 및 최근 파일 목록의 공용 처리 개선이다.
+4개 키의 모든 순서 있는 부분집합 4,225쌍에서 최종 순서, 행 정체성 및
+작업 종류별 개수가 기존과 동일함을 V8에서 확인했다.
+5,000개 키의 합성 패치 생성 7회 교차 측정 중앙값: 빈 모델 2.060→0.575ms,
+2,500개 행 뒤 추가 11.200→0.555ms.
+Qt ListModel 적용 및 실제 첫 페인트 시간은 포함하지 않는다.
+
+```sh
+node --test tests/test_list_sync.js
 ```

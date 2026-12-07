@@ -121,3 +121,20 @@ test('sparse edits do not search the entire list once per stationary row', () =>
         assert.ok(measured.searches <= 2, `unexpected index searches: ${measured.searches}`);
     }
 });
+
+
+test('cold load and append-only updates insert at final tail positions', () => {
+    const keys = Array.from({length: 5000}, (_, i) => String(i));
+    for (const prefix of [0, 1, 2500, 4999, 5000]) {
+        const steps = sync.keyedPatch(keys.slice(0, prefix), keys);
+        assert.equal(steps.length, keys.length - prefix);
+        for (let i = 0; i < steps.length; ++i) {
+            assert.equal(steps[i].op, 'insert');
+            assert.equal(steps[i].index, prefix + i);
+            assert.equal(steps[i].key, keys[prefix + i]);
+        }
+    }
+    const steps = Array.from(sync.keyedPatch(['a', 'obsolete', 'b'], ['a', 'b', 'c', 'c', 'd']));
+    assert.deepEqual(steps.map(s => [s.op, s.index, s.key]),
+        [['remove', 1, undefined], ['insert', 2, 'c'], ['insert', 3, 'd']]);
+});

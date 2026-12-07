@@ -17,8 +17,14 @@ function keyedPatch(current, next) {
             rows.splice(index, 1);
         }
     }
-    if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
+    // Fresh models and append-only updates need no LIS, anchor search or
+    // array splicing. After removals, the surviving prefix may also qualify.
+    // Insert in final order at the tail, not repeatedly at the head.
+    if (rows.length <= wanted.length && rows.every((key, index) => key === wanted[index])) {
+        for (let index = rows.length; index < wanted.length; ++index)
+            steps.push({op: "insert", index: index, key: wanted[index]});
         return steps;
+    }
 
     // With unique keys, a longest increasing subsequence of old positions
     // is a longest common subsequence of the surviving rows. Leave those
