@@ -239,6 +239,16 @@ pub struct ViewportCell {
     // A normalized relative interval within this page. Unlike pixel
     // widths, it survives output resize and page translation.
     weighted: Option<WeightedSpan>,
+    strip: Option<StripCell>,
+}
+
+/// Pixel geometry relative to the usable area's left edge. Recomputed
+/// from width preferences on output, membership or focus changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StripCell {
+    x: i32,
+    width: i32,
+    hidden: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,8 +272,15 @@ pub enum ViewportWidthChange {
 }
 
 impl ViewportCell {
-    pub fn offscreen(self) -> bool { self.page_delta != 0 }
-    pub fn same_slot(self, other: Self) -> bool { self.cell == other.cell && self.weighted == other.weighted }
+    pub fn offscreen(self) -> bool { self.strip.map_or(self.page_delta != 0, |cell| cell.hidden) }
+    pub fn is_strip(self) -> bool { self.strip.is_some() }
+    pub fn same_slot(self, other: Self) -> bool {
+        match (self.strip, other.strip) {
+            (Some(a), Some(b)) => a.width == b.width,
+            (None, None) => self.cell == other.cell && self.weighted == other.weighted,
+            _ => false,
+        }
+    }
 }
 
 /// Half-, quarter-, third-screen or grid placements within the usable area.
@@ -411,6 +428,15 @@ pub fn snap_rect(
         return None;
     }
     if let SnapSide::Viewport(view) = side {
+        if let Some(strip) = view.strip {
+            let x = i64::from(usable.loc.x) + i64::from(strip.x);
+            let location = i32::try_from(x).ok()?;
+            i32::try_from(x + i64::from(strip.width)).ok()?;
+            let (y, height) = grid_axis(usable.loc.y, usable.size.h, 0, 1)?;
+            let size = limits.clamp(strip.width, height);
+            return (size.w == strip.width && size.h == height)
+                .then(|| Rectangle::new((location, y).into(), size));
+        }
         let x = i64::from(usable.loc.x) + i64::from(view.page_delta) * i64::from(usable.size.w);
         let area = Rectangle::new((i32::try_from(x).ok()?, usable.loc.y).into(), usable.size);
         if let Some(span) = view.weighted {
@@ -617,6 +643,7 @@ fn viewport_page_cells(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], w
             page_delta: delta,
             cell: GridCell::new(column as u8, weights.len() as u8, 0, 1)?,
             weighted: (!equal).then_some(WeightedSpan { start: prefix, end: prefix + weight, total }),
+            strip: None,
         };
         prefix += weight;
         let side = SnapSide::Viewport(view);
@@ -806,7 +833,85 @@ pub fn viewport_boundary_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLim
     (plan.x_at(lo) < plan.x_at(hi)).then_some(plan)
 }
 
-/// Verify a uniform page translation without any change to cell sizes or
+/// Recover the last scroll position from the first surviving tile. A
+/// newly exposed first window starts at the left edge rather than leaving
+/// an empty margin. No global coordinate is used.
+pub fn strip_scroll_origin(first: Option<SnapSide>) -> i32 {
+    match first {
+        Some(SnapSide::Viewport(cell)) => cell.strip.map_or(0, |strip| strip.x.saturating_neg().max(0)),
+        _ => 0,
+    }
+}
+
+/// Build an unbroken horizontal strip. Each window's width is independent
+/// of its neighbors, with a default of viewport width / preferred columns.
+/// Honor client width limits without repacking; all tiles use usable height.
+pub fn viewport_strip_plan(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], focus: usize, columns: u8, previous_scroll: i32) -> Option<Vec<SnapSide>> {
+    if limits.len() != weights.len() || limits.len() > MAX_AUTO_WINDOWS
+        || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns)
+        || usable.size.w < 1 || usable.size.h < 1
+        || weights.iter().any(|weight| !(MIN_VIEWPORT_WEIGHT..=MAX_VIEWPORT_WEIGHT).contains(weight))
+    { return None; }
+    if limits.is_empty() { return Some(Vec::new()); }
+    if focus >= limits.len() { return None; }
+    let viewport = i64::from(usable.size.w);
+    let denominator = i64::from(DEFAULT_VIEWPORT_WEIGHT) * i64::from(columns);
+    let mut spans = Vec::with_capacity(limits.len());
+    let mut total = 0i64;
+    for (&limit, &weight) in limits.iter().zip(weights) {
+        let desired = (viewport * i64::from(weight) / denominator).clamp(1, viewport) as i32;
+        let size = limit.clamp(desired, usable.size.h);
+        if size.w > usable.size.w || size.h != usable.size.h { return None; }
+        let end = total + i64::from(size.w);
+        // Keep the strip coordinate range bounded before applying any plan.
+        i32::try_from(end).ok()?;
+        spans.push((total, end));
+        total = end;
+    }
+    let (focus_start, focus_end) = spans[focus];
+    let max_scroll = (total - viewport).max(0);
+    let mut scroll = i64::from(previous_scroll).clamp(0, max_scroll);
+    // Move the viewport only as far as needed to expose the whole target.
+    if focus_start < scroll { scroll = focus_start; }
+    if focus_end > scroll + viewport { scroll = focus_end - viewport; }
+    scroll = scroll.clamp(0, max_scroll);
+    spans.into_iter().zip(limits).map(|((start, end), &limit)| {
+        let x = i32::try_from(start - scroll).ok()?;
+        let width = i32::try_from(end - start).ok()?;
+        let side = SnapSide::Viewport(ViewportCell {
+            page_delta: 0,
+            cell: GridCell::new(0, 1, 0, 1)?,
+            weighted: None,
+            strip: Some(StripCell { x, width, hidden: end <= scroll || start >= scroll + viewport }),
+        });
+        snap_rect(usable, side, limit)?;
+        Some(side)
+    }).collect()
+}
+
+/// Independent width change; never change another tile's width or
+/// silently move the preference beyond an app's accepted range.
+pub fn viewport_strip_width_change(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], focus: usize, columns: u8, change: ViewportWidthChange) -> Option<(u32, Vec<SnapSide>)> {
+    let scroll = strip_scroll_origin(sides.first().copied());
+    if viewport_strip_plan(usable, limits, weights, focus, columns, scroll)?.as_slice() != sides { return None; }
+    let old = *weights.get(focus)?;
+    let next = match change {
+        ViewportWidthChange::Grow => old.saturating_add(VIEWPORT_WEIGHT_STEP).min(MAX_VIEWPORT_WEIGHT),
+        ViewportWidthChange::Shrink => old.saturating_sub(VIEWPORT_WEIGHT_STEP).max(MIN_VIEWPORT_WEIGHT),
+        ViewportWidthChange::Reset => DEFAULT_VIEWPORT_WEIGHT,
+    };
+    if old == next { return None; }
+    let mut proposed = weights.to_vec();
+    proposed[focus] = next;
+    let plan = viewport_strip_plan(usable, limits, &proposed, focus, columns, scroll)?;
+    let before = snap_rect(usable, sides[focus], limits[focus])?.size.w;
+    let after = snap_rect(usable, plan[focus], limits[focus])?.size.w;
+    if (change == ViewportWidthChange::Grow && after <= before)
+        || (change == ViewportWidthChange::Shrink && after >= before) { return None; }
+    Some((next, plan))
+}
+
+/// Verify a uniform page or strip translation without any change to cell sizes or
 /// membership. Return old minus new origin, the visual offset needed to
 /// keep every window in the same apparent position at the start of a slide.
 pub fn viewport_translation(old: &[SnapSide], new: &[SnapSide], width: i32) -> Option<i32> {
@@ -815,11 +920,19 @@ pub fn viewport_translation(old: &[SnapSide], new: &[SnapSide], width: i32) -> O
     for (&old, &new) in old.iter().zip(new) {
         let (SnapSide::Viewport(a), SnapSide::Viewport(b)) = (old, new) else { return None; };
         if !a.same_slot(b) { return None; }
-        let shift = i32::from(a.page_delta) - i32::from(b.page_delta);
-        if shift == 0 || shift.abs() >= MAX_AUTO_WINDOWS as i32 || delta.is_some_and(|previous| previous != shift) { return None; }
+        let shift = match (a.strip, b.strip) {
+            (Some(a), Some(b)) => a.x.checked_sub(b.x)?,
+            (None, None) => {
+                let pages = i32::from(a.page_delta) - i32::from(b.page_delta);
+                if pages.abs() >= MAX_AUTO_WINDOWS as i32 { return None; }
+                width.checked_mul(pages)?
+            }
+            _ => return None,
+        };
+        if shift == 0 || delta.is_some_and(|previous| previous != shift) { return None; }
         delta = Some(shift);
     }
-    width.checked_mul(delta?)
+    delta
 }
 
 /// Available pages on either side of the current page. Reject inconsistent
@@ -831,6 +944,7 @@ pub fn viewport_page_range(sides: &[SnapSide]) -> Option<(u8, u8)> {
     let (mut first, mut last) = (0i32, 0i32);
     for &side in sides {
         let SnapSide::Viewport(cell) = side else { return None; };
+        if cell.is_strip() { return None; }
         let page = i32::from(cell.page_delta);
         let index = usize::try_from(center + page).ok()?;
         *pages.get_mut(index)? = true;
@@ -851,7 +965,7 @@ pub fn viewport_page_target(sides: &[SnapSide], source: usize, next: bool) -> Op
 /// The actual plan (including fallback density) determines page membership.
 pub fn viewport_page_target_at(sides: &[SnapSide], source: usize, wanted: i8) -> Option<usize> {
     let SnapSide::Viewport(current) = *sides.get(source)? else { return None; };
-    if current.offscreen() || wanted == 0 { return None; }
+    if current.is_strip() || current.offscreen() || wanted == 0 { return None; }
     sides.iter().enumerate().filter_map(|(index, &side)| {
         let SnapSide::Viewport(cell) = side else { return None; };
         (cell.page_delta == wanted).then_some((index, current.cell.column.abs_diff(cell.cell.column)))
@@ -1297,6 +1411,58 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn continuous_strip_keeps_independent_widths_and_reveals_focus_minimally() {
+        let area = rect(-40, 20, 1000, 600);
+        let limits = [SizeLimits::default(); 4];
+        let weights = [4, 6, 2, 4].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        let first = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        let second = viewport_strip_plan(area, &limits, &weights, 1, 2, 0).unwrap();
+        let fourth = viewport_strip_plan(area, &limits, &weights, 3, 2, 250).unwrap();
+        assert_eq!(strip_scroll_origin(first.first().copied()), 0);
+        assert_eq!(strip_scroll_origin(second.first().copied()), 250);
+        assert_eq!(strip_scroll_origin(fourth.first().copied()), 1000);
+        assert_eq!(viewport_translation(&first, &second, area.size.w), Some(250));
+        assert_eq!(viewport_translation(&second, &fourth, area.size.w), Some(750));
+        let widths = [500, 750, 250, 500];
+        for plan in [&first, &second, &fourth] {
+            let mut last = None;
+            for (index, &side) in plan.iter().enumerate() {
+                let tile = snap_rect(area, side, limits[index]).unwrap();
+                assert_eq!(tile.size.w, widths[index]);
+                if let Some(edge) = last { assert_eq!(tile.loc.x, edge); }
+                last = Some(tile.loc.x + tile.size.w);
+            }
+        }
+        assert_eq!(ViewportClip::for_side(area, Some(second[0])), ViewportClip::Cell(rect(-40, 20, 250, 600)));
+        assert_eq!(viewport_page_range(&second), None);
+        assert_eq!(viewport_page_target_at(&second, 1, 1), None);
+        assert_eq!(viewport_strip_plan(area, &limits, &weights, 1, 2, 250), Some(second.clone()));
+        assert_eq!(viewport_strip_plan(area, &limits, &weights, 0, 2, 1000), Some(first));
+    }
+
+    #[test]
+    fn continuous_strip_width_change_and_size_limits_do_not_repack_neighbors() {
+        let area = rect(0, 0, 1001, 600);
+        let normal = SizeLimits::default();
+        let limits = [normal, SizeLimits { min: (700, 0).into(), max: (800, 0).into() }, normal];
+        let weights = [DEFAULT_VIEWPORT_WEIGHT; 3];
+        let plan = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        assert_eq!(snap_rect(area, plan[1], limits[1]).unwrap().size.w, 700);
+        let (weight, grown) = viewport_strip_width_change(area, &limits, &weights, &plan, 0, 2, ViewportWidthChange::Grow).unwrap();
+        assert_eq!(weight, 5 * VIEWPORT_WEIGHT_STEP);
+        assert_eq!(snap_rect(area, grown[0], normal).unwrap().size.w, 625);
+        for index in [1, 2] {
+            assert_eq!(snap_rect(area, grown[index], limits[index]).unwrap().size, snap_rect(area, plan[index], limits[index]).unwrap().size);
+        }
+        let too_wide = [SizeLimits { min: (1002, 0).into(), max: (0, 0).into() }];
+        assert!(viewport_strip_plan(area, &too_wide, &[DEFAULT_VIEWPORT_WEIGHT], 0, 2, 0).is_none());
+        let too_tall = [SizeLimits { min: (0, 601).into(), max: (0, 0).into() }];
+        assert!(viewport_strip_plan(area, &too_tall, &[DEFAULT_VIEWPORT_WEIGHT], 0, 2, 0).is_none());
+        let solo = viewport_strip_plan(area, &[normal], &[DEFAULT_VIEWPORT_WEIGHT], 0, 2, 999).unwrap();
+        assert_eq!(snap_rect(area, solo[0], normal), Some(rect(0, 0, 500, 600)));
     }
 
     #[test]
