@@ -390,6 +390,84 @@ Item {
             tryCompare(grid, "count", 1);
             compare(launcher.enterTarget, "app");
         }
+        function finishScoped(result) {
+            const request = findChild(launcher, "launcherScopedRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_scoped_search_requires_enter_and_routes_selected_root() {
+            const a="/home/user/A", b="/home/user/B";
+            colors.favoriteFolders=[a,b];
+            const request=findChild(launcher,"launcherScopedRequest");
+            const worker=findChild(request,"bridgeWorker");
+            let opened="";
+            launcher.openScopedUri=uri=>{opened=uri;return true;};
+            search.text="model";
+            verify(!request.running);
+            search.text="파일 검색: model ext:blend";
+            tryCompare(launcher,"scopedSearching",true);
+            tryCompare(grid,"count",0);
+            verify(!request.running);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(request.running);
+            compare(worker.command.slice(-4),["search-all","model ext:blend",a,b]);
+            const row={root:b,path:b+"/Assets/model.blend",kind:"file"};
+            finishScoped({ok:true,value:{rows:[row],limited:true,skipped:0,failedRoots:1}});
+            compare(launcher.actions[0].label,"model.blend");
+            verify(launcher.scopedMessage.includes("접근하지 못한"));
+            const action=findChild(launcher,"quickAction-0");
+            verify(action.height>=48);
+            search.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryVerify(()=>action.activeFocus);
+            keyClick(Qt.Key_Return);
+            compare(worker.command.slice(-4),["resolve-result",b,row.path,"file"]);
+            finishScoped({ok:true,value:{uri:"file:///home/user/A"}});
+            compare(opened,"");
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{uri:"file:///home/user/B/Assets"}});
+            compare(opened,"file:///home/user/B/Assets");
+            compare(model.page,"");
+        }
+        function test_scoped_search_discards_stale_actions_and_replies() {
+            const root="/home/user/Assets";
+            colors.favoriteFolders=[root];
+            chooseScope("scoped-files");
+            search.text="model";
+            const request=findChild(launcher,"launcherScopedRequest");
+            const row={root:root,path:root+"/model.blend",kind:"file"};
+            const response={ok:true,value:{rows:[row],limited:false,skipped:0,failedRoots:0}};
+            verify(launcher.actions[0].run());
+            search.text="other";
+            search.text="model";
+            finishScoped(response);
+            compare(launcher.scopedRows.length,0);
+            verify(!request.running);
+            verify(launcher.actions[0].run());
+            finishScoped(response);
+            const stale=launcher.actions[0];
+            verify(stale.run());
+            colors.favoriteFolders=[];
+            colors.favoriteFolders=[root];
+            let opened="";
+            launcher.openScopedUri=uri=>{opened=uri;return true;};
+            finishScoped({ok:true,value:{uri:"file:///home/user/Assets"}});
+            compare(opened,"");
+            verify(!stale.run());
+            verify(launcher.actions[0].run());
+            finishScoped({ok:true,value:{rows:[Object.assign({}, row, {root:"/tmp"})],limited:false,skipped:0,failedRoots:0}});
+            compare(launcher.scopedRows.length,0);
+            verify(launcher.actions[0].run());
+            model.page="controls";
+            finishScoped(response);
+            compare(launcher.scopedRows.length,0);
+        }
         function finishRecent(result, code) {
             const request = findChild(launcher, "launcherRecentRequest");
             const worker = findChild(request, "bridgeWorker");
