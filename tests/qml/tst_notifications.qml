@@ -766,6 +766,54 @@ Item {
             compare(timer.running, false);
         }
 
+        function test_static_swipe_feedback_matches_the_real_release_candidate_data() {
+            return [
+                {tag: "history", floating: false, transient: false, action: "지우기"},
+                {tag: "popup", floating: true, transient: false, action: "보관"},
+                {tag: "transient", floating: true, transient: true, action: "닫기"}
+            ];
+        }
+        function test_static_swipe_feedback_matches_the_real_release_candidate(data) {
+            notificationTheme.reducedMotion = true;
+            const note = root.note(1);
+            note.transient = data.transient;
+            const card = makeCard({floating: data.floating, note: note});
+            const feedback = findChild(card, "notificationStaticSwipeFeedback");
+            const label = findChild(card, "notificationStaticSwipeLabel");
+            const gesture = findChild(card, "notificationSwipe");
+            const visual = findChild(card, "notificationSurface");
+            verify(feedback !== null && label !== null && gesture !== null);
+            compare(feedback.visible, false);
+            compare(card.swipeAction, data.action);
+            const initial = Qt.point(visual.x, visual.y);
+            const seq = touchEvent(card);
+            seq.press(0, card, 80, 34).commit();
+            try {
+                seq.move(0, card, 120, 34).commit();
+                wait(30);
+                seq.move(0, card, 260, 34).commit();
+                tryCompare(gesture, "active", true);
+                tryCompare(feedback, "visible", true);
+                tryCompare(card, "swipeReady", true);
+                compare(label.text, "놓아 " + data.action);
+                compare(feedback.enabled, false);
+                compare(Qt.point(visual.x, visual.y), initial);
+                compare(swiped.count, 0);
+                // Pull back and wait for flick momentum to expire.
+                seq.move(0, card, 100, 34).commit();
+                wait(180);
+                tryCompare(card, "swipeReady", false);
+                compare(label.text, "계속 밀기");
+                compare(swiped.count, 0);
+                seq.release(0, card, 100, 34).commit();
+            } finally {
+                if (gesture.pressed) seq.release(0, card, 100, 34).commit();
+            }
+            tryCompare(feedback, "visible", false);
+            compare(swiped.count, 0);
+            compare(root.defaultCalls, 0);
+            compare(root.actionCalls, 0);
+        }
         function test_reduced_motion_commits_without_exit_slide() {
             notificationTheme.motionEnabled = true;
             notificationTheme.reducedMotion = true;

@@ -571,6 +571,34 @@ Item {
             compare(findChild(island, "islandCompactLabel").font.features["tnum"], 1);
             compare(findChild(island, "islandTimerClock").font.features["tnum"], 1);
         }
+        function test_finished_timer_has_distinct_feedback_and_repeats_cleanly() {
+            countdown.running = true;
+            countdown.finished = false;
+            countdown.progress = 0.5;
+            compare(island.compactSymbol, "timer");
+            countdown.running = false;
+            countdown.finished = true;
+            compare(island.primaryKind, "finished");
+            compare(island.compactSymbol, "check");
+            compare(island.compactLabel, "타이머 끝");
+            const glyph = findChild(island, "islandCompactGlyph");
+            verify(String(glyph.source).endsWith("/check.svg"));
+            island.level = 80;
+            compare(island.compactSymbol, "check", "volume cannot displace completion");
+            island.expand();
+            const progress = findChild(island, "islandTimerProgress");
+            tryVerify(() => progress !== null && progress.visible);
+            compare(progress.progress, 1, "finished overrides a stale progress sample");
+            const repeat = findChild(island, "islandTimerRepeat");
+            tryVerify(() => repeat !== null && repeat.visible);
+            repeat.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.finished, false);
+            compare(countdown.running, true);
+            compare(progress.progress, 0.5, "running restores the reported sample");
+            island.level = -1;
+            compare(island.compactSymbol, "timer");
+        }
         function test_timer_pause_add_resume_and_cancel() {
             openTimer();
             const pause = findChild(island, "islandTimerPause");
