@@ -178,7 +178,7 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
-            if (root.refreshSelectionPath && !root.host.busy) {
+            if (root.refreshDirectoryPath && !root.host.busy) {
                 const path = root.refreshSelectionPath
                 const directory = root.refreshDirectoryPath
                 const generation = root.refreshGeneration
