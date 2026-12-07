@@ -37,7 +37,7 @@ ColumnLayout {
     property bool pairingOpen: false
     property string pairingPreview: "recommended"
     readonly property var motionPair: ThemeCatalog.motionPair(options)
-    readonly property string specimenDessert: pairingPreview === "current" ? options.motionDessert : motionPair.dessert
+    readonly property string specimenDessert: pairingPreview === "current" ? theme.motionDessert : motionPair.dessert
     readonly property bool pairPending: options.motionDessert !== theme.motionDessert
     function dessertLabel(id) {
         const entry = Motion.desserts.find(item => item.id === id);
@@ -460,6 +460,9 @@ ColumnLayout {
         Loader {
             id: pairingLoader
             Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 12
             active: studio.pairingOpen
             visible: active
             sourceComponent: ColumnLayout {

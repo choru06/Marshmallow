@@ -173,6 +173,7 @@ Item {
             tryCompare(studio,"pairPending",false);
             compare(config.editingOptions.motionDessert,"mochi");
             verify(apply.enabled);
+            apply.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             flush();
             compare(config.motionDessert,"jelly");
@@ -187,6 +188,32 @@ Item {
             verify(!apply.enabled);
             studio.pairingOpen = false;
             verify(!sample.motionEnabled);
+        }
+        function test_motion_pair_uses_live_press_recipe_without_saving() {
+            config.applyOptions(config.normalized({material:"jelly", motionDessert:"sorbet",
+                motionBase:"house", animationsEnabled:true, reducedMotion:false,
+                motionStrength:1, motionDistance:12, pressResponse:"squish"}));
+            studio.pairingOpen = true;
+            studio.pairingPreview = "current";
+            const specimen = focusControl("themeMotionPairSpecimen");
+            const face = specimen.background;
+            const size = Qt.size(specimen.width, specimen.height);
+            verify(face.animatePress);
+            const sorbetAmount = face.responseAmount;
+            studio.pairingPreview = "recommended";
+            tryVerify(() => face.responseAmount > sorbetAmount);
+            mousePress(specimen);
+            tryVerify(() => face.effectivePressure > 0.1);
+            mouseRelease(specimen);
+            compare(Qt.size(specimen.width, specimen.height), size);
+            compare(store.writeCount,0);
+            compare(config.motionDessert,"sorbet");
+            config.applyOptions(config.normalized({material:"jelly",motionDessert:"sorbet",
+                animationsEnabled:true,reducedMotion:true}));
+            tryCompare(face,"animatePress",false);
+            compare(face.responseScaleX,1);
+            compare(face.responseScaleY,1);
+            studio.pairingOpen = false;
         }
         function test_pair_recommends_control_override_without_changing_recipe() {
             studio.pairingOpen = true;
