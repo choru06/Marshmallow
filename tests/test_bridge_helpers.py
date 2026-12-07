@@ -1155,5 +1155,135 @@ esac"""
         self.assertEqual(len(calls), 1)
 
 
+class StorageFairnessTests(unittest.TestCase):
+    def ordered(self, fd):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def ordered_entries():
+            with self.scan(fd) as stream:
+                yield iter(sorted(stream, key=lambda entry: entry.name))
+        return ordered_entries()
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("bridge_storage_fairness", BRIDGE)
+        self.bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.bridge)
+        self.scan = os.scandir
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+
+    def make(self, name, size=4096):
+        p = self.home / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b'x' * size)
+        return p
+
+    def test_storage_breakdown_shares_budget_across_home_groups(self):
+        for index in range(20):
+            self.make(f'00-cache/{index:02}.png')
+        work = self.make('10-work/hero.blend', 32768)
+        archive = self.make('20-archive/texture.png', 8192)
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=10)
+        rows = {row['name']: row['bytes'] for row in value['rows']}
+        self.assertEqual(value['scanned'], 10)
+        self.assertTrue(value['partial'])
+        self.assertEqual(rows.get('10-work'), work.stat().st_blocks * 512)
+        self.assertEqual(rows.get('20-archive'), archive.stat().st_blocks * 512)
+
+    def test_storage_breakdown_reserves_budget_for_later_batches(self):
+        for index in range(64):
+            self.make(f'00-cache/{index:02}.png')
+        for index in range(1, 33):
+            self.make(f'{index:02}-small/data')
+        final = self.make('33-work/hero.blend', 65536)
+        with patch.object(self.bridge.os, 'scandir', self.ordered):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=68)
+        self.assertTrue(value['partial'])
+        self.assertLessEqual(value['scanned'], 68)
+        self.assertIn(('33-work', final.stat().st_blocks * 512),
+                      [(row['name'], row['bytes']) for row in value['rows']])
+
+    def test_storage_breakdown_exact_limit_and_cleanup(self):
+        for index in range(32):
+            self.make(f'{index:02}-work/data')
+        before = len(os.listdir('/proc/self/fd'))
+        for _ in range(3):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=64)
+            self.assertFalse(value['partial'])
+            self.assertEqual(value['scanned'], 64)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=35)
+            self.assertTrue(value['partial'])
+            self.assertEqual(value['scanned'], 35)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_storage_breakdown_revalidates_queued_ancestors(self):
+        self.make('work/assets/deep/model.blend')
+        outside_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_tmp.cleanup)
+        outside = Path(outside_tmp.name)
+        (outside / 'secret.blend').write_bytes(b'x' * 65536)
+        original_open = os.open
+        opens = 0
+        def replace(path, flags, *args, **kwargs):
+            nonlocal opens
+            if path == 'assets':
+                opens += 1
+                if opens == 2:
+                    (self.home / 'work/assets').rename(self.home / 'work/old-assets')
+                    (self.home / 'work/assets').symlink_to(outside, target_is_directory=True)
+            return original_open(path, flags, *args, **kwargs)
+        with patch.object(self.bridge.os, 'open', side_effect=replace):
+            value = self.bridge.home_storage_breakdown(self.home)
+        self.assertEqual(opens, 2)
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
+
+    def test_storage_breakdown_preserves_hardlink_symlink_and_direct_contract(self):
+        first = self.make('work/asset', 8192)
+        os.link(first, first.parent/'duplicate')
+        (first.parent/'loop').symlink_to(first.parent, target_is_directory=True)
+        os.mkfifo(first.parent/'pipe')
+        direct = self.make('document')
+        result = self.bridge.home_storage_breakdown(self.home)
+        self.assertFalse(result['partial'])
+        self.assertEqual({(row['kind'], row['name']): row['bytes'] for row in result['rows']},
+                         {('folder','work'): first.stat().st_blocks*512, ('files',''): direct.stat().st_blocks*512})
+        self.assertEqual(self.bridge.home_storage_breakdown(self.home, seconds=0)['scanned'], 0)
+
+    def test_storage_breakdown_failed_stats_consume_budget(self):
+        for index in range(4):
+            self.make(f'work-{index}/data')
+        inspected = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.name = entry.name
+                self.entry = entry
+
+            def stat(self, *, follow_symlinks):
+                inspected.append(self.name)
+                if self.name == 'data':
+                    raise OSError('injected stat error')
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        from contextlib import contextmanager
+
+        @contextmanager
+        def tracked(fd):
+            with self.scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        with patch.object(self.bridge.os, 'scandir', tracked):
+            value = self.bridge.home_storage_breakdown(self.home, max_entries=6)
+        self.assertEqual(len(inspected), 6)
+        self.assertEqual(value['scanned'], 6)
+        self.assertTrue(value['partial'])
+        self.assertEqual(value['rows'], [])
+
+
 if __name__ == "__main__":
     unittest.main()
