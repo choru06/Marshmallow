@@ -795,3 +795,37 @@ test('recovery keeps searching for higher-priority hits after lower tiers fill',
     assert.equal(keys[0].tier, 10);
     assert.equal(keys.length, 5);
 });
+
+
+test('mixed Hangul recovery matches the original UTF-16 comparison', () => {
+    function reference(name, query) {
+        for (let start = 0; start <= name.length - query.length; start++) {
+            let at = 0;
+            for (; at < query.length; at++) {
+                const character = query[at];
+                const initial = character >= "\u1100" && character <= "\u1112";
+                if (initial ? logic.initials(name[start + at]) !== character
+                            : name[start + at] !== character) break;
+            }
+            if (at === query.length)
+                return start === 0 ? (name.length === query.length ? 0 : 1) : 2;
+        }
+        return -1;
+    }
+    for (let value = 0; value <= 0xffff; value++) {
+        const name = String.fromCharCode(value);
+        for (let initial = 0x1100; initial <= 0x1112; initial++) {
+            const query = String.fromCharCode(initial);
+            assert.equal(logic.mixedNameTier(name, query), reference(name, query));
+        }
+    }
+    let seed = 193;
+    const random = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+    const pool = ["가", "각", "한", "글", "ᄀ", "ᄒ", "ᄂ", "ᄃ", "A", " ",
+                  "\ud800", "😀", "ㄱ", "ㅏ"];
+    for (let i = 0; i < 10000; i++) {
+        const name = Array.from({length: random(30)}, () => pool[random(pool.length)]).join("");
+        const query = Array.from({length: random(8)}, () => pool[random(pool.length)]).join("");
+        assert.equal(logic.mixedNameTier(name, query), reference(name, query));
+    }
+});

@@ -217,9 +217,15 @@ function mixedNameTier(name, query) {
     for (let start = 0; start <= name.length - query.length; start++) {
         let at = 0;
         for (; at < query.length; at++) {
-            const character = query[at];
-            const initial = character >= "\u1100" && character <= "\u1112";
-            if (initial ? initials(name[start + at]) !== character : name[start + at] !== character) break;
+            const wanted = query.charCodeAt(at);
+            const actual = name.charCodeAt(start + at);
+            if (wanted >= LEADING_FIRST && wanted < LEADING_FIRST + LEADING_KEYS.length) {
+                // This is one UTF-16 code unit, exactly as in the old initials
+                // call. Compare the leading jamo without strings or regexes.
+                const leading = actual >= HANGUL_FIRST && actual <= HANGUL_LAST
+                    ? LEADING_FIRST + Math.floor((actual - HANGUL_FIRST) / 588) : actual;
+                if (leading !== wanted) break;
+            } else if (actual !== wanted) break;
         }
         if (at === query.length)
             return start === 0 ? (name.length === query.length ? 0 : 1) : 2;
