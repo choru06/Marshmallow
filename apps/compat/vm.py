@@ -190,21 +190,28 @@ def copy_disk(source, destination):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise CompatError("사용 중인 디스크는 복제할 수 없습니다.") from exc
-        def verify():
-            if (signature(Path(source), os.fstat(fd)) != evidence
-                    or optional_fingerprint(source) != evidence):
-                raise CompatError("복제 중 원본 디스크가 변경되었습니다. 새 파일을 등록하지 않습니다.")
-        verify()
-        size = qcow_size(fd) if fmt == "qcow2" else evidence[5]
-        # QEMU retains its normal image locking (never -U/force-share).
-        args = ["convert", "-f", fmt, "-O", fmt]
-        if fmt == "qcow2":
-            args += ["-o", QCOW_OPTIONS]
-        args += [f"/proc/self/fd/{fd}", "image"]
-        result = publish_image(Path(destination), fmt, args, size,
-                               source_fd=fd, verify_source=verify)
+        result = copy_pinned_disk(source, destination, fd, evidence)
         return dict(result, disk_only=True, source=source,
                     warning="디스크만 복제했습니다. 메모리, NVRAM, TPM 상태는 포함하지 않습니다.")
+
+
+def copy_pinned_disk(source, destination, fd, evidence):
+    """Internal helper: caller holds exclusive disk flock for the entire copy."""
+    fmt = disk_format(source)
+    if disk_format(destination) != fmt or source == destination:
+        raise CompatError("같은 형식의 새 복구 경로를 선택해 주세요.")
+    def verify():
+        if (signature(Path(source), os.fstat(fd)) != evidence
+                or optional_fingerprint(source) != evidence):
+            raise CompatError("복제 중 원본 디스크가 변경되었습니다. 새 파일을 등록하지 않습니다.")
+    verify()
+    size = qcow_size(fd) if fmt == "qcow2" else evidence[5]
+    args = ["convert", "-f", fmt, "-O", fmt]
+    if fmt == "qcow2":
+        args += ["-o", QCOW_OPTIONS]
+    args += [f"/proc/self/fd/{fd}", "image"]
+    return publish_image(Path(destination), fmt, args, size,
+                         source_fd=fd, verify_source=verify)
 
 
 def block_node(name, number, read_only, fmt="raw"):

@@ -16,6 +16,7 @@ from .vm import VMRequest, create_disk, copy_disk, make_vm_plan, execute_vm, vm_
 from .vm_profiles import VMProfiles
 from .firmware import create_vars
 from .tpm import create_state
+from .vm_backup import backup_vm, restore_vm, read_backup
 
 
 def main(argv=None):
@@ -39,6 +40,17 @@ def main(argv=None):
     nvram.add_argument("destination")
     tpm = vm_sub.add_parser("create-tpm", help="create a new private software TPM state directory")
     tpm.add_argument("path")
+    full = vm_sub.add_parser("backup", help="copy stopped saved VM to a new directory")
+    full.add_argument("profile_id")
+    full.add_argument("destination")
+    full.add_argument("--offline", action="store_true", required=True)
+    restore = vm_sub.add_parser("restore", help="restore backup to new directory and profile")
+    restore.add_argument("source")
+    restore.add_argument("destination")
+    restore.add_argument("name")
+    restore.add_argument("--offline", action="store_true", required=True)
+    examine = vm_sub.add_parser("inspect-backup", help="read backup layout (not a full integrity check)")
+    examine.add_argument("source")
     vm_sub.add_parser("list", help="list saved VM profiles")
     for action in ("plan-saved", "run-saved", "remove"):
         vm_sub.add_parser(action).add_argument("profile_id")
@@ -114,6 +126,13 @@ def main(argv=None):
                 result = create_vars(args.template, args.destination)
             elif args.vm_action == "create-tpm":
                 result = create_state(args.path)
+            elif args.vm_action == "backup":
+                result = backup_vm(args.profile_id, args.destination, offline=args.offline)
+            elif args.vm_action == "restore":
+                result = restore_vm(args.source, args.destination, args.name, offline=args.offline)
+            elif args.vm_action == "inspect-backup":
+                from dataclasses import asdict
+                result = {"request": asdict(read_backup(args.source)), "verification": "layout-only"}
             elif args.vm_action == "list":
                 result = VMProfiles().list()
             elif args.vm_action == "remove":
