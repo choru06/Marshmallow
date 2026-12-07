@@ -75,6 +75,7 @@ MallowWindow {
     }
     function refreshFilesPreservingSelection() {
         if (host.busy || previewDialog.visible) return
+        ++refreshGeneration
         refreshSelectionPath = selectedPath
         refreshDirectoryPath = host.currentPath
         host.refreshFiles()
@@ -84,6 +85,7 @@ MallowWindow {
         if (!host.sortFiles(order)) return
         listing.forceLayout()
         restoreSelection(path)
+        if (listing.currentIndex < 0) listing.positionViewAtBeginning()
     }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
@@ -178,23 +180,23 @@ MallowWindow {
             root.copyStatus = ""
         }
         function onSnapshotChanged() {
-            if (root.refreshDirectoryPath && !root.host.busy) {
-                const path = root.refreshSelectionPath
-                const directory = root.refreshDirectoryPath
-                const generation = root.refreshGeneration
-                root.refreshSelectionPath = ""
-                root.refreshDirectoryPath = ""
-                // Defer until GridView consumes the new model. Navigation or a
-                // tab switch invalidates this queued selection restoration.
-                Qt.callLater(() => {
-                    if (root.refreshGeneration !== generation || root.host.busy
-                            || root.host.currentPath !== directory) return
-                    listing.forceLayout()
-                    root.restoreSelection(path)
-                })
-            } else if (!root.host.busy) {
-                listing.currentIndex = -1
-            }
+            ++root.refreshGeneration
+            listing.currentIndex = -1
+        }
+        function onBusyChanged() {
+            if (root.host.busy || !root.refreshDirectoryPath) return
+            const path = root.refreshSelectionPath
+            const directory = root.refreshDirectoryPath
+            const generation = root.refreshGeneration
+            root.refreshSelectionPath = ""
+            root.refreshDirectoryPath = ""
+            // The host publishes its snapshot before busyChanged.
+            Qt.callLater(() => {
+                if (root.refreshGeneration !== generation || root.host.busy
+                        || root.host.currentPath !== directory) return
+                listing.forceLayout()
+                root.restoreSelection(path)
+            })
         }
         function onActiveTabChanged() {
             ++root.refreshGeneration
