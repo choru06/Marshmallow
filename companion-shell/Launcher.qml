@@ -258,17 +258,27 @@ ColumnLayout {
     // The scene keeps one launcher alive while sheets come and go, so closing
     // this page right after a tap never cuts off a launch still being set up
     // (App Lab profiles take a moment). Standalone, the page keeps its own.
-    readonly property var appLauncher: (stateModel && stateModel.appLauncher) || localLauncher
-    AppLaunch.AppLauncher {
+    readonly property var sharedAppLauncher: stateModel && stateModel.appLauncher || null
+    readonly property var appLauncher: sharedAppLauncher || localLauncher.item
+    Loader {
         id: localLauncher
-        dark: library.theme.isDark === true
-        onLaunchFailed: (appId, appName, message) => {
-            if (typeof library.stateModel.showNotice === "function")
-                library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
-        }
-        onLaunchOutcomeUnknown: (appId, appName) => {
-            if (typeof library.stateModel.showNotice === "function")
-                library.stateModel.showNotice("‘" + (appName || appId) + "’: 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+        objectName: "localAppLauncherLoader"
+        // Do not construct a redundant transport when the scene owns launches.
+        // Once created, keep the fallback alive until the page is destroyed:
+        // switching to a shared launcher must not cancel an in-flight request.
+        property bool retained: false
+        active: !library.sharedAppLauncher || retained
+        onLoaded: retained = true
+        sourceComponent: AppLaunch.AppLauncher {
+            dark: library.theme.isDark === true
+            onLaunchFailed: (appId, appName, message) => {
+                if (typeof library.stateModel.showNotice === "function")
+                    library.stateModel.showNotice("‘" + (appName || appId) + "’: " + message);
+            }
+            onLaunchOutcomeUnknown: (appId, appName) => {
+                if (typeof library.stateModel.showNotice === "function")
+                    library.stateModel.showNotice("‘" + (appName || appId) + "’: 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
+            }
         }
     }
     // The last few apps opened from here, newest first.

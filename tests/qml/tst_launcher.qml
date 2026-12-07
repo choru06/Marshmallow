@@ -152,6 +152,24 @@ Item {
             compare(scene.page, "");
             compare(testTheme.recentApps[0], "test.app0");
         }
+        function test_shared_launcher_does_not_create_unused_local_transport() {
+            launcher.destroy();
+            wait(0);
+            scene.appLauncher = sharedLauncher;
+            launcher = createTemporaryObject(launcherComponent, root);
+            verify(launcher !== null);
+            const loader = part("localAppLauncherLoader");
+            compare(launcher.appLauncher, sharedLauncher);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            scene.appLauncher = null;
+            tryVerify(() => loader.item !== null);
+            const fallback = loader.item;
+            compare(launcher.appLauncher, fallback);
+            scene.appLauncher = sharedLauncher;
+            compare(launcher.appLauncher, sharedLauncher);
+            compare(loader.item, fallback, "retain an already-created fallback");
+        }
         function test_launches_go_through_the_scene_launcher_that_outlives_the_page() {
             compare(launcher.appLauncher.launches, 0, "standalone, the page has its own launcher");
             mouseClick(part("appTile-1"), 35, 55);
