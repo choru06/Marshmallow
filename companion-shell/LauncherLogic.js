@@ -18,8 +18,11 @@ var TRAILING_KEYS = ["r", "R", "rt", "s", "sw", "sg", "e", "f", "fr", "fa", "fq"
 // The leading consonant (초성) of each Hangul syllable, ignoring everything else:
 // "시스템 설정" → "ᄉᄉᄐᄉᄌ".
 function initials(text) {
+    const value = String(text || "");
+    // Most desktop IDs and search metadata contain no Korean initials.
+    if (!/[\u1100-\u1112\uac00-\ud7a3]/.test(value)) return "";
     let result = "";
-    for (const character of String(text || "")) {
+    for (const character of value) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST)
             result += String.fromCharCode(LEADING_FIRST + Math.floor((code - HANGUL_FIRST) / 588));
@@ -39,8 +42,12 @@ function isInitialsQuery(query) {
 // on: "ㄹㅑㄱㄷ래ㅌ" or "략ㄷ랱" → "firefox", "ㅊㅐㅇㄷ" → "code". Other characters
 // are kept. Returns "" when the text contains no Hangul at all.
 function keyboardText(text) {
+    const value = String(text || "").normalize("NFKC");
+    // Test after normalization: compatibility and halfwidth jamo may turn
+    // into supported conjoining jamo. Keep all original conversion rules.
+    if (!/[\u1100-\u1112\u1161-\u1175\u11a8-\u11c2\uac00-\ud7a3]/.test(value)) return "";
     let result = "", hangul = false;
-    for (const character of String(text || "").normalize("NFKC")) {
+    for (const character of value) {
         const code = character.codePointAt(0);
         if (code >= HANGUL_FIRST && code <= HANGUL_LAST) {
             const offset = code - HANGUL_FIRST;
@@ -72,10 +79,11 @@ function buildIndex(applications) {
         const search = normalized([entry.name, entry.genericName, entry.id]
             .concat(Array.from(entry.keywords || [])).join(" "));
         const nameWords = name.split(/[\s\-_.·]+/).filter(Boolean);
+        const compactName = nameWords.join("");
         records.push({
             entry: entry,
             name: name,
-            compactName: nameWords.join(""),
+            compactName: compactName,
             acronym: nameWords.length >= 3 && nameWords.length <= 8
                 && nameWords.every(word => /^[a-z][a-z0-9]*$/.test(word))
                 ? nameWords.map(word => word[0]).join("") : "",
@@ -83,7 +91,7 @@ function buildIndex(applications) {
             words: " " + name.replace(/[\s\-_.·]+/g, " "),
             keyboardName: keyboardText(name).replace(/[\s\-_.·]+/g, " "),
             latinWords: name.split(/[^a-z]+/).filter(word => word.length >= 4 && word.length <= 33),
-            koreanName: koreanSpelling(nameWords.join("")),
+            koreanName: koreanSpelling(compactName),
             koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
             nameInitials: initials(name),
@@ -468,7 +476,11 @@ settingPages = settingPages.concat([
     {id:"mouse-settings", name:"마우스 설정", keywords:["마우스","포인터 속도","마우스 감도","왼손잡이","mouse","pointer speed","mouse sensitivity"], page:"controls", hint:"제어 센터 · 기기 설정 · 마우스", module:"kcm_mouse", focusTarget:"kcm_mouse"},
     {id:"touchpad-settings", name:"터치패드 설정", keywords:["터치패드","트랙패드","탭 클릭","자연스러운 스크롤","touchpad","trackpad","tap to click","natural scrolling"], page:"controls", hint:"제어 센터 · 기기 설정 · 터치패드", module:"kcm_touchpad", focusTarget:"kcm_touchpad"}
 ]);
-var settingIndex = buildIndex(settingPages);
+var settingIndex = null;
+function getSettingIndex() {
+    if (settingIndex === null) settingIndex = buildIndex(settingPages);
+    return settingIndex;
+}
 
 // Whole aliases give accessibility controls a direct navigation result.
 // This is a closed catalog; no setting is written by a search.
@@ -494,7 +506,7 @@ function settingAllowed(entry, features) {
 function settingMatches(query, features) {
     if (query === null || typeof query !== "string") return [];
     const wanted = normalized(query).slice(0, 120);
-    const found = wanted ? ranked(settingIndex, wanted, "", false).map(result => result.entry) : settingPages;
+    const found = wanted ? ranked(getSettingIndex(), wanted, "", false).map(result => result.entry) : settingPages;
     // This is a finite, trusted catalog, not an unbounded desktop/file index.
     // Explicit navigation mode must make even the last entry discoverable.
     return found.filter(entry => settingAllowed(entry, features));
@@ -534,7 +546,7 @@ function settingSuggestions(text, features, taken) {
     const query = normalized(text).slice(0, 120);
     if (!query || settingQuery(text) !== null) return [];
     const listed = Array.from(taken || []);
-    return ranked(settingIndex, query, "", false)
+    return ranked(getSettingIndex(), query, "", false)
         .filter(result => settingAllowed(result.entry, features) && suggestsSetting(result.entry, query, result.tier))
         .map(result => result.entry)
         .filter(entry => {
@@ -566,7 +578,11 @@ var filePlaces = [
     {id:"music",name:"음악 폴더",keywords:["음악","music"]},
     {id:"videos",name:"동영상 폴더",keywords:["동영상","비디오","videos","video"]}
 ];
-var filePlaceIndex = buildIndex(filePlaces);
+var filePlaceIndex = null;
+function getFilePlaceIndex() {
+    if (filePlaceIndex === null) filePlaceIndex = buildIndex(filePlaces);
+    return filePlaceIndex;
+}
 function fileQuery(text) {
     const value = normalized(text);
     if (value === "파일 위치" || value === "file locations") return "";
@@ -578,7 +594,7 @@ function filePlaceMatches(query) {
     const wanted = normalized(query).slice(0,120);
     // Only names/keywords can be searched. No paths, URLs or command syntax.
     if (/[\/\\:]/.test(wanted)) return [];
-    return wanted ? ranked(filePlaceIndex,wanted,"",false).map(result=>result.entry) : filePlaces.slice();
+    return wanted ? ranked(getFilePlaceIndex(),wanted,"",false).map(result=>result.entry) : filePlaces.slice();
 }
 
 // Unlike keyword search, filesystem paths are literal and case-sensitive.

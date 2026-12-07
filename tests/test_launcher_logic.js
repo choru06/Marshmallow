@@ -711,3 +711,34 @@ test('search churn cannot evict the drawer browsing result; browsing is still bo
     for (let i = 0; i < 16; i++) rank('', 'unknown-' + i);
     assert.notEqual(rank('', ''), all);
 });
+
+
+test('Hangul fast paths preserve Unicode boundaries and normalization', () => {
+    assert.equal(logic.initials('Latin / 123 😀'), '');
+    assert.equal(logic.initials('a\u10ff\u1100\u1112\u1113\uabff\uac00\ud7a3\ud7a4'), '\u1100\u1112\u1100\u1112');
+    assert.equal(logic.initials('ㄱ'), '', 'initials itself does not normalize');
+    assert.equal(logic.keyboardText('ｆｉｒｅｆｏｘ 😀'), '');
+    assert.equal(logic.keyboardText('a\u1100\u1161\u1175\u11a8\u11c2z'), 'arklrgz');
+    assert.equal(logic.keyboardText('\uffa1'), logic.keyboardText('ㄱ'), 'halfwidth compatibility jamo');
+    assert.equal(logic.keyboardText('Ａ가😀'), 'ark😀');
+});
+
+test('static navigation indexes are created on demand and retained', () => {
+    const fresh = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), fresh);
+    assert.equal(fresh.settingIndex, null);
+    assert.equal(fresh.filePlaceIndex, null);
+    assert.ok(fresh.settingMatches('', {}).length > 0);
+    assert.ok(fresh.filePlaceMatches('').length > 0);
+    assert.equal(fresh.settingIndex, null, 'browse does not need text index');
+    assert.equal(fresh.filePlaceIndex, null);
+    assert.ok(fresh.settingMatches('접근성', {}).length > 0);
+    const settings = fresh.settingIndex;
+    assert.ok(settings !== null);
+    fresh.settingSuggestions('accessibility', {});
+    assert.equal(fresh.settingIndex, settings);
+    assert.ok(fresh.filePlaceMatches('home').length > 0);
+    const places = fresh.filePlaceIndex;
+    fresh.filePlaceMatches('download');
+    assert.equal(fresh.filePlaceIndex, places);
+});
