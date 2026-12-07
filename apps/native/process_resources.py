@@ -160,20 +160,25 @@ class ProcessResourceSampler:
         # Leave margin for a slow scan before the existing five-second
         # per-process validity limit. Too early or stale: take a fresh pair.
         if previous is not None and 0.1 <= started - previous[2] <= 4.0:
-            return self._finish_sample(*previous, nvidia=nvidia, intel=intel)
-        before_stamp = time.monotonic()
-        before_cpu = read_cpu()
-        before = _read_snapshot(include_cpu=True)
+            before, before_cpu, before_stamp = previous
+            fresh = False
+        else:
+            before_stamp = time.monotonic()
+            before_cpu = read_cpu()
+            before = _read_snapshot(include_cpu=True)
+            fresh = True
         if nvidia or intel:
             # Explicit GPU telemetry can block for its own sample interval.
-            # Overlap it with the fresh CPU pair, keeping the process baseline
-            # on this worker. Join the GPU reader even if the CPU read fails.
+            # Overlap it with the process scan even when reusing a baseline.
+            # Keep the baseline on this worker and join on CPU read failure.
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-gpu-sample') as pool:
                 gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
-                time.sleep(0.35)
+                if fresh:
+                    time.sleep(0.35)
                 return self._finish_sample(before, before_cpu, before_stamp,
                                            nvidia=nvidia, intel=intel, gpu_future=gpu)
-        time.sleep(0.35)
+        if fresh:
+            time.sleep(0.35)
         return self._finish_sample(before, before_cpu, before_stamp, nvidia=nvidia, intel=intel)
 
     def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
