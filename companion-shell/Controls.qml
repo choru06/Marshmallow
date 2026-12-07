@@ -356,6 +356,10 @@ Item {
     function endBtSession() {
         radioDrawer.btNearbyOpen = false;
         radioDrawer.btStateFilter = "";
+        if (btNameFilter) {
+            if (btNameFilter.inputMethodComposing) Qt.inputMethod.reset();
+            btNameFilter.clear();
+        }
         btForgetAddress = "";
         btPairingNotice = "";
         if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
@@ -2039,7 +2043,8 @@ Item {
                 }
                 property bool btNearbyOpen: false
                 property string btStateFilter: ""
-                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter)
+                readonly property bool btSearchActive: btNameFilter.text.trim() !== ""
+                readonly property var shownBtRows: Standalone.btPairedRows(controls.btPaired, btStateFilter, btNameFilter.text)
                 readonly property var btStateChoices: [
                     {id:"",label: controls.btFresh && controls.btSummary ? qsTr("모든 기기 · %1개").arg(controls.btSummary.total) : qsTr("모든 기기")},
                     {id:"connected",label: controls.btFresh && controls.btSummary ? qsTr("연결됨 · %1개").arg(controls.btSummary.connected) : qsTr("연결됨")},
@@ -2098,6 +2103,25 @@ Item {
                         label: discovering ? "새 블루투스 기기 찾기 멈추기" : "새 블루투스 기기 찾기"
                         onClicked: controls.toggleBtDiscovery()
                     }
+                    ToolField {
+                        id: btNameFilter
+                        objectName: "btPairedNameFilter"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && !!controls.btSummary
+                            && (controls.btSummary.total > 1 || text.length > 0)
+                        enabled: controls.btRowsEditable
+                        label: qsTr("페어링된 블루투스 기기 이름 또는 주소 검색")
+                        placeholderText: qsTr("기기 이름·주소 검색")
+                        maximumLength: 120
+                        Keys.onEscapePressed: event => {
+                            if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                            clear();
+                            event.accepted = true;
+                        }
+                    }
                     ToolChoice {
                         id: btStateChoice
                         objectName: "btPairedStateFilter"
@@ -2107,7 +2131,7 @@ Item {
                         Layout.rightMargin: 12
                         visible: !radioDrawer.isWifi && radioDrawer.radioOn && !!controls.btSummary
                             && (controls.btSummary.total > 1 || radioDrawer.btStateFilter !== "")
-                        enabled: controls.btRowsEditable
+                        enabled: controls.btRowsEditable && !btNameFilter.inputMethodComposing
                         label: qsTr("페어링된 블루투스 기기 연결 상태")
                         model: radioDrawer.btStateChoices
                         currentIndex: radioDrawer.btStateChoices.findIndex(option => option.id === radioDrawer.btStateFilter)
@@ -2123,9 +2147,36 @@ Item {
                         theme: controls.theme
                         Layout.leftMargin: 12
                         Layout.rightMargin: 12
-                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.btStateFilter !== ""
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn
+                            && (radioDrawer.btStateFilter !== "" || radioDrawer.btSearchActive)
                             && !!controls.btSummary && radioDrawer.shownBtRows.length === 0 && controls.btFresh
-                        text: qsTr("이 상태의 기기가 없습니다. 다른 조건을 선택하세요.")
+                        text: radioDrawer.btSearchActive ? qsTr("검색 조건에 맞는 기기가 없습니다. 검색어 또는 상태를 바꾸세요.")
+                            : qsTr("이 상태의 기기가 없습니다. 다른 조건을 선택하세요.")
+                    }
+                    ToolLabel {
+                        objectName: "btPairedSearchCount"
+                        theme: controls.theme
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && radioDrawer.btSearchActive
+                            && controls.btFresh && !!controls.btSummary && radioDrawer.shownBtRows.length > 0
+                        text: visible ? qsTr("검색 결과 %1개 / %2개").arg(radioDrawer.shownBtRows.length).arg(controls.btSummary.total) : ""
+                        Accessible.role: Accessible.AlertMessage
+                    }
+                    TouchButton {
+                        objectName: "btPairedSearchClear"
+                        theme: controls.theme
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 12
+                        Layout.rightMargin: 12
+                        visible: !radioDrawer.isWifi && radioDrawer.radioOn && btNameFilter.visible && btNameFilter.text.length > 0
+                        enabled: controls.btRowsEditable
+                        text: qsTr("검색어 지우기")
+                        onClicked: {
+                            if (btNameFilter.inputMethodComposing) Qt.inputMethod.reset();
+                            btNameFilter.forceActiveFocus(Qt.TabFocusReason);
+                            btNameFilter.clear();
+                        }
                     }
                     ToolLabel {
                         objectName: "btPairedStale"
@@ -2293,7 +2344,9 @@ Item {
                                         } else {
                                             const target = pressedBtTarget || modelData;
                                             pressedBtTarget = null;
-                                            if (radioDrawer.btStateFilter !== "") {
+                                            if (radioDrawer.btSearchActive) {
+                                                controls.focusControl("bluetoothSettings");
+                                            } else if (radioDrawer.btStateFilter !== "") {
                                                 btStateChoice.forceActiveFocus(Qt.TabFocusReason);
                                             }
                                             controls.changePairedBt(target);

@@ -126,11 +126,24 @@ function btPairedSummary(rows) {
     }
     return {total:rows.length,connected:connected,disconnected:rows.length-connected};
 }
-function btPairedRows(rows, filter) {
-    if (!btPairedSummary(rows) || !["","connected","disconnected"].includes(filter)) return [];
-    const connected = rows.filter(row => row.connected);
-    const disconnected = rows.filter(row => !row.connected);
-    return filter === "connected" ? connected : filter === "disconnected" ? disconnected : connected.concat(disconnected);
+// Search is a projection only. Keep validated addresses and row identities
+// unchanged for connect/disconnect, and preserve the connected-first ordering.
+function btPairedRows(rows, filter, query = "") {
+    if (!btPairedSummary(rows) || !["","connected","disconnected"].includes(filter)
+            || typeof query !== "string" || query.length > 120) return [];
+    const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
+    const connected = [], disconnected = [];
+    for (const row of rows) {
+        if ((filter === "connected" && !row.connected) || (filter === "disconnected" && row.connected)) continue;
+        if (terms.length) {
+            const name = row.name.normalize("NFKC").toLowerCase();
+            const address = row.address.toLowerCase();
+            const compact = address.replace(/:/g, "");
+            if (!terms.every(term => name.includes(term) || address.includes(term) || compact.includes(term))) continue;
+        }
+        (row.connected ? connected : disconnected).push(row);
+    }
+    return connected.concat(disconnected);
 }
 function btPairedDuplicateName(rows, row) {
     if (!row || typeof row.address !== "string" || typeof row.name !== "string" || !row.name || !Array.isArray(rows)) return false;

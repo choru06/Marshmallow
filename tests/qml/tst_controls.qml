@@ -1160,6 +1160,45 @@ Item {
             compare(choice.currentValue,"");
             verify(button("btDevice_"+a.address).visible);
         }
+        function test_paired_bluetooth_search_composes_with_state_and_rejects_hidden_targets() {
+            const a={address:"00:11:22:33:44:55",name:"USB Headset",connected:false};
+            const b={address:"00:11:22:33:44:66",name:"ＵＳＢ Headset",connected:true};
+            const c={address:"00:11:22:33:44:77",name:"키보드",connected:true};
+            scene.device={wifi:{enabled:true,name:"Home"},wifiList:[],bluetooth:{enabled:true},btDevices:[a,b,c]};
+            activate("bluetoothSettings");
+            const field=findChild(controls,"btPairedNameFilter");
+            tryVerify(()=>field.visible && field.height>=48);
+            field.text="usb headset";
+            tryVerify(()=>findChild(controls,"btDevice_"+c.address)===null);
+            compare(findChild(controls,"btPairedSearchCount").text,"검색 결과 2개 / 3개");
+            const choice=findChild(controls,"btPairedStateFilter");
+            choice.activated(1);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)===null);
+            const before=scene.actions.length;
+            verify(!controls.changePairedBt(a));
+            verify(!controls.changePairedBt(c));
+            compare(scene.actions.length,before);
+            field.text="44:55";
+            tryVerify(()=>findChild(controls,"btPairedFilterEmpty").visible);
+            choice.activated(2);
+            tryVerify(()=>findChild(controls,"btDevice_"+a.address)!==null);
+            activate("btDevice_"+a.address);
+            compare(scene.actions[scene.actions.length-1],{action:"bt-connect",value:a.address});
+            scene.deviceState.stale=true;
+            verify(!field.enabled);
+            verify(!controls.changePairedBt(a));
+            scene.deviceState.stale=false;
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            compare(choice.currentValue,"disconnected","Escape clears only the query");
+            field.text="Headset";
+            activate("wifiSettings");
+            compare(field.text,"");
+            activate("bluetoothSettings");
+            compare(choice.currentValue,"");
+            compare(field.text,"");
+        }
         function test_cached_radio_rows_switch_devices_and_close_with_controls() {
             const address = "00:11:22:AA:BB:CC";
             scene.device = {
