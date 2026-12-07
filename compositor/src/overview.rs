@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use smithay::{
     desktop::Window,
+    input::pointer::{CursorIcon, CursorImageStatus},
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
 };
@@ -25,6 +26,18 @@ pub enum Hit {
     Search,
     ClearSearch,
     Manage(usize, Manage),
+}
+
+/// Compositor-owned cursor feedback. Never inherit a client cursor (which
+/// could be hidden or show an application-specific tool) in the gallery.
+fn overview_cursor(hit: Hit, searching: bool, dragging: bool) -> CursorIcon {
+    if dragging { return CursorIcon::Grabbing; }
+    match hit {
+        Hit::Window(_) => CursorIcon::Grab,
+        Hit::Search if searching => CursorIcon::Text,
+        Hit::Dismiss => CursorIcon::Default,
+        _ => CursorIcon::Pointer,
+    }
 }
 
 /// Explicit management controls, separate from the activation/drag region.
@@ -680,6 +693,11 @@ impl State {
     pub fn close_overview(&mut self) {
         self.cancel_overview_exit();
         if self.overview.take().is_some() {
+            // Release the gallery cursor before the next real pointer enter;
+            // the newly focused client may then request its own cursor.
+            let status = CursorImageStatus::default_named();
+            self.backend.update_cursor(&status);
+            self.cursor_status = status;
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
             self.needs_redraw = true;
@@ -739,6 +757,18 @@ impl State {
             self.disarm_overview_close();
         }
         Press::new(hit, point)
+    }
+
+    pub fn refresh_overview_cursor(&mut self) {
+        let Some(view) = &self.overview else { return; };
+        let Some(pointer) = self.seat.get_pointer() else { return; };
+        let hit = self.overview_hit(pointer.current_location());
+        let status = CursorImageStatus::Named(overview_cursor(hit, view.search.is_some(), view.drag.is_some()));
+        if self.cursor_status != status {
+            self.backend.update_cursor(&status);
+            self.cursor_status = status;
+            self.needs_redraw = true;
+        }
     }
 
     pub fn overview_hit(&self, point: Point<f64, Logical>) -> Hit {
@@ -1334,6 +1364,17 @@ mod tests {
 
     // Keep the Xvfb test's fixed pixel coordinates honest. This fails in
     // the fast model suite if a future layout change requires updating them.
+    #[test]
+    fn gallery_cursor_reflects_hit_and_drag_without_client_state() {
+        assert_eq!(overview_cursor(Hit::Window(0), false, false), CursorIcon::Grab);
+        assert_eq!(overview_cursor(Hit::Workspace(2), false, true), CursorIcon::Grabbing);
+        assert_eq!(overview_cursor(Hit::Search, true, false), CursorIcon::Text);
+        assert_eq!(overview_cursor(Hit::Search, false, false), CursorIcon::Pointer);
+        assert_eq!(overview_cursor(Hit::ClearSearch, true, false), CursorIcon::Pointer);
+        assert_eq!(overview_cursor(Hit::Manage(0, Manage::Close), false, false), CursorIcon::Pointer);
+        assert_eq!(overview_cursor(Hit::Dismiss, false, false), CursorIcon::Default);
+    }
+
     #[test]
     fn nested_test_pointer_targets_match_the_shared_layout() {
         let area = Rectangle::new((0, 0).into(), (1280, 800).into());

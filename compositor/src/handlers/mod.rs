@@ -83,6 +83,9 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        // This callback may run inside Smithay's pointer lock. Do not query
+        // pointer location here; the input/render path updates the gallery.
+        if self.overview.is_some() { return; }
         self.backend.update_cursor(&image);
         self.cursor_status = image;
         self.needs_redraw = true;

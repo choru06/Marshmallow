@@ -102,6 +102,7 @@ impl State {
         self.validate_overview();
         self.needs_redraw = false;
         let animation_pending = self.advance_overview_animation();
+        self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let pointer_location = self

@@ -860,11 +860,13 @@ where
         return elements;
     }
 
-    if let Some((surface, location)) = scene.cursor {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
-    }
-    if let Some((surface, location)) = scene.dnd_icon {
-        elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+    if scene.overview.is_none() {
+        if let Some((surface, location)) = scene.cursor {
+            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+        }
+        if let Some((surface, location)) = scene.dnd_icon {
+            elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
+        }
     }
 
     if let Some((view, paint)) = scene.overview {

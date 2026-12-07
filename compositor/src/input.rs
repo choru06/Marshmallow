@@ -385,6 +385,7 @@ impl State {
             },
         );
         pointer.frame(self);
+        self.refresh_overview_cursor();
         if !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
             self.needs_redraw = true;
         }
