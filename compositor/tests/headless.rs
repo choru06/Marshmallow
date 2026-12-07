@@ -559,25 +559,6 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 
 #[test]
 fn dynamic_tiling_reflows_when_committed_client_size_hints_change() {
-    let config = std::env::temp_dir().join(format!("mm-hint-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
-    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write hint config");
-    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
-    let _ = fs::remove_file(config);
-    let (_connection, mut queue, mut client) = compositor.connect();
-    let qh = queue.handle();
-    let first = create_toplevel(&client, &qh, "hint first");
-    map_toplevel(&mut queue, &mut client, &first, (300, 200), 0xff_00_ff_00);
-    wait_until(&mut queue, &mut client, "initial fill", |c| c.toplevel_size == Some(OUTPUT_SIZE));
-
-    let (_second_connection, mut second_queue, mut second_client) = compositor.connect();
-    let second_qh = second_queue.handle();
-    let second = create_toplevel(&second_client, &second_qh, "hint second");
-    map_toplevel(&mut second_queue, &mut second_client, &second, (300, 200), 0xff_ff_00_00);
-    let columns = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
-    let rows = (OUTPUT_SIZE.0, OUTPUT_SIZE.1 / 2);
-    wait_until(&mut queue, &mut client, "first column", |c| c.toplevel_size == Some(columns));
-    wait_until(&mut second_queue, &mut second_client, "second column", |c| c.toplevel_size == Some(columns));
-
     fn acknowledge(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
         let (surface, serial) = client.xdg_configure.take().expect("tile configure");
         assert_eq!(surface, window.xdg_surface);
@@ -588,6 +569,29 @@ fn dynamic_tiling_reflows_when_committed_client_size_hints_change() {
         window.surface.commit();
         queue.roundtrip(client).expect("tile commit");
     }
+
+    let config = std::env::temp_dir().join(format!("mm-hint-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write hint config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "hint first");
+    map_toplevel(&mut queue, &mut client, &first, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "initial fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    acknowledge(&mut queue, &mut client, &first, OUTPUT_SIZE);
+
+    let (_second_connection, mut second_queue, mut second_client) = compositor.connect();
+    let second_qh = second_queue.handle();
+    let second = create_toplevel(&second_client, &second_qh, "hint second");
+    map_toplevel(&mut second_queue, &mut second_client, &second, (300, 200), 0xff_ff_00_00);
+    let columns = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    let rows = (OUTPUT_SIZE.0, OUTPUT_SIZE.1 / 2);
+    wait_until(&mut second_queue, &mut second_client, "second column", |c| c.toplevel_size == Some(columns));
+    wait_until(&mut queue, &mut client, "first column", |c| c.toplevel_size == Some(columns));
+
     acknowledge(&mut queue, &mut client, &first, columns);
     acknowledge(&mut second_queue, &mut second_client, &second, columns);
 
