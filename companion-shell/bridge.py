@@ -1257,6 +1257,18 @@ def magnifier_request(target=None, expected=None):
         raise BridgeError("magnifier-unavailable", "화면 확대를 사용할 수 없습니다. Hyprland 연결 상태를 확인하세요.") from error
 
 
+def glance(skip_wifi=False):
+    # Standalone owns DND in the shell; it needs no parallel device probe.
+    if skip_wifi or os.environ.get("MARSHMALLOW_STANDALONE") == "1":
+        return {"wifi": None if skip_wifi else wifi(), "dnd": dnd()}
+    # These read-only queries have independent CLI waits. Overlap them
+    # rather than delaying the first status chip on both services in turn.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        wireless = pool.submit(wifi)
+        quiet_mode = pool.submit(dnd)
+        return {"wifi": wireless.result(), "dnd": quiet_mode.result()}
+
+
 def status(skip=()):
     # Each probe is a separate CLI with its own 4 s limit. bluetoothctl waits
     # for a missing bluetoothd and nmcli for a stopped NetworkManager, so run
@@ -2265,7 +2277,7 @@ def main(args):
             raise ValueError("Invalid live device fields")
         if args[0] == "status-live":
             return status(skip=args[1:])
-        return {"wifi": None if "wifi" in args[1:] else wifi(), "dnd": dnd()}
+        return glance(skip_wifi="wifi" in args[1:])
     if args in (["sinks"], ["sinks", ""]):
         return sinks()
     if args in (["wifi-list"], ["wifi-list", ""]):
@@ -2303,7 +2315,7 @@ def main(args):
         return magnifier_request(args[1], args[2])
     if args == ["glance"]:
         # What the status chip shows between visits to the control center. Much cheaper than status().
-        return {"wifi": wifi(), "dnd": dnd()}
+        return glance()
     if args in (["home"], ["home", ""]):
         names = shortcut_names()
         home = next((name for name in ("Show Desktop", "Overview") if name in names), "")

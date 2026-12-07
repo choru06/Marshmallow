@@ -53,6 +53,45 @@ print(json.dumps({"loaded": loaded, "glance": glance, "digest": digest,
         self.assertEqual(report["digest"], hashlib.sha256(b'["fixture",42]').hexdigest())
         self.assertTrue(report["hashlibLoaded"])
 
+    def test_glance_overlaps_independent_plasma_reads(self):
+        barrier = threading.Barrier(2)
+
+        def wireless():
+            barrier.wait(timeout=2)
+            return {"enabled": True}
+
+        def quiet_mode():
+            barrier.wait(timeout=2)
+            return None
+
+        with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "0"}), \
+                patch.object(bridge, "wifi", side_effect=wireless) as wifi, \
+                patch.object(bridge, "dnd", side_effect=quiet_mode) as dnd:
+            self.assertEqual(bridge.main(["glance"]),
+                             {"wifi": {"enabled": True}, "dnd": None})
+        wifi.assert_called_once_with()
+        dnd.assert_called_once_with()
+
+    def test_glance_preserves_unknown_values_and_native_skip(self):
+        for standalone in ("0", "1"):
+            for wireless in (None, {"enabled": True}, {"enabled": False}):
+                for quiet in (None, {"enabled": True}, {"enabled": False}):
+                    with self.subTest(standalone=standalone, wifi=wireless, dnd=quiet), \
+                            patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": standalone}), \
+                            patch.object(bridge, "wifi", return_value=wireless), \
+                            patch.object(bridge, "dnd", return_value=quiet):
+                        self.assertEqual(bridge.main(["glance"]), {"wifi": wireless, "dnd": quiet})
+        with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "1"}), \
+                patch.object(bridge, "ThreadPoolExecutor", side_effect=AssertionError("unexpected pool")), \
+                patch.object(bridge, "wifi", return_value={"enabled": True}) as wifi, \
+                patch.object(bridge, "dnd", return_value=None) as dnd:
+            self.assertEqual(bridge.main(["glance-live", "wifi"]), {"wifi": None, "dnd": None})
+            wifi.assert_not_called()
+            self.assertEqual(bridge.main(["glance-live", "sound"]),
+                             {"wifi": {"enabled": True}, "dnd": None})
+            wifi.assert_called_once_with()
+            self.assertEqual(dnd.call_count, 2)
+
     def test_standalone_rejects_plasma_actions_before_external_calls(self):
         actions = [["windows"], ["home", ""], ["activate", FIRST], ["close", FIRST],
                    *[["settings", module] for module in bridge.SETTINGS_MODULES], ["shortcut", "Overview"],
