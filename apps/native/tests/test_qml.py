@@ -1546,6 +1546,7 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("fileEntry0").property("metadata"), "파일 · 2.0 MB")
             self.assertEqual(self.item("fileEntry1").property("metadata"), "파일 · 2.0 MB")
             self.assertEqual(self.item("fileEntry2").property("metadata"), "파일 · 0 B")
+            self.click("filesSortTools")
             self.click("filesSortSize")
             self.assertEqual([row["size"] for row in self.host.rows], [2000002, 2000001, 0])
             self.click("filesViewMode")
