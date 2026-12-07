@@ -50,6 +50,7 @@ MallowWindow {
     function confirmPaste() {
         if (!canPasteCopy) return
         copyDialog.sourcePath = host.copySource.path
+        copyDialog.moving = host.copySource.mode === "move"
         copyDialog.destinationPath = host.currentPath
         copyDialog.open()
     }
@@ -138,11 +139,13 @@ MallowWindow {
         theme: root.theme
         property string sourcePath: ""
         property string destinationPath: ""
+        property bool moving: false
         width: Math.min(440, parent.width - 32)
         height: Math.min(380, parent.height - 32)
-        title: qsTr("파일 복사")
-        confirmationText: qsTr("복사")
-        message: qsTr("다음 폴더에 복사합니다. 같은 이름의 파일은 덮어쓰지 않습니다.")
+        title: moving ? qsTr("파일 이동") : qsTr("파일 복사")
+        confirmationText: moving ? qsTr("이동") : qsTr("복사")
+        message: moving ? qsTr("원본 위치에서 다음 폴더로 이동합니다. 같은 이름은 덮어쓰지 않습니다.")
+                        : qsTr("다음 폴더에 복사합니다. 같은 이름의 파일은 덮어쓰지 않습니다.")
         contentItem: ScrollView {
             id: copyDetails
             contentWidth: availableWidth
@@ -170,7 +173,10 @@ MallowWindow {
                 }
             }
         }
-        onAccepted: root.host.pasteCopy(sourcePath, destinationPath)
+        onAccepted: {
+            if (moving) root.host.pasteMove(sourcePath, destinationPath)
+            else root.host.pasteCopy(sourcePath, destinationPath)
+        }
         onClosed: if (root.visible && !root.host.busy) listing.forceActiveFocus()
     }
     Component.onCompleted: host.goHome()
@@ -202,6 +208,7 @@ MallowWindow {
     Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
     Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canStageCopy; onActivated: root.host.stageCopy(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canStageCopy; onActivated: root.host.stageMove(root.selectedPath) }
     Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteCopy; onActivated: root.confirmPaste() }
     Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !copyDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
 
@@ -597,7 +604,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.host.busy || listing.count === 0
-                        text: root.host.copyBusy ? qsTr("파일을 복사하는 중…")
+                        text: root.host.copyBusy ? (root.host.copySource.mode === "move" ? qsTr("파일을 이동하는 중…") : qsTr("파일을 복사하는 중…"))
                             : root.host.busy ? qsTr("폴더를 읽는 중…")
                             : searchField.text.length ? qsTr("검색 결과가 없습니다.")
                             : qsTr("표시할 항목이 없습니다.")
@@ -622,9 +629,10 @@ MallowWindow {
                 visible: !!root.host.copySource.path || !!root.host.copyMessage
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: root.host.copyBusy && root.host.copySource.size > 0
+                text: root.host.copyBusy && root.host.copySource.mode !== "move" && root.host.copySource.size > 0
                     ? qsTr("%1 · %2%").arg(root.host.copyMessage).arg(Math.floor(root.host.copyProgress * 100))
-                    : root.host.copyMessage || qsTr("복사할 파일: %1").arg(root.host.copySource.name || "")
+                    : root.host.copyMessage || (root.host.copySource.mode === "move"
+                        ? qsTr("이동할 파일: %1") : qsTr("복사할 파일: %1")).arg(root.host.copySource.name || "")
                 wrapMode: Text.NoWrap
                 elide: Text.ElideRight
             }
@@ -637,8 +645,8 @@ MallowWindow {
                     from: 0
                     to: 1
                     value: root.host.copyProgress
-                    indeterminate: root.host.copySource.size === 0
-                    Accessible.name: qsTr("파일 복사 진행률")
+                    indeterminate: root.host.copySource.mode === "move" || root.host.copySource.size === 0
+                    Accessible.name: qsTr("파일 작업 진행률")
                 }
                 MallowButton {
                     objectName: "filesCancelCopy"
@@ -647,9 +655,12 @@ MallowWindow {
                     onClicked: root.host.cancelCopy()
                 }
             }
-            RowLayout {
+            GridLayout {
                 visible: !root.host.copyBusy
                 Layout.fillWidth: true
+                columns: root.width < 440 ? 2 : 4
+                rowSpacing: 4
+                columnSpacing: 4
                 MallowButton {
                     objectName: "filesStageCopy"
                     theme: root.theme
@@ -657,6 +668,15 @@ MallowWindow {
                     text: qsTr("파일 복사")
                     enabled: root.canStageCopy
                     onClicked: root.host.stageCopy(root.selectedPath)
+                }
+                MallowButton {
+                    objectName: "filesStageMove"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("잘라내기")
+                    Accessible.name: qsTr("선택 파일 이동 준비 (Ctrl+X)")
+                    enabled: root.canStageCopy
+                    onClicked: root.host.stageMove(root.selectedPath)
                 }
                 MallowButton {
                     objectName: "filesPasteCopy"
@@ -669,8 +689,9 @@ MallowWindow {
                 MallowButton {
                     objectName: "filesClearCopy"
                     theme: root.theme
+                    Layout.fillWidth: true
                     text: "×"
-                    Accessible.name: qsTr("복사 대상 선택 해제")
+                    Accessible.name: qsTr("파일 작업 대상 선택 해제")
                     visible: !!root.host.copySource.path
                     enabled: !root.host.busy
                     onClicked: root.host.clearCopy()

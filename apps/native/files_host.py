@@ -1,4 +1,5 @@
 """Qt host for the read-only file browser; one scan runs outside the UI thread."""
+import errno
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from .files import scan_directory, filter_rows
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_copy import CopyCancelled, CopyControl, copy_file
+from .files_move import move_file
 
 
 class FilesHost(AppHost):
@@ -240,8 +242,8 @@ class FilesHost(AppHost):
     def copySource(self):
         if not self._copy_source:
             return {}
-        path, expected = self._copy_source
-        return {'name': Path(path).name, 'path': path, 'size': expected[3]}
+        path, expected, _, mode = self._copy_source
+        return {'name': Path(path).name, 'path': path, 'size': expected[3], 'mode': mode}
 
     @Property(bool, notify=copyChanged)
     def copyBusy(self):
@@ -260,12 +262,22 @@ class FilesHost(AppHost):
 
     @Slot(str, result=bool)
     def stageCopy(self, path):
+        return self._stage_transfer(path, 'copy')
+
+    @Slot(str, result=bool)
+    def stageMove(self, path):
+        return self._stage_transfer(path, 'move')
+
+    def _stage_transfer(self, path, mode):
         if self._closed or self.busy or self.previewBusy or self._preview_wanted:
             return False
         expected = self._snapshot.get('copyIdentities', {}).get(path)
         if expected is None or not any(row['path'] == path and row['kind'] == 'file' for row in self._rows):
             return False
-        self._copy_source = (path, expected)
+        directory = self._snapshot.get('directoryIdentity')
+        if directory is None:
+            return False
+        self._copy_source = (path, expected, directory, mode)
         self._copy_message = ''
         self.copyChanged.emit()
         return True
@@ -279,17 +291,28 @@ class FilesHost(AppHost):
 
     @Slot(str, str, result=bool)
     def pasteCopy(self, source, destination):
+        return self._paste_transfer(source, destination, 'copy')
+
+    @Slot(str, str, result=bool)
+    def pasteMove(self, source, destination):
+        return self._paste_transfer(source, destination, 'move')
+
+    def _paste_transfer(self, source, destination, mode):
         if (self._closed or self.busy or self.previewBusy or self._preview_wanted
                 or not self._copy_source or self._copy_source[0] != source
-                or not destination or destination != self.currentPath):
+                or self._copy_source[3] != mode or not destination or destination != self.currentPath):
             return False
         identity = self._snapshot.get('directoryIdentity')
         if identity is None:
             return False
         self._copy_control = CopyControl()
-        self._copy_message = '복사 중…'
-        self._copy_future = self._pool.submit(copy_file, source, self._copy_source[1],
-                                             destination, identity, self._copy_control)
+        self._copy_message = '이동 중…' if mode == 'move' else '복사 중…'
+        if mode == 'move':
+            self._copy_future = self._pool.submit(move_file, source, self._copy_source[1],
+                                                 self._copy_source[2], destination, identity, self._copy_control)
+        else:
+            self._copy_future = self._pool.submit(copy_file, source, self._copy_source[1],
+                                                 destination, identity, self._copy_control)
         self._copy_poll.start()
         self.copyChanged.emit()
         self.busyChanged.emit()
@@ -310,18 +333,28 @@ class FilesHost(AppHost):
         self._copy_poll.stop()
         self._copy_control = None
         published = False
+        moving = self._copy_source[3] == 'move'
+        action = '이동' if moving else '복사'
         try:
             result = future.result()
         except CopyCancelled:
-            self._copy_message = '복사를 취소했습니다.'
+            self._copy_message = action + '을 취소했습니다.' if moving else '복사를 취소했습니다.'
         except FileExistsError:
             self._copy_message = '같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.'
-        except (OSError, ValueError, RuntimeError):
-            self._copy_message = '복사하지 못했습니다. 원본 변경, 권한, 공간 또는 파일시스템을 확인하세요.'
+        except OSError as error:
+            if moving and error.errno == errno.EXDEV:
+                self._copy_message = '다른 파일시스템으로의 이동은 지원하지 않습니다. 원본을 유지했습니다.'
+            else:
+                self._copy_message = action + '하지 못했습니다. 권한, 공간 또는 파일시스템을 확인하세요.'
+        except (ValueError, RuntimeError):
+            self._copy_message = action + '하지 못했습니다. 원본 또는 대상이 변경됐는지 확인하세요.'
         else:
             published = True
-            self._copy_message = ('복사했습니다. 저장장치 동기화를 확인하지 못했습니다.'
-                                  if result == 'published-unsynced' else '복사했습니다.')
+            self._copy_message = action + '했습니다.'
+            if result == 'published-unsynced':
+                self._copy_message += ' 저장장치 동기화를 확인하지 못했습니다.'
+            if moving:
+                self._copy_source = None
         self.copyChanged.emit()
         self.busyChanged.emit()
         if published:
