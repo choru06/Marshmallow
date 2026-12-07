@@ -94,13 +94,19 @@ Group {
         if (clearBar && clearBar.confirming) clearBar.cancelConfirmation();
         clearSnapshot = null;
     }
-    onVisibleChanged: if (!visible) { cancelClear(); closeActions(); }
+    onVisibleChanged: if (!visible) { releaseSearchIndex(); cancelClear(); closeActions(); }
     readonly property bool compact: width < 360 || theme.typeScale.control > 18
-    // Rebuild only when the history snapshot changes, not for each keystroke.
-    // Do not retain normalized clipboard text while hidden, idle or stopped.
+    // Reuse only entries from the previous live projection of this card.
+    // Retire the index when hidden, idle, stopped or using literal search.
     readonly property bool searchActive: literalSearch ? filter.text !== "" : filter.text.trim() !== ""
-    readonly property var searchIndex: extras.recording && visible && searchActive && !literalSearch
-        ? Logic.indexHistory(extras.clipboardHistory) : null
+    readonly property var historyIndexer: Logic.createHistoryIndexer()
+    function releaseSearchIndex() {
+        if (typeof historyIndexer === "function") historyIndexer(null);
+    }
+    onSearchActiveChanged: if (!searchActive) releaseSearchIndex()
+    onLiteralSearchChanged: if (literalSearch) releaseSearchIndex()
+    readonly property var searchIndex: historyIndexer(extras.recording && visible && searchActive && !literalSearch
+        ? extras.clipboardHistory : null)
     readonly property var visibleHistory: !extras.recording ? []
         : searchIndex ? Logic.filterIndexedHistory(searchIndex, filter.text, pinnedOnly)
             : Logic.filterHistory(extras.clipboardHistory, filter.text, pinnedOnly, literalSearch)
@@ -143,6 +149,7 @@ Group {
         target: card.extras
         function onRecordingChanged() {
             if (!card.extras.recording) {
+                card.releaseSearchIndex();
                 card.cancelClear();
                 card.closeActions();
                 card.resetFilter();
