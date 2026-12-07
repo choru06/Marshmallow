@@ -771,6 +771,25 @@ fn nested_overview_search_and_workspace_move() {
     assert!(!client.keyboard_keys.contains(&KEY_B), "search text leaked to a client");
     xdo(&["key", "a"]);
     wait_until(&mut queue, &mut client, "normal client key", |c| c.keyboard_keys.contains(&KEY_A));
+
+    // Actual mouse drag on the nested output. With the private 1280x800
+    // scale-1 window, the sole card is centered and workspace 1 occupies
+    // the first tab. A move must not switch the active workspace (3).
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "overview before drag", |c| c.keyboard_focus.is_none());
+    xdo(&["mousemove", "--window", id, "640", "450"]);
+    xdo(&["mousedown", "1"]);
+    xdo(&["mousemove", "--window", id, "96", "70"]);
+    // Let the real winit pointer motion be dispatched before release.
+    thread::sleep(Duration::from_millis(100));
+    xdo(&["mouseup", "1"]);
+    wait_until(&mut queue, &mut client, "drag changes membership", |c|
+        c.membership_rows.len() == 2 && c.membership_rows.values().all(|&workspace| workspace == 1));
+    assert!(client.keyboard_focus.is_none(), "move must not follow the window to workspace 1");
+    xdo(&["key", "Super_L+Tab"]);
+    xdo(&["key", "1"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "return to workspace 1", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
 }
 
 #[test]
