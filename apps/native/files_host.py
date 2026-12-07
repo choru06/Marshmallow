@@ -738,7 +738,7 @@ class FilesHost(AppHost):
             else:
                 self._last_progress = 100
                 self._set_copy_message('파일을 복사했습니다.' if clean else
-                                       '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
+                                       '파일을 복사했지만 저장 동기화 또는 임시 데이터 정리 확인이 필요합니다.')
             invalidate_operation_snapshots(self._tabs.tabs)
             self._mutation_serial += 1
             self._start(self.currentPath, 'refresh')
