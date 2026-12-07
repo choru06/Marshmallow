@@ -187,25 +187,34 @@ MallowWindow {
                 onClicked: root.host.expandAllBranches()
             }
         }
-        MallowButton {
-            objectName: "liveRefresh"
-            theme: root.theme
+        GridLayout {
+            objectName: "processRefreshGrid"
             Layout.fillWidth: true
-            text: root.liveRefresh ? qsTr("자동 갱신 끄기") : qsTr("자동 갱신 켜기")
-            Accessible.description: qsTr("창이 활성 상태일 때만 2초마다 조회합니다.")
-            onClicked: {
-                root.liveRefresh = !root.liveRefresh
-                if (root.liveRefresh && root.host.failed)
-                    root.host.refreshProcesses()
+            columnSpacing: 8
+            rowSpacing: 8
+            columns: width >= liveButton.implicitWidth + refreshButton.implicitWidth + columnSpacing ? 2 : 1
+            MallowButton {
+                id: liveButton
+                objectName: "liveRefresh"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.liveRefresh ? qsTr("자동 갱신 끄기") : qsTr("자동 갱신 켜기")
+                Accessible.description: qsTr("창이 활성 상태일 때만 2초마다 조회합니다.")
+                onClicked: {
+                    root.liveRefresh = !root.liveRefresh
+                    if (root.liveRefresh && root.host.failed)
+                        root.host.refreshProcesses()
+                }
             }
-        }
-        MallowButton {
-            objectName: "refreshProcesses"
-            theme: root.theme
-            Layout.fillWidth: true
-            text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
-            enabled: !root.host.busy && !root.host.stopPending
-            onClicked: root.host.refreshProcesses()
+            MallowButton {
+                id: refreshButton
+                objectName: "refreshProcesses"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
+                enabled: !root.host.busy && !root.host.stopPending
+                onClicked: root.host.refreshProcesses()
+            }
         }
         MallowLabel {
             objectName: "processStatus"
@@ -318,31 +327,40 @@ MallowWindow {
                 }
             }
         }
-        MallowButton {
-            objectName: "selectedGpuDetail"
-            theme: root.theme
+        GridLayout {
+            objectName: "processGpuActionsGrid"
             Layout.fillWidth: true
-            text: qsTr("선택한 프로세스 GPU 상세…")
-            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
-            onClicked: {
-                if (root.host.refreshProcessGpu(root.selectedPid, root.selectedToken)) {
-                    root.liveRefresh = false
-                    resourceDialog.open()
+            columnSpacing: 8
+            rowSpacing: 8
+            columns: nvidiaButton.visible && width >= gpuButton.implicitWidth + nvidiaButton.implicitWidth + columnSpacing ? 2 : 1
+            MallowButton {
+                id: gpuButton
+                objectName: "selectedGpuDetail"
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("선택한 프로세스 GPU 상세…")
+                enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+                onClicked: {
+                    if (root.host.refreshProcessGpu(root.selectedPid, root.selectedToken)) {
+                        root.liveRefresh = false
+                        resourceDialog.open()
+                    }
                 }
             }
-        }
-        MallowButton {
-            objectName: "selectedNvidiaDetail"
-            theme: root.theme
-            Layout.fillWidth: true
-            visible: ((root.host.resources.gpu || {}).devices || []).some(row => row.vendor === "0x10de")
-            text: qsTr("선택한 프로세스 NVIDIA 상세…")
-            Accessible.description: qsTr("절전 중인 GPU가 깨어날 수 있습니다.")
-            enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
-            onClicked: {
-                if (root.host.refreshProcessNvidia(root.selectedPid, root.selectedToken)) {
-                    root.liveRefresh = false
-                    resourceDialog.open()
+            MallowButton {
+                id: nvidiaButton
+                objectName: "selectedNvidiaDetail"
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: ((root.host.resources.gpu || {}).devices || []).some(row => row.vendor === "0x10de")
+                text: qsTr("선택한 프로세스 NVIDIA 상세…")
+                Accessible.description: qsTr("절전 중인 GPU가 깨어날 수 있습니다.")
+                enabled: root.selectedGpuAllowed && !root.host.busy && !root.host.stopPending
+                onClicked: {
+                    if (root.host.refreshProcessNvidia(root.selectedPid, root.selectedToken)) {
+                        root.liveRefresh = false
+                        resourceDialog.open()
+                    }
                 }
             }
         }

@@ -557,6 +557,63 @@ class QmlTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_process_action_groups_reflow_and_preserve_controls(self):
+        row = {"pid": 42, "name": "Blender", "state": "S", "rssBytes": 8192,
+               "cpuPercent": 0.0, "parentPid": 1, "threads": 4}
+        identity = dict(row, uid=1000, startTicks=1, device=1, inode=2)
+        self.load("processes", process_reader=lambda: {
+            "rows": [row], "identities": {42: identity}, "skipped": 0, "limited": False,
+            "resources": {"gpu": {"status": "ok", "devices": [
+                {"vendor": "0x10de", "card": "card0"}]}}})
+        self.window.resize(900, 900)
+        for _ in range(150):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        QTest.qWait(50)
+        live = self.item("liveRefresh")
+        refresh = self.item("refreshProcesses")
+        gpu = self.item("selectedGpuDetail")
+        nvidia = self.item("selectedNvidiaDetail")
+        stop = self.item("stopProcess")
+        listing = self.item("processList")
+        self.assertTrue(nvidia.property("visible"))
+        # Use long translated labels to force reflow even with a different font.
+        live.setProperty("text", "자동 갱신 설정 " * 3)
+        gpu.setProperty("text", "선택 프로세스 그래픽 상세 " * 2)
+        nvidia.setProperty("text", "NVIDIA 그래픽 상세 정보 " * 2)
+        QTest.qWait(50)
+        live.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        for first, second in ((live, refresh), (gpu, nvidia)):
+            self.assertAlmostEqual(first.y(), second.y(), delta=1)
+            self.assertGreater(second.x(), first.x())
+        wide_height = listing.height()
+        self.window.resize(320, 900)
+        QTest.qWait(50)
+        for grid, first, second in (
+            (self.item("processRefreshGrid"), live, refresh),
+            (self.item("processGpuActionsGrid"), gpu, nvidia),
+        ):
+            self.assertEqual(grid.property("columns"), 1)
+            self.assertGreater(second.y(), first.y())
+            for control in (first, second):
+                self.assertGreaterEqual(control.width(), 48)
+                self.assertGreaterEqual(control.height(), 48)
+                self.assertLessEqual(control.x() + control.width(), grid.width() + 1)
+        self.assertLess(listing.height(), wide_height)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(stop, self.item("stopProcess"))
+        self.window.resize(900, 900)
+        QTest.qWait(50)
+        self.assertEqual(self.item("processRefreshGrid").property("columns"), 2)
+        self.assertEqual(self.item("processGpuActionsGrid").property("columns"), 2)
+        self.assertTrue(live.property("activeFocus"))
+        self.assertIs(live, self.item("liveRefresh"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_live_refresh_and_failure(self):
         calls = []
         def reader():
