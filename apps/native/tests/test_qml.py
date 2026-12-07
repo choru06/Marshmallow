@@ -1390,6 +1390,33 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculation_notebook_keeps_calculator_state(self):
+        self.load("calculator")
+        self.window.resize(800, 760)
+        QTest.qWait(80)
+        self.host.editCalculator("2+3")
+        self.host.evaluateCalculator()
+        history = self.host.calculationHistory
+        self.click("openCalculationNotebook")
+        editor = self.item("calculationNotebookSource")
+        editor.setProperty("text", "price=1200\n$price*3\n$ans*(1-10%)")
+        QTest.qWait(300)
+        self.assertEqual(self.item("notebookResult3").property("text"), "3240")
+        self.click("notebookCopy3")
+        self.assertEqual(self.app.clipboard().text(), "3240")
+        self.click("notebookJump2")
+        self.assertEqual(editor.property("selectedText"), "$price*3")
+        self.window.resize(320, 760)
+        QTest.qWait(100)
+        self.assertEqual(editor.property("text"), "price=1200\n$price*3\n$ans*(1-10%)")
+        self.click("closeCalculationNotebook")
+        self.assertEqual(self.host.calculator["answer"], "5")
+        self.assertEqual(self.host.calculationHistory, history)
+        self.click("openCalculationNotebook")
+        self.assertEqual(editor.property("text"), "price=1200\n$price*3\n$ans*(1-10%)")
+        self.click("closeCalculationNotebook")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes(self):
         self.load("notes")
         self.assertFalse(hasattr(self.host, "intent_prepare"))
