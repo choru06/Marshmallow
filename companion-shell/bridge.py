@@ -4,10 +4,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import fcntl
-import gettext
-import configparser
 import importlib.util
-import hashlib
 import json
 import os
 import pwd
@@ -18,10 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import time
-import unicodedata
-import urllib.parse
 
 
 UUID = r"[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}"
@@ -98,6 +92,8 @@ def window_exists(window_id):
 
 
 def windows():
+    import gettext
+
     # The runner translates this keyword in the compositor's locale, independently of QML.
     local = gettext.translation("kwin", fallback=True).pgettext("Note this is a KRunner keyword", "window")
     for query in dict.fromkeys([local, "window", "창"]):
@@ -694,6 +690,8 @@ STORAGE_PREFIX = "/org/freedesktop/UDisks2/block_devices/"
 
 
 def storage_digest(parts):
+    import hashlib
+
     return hashlib.sha256(json.dumps(parts, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
@@ -715,6 +713,8 @@ def storage_identity(path, block, drive_path, drive):
 
 def external_storage_rows(objects, username):
     """Translate a UDisks snapshot into bounded filesystem rows and optional action evidence."""
+    import unicodedata
+
     if not isinstance(objects, dict) or len(objects) > 4096:
         raise ValueError("Invalid storage snapshot")
     rows = []
@@ -836,6 +836,8 @@ FILE_MANAGER_UNAVAILABLE = ("file-manager-unavailable", "파일 관리자를 열
 
 def open_external_storage(device):
     """Re-read UDisks and open one still-mounted automount folder in the file manager."""
+    import urllib.parse
+
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", device):
         raise BridgeError("storage-device", "지원하지 않는 장치 이름입니다.")
     row = next((row for row in external_storage()["rows"] if row["device"] == device), None)
@@ -913,6 +915,8 @@ def open_file_manager():
 
 def desktop_shortcut(app_id):
     """Link a catalog desktop entry into the configured user's desktop, never overwrite."""
+    import configparser
+
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,179}", app_id):
         raise BridgeError("shortcut-id", "지원하지 않는 앱 ID입니다.")
     name = app_id if app_id.endswith(".desktop") else app_id + ".desktop"
@@ -1524,6 +1528,8 @@ SWAYLOCK_READY_TIMEOUT = 8
 
 def start_swaylock_for_suspend(executable, background="f9eef1", ring="a64368"):
     """Wait for the actual lock notification and retain the foreground child."""
+    import tempfile
+
     try:
         background, ring = lock_color(background), lock_color(ring)
         # Use an anonymous regular file, not a pipe: a late readiness write
@@ -1768,6 +1774,8 @@ def default_app_id(app):
 
 
 def default_app_row(app):
+    import unicodedata
+
     key = default_app_id(app)
     # Plain text only; discard control/bidi characters in desktop labels.
     name = app.get_display_name() or key
@@ -1923,6 +1931,8 @@ def startup_catalog(api, *, selected=None):
 def startup_label(app, key):
     if app is None:
         return key
+    import unicodedata
+
     name = app.get_display_name() or key
     return "".join(c for c in name if unicodedata.category(c) not in ("Cc", "Cf", "Cs")).strip()[:160] or key
 
@@ -1935,6 +1945,8 @@ def startup_snapshot(ids, apps):
 
 
 def startup_save(config, ids):
+    import tempfile
+
     # Atomic replacement in the same private profile, retaining unrelated files.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config, prefix=".startup-", delete=False) as stream:
         temporary = Path(stream.name)

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,36 @@ SECOND = "0_{22222222-2222-2222-2222-222222222222}"
 
 
 class BridgeProtocolTests(unittest.TestCase):
+    def test_lightweight_commands_do_not_import_optional_helpers(self):
+        # Start a fresh interpreter: this test module already imports tempfile.
+        # No real device calls are made in the child.
+        code = """
+import importlib.util
+import json
+import sys
+spec = importlib.util.spec_from_file_location("bridge_fixture", sys.argv[1])
+bridge = importlib.util.module_from_spec(spec)
+optional = ("gettext", "configparser", "hashlib", "tempfile", "unicodedata", "urllib.parse")
+before = set(sys.modules)
+spec.loader.exec_module(bridge)
+bridge.wifi = lambda: {"enabled": True}
+bridge.dnd = lambda: False
+glance = bridge.main(["glance"])
+loaded = [name for name in optional if name in sys.modules and name not in before]
+digest = bridge.storage_digest(["fixture", 42])
+print(json.dumps({"loaded": loaded, "glance": glance, "digest": digest,
+                  "hashlibLoaded": "hashlib" in sys.modules}))
+"""
+        result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code,
+                                 str(ROOT / "companion-shell/bridge.py")],
+                                check=True, capture_output=True, text=True, timeout=10)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["loaded"], [])
+        self.assertEqual(report["glance"], {"wifi": {"enabled": True}, "dnd": False})
+        import hashlib
+        self.assertEqual(report["digest"], hashlib.sha256(b'["fixture",42]').hexdigest())
+        self.assertTrue(report["hashlibLoaded"])
+
     def test_standalone_rejects_plasma_actions_before_external_calls(self):
         actions = [["windows"], ["home", ""], ["activate", FIRST], ["close", FIRST],
                    *[["settings", module] for module in bridge.SETTINGS_MODULES], ["shortcut", "Overview"],

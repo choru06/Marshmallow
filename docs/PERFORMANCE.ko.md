@@ -990,3 +990,26 @@ V8에서 실제 이전/변경 JS의 패치 배열 자체를 비교했다. 네 �
 ```sh
 node --test tests/test_list_sync.js
 ```
+
+
+## 가벼운 브리지 명령의 모듈 import 지연
+
+상태/볼륨 등 일반 명령에 필요하지 않은 gettext, configparser, hashlib,
+tempfile, unicodedata, urllib.parse는 실제 사용 함수 내부에서만 import한다.
+창 번역, 저장소 신원 해시, 경로 안전 검증, 바로가기 파싱, 잠금 준비,
+기본 앱 및 시작 앱 처리의 함수 본문과 기존 오류 처리 정책은 유지한다.
+
+로컬 Python에서 실제 기존 import 헤더와 변경 헤더를 각각 새 인터프리터
+(-I -S -B)로 실행했다. 선택 모듈 여섯 개의 초기 로드는 6→0회,
+7회 교차 측정(회당 20 프로세스) 중앙값 53.055→43.432ms(1.22배,
+18.14% 감소). 프로세스 생성 및 import 시간의 합이며 전체 bridge.py
+실행, 실제 D-Bus 응답 및 Qt 셸 시작 시간은 포함하지 않는다. 선택 기능을
+최초 사용할 때는 해당 import 비용을 지불한다. 실제 브리지 모듈을
+새 프로세스에서 로드하여 모의 glance와 저장소 해시를 검사하는
+회귀 테스트를 추가했다.
+
+```sh
+python3 -B tests/test_bridge_protocol.py
+python3 -B tests/test_bridge_helpers.py
+python3 -B tests/test_swaylock_suspend.py
+```
