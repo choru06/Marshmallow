@@ -2,7 +2,7 @@
 
 2026-12-04 · [상위 전략](../OS-TECHNOLOGY-STRATEGY.ko.md) · [연구 목록](README.ko.md)
 
-현재까지 목차의 57개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
+현재까지 목차의 62개 후속 연구는 공개 자료와 기존 소스, 제한된 산술/합성/로컬 fixture를 비교했다. 본 문서는 다음 연구 후보와 착수/중단 기준이며, 아래 진행 기록으로 완료 수준을 구분한다. 실제 구현·벤치마크를 완료했다고 표시하지 않는다.
 
 ## 1. 다음 연구 순위 — REA 없이 진행 가능
 
@@ -135,6 +135,20 @@
 | [세션 SIGCHLD](SESSION-SIGCHLD-PIDFD-PROBE.ko.md) | 일반 Python 10 threads에서 기대 실패 기록, -S 1 thread에서 blocked/unblocked와 pidfd readiness/exit 7 확인 | #449 conditional poll CI, 선택적 pidfd 및 실제 로그인 세션 |
 
 다음 연구 순서: (1) #444의 DMA-BUF 및 producer fence/scanout ownership을 실제 지원 장치에서 검증, 대기 시간을 stage별 분리. (2) #412 녹화의 bounded worker, encoder kill 및 incomplete file publish 회귀, capture와 display resource lifetime. (3) #445/#448 타일링 순서와 크기 hint 변경, 다중 출력 좌표·회전·scale. (4) #453의 lock/session sleep guard 및 #449 supervision 실제 통합. (5) #451/#454/#456 파일 탐색 상태와 no-clobber·검색·탭별 generation; #452 Wine 환경 초기화 정책. (6) DRM/libseat/libinput/VT/hotplug 및 실제 GPU/Wayland/Qt/IME. 각 항목은 최신 PR과 중복을 점검하고 필요한 fixture만 추가한다.
+
+## 2.9. 12차 연구: 다중 출력·페이지 타일링·물리 DRM Lease·인코더·복사
+
+기준 main 366e7d9 및 #455 open 확인. #460/#464/#461/#463의 새 구현을 반영한다. 특히 #461/#463은 같은 9개 경로를 수정하는 두 파일 복사 후보이므로 하나의 계약을 통합하고 중복 병합을 피한다.
+
+| 연구 | 확보한 증거 | 다음 gate |
+| --- | --- | --- |
+| [다중 출력 clock](MULTI-OUTPUT-FRAME-CLOCK-MODEL.ko.md) | #392 source, 실제 산술·독립 60/144Hz scheduler 2/5ms 모델 | per-output actual present 및 shared resource fairness |
+| [viewport 경계](VIEWPORT-OUTPUT-CLIPPING-FIXTURE.ko.md) | 59697개 rounding 경우 및 parked/popup overlap 모델 | #464 popup/subsurface/다중 출력 실제 Wayland |
+| [DRM Lease](DRM-LEASE-REVOCATION-CONTRACT.ko.md) | #460 실제 source 정적 grant/revoke 검토 | fake host, 실제 idle connector 및 pending flip/철회 |
+| [encoder probe](HARDWARE-ENCODER-RUNTIME-PROBE.ko.md) | FFmpeg hardware encoder 3종 발견·실제 실패, VP8 성공 | 실제 지원 GPU 및 encode+decode, 색 공간/버퍼 수명 |
+| [파일 복사 후보](FILE-COPY-PUBLICATION-CANDIDATES.ko.md) | #461/#463 실제 source 비교, anonymous publish/EEXIST/close, sparse 16MiB의 allocation 4KiB→16MiB | 통합 API, directory fsync, fallback 및 fault injection |
+
+다음 우선순위: (1) #461/#463 중복 통합 및 #454/#456/#443 상태 계약, 실제 metadata/sparse·cross-filesystem·fault injection. (2) #460 DRM lease host mock과 실제 장치 grant/revoke, #444 fence 및 VT/libseat 별도 native backend. (3) #464 viewport popup/subsurface 및 capture/hit test, mixed scale/hotplug/refresh. (4) #453 session sleep/lock 및 #449 실제 감독 통합. (5) #452 최신 Wine prefix 생성/초기화와 실제 filesystem isolation, #450 clipboard idle 이벤트 및 #462 launcher 검색 상태를 최신 구현에 맞춰 검토. (6) GPU encoder 실기기, XWayland/IME/접근성 및 성능. 현재 연구 환경에서는 cargo, 실제 DRM 노드와 하드웨어 encoder runtime이 없다. 모델·OS syscall·실제 제품/장치 검증을 구분한다.
 
 ## 3. 공개 소스 연구의 깊이를 올리는 방식
 
