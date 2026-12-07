@@ -32,8 +32,11 @@ def publish_new_file(path):
                 with os.fdopen(fd, "wb", closefd=False) as target:
                     yield target
                     target.flush()
+                    written = _read_stamp(os.fstat(fd))
                     os.fsync(target.fileno())
                 _check_destination_directory(path, directory)
+                if _read_stamp(os.fstat(fd)) != written:
+                    raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 os.link(temporary, path.name, src_dir_fd=directory, dst_dir_fd=directory,
                         follow_symlinks=False)
             finally:
@@ -41,10 +44,16 @@ def publish_new_file(path):
             # File fsync alone does not persist the new directory entry. Sync
             # after publishing and removing the temporary name, on the same fd.
             try:
+                # Linking and unlinking legitimately change ctime. Check
+                # content metadata across publication, then compare the full
+                # stamp during the directory sync, including ctime.
+                linked = _read_stamp(os.fstat(fd))
+                if linked[:4] != written[:4]:
+                    raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 os.fsync(directory)
                 _check_destination_directory(path, directory)
                 published = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-                if not os.path.samestat(os.fstat(fd), published):
+                if _read_stamp(published) != linked:
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
             except OSError as exc:
                 # Publication already happened. Never remove the completed file

@@ -202,3 +202,43 @@ class NotesPublishTests(unittest.TestCase):
                     self.assertEqual(path.resolve(), moved)
                 self.assertFalse(list(self.root.glob('.mallow-notes-*')))
                 self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_content_changed_during_sync_does_not_report_success(self):
+        import time
+
+        sync = os.fsync
+        original = b'complete backup'
+        before = len(os.listdir('/proc/self/fd'))
+        for after_publication in (False, True):
+            for replacement in (b'', b'changed content'):
+                with self.subTest(after_publication=after_publication, replacement=replacement):
+                    path = self.root / f'content-{after_publication}-{len(replacement)}.json'
+
+                    def change_on_sync(fd):
+                        sync(fd)
+                        if stat.S_ISDIR(os.fstat(fd).st_mode) != after_publication:
+                            return
+                        target = path if after_publication else next(self.root.glob('.mallow-notes-*'))
+                        info = target.stat()
+                        # Allow the filesystem's ctime clock to advance.
+                        time.sleep(.02)
+                        target.write_bytes(replacement)
+                        # Even an edit restoring mtime must not masquerade as
+                        # an unchanged file: ctime captures the observed edit.
+                        os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+                        self.assertEqual(target.stat().st_ino, info.st_ino)
+                        self.assertNotEqual(target.stat().st_ctime_ns, info.st_ctime_ns)
+
+                    with patch('apps.native.notes_files.os.fsync', side_effect=change_on_sync):
+                        error = NotesError if after_publication else OSError
+                        with self.assertRaises(error) as caught:
+                            with publish_new_file(path) as stream:
+                                stream.write(original)
+                    if after_publication:
+                        self.assertEqual(caught.exception.code, 'export-sync-failed')
+                        self.assertEqual(path.read_bytes(), replacement)
+                        path.unlink()
+                    else:
+                        self.assertFalse(path.exists())
+                    self.assertFalse(list(self.root.glob('.mallow-notes-*')))
+                    self.assertEqual(len(os.listdir('/proc/self/fd')), before)
