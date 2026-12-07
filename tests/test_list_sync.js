@@ -121,3 +121,29 @@ test('sparse edits do not search the entire list once per stationary row', () =>
         assert.ok(measured.searches <= 2, `unexpected index searches: ${measured.searches}`);
     }
 });
+
+test('initial and order-preserving loads need no per-row index search or splice', () => {
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var work = 0;
+        for (const name of ["indexOf", "splice"]) {
+            const original = Array.prototype[name];
+            Array.prototype[name] = function (...args) {
+                ++work;
+                return original.apply(this, args);
+            };
+        }`, measured);
+    const keys = Array.from({length: 10000}, (_, i) => String(i));
+    for (const current of [[], keys.filter((_, i) => i % 2 === 0), keys.map(k => 'old' + k)]) {
+        measured.work = 0;
+        const steps = measured.keyedPatch(current, keys);
+        assert.equal(measured.work, 0, 'no quadratic planning work for ordered survivors');
+        const result = current.slice();
+        for (const step of steps) {
+            if (step.op === 'remove') result.splice(step.index, 1);
+            else if (step.op === 'insert') result.splice(step.index, 0, step.key);
+            else assert.ok(false, 'ordered survivors do not move');
+        }
+        assert.deepEqual(result, keys);
+    }
+});

@@ -233,6 +233,15 @@ function recoverNameForms(index, query, category) {
 // for application names only, not settings suggestions or shell commands.
 function ranked(index, text, category, recover = true) {
     const query = normalized(text);
+    if (!query) {
+        // Browsing needs only alphabetical order and category membership.
+        const result = [];
+        for (const record of index) {
+            if (!category || record.categories.includes(category))
+                result.push({entry: record.entry, tier: 3});
+        }
+        return result;
+    }
     const words = query.split(/\s+/).filter(Boolean);
     const initialsQuery = isInitialsQuery(query) ? query.replace(/\s+/g, "") : "";
     const keys = query && !initialsQuery ? keyboardText(text) : "";
@@ -283,8 +292,18 @@ function ranked(index, text, category, recover = true) {
 // Results are read-only, like the index itself.
 function createRanker(index) {
     const recent = new Map();
+    // Pin only the nine visible browse categories, independently of the
+    // bounded typed-query LRU. A new catalog still discards both caches.
+    const browse = new Map();
+    const browseCategories = ["", "Office", "Graphics", "AudioVideo", "Network",
+        "Development", "Game", "Utility", "Settings"];
     return function(text, category) {
-        const key = JSON.stringify([String(text || ""), String(category || "")]);
+        const categoryKey = String(category || "");
+        if (String(text || "").trim() === "" && browseCategories.includes(categoryKey)) {
+            if (!browse.has(categoryKey)) browse.set(categoryKey, ranked(index, "", category));
+            return browse.get(categoryKey);
+        }
+        const key = JSON.stringify([String(text || ""), categoryKey]);
         if (recent.has(key)) {
             const result = recent.get(key);
             recent.delete(key);

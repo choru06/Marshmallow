@@ -673,3 +673,17 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
+
+test('browse results survive query-cache churn and are reset with the catalog', () => {
+    const index = logic.buildIndex(applications);
+    const rank = logic.createRanker(index);
+    const categories = ['', 'Network', 'Utility', 'Graphics'];
+    const browse = categories.map(category => rank('', category));
+    for (let i = 0; i < 32; i++) rank('unmatched ' + i, '');
+    categories.forEach((category, i) => {
+        assert.equal(rank('', category), browse[i], 'browse should not be evicted by typing');
+        assert.deepEqual(rank('  ', category), logic.ranked(index, '', category));
+    });
+    const fresh = logic.createRanker(logic.buildIndex([{id: 'fresh', name: 'New'}]));
+    assert.deepEqual(ids(Array.from(fresh('', ''), result => result.entry)), ['fresh']);
+});

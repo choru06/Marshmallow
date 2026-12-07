@@ -7,18 +7,32 @@
 // Steps that turn the rows of a keyed list model into `next`, keeping every
 // row whose key stays so views keep its delegate, scroll position and timers.
 function keyedPatch(current, next) {
-    const rows = Array.from(current);
     const wanted = Array.from(new Set(next));
     const wantedKeys = new Set(wanted);
     const steps = [];
-    for (let index = rows.length - 1; index >= 0; --index) {
-        if (!wantedKeys.has(rows[index])) {
-            steps.push({op: "remove", index: index});
-            rows.splice(index, 1);
-        }
+    const rows = [];
+    // Descending removal indices remain valid without mutating a shadow array.
+    for (let index = current.length - 1; index >= 0; --index) {
+        const key = current[index];
+        if (!wantedKeys.has(key)) steps.push({op: "remove", index: index});
+        else rows.push(key);
     }
-    if (rows.length === wanted.length && rows.every((key, index) => key === wanted[index]))
+    rows.reverse();
+    // Initial loads, replacements and ordered insertions need no LIS or
+    // indexOf/splice simulation. Surviving rows remain in the same order;
+    // ascending insertions already use their final model indices.
+    let survivor = 0;
+    for (const key of wanted) {
+        if (survivor < rows.length && rows[survivor] === key) ++survivor;
+    }
+    if (survivor === rows.length) {
+        survivor = 0;
+        for (let index = 0; index < wanted.length; ++index) {
+            if (survivor < rows.length && rows[survivor] === wanted[index]) ++survivor;
+            else steps.push({op: "insert", index: index, key: wanted[index]});
+        }
         return steps;
+    }
 
     // With unique keys, a longest increasing subsequence of old positions
     // is a longest common subsequence of the surviving rows. Leave those
