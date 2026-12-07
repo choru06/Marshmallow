@@ -1,0 +1,187 @@
+"""Photo editing and real Qt Quick smoke; run with the native Qt runtime."""
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from pathlib import Path
+import tempfile
+import unittest
+from PySide6.QtCore import QUrl, Qt, QPoint
+from PySide6.QtGui import QGuiApplication, QImage, QColor
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+
+from apps.native.host import make_host, create_engine
+from apps.native.photos import list_photos, read_photo, edit_photo, save_copy
+
+
+class PhotosTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        QQuickStyle.setStyle("Basic")
+        cls.app = QGuiApplication.instance() or QGuiApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.path = self.folder / "한글.png"
+        image = QImage(120, 80, QImage.Format.Format_ARGB32)
+        image.fill(QColor(80, 100, 120, 128))
+        self.assertTrue(image.save(str(self.path)))
+
+    def test_scan_excludes_symlinks_and_other_files(self):
+        (self.folder / "link.png").symlink_to(self.path)
+        (self.folder / "notes.txt").touch()
+        self.assertEqual(list_photos(self.folder), [self.path])
+
+    def test_edit_dimensions_and_alpha_and_original(self):
+        original = read_photo(self.path)
+        result = edit_photo(original, 1, "square", 50)
+        self.assertEqual((result.width(), result.height()), (80, 80))
+        self.assertEqual(result.pixelColor(0, 0).alpha(), 128)
+        self.assertGreater(result.pixelColor(0, 0).red(), original.pixelColor(0, 0).red())
+        self.assertEqual((original.width(), original.height()), (120, 80))
+        self.assertEqual(edit_photo(original, 1, "original", 0).width(), 80)
+
+    def test_copy_never_overwrites(self):
+        before = self.path.read_bytes()
+        image = edit_photo(read_photo(self.path), 0, "square", 0)
+        target = self.folder / "copy.png"
+        save_copy(image, target)
+        self.assertEqual(read_photo(target).size(), image.size())
+        with self.assertRaises(OSError):
+            save_copy(image, target)
+        with self.assertRaises(OSError):
+            save_copy(image, self.path)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_bad_image_and_invalid_crop(self):
+        bad = self.folder / "bad.png"
+        bad.write_bytes(b"not an image")
+        with self.assertRaises(ValueError):
+            read_photo(bad)
+        with self.assertRaises(ValueError):
+            edit_photo(read_photo(self.path), 0, "invalid", 0)
+
+    def test_corrupt_middle_entry_can_be_skipped(self):
+        bad = self.folder / "a.png"
+        bad.write_bytes(b"not a photo")
+        other = self.folder / "z.png"
+        self.assertTrue(read_photo(self.path).save(str(other)))
+        host = make_host("photos", reduced_motion=True)
+        try:
+            def settled():
+                for _ in range(200):
+                    if not host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(host.busy)
+
+            host.openFile(QUrl.fromLocalFile(str(other)))
+            settled()
+            names = [entry["name"] for entry in host.photos]
+            index = names.index(bad.name)
+            host.select(index)
+            settled()
+            self.assertEqual(host.index, index)
+            self.assertFalse(host.ready)
+            host.select(names.index(self.path.name))
+            settled()
+            self.assertTrue(host.ready)
+            self.assertEqual(host.filename, self.path.name)
+        finally:
+            host.wait_for_photos()
+
+    def test_qml_load_navigation_edit_and_save(self):
+        other = self.folder / "z.png"
+        self.assertTrue(read_photo(self.path).save(str(other)))
+        host = make_host("photos", reduced_motion=True)
+        engine, url = create_engine("photos", host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        window = engine.rootObjects()[0]
+        try:
+            def settled():
+                for _ in range(200):
+                    if not host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(host.busy)
+                QTest.qWait(60)
+
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            settled()
+            self.assertEqual(len(host.photos), 2)
+            self.assertTrue(host.ready)
+            self.assertEqual(host.filename, self.path.name)
+            index = host.index
+            host.rotate()
+            self.assertTrue(host.dirty)
+            self.assertTrue(host.canUndo)
+            host.undo()
+            self.assertFalse(host.dirty)
+            self.assertTrue(host.canRedo)
+            host.redo()
+            self.assertTrue(host.dirty)
+            host.select(1 - index)
+            self.assertEqual(host.index, index)
+            def item(name):
+                pending = [window.contentItem()]
+                while pending:
+                    child = pending.pop()
+                    if child.objectName() == name:
+                        return child
+                    pending.extend(child.childItems())
+                self.fail("Missing visual item: " + name)
+
+            def click(name):
+                button = item(name)
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                point = button.mapToScene(button.boundingRect().center())
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                                 Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(point.x()), round(point.y())))
+                QTest.qWait(50)
+
+            click("photoNext" if index == 0 else "photoPrevious")
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertTrue(host.dirty)
+            self.assertEqual(host.index, index)
+            click("photoNext" if index == 0 else "photoPrevious")
+            QTest.qWait(50)
+            QTest.keyClick(window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            host.discardEdits()
+            self.assertFalse(host.dirty)
+            host.select(1 - index)
+            settled()
+            self.assertEqual(host.index, 1 - index)
+            self.assertFalse(host.canUndo)
+            self.assertFalse(host.canRedo)
+            host.rotate()
+            destination = self.folder / "edited.png"
+            host.saveCopy(QUrl.fromLocalFile(str(destination)))
+            settled()
+            self.assertTrue(destination.exists())
+            self.assertFalse(host.dirty)
+            host.setBrightness(25)
+            self.assertTrue(host.dirty)
+            host.discardEdits()
+            self.assertEqual(host.brightness, 0)
+            self.assertFalse(host.dirty)
+            self.assertFalse(host.canUndo)
+            self.assertFalse(host.canRedo)
+            for width, height in ((320, 700), (1000, 700)):
+                window.resize(width, height)
+                QTest.qWait(100)
+            self.assertFalse(warnings, warnings)
+        finally:
+            window.close()
+            host.wait_for_photos()
+            engine.deleteLater()
+            QTest.qWait(30)

@@ -43,13 +43,16 @@ permissions:
 jobs:
   native-apps:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
         with:
           persist-credentials: false
       - name: Offline core contracts
         run: |
+          python3 -B -m compileall -q apps/native
+          python3 -B -m unittest discover -s apps/native/tests -p test_app_runtime.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_photo_history.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_files_open.py -v
@@ -95,9 +98,25 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
-      - name: Installed standalone task manager smoke
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+      - name: Installed base and photos smoke without PDF dependencies
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
-          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+          MALLOW_TEST_PDF=absent "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+      - name: Prepare optional PDF runtime
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check pypdfium2==5.8.0 Pillow==12.3.0
+      - name: PDF contracts and real Qt
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_pdf_*.py' -v
+      - name: Installed PDF and base apps smoke
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          MALLOW_TEST_PDF=present "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py

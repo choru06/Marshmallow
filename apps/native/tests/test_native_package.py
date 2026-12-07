@@ -38,6 +38,11 @@ class NativePackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_sources(self.root)
 
+    def test_missing_photo_runtime_rejected(self):
+        (self.root/'apps/native/photo_history.py').unlink()
+        with self.assertRaises(ValueError):
+            native_sources(self.root)
+
     def test_symlink_runtime_file(self):
         path = self.root/'apps/native/core.py'
         path.unlink()

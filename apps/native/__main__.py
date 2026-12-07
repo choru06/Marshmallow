@@ -21,7 +21,7 @@ def _main_locked(argv):
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files"))
+    parser.add_argument("app", choices=("calculator", "gallery", "notes", "processes", "files", "photos", "pdf"))
     parser.add_argument("--flavour", choices=FLAVOURS)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dark", action="store_true")
@@ -30,23 +30,33 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load supported app QML, check warnings and exit")
+    parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.photo_path is not None and options.app != "photos":
+        parser.error("사진 경로는 사진 앱 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "photos", "pdf"):
+        parser.error("--check-runtime은 작업 관리자, 사진, PDF 앱 전용입니다.")
     return _run(options)
 
 
 def _run(options):
     try:
         from PySide6.QtGui import QGuiApplication
-        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtQuickControls2 import QQuickStyle
         from .host import make_host, create_engine
     except ImportError as error:
         print("PySide6 Qt Quick 런타임을 확인하세요: " + str(error), file=sys.stderr)
         return 1
     from .core import shell_preferences
+    from .app_runtime import require_app_runtime
+
+    try:
+        require_app_runtime(options.app)
+    except ImportError as error:
+        print("선택한 앱의 런타임을 확인하세요: " + str(error), file=sys.stderr)
+        return 1
 
     QQuickStyle.setStyle("Basic")
     app = QGuiApplication([sys.argv[0]])
@@ -64,7 +74,11 @@ def _run(options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
-    host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    try:
+        host = make_host(options.app, ai_demo=options.ai_demo, **preferences)
+    except ImportError as error:
+        print("선택한 앱의 런타임을 확인하세요: " + str(error), file=sys.stderr)
+        return 1
     try:
         host.follow_shell(overrides=overrides)
         engine, url = create_engine(options.app, host)
@@ -74,6 +88,8 @@ def _run(options):
         engine.load(url)
         if not engine.rootObjects():
             return 1
+        if options.photo_path is not None:
+            host.openFile(QUrl.fromLocalFile(str(Path(options.photo_path).absolute())))
         if options.check_runtime:
             QTimer.singleShot(100, app.quit)
         result = app.exec()
@@ -91,6 +107,10 @@ def _run(options):
             host.wait_for_monitor()
         elif options.app == "files":
             host.wait_for_scan()
+        elif options.app == "photos":
+            host.wait_for_photos()
+        elif options.app == "pdf":
+            host.wait_for_pdf()
 
 
 if __name__ == "__main__":
