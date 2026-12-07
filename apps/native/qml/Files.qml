@@ -98,6 +98,7 @@ MallowWindow {
         confirmationText: qsTr("경로 복사")
         onAccepted: root.host.copyEntryPath(targetPath)
         onClosed: {
+            previewViewport.resetZoom()
             root.host.cancelPreview()
             if (root.visible) listing.forceActiveFocus()
         }
@@ -147,50 +148,126 @@ MallowWindow {
                 Accessible.description: qsTr("이미지 뒤의 배경을 체크무늬, 밝은색, 어두운색 순서로 바꿉니다.")
                 onClicked: previewDialog.imageBackgroundMode = (previewDialog.imageBackgroundMode + 1) % 3
             }
-            Item {
+            RowLayout {
+                visible: root.host.preview.kind === "image"
+                Layout.fillWidth: true
+                spacing: 4
+                MallowButton {
+                    objectName: "filesPreviewZoomOut"
+                    theme: root.theme
+                    text: "−"
+                    Accessible.name: qsTr("이미지 축소")
+                    enabled: previewImage.previewReady && previewViewport.zoom > 1
+                    onClicked: previewViewport.setZoom(previewViewport.zoom - 0.5)
+                }
+                MallowButton {
+                    objectName: "filesPreviewZoomFit"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("맞춤 %1%").arg(Math.round(previewViewport.zoom * 100))
+                    Accessible.name: qsTr("화면 맞춤 복원, 현재 맞춤 배율 %1%").arg(Math.round(previewViewport.zoom * 100))
+                    enabled: previewImage.previewReady
+                    onClicked: previewViewport.resetZoom()
+                }
+                MallowButton {
+                    objectName: "filesPreviewZoomIn"
+                    theme: root.theme
+                    text: "+"
+                    Accessible.name: qsTr("이미지 확대")
+                    enabled: previewImage.previewReady && previewViewport.zoom < 4
+                    onClicked: previewViewport.setZoom(previewViewport.zoom + 0.5)
+                }
+            }
+            Flickable {
+                id: previewViewport
+                objectName: "filesPreviewViewport"
                 visible: root.host.preview.kind === "image"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.minimumHeight: root.theme.target
                 clip: true
-                Rectangle {
-                    id: imageBackdrop
-                    objectName: "filesPreviewBackdrop"
-                    anchors.centerIn: parent
-                    width: previewImage.paintedWidth
-                    height: previewImage.paintedHeight
-                    visible: previewImage.previewReady
-                    color: previewDialog.imageBackgroundMode === 2 ? "#202124" : "#ffffff"
-                    Accessible.ignored: true
-                    Canvas {
-                        objectName: "filesPreviewCheckerboard"
-                        anchors.fill: parent
-                        visible: previewDialog.imageBackgroundMode === 0
-                        // Paint only the fitted image area, and only when its
-                        // geometry/visibility changes; no per-frame redraw.
-                        onWidthChanged: if (visible) requestPaint()
-                        onHeightChanged: if (visible) requestPaint()
-                        onVisibleChanged: if (visible) requestPaint()
-                        onAvailableChanged: if (available && visible) requestPaint()
-                        onPaint: {
-                            const ctx = getContext("2d")
-                            const tile = 12
-                            ctx.clearRect(0, 0, width, height)
-                            ctx.fillStyle = "#c9cbd0"
-                            for (let y = 0, row = 0; y < height; y += tile, ++row)
-                                for (let x = (row % 2) * tile; x < width; x += tile * 2)
-                                    ctx.fillRect(x, y, Math.min(tile, width - x), Math.min(tile, height - y))
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.AutoFlickDirection
+                property real zoom: 1
+                readonly property real imageRatio: previewImage.sourceSize.width > 0 && previewImage.sourceSize.height > 0
+                    ? previewImage.sourceSize.width / previewImage.sourceSize.height : 1
+                readonly property real fitWidth: previewImage.previewReady ? Math.max(0, Math.min(width, height * imageRatio)) : 0
+                readonly property real fitHeight: fitWidth / imageRatio
+                contentWidth: Math.max(width, fitWidth * zoom)
+                contentHeight: Math.max(height, fitHeight * zoom)
+                interactive: previewImage.previewReady && (contentWidth > width || contentHeight > height)
+                function setZoom(value) {
+                    const next = Math.max(1, Math.min(4, value))
+                    if (next === zoom || fitWidth <= 0 || fitHeight <= 0) return
+                    cancelFlick()
+                    // Preserve the image point at the viewport center.
+                    const oldW = fitWidth * zoom
+                    const oldH = fitHeight * zoom
+                    const u = (contentX + width / 2 - Math.max(0, (width - oldW) / 2)) / oldW
+                    const v = (contentY + height / 2 - Math.max(0, (height - oldH) / 2)) / oldH
+                    zoom = next
+                    const newW = fitWidth * next
+                    const newH = fitHeight * next
+                    contentX = Math.max(0, Math.min(Math.max(0, newW - width), u * newW - width / 2))
+                    contentY = Math.max(0, Math.min(Math.max(0, newH - height), v * newH - height / 2))
+                }
+                function resetZoom() {
+                    cancelFlick()
+                    zoom = 1
+                    contentX = 0
+                    contentY = 0
+                }
+                Item {
+                    id: imageSurface
+                    objectName: "filesPreviewSurface"
+                    width: previewViewport.fitWidth
+                    height: previewViewport.fitHeight
+                    x: Math.max(0, (previewViewport.width - width * scale) / 2)
+                    y: Math.max(0, (previewViewport.height - height * scale) / 2)
+                    transformOrigin: Item.TopLeft
+                    scale: previewViewport.zoom
+                    // Scale the existing image and fitted-size checkerboard
+                    // together; never allocate a zoom-sized Canvas or decode again.
+                    Rectangle {
+                        id: imageBackdrop
+                        objectName: "filesPreviewBackdrop"
+                        anchors.centerIn: parent
+                        width: previewImage.paintedWidth
+                        height: previewImage.paintedHeight
+                        visible: previewImage.previewReady
+                        color: previewDialog.imageBackgroundMode === 2 ? "#202124" : "#ffffff"
+                        Accessible.ignored: true
+                        Canvas {
+                            objectName: "filesPreviewCheckerboard"
+                            anchors.fill: parent
+                            visible: previewDialog.imageBackgroundMode === 0
+                            // Paint only the fitted image area, and only when its
+                            // geometry/visibility changes; no per-frame redraw.
+                            onWidthChanged: if (visible) requestPaint()
+                            onHeightChanged: if (visible) requestPaint()
+                            onVisibleChanged: if (visible) requestPaint()
+                            onAvailableChanged: if (available && visible) requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                const tile = 12
+                                ctx.clearRect(0, 0, width, height)
+                                ctx.fillStyle = "#c9cbd0"
+                                for (let y = 0, row = 0; y < height; y += tile, ++row)
+                                    for (let x = (row % 2) * tile; x < width; x += tile * 2)
+                                        ctx.fillRect(x, y, Math.min(tile, width - x), Math.min(tile, height - y))
+                            }
                         }
                     }
-                }
-                Image {
-                    id: previewImage
-                    objectName: "filesPreviewImage"
-                    readonly property bool previewReady: status === Image.Ready
-                    anchors.fill: parent
-                    fillMode: Image.PreserveAspectFit
-                    source: root.host.preview.source || ""
-                    cache: false
-                    Accessible.name: qsTr("이미지 미리보기")
+                    Image {
+                        id: previewImage
+                        objectName: "filesPreviewImage"
+                        readonly property bool previewReady: status === Image.Ready
+                        anchors.fill: parent
+                        fillMode: Image.PreserveAspectFit
+                        source: root.host.preview.source || ""
+                        cache: false
+                        Accessible.name: qsTr("이미지 미리보기")
+                    }
                 }
             }
             Item {
