@@ -17,6 +17,21 @@ class FavoriteFolderTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
+    def test_unmatched_scan_skips_sort_keys_and_unrequested_extension(self):
+        from unittest.mock import patch
+        import recent_files
+        for name in ('a.blend', 'b.txt', '한글.ＰＮＧ'):
+            (self.root / name).write_text('data')
+        with patch.object(recent_files, 'search_rank', return_value=None) as rank, \
+                patch.object(favorites.unicodedata, 'normalize', wraps=favorites.unicodedata.normalize) as normalize:
+            rows, limited, skipped = favorites.scan_folder(str(self.root), ['missing'], None, 10)
+        self.assertEqual((rows, limited, skipped), ([], False, 0))
+        self.assertEqual(rank.call_count, 3)
+        self.assertTrue(all(call.kwargs == {'allow_initials': False} for call in rank.call_args_list))
+        normalize.assert_not_called()
+        self.assertEqual(self.search('ext:png')['rows'], [
+            {'path': str(self.root / '한글.ＰＮＧ'), 'kind': 'file'}])
+
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
         folder.mkdir()
