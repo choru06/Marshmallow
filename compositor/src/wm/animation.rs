@@ -66,6 +66,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn independent_settle_slides_share_wall_clock_and_finish_together() {
+        let starts = [-1100, -3, 0, 17, 540];
+        let mut slides = starts.map(|start| ViewportSlide::new(start, 180));
+        for (start, slide) in starts.into_iter().zip(&slides) {
+            assert_eq!(slide.as_ref().map_or(0, ViewportSlide::offset), start);
+        }
+        for slide in slides.iter_mut().flatten() {
+            slide.advance(Duration::from_millis(90));
+        }
+        let middle = slides.map(|slide| slide.map_or(0, |slide| slide.offset()));
+        assert_eq!(middle, [-138, 0, 0, 2, 68]);
+        // No advancement during a grab; wall-clock time during the pause
+        // is not accumulated into the next advancement.
+        let frozen = slides;
+        assert_eq!(frozen.map(|slide| slide.map_or(0, |slide| slide.offset())), middle);
+        for slide in slides.iter_mut().flatten() {
+            slide.advance(Duration::from_millis(90));
+            assert!(slide.finished());
+            assert_eq!(slide.offset(), 0);
+        }
+        assert!(starts.into_iter().all(|start| ViewportSlide::new(start, 0).is_none()));
+    }
+
+    #[test]
     fn reorder_motion_retargets_continuously_and_respects_reduced_motion() {
         let mut motion = ReorderMotion::default();
         motion.retarget(-500, 180);

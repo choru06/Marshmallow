@@ -1157,6 +1157,7 @@ pub fn strip_settle_offsets(area: Rectangle<i32, Logical>, sides: &[SnapSide], v
     if sides.len() != visual_origins.len() { return None; }
     sides.iter().zip(visual_origins).map(|(&side, &origin)| {
         let rect = snap_rect(area, side, SizeLimits::default())?;
+        origin.checked_add(rect.size.w)?;
         origin.checked_sub(rect.loc.x)
     }).collect()
 }

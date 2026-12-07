@@ -774,8 +774,17 @@ impl State {
 
     pub(crate) fn advance_strip_reorder(&mut self) {
         let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
-        if !self.strip_reorder_valid(&drag) || !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+        if !self.strip_reorder_valid(&drag) {
             self.needs_redraw = true;
+            return;
+        }
+        if !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+            // A grab may vanish without a normal button release. Treat it
+            // as a cancellation only while the original layout is valid.
+            self.needs_redraw = true;
+            if let Some(origins) = drag.visual_origins() {
+                self.start_strip_settle(drag.windows, drag.sides, origins);
+            }
             return;
         }
         let now = std::time::Instant::now();
@@ -865,7 +874,11 @@ impl State {
     }
 
     fn strip_settle_valid(&self, settle: &StripSettle) -> bool {
-        !self.lock.is_locked() && !self.auto_layout_dirty && self.stack.strip_enabled()
+        // Focus alone may mark auto layout dirty while a client pointer
+        // grab is active. Preserve the displayed coordinates until the
+        // reflow can actually run; membership/geometry/hint changes still
+        // invalidate this snapshot immediately.
+        !self.lock.is_locked() && self.stack.strip_enabled()
             && self.stack.active_workspace() == settle.workspace && self.usable_area() == settle.area
             && !matches!(&self.focus, Some(FocusTarget::Layer(_) | FocusTarget::Lock(_)))
             && self.top_fullscreen_window().is_none()

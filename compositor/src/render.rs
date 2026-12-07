@@ -517,6 +517,43 @@ mod tests {
     }
 
     #[test]
+    fn strip_settle_clip_and_hit_coordinates_match_at_transient_positions() {
+        use crate::wm::geometry::{strip_settle_offsets, viewport_strip_plan, snap_rect, SizeLimits, ViewportClip, DEFAULT_VIEWPORT_WEIGHT};
+        use crate::wm::animation::ViewportSlide;
+        let area = Rectangle::new((-40, 20).into(), (1000, 600).into());
+        let limits = [SizeLimits::default(); 3];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 3], 1, 2, 0).unwrap();
+        let origins = [-200, 600, 810];
+        let offsets = strip_settle_offsets(area, &sides, &origins).unwrap();
+        for (index, &side) in sides.iter().enumerate() {
+            let base = snap_rect(area, side, limits[index]).unwrap();
+            let mut slide = ViewportSlide::new(offsets[index], 180);
+            assert_eq!(base.loc.x + slide.as_ref().map_or(0, ViewportSlide::offset), origins[index]);
+            for _ in 0..=12 {
+                let offset = slide.as_ref().map_or(0, ViewportSlide::offset);
+                let visual_x = base.loc.x + offset;
+                let clip = ViewportClip::for_side_at_offset(area, Some(side), offset);
+                for x in [-41, -40, 0, 200, 500, 959, 960] {
+                    let expected = x >= area.loc.x && x < area.loc.x + area.size.w
+                        && x >= visual_x && x < visual_x + base.size.w;
+                    assert_eq!(clip.allows_point((f64::from(x), 100.0).into()), expected);
+                }
+                if let ViewportClip::Cell(rect) = clip {
+                    for factor in [1.0, 1.25, 1.5, 2.0] {
+                        let scale = Scale::from(factor);
+                        let crop = preview_physical_rect(rect, scale);
+                        let physical_area = preview_physical_rect(area, scale);
+                        assert!(crop.loc.x >= physical_area.loc.x);
+                        assert!(crop.loc.x + crop.size.w <= physical_area.loc.x + physical_area.size.w);
+                    }
+                }
+                if let Some(active) = &mut slide { active.advance(Duration::from_millis(15)); }
+            }
+            assert_eq!(slide.as_ref().map_or(0, ViewportSlide::offset), 0);
+        }
+    }
+
+    #[test]
     fn strip_live_ghost_keeps_unclipped_origin_across_fractional_scales() {
         use crate::wm::geometry::{strip_drag_preview, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
         let area = Rectangle::new((-40, 20).into(), (1001, 601).into());
