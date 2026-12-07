@@ -19,6 +19,7 @@ class SetupTests(unittest.TestCase):
     def test_distro_parsing_is_data_only_and_rejects_duplicate_keys(self):
         self.assertEqual(parse_os_release('ID=ubuntu\nVERSION_ID="24.04"\nID_LIKE=debian\n'),
                          {"id": "ubuntu", "version": "24.04", "variant": ""})
+        self.assertEqual(parse_os_release('ID=debian\nVARIANT_ID=""\n')["id"], "debian")
         for raw in ('ID=ubuntu\nID=fedora', 'ID=$(touch /tmp/evil)', 'ID=ubuntu;evil'):
             self.assertEqual(parse_os_release(raw)["id"], "unknown")
 

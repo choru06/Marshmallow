@@ -187,6 +187,13 @@ MallowConfirmDialog {
                     MallowButton {
                         theme: dialog.theme
                         Layout.fillWidth: true
+                        enabled: !dialog.host.busy
+                        text: qsTr("환경 경로 복사")
+                        onClicked: dialog.host.copyPrefixPath(prefixCard.modelData.name)
+                    }
+                    MallowButton {
+                        theme: dialog.theme
+                        Layout.fillWidth: true
                         visible: prefixCard.modelData.state === "empty"
                         enabled: !dialog.host.busy
                         text: qsTr("초기화 계획 명령 복사")

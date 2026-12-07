@@ -39,6 +39,8 @@ class NativePackageTests(unittest.TestCase):
         self.assertIn('apps/native/compat_discovery.py', files)
         self.assertIn('apps/native/compat_launcher.py', files)
         self.assertIn('apps/native/compat_wine.py', files)
+        self.assertIn('apps/compat/setup.py', files)
+        self.assertIn('apps/native/qml/CompatSetupDialog.qml', files)
         self.assertIn('apps/native/qml/CompatDiscoveryDialog.qml', files)
         self.assertIn('apps/native/qml/extra.qml', files)
         self.assertIn('apps/native/README.ko.md', files)

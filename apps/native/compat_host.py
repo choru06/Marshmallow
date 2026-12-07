@@ -96,6 +96,12 @@ class CompatHost(AppHost):
             return manager.list(), result
         return self._submit("prefix-create", create)
 
+    @Slot(str, result=bool)
+    def copyPrefixPath(self, name):
+        if not any(row["name"] == name for row in self._prefixes.get("prefixes", [])):
+            return False
+        return self._submit("prefix-path", lambda: PrefixManager().detail(name))
+
     @Slot(str, str, result=bool)
     def copyPrefixHint(self, name, action):
         if self._closed or self.busy or action not in ("plan", "initialize"):
@@ -241,6 +247,9 @@ class CompatHost(AppHost):
             elif self._action == "prefixes":
                 self._prefixes = result
                 self._status = "Wine 관리 환경 구조를 조회했습니다."
+            elif self._action == "prefix-path":
+                QGuiApplication.clipboard().setText(result["path"])
+                self._status = "Wine 환경 절대 경로를 복사했습니다."
             elif self._action == "prefix-create":
                 self._prefixes, created = result
                 self._status = "빈 Wine 관리 환경을 만들었습니다: " + created["path"]

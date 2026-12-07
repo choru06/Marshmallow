@@ -70,6 +70,8 @@ def parse_os_release(text):
         # refuses escapes, expansions, shell syntax and compound values.
         if len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]:
             value = value[1:-1]
+        if not value and key != "ID":
+            continue
         if not FIELD.fullmatch(value):
             return dict(UNKNOWN)
         result[FIELDS[key]] = value.lower()

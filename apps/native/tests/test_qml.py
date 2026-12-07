@@ -80,6 +80,56 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_setup_diagnosis_and_prefix_guidance(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.setup import setup_report
+        from apps.compat.prefixes import PrefixManager
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manager = PrefixManager(root / "prefixes")
+            store = Catalog(root / "registry")
+            result = setup_report(distro={"id": "ubuntu", "version": "24.04", "variant": ""},
+                                  machine="x86_64", immutable=False,
+                                  lookup=lambda c: "/usr/bin/" + c if c in ("apt", "sudo") else None)
+            self.load("compat", compat_store=store)
+            self.window.resize(480, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.compat_host.setup_report", return_value=result), patch(
+                    "apps.native.compat_host.PrefixManager", return_value=manager), patch(
+                    "apps.compat.core.subprocess.run") as run, patch(
+                    "apps.compat.prefixes.os.geteuid", return_value=1000):
+                self.click("compatSetup")
+                settled()
+                self.assertEqual(self.host.setupInfo["distribution"]["id"], "ubuntu")
+                self.assertTrue(self.host.copyInstallHint("wine"))
+                self.assertEqual(self.app.clipboard().text(), "sudo apt install wine")
+                self.assertTrue(self.host.refreshPrefixes())
+                settled()
+                self.assertTrue(self.host.createPrefix("Creative"))
+                settled()
+                self.assertEqual(self.host.prefixInfo["prefixes"], [{"name": "Creative", "state": "empty"}])
+                self.assertTrue(self.host.copyPrefixPath("Creative"))
+                settled()
+                self.assertEqual(self.app.clipboard().text(), str(manager.root / "Creative"))
+                self.assertTrue(self.host.copyPrefixHint("Creative", "plan"))
+                self.assertTrue(self.app.clipboard().text().endswith("plan-init Creative"))
+                self.assertFalse(self.host.copyPrefixHint("Creative;sh", "initialize"))
+                self.assertFalse(self.host.copyInstallHint("dotnet"))
+                run.assert_not_called()
+                QTest.keyClick(self.window, Qt.Key.Key_Escape)
+                QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_app_launcher_opens_plan_without_invocation(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog
