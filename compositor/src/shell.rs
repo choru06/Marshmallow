@@ -707,8 +707,10 @@ impl State {
     /// Turning the mode off preserves current placements. Explicit manual
     /// layout or drag operations disable it to avoid fighting the user.
     pub fn disable_auto_layout(&mut self) {
+        let was_viewport = self.stack.viewport_enabled();
         self.stack.set_auto_layout(false);
         self.auto_layout_dirty = false;
+        if !was_viewport { return; }
         let workspace = self.stack.active_workspace();
         let parked: Vec<_> = self.stack.all_with_workspace()
             .filter(|(window, id)| *id == workspace && is_viewport_tile(window))
@@ -737,7 +739,9 @@ impl State {
             return;
         }
         if self.stack.auto_layout_enabled() {
+            let was_viewport = self.stack.viewport_enabled();
             self.disable_auto_layout();
+            if was_viewport { self.refresh_workspace_pointer(); }
         } else {
             self.stack.set_auto_layout(true);
             self.request_auto_layout();

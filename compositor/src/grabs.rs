@@ -333,6 +333,7 @@ impl State {
         // A delayed client move request must not remap a hidden window,
         // including one that was maximized before show-desktop.
         if self.lock.is_locked() || !self.stack.contains(&window)
+            || crate::shell::is_offscreen_tile(&window)
             || self.stack.is_minimized(&window)
             || self.space.element_location(&window).is_none()
             || window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))

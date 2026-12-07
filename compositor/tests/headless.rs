@@ -558,6 +558,77 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn viewport_parks_other_page_and_does_not_draw_oversized_buffers() {
+    let dir = std::env::temp_dir().join(format!("mm-viewport-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("viewport test dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("viewport.png");
+    fs::write(&config, "viewport_workspaces = [1]\n").expect("viewport config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_size(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("viewport configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("viewport buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let first = create_toplevel(&ac, &aq.handle(), "viewport red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut aq, &mut ac, "first viewport fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_size(&mut aq, &mut ac, &first, OUTPUT_SIZE, 0xff_ff_00_00);
+
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "viewport green");
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    let half = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    wait_until(&mut bq, &mut bc, "second viewport half", |c| c.toplevel_size == Some(half));
+    wait_until(&mut aq, &mut ac, "first viewport half", |c| c.toplevel_size == Some(half));
+    commit_size(&mut aq, &mut ac, &first, half, 0xff_ff_00_00);
+    // Deliberately keep a wider client buffer than its configured cell.
+    // If rendered while parked at x=-width/2, it would leak into page two.
+    commit_size(&mut bq, &mut bc, &second, OUTPUT_SIZE, 0xff_00_ff_00);
+
+    let (_c, mut cq, mut cc) = compositor.connect();
+    let third = create_toplevel(&cc, &cq.handle(), "viewport blue");
+    map_toplevel(&mut cq, &mut cc, &third, (300, 200), 0xff_00_00_ff);
+    wait_until(&mut cq, &mut cc, "third page fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+            && c.keyboard_focus.as_ref() == Some(&third.surface)
+    });
+    // A small buffer leaves room for the oversized parked buffer to leak.
+    commit_size(&mut cq, &mut cc, &third, (300, 200), 0xff_00_00_ff);
+    assert!(!path.exists(), "capture must follow the page change");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "viewport screenshot missing");
+        cq.roundtrip(&mut cc).expect("viewport roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(20, 20), [0, 0, 255, 255], "current page is blue");
+    assert_ne!(image.pixel(450, 400), [0, 255, 0, 255], "parked oversized green window leaked");
+    assert_ne!(image.pixel(450, 400), [255, 0, 0, 255], "parked red window leaked");
+
+    third.toplevel.set_minimized();
+    cq.roundtrip(&mut cc).expect("minimize third page");
+    wait_until(&mut bq, &mut bc, "focus returns to previous page", |c| {
+        c.keyboard_focus.as_ref() == Some(&second.surface)
+    });
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn dynamic_tiling_reflows_when_committed_client_size_hints_change() {
     fn acknowledge(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
         let (surface, serial) = client.xdg_configure.take().expect("tile configure");
