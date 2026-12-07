@@ -91,12 +91,11 @@ Scope {
         for (const note of Policy.expiredHistory(live, popups, historyLimit, NotificationUrgency.Critical, arrivalOrder))
             note.expire();
         // Expiry can synchronously change trackedNotifications; read again.
-        const remaining = server.trackedNotifications.values;
-        const nextArrived = Policy.retainedTimes(remaining, arrived);
-        const nextOrder = Policy.retainedTimes(remaining, arrivalOrder);
-        const nextRead = Policy.retainedTimes(list, readOrder);
+        const nextArrived = Policy.retainedTimes(server.trackedNotifications.values, arrived);
         if (nextArrived !== arrived) arrived = nextArrived;
+        const nextOrder = Policy.retainedTimes(server.trackedNotifications.values, arrivalOrder);
         if (nextOrder !== arrivalOrder) arrivalOrder = nextOrder;
+        const nextRead = Policy.retainedTimes(list, readOrder);
         if (nextRead !== readOrder) readOrder = nextRead;
     }
     function age(note, now) {
