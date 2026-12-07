@@ -5,6 +5,7 @@
 Outputs JSONL, without PIDs, command lines, file names or user paths.
 CPU is an interval estimate (100% = one fully occupied logical CPU).
 Summed RSS counts shared pages in each process; this is not unique memory.
+Optional PSS apportions shared pages using Linux smaps_rollup, not GPU memory.
 """
 import argparse
 import json
@@ -37,7 +38,23 @@ def read_stat(path):
         return None
 
 
-def process_tree(pid, proc=PROC, uid=None):
+def read_pss(path):
+    """Read only the aggregate Pss field; inaccessible or malformed is unknown."""
+    try:
+        with path.open("r", encoding="ascii", errors="replace") as handle:
+            for line in handle:
+                fields = line.split()
+                if fields and fields[0] == "Pss:":
+                    if (len(fields) == 3 and fields[1].isascii()
+                            and fields[1].isdecimal() and fields[2] == "kB"):
+                        return int(fields[1])
+                    return None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def process_tree(pid, proc=PROC, uid=None, *, include_pss=False):
     """Snapshot the target and currently visible descendants with the same UID."""
     uid = os.getuid() if uid is None else uid
     processes = {}
@@ -75,10 +92,13 @@ def process_tree(pid, proc=PROC, uid=None):
                 count = sum(1 for _ in handles)
         except OSError:
             count = None
+        pss = read_pss(entry / "smaps_rollup") if include_pss else None
         after = read_stat(entry / "stat")
         if after is None or after["start"] != record["start"]:
             continue
         selected[number] = {**after, "fds": count}
+        if include_pss:
+            selected[number]["pss_kib"] = pss
         pending.extend(by_parent.get(number, ()))
     return selected if pid in selected else {}
 
@@ -91,7 +111,7 @@ def sample(current, previous, elapsed, interval, page_size, clock_ticks):
             if old is not None and old["start"] == record["start"]:
                 ticks += max(0, record["ticks"] - old["ticks"])
     counts = [record["fds"] for record in current.values()]
-    return {
+    result = {
         "type": "sample",
         "elapsed_seconds": round(elapsed, 3),
         "processes": len(current),
@@ -101,6 +121,12 @@ def sample(current, previous, elapsed, interval, page_size, clock_ticks):
         "rss_mib": round(sum(record["rss_pages"] for record in current.values()) * page_size / 1048576, 3),
         "cpu_percent": None if previous is None or interval <= 0 else round(100 * ticks / clock_ticks / interval, 3),
     }
+    if any("pss_kib" in record for record in current.values()):
+        pss = [record.get("pss_kib") for record in current.values()]
+        result["pss_processes"] = sum(value is not None for value in pss)
+        result["pss_mib"] = (round(sum(pss) / 1024, 3)
+                             if all(value is not None for value in pss) else None)
+    return result
 
 
 def summarize(first, last, peak, samples, reason):
@@ -123,6 +149,7 @@ def collect(pid, duration, interval, emit, *, snapshot=process_tree, clock=time.
     start = clock()
     previous, last_at, identity = None, start, None
     first, last, peak, count = None, None, None, 0
+    pss_requested, pss_valid, pss_peak = False, 0, None
     reason = "completed"
     try:
         while True:
@@ -140,6 +167,12 @@ def collect(pid, duration, interval, emit, *, snapshot=process_tree, clock=time.
             first = last if first is None else first
             peak = last["rss_mib"] if peak is None else max(peak, last["rss_mib"])
             count += 1
+            if "pss_mib" in last:
+                pss_requested = True
+                value = last["pss_mib"]
+                if value is not None:
+                    pss_valid += 1
+                    pss_peak = value if pss_peak is None else max(pss_peak, value)
             emit(last)
             if now - start >= duration:
                 break
@@ -149,7 +182,16 @@ def collect(pid, duration, interval, emit, *, snapshot=process_tree, clock=time.
         reason = "interrupted"
     except OSError:
         reason = "sampling-error"
-    emit(summarize(first, last, peak, count, reason))
+    summary = summarize(first, last, peak, count, reason)
+    if pss_requested:
+        complete = reason == "completed" and count >= 2 and pss_valid == count
+        summary.update(pss_complete=complete, pss_valid_samples=pss_valid,
+                       pss_start_mib=first.get("pss_mib"),
+                       pss_end_mib=last.get("pss_mib"),
+                       pss_peak_mib=pss_peak if complete else None,
+                       pss_delta_mib=round(last["pss_mib"] - first["pss_mib"], 3)
+                       if complete else None)
+    emit(summary)
     return 0 if reason in ("completed", "interrupted") else 1
 
 
@@ -158,11 +200,14 @@ def main(argv=None):
     parser.add_argument("--pid", required=True, type=int, help="explicit PID of your running shell")
     parser.add_argument("--duration", type=int, default=3600, help="seconds (1–172800, default 3600)")
     parser.add_argument("--interval", type=int, default=30, help="seconds between samples (1–3600)")
+    parser.add_argument("--pss", action="store_true",
+                        help="also read smaps_rollup (more expensive; missing PSS is null)")
     args = parser.parse_args(argv)
     if args.pid < 1 or not 1 <= args.duration <= 172800 or not 1 <= args.interval <= 3600:
         parser.error("pid must be positive; duration 1–172800; interval 1–3600")
     return collect(args.pid, args.duration, args.interval,
-                   lambda record: print(json.dumps(record, separators=(",", ":")), flush=True))
+                   lambda record: print(json.dumps(record, separators=(",", ":")), flush=True),
+                   snapshot=lambda pid: process_tree(pid, include_pss=args.pss))
 
 
 if __name__ == "__main__":
