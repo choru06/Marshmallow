@@ -219,7 +219,7 @@ test('searches without a prefix suggest at most two settings', () => {
 test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
-    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle',
+    assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle', 'network-addresses': 'networkInfoToggle',
         bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
@@ -672,4 +672,13 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     assert.deepEqual(ids(logic.matches(two,'가나타','')),['whole','word']);
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
+});
+
+test('network address information is discoverable without a Wi-Fi capability', () => {
+    for (const query of ['IP 주소', 'ip address', 'IPv6', '유선 연결', '네트워크 정보']) {
+        const found = logic.settingMatches(query, {}).find(entry => entry.id === 'network-addresses');
+        assert.ok(found, query);
+        assert.equal(logic.settingFocusTarget(found), 'networkInfoToggle');
+        assert.equal(found.page, 'controls');
+    }
 });
