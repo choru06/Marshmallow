@@ -337,6 +337,89 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(100)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_zoom_pan_and_reset(self):
+        from PySide6.QtGui import QImage, QColor
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "texture.png"
+            image = QImage(800, 400, QImage.Format.Format_ARGB32)
+            image.fill(QColor(0, 0, 0, 0))
+            image.setPixelColor(40, 40, QColor(255, 255, 255))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            preview = self.item("filesPreviewImage")
+            viewport = self.item("filesPreviewViewport")
+            surface = self.item("filesPreviewSurface")
+            checker = self.item("filesPreviewCheckerboard")
+            for _ in range(100):
+                if preview.property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(preview.property("previewReady"))
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertFalse(viewport.property("interactive"))
+            source_url = preview.property("source")
+            self.assertFalse(self.item("filesPreviewZoomOut").property("enabled"))
+            self.click("filesPreviewZoomIn")
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            self.assertEqual(surface.property("scale"), 1.5)
+            for _ in range(5):
+                self.click("filesPreviewZoomIn")
+            self.assertEqual(viewport.property("zoom"), 4)
+            self.assertFalse(self.item("filesPreviewZoomIn").property("enabled"))
+            self.assertTrue(viewport.property("interactive"))
+            self.assertAlmostEqual(checker.width(), surface.width(), delta=1)
+            self.assertAlmostEqual(checker.height(), surface.height(), delta=1)
+            self.assertLess(checker.width(), viewport.property("contentWidth"))
+            # Drag inside the enlarged image; Flickable moves the image and
+            # the checkerboard together without changing the source.
+            before = viewport.property("contentX")
+            center = viewport.mapToScene(viewport.boundingRect().center())
+            pos = QPoint(round(center.x()), round(center.y()))
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, pos)
+            QTest.mouseMove(self.window, pos - QPoint(40, 0), 30)
+            QTest.mouseMove(self.window, pos - QPoint(90, 0), 30)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                               Qt.KeyboardModifier.NoModifier, pos - QPoint(90, 0))
+            QTest.qWait(100)
+            self.assertGreater(viewport.property("contentX"), before)
+            self.assertEqual(preview.property("source"), source_url)
+            self.assertFalse(self.host.previewBusy)
+            self.click("filesPreviewZoomFit")
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertEqual(viewport.property("contentX"), 0)
+            self.assertEqual(viewport.property("contentY"), 0)
+            self.click("filesPreviewZoomIn")
+            self.click("filesPreviewZoomIn")
+            self.click("filesPreviewZoomOut")
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(self.host.preview, {})
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
