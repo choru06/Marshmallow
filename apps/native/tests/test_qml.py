@@ -715,6 +715,45 @@ class QmlTests(unittest.TestCase):
             prepare.assert_not_called()
         self.assertEqual(self.warnings, [])
 
+    def test_process_view_cache_tracks_generation(self):
+        from unittest.mock import patch
+        from apps.native.process_host import select_processes, tree_rows
+        rows = [{"pid": 42, "name": "worker", "state": "S", "rssBytes": 8192,
+                 "cpuPercent": 1.0, "parentPid": 1, "threads": 1}]
+        identities = {42: dict(rows[0], uid=1000, startTicks=42, device=1, inode=42)}
+        self.load("processes", process_reader=lambda: {
+            "rows": rows, "identities": identities, "skipped": 0, "limited": False})
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.assertFalse(self.host.busy)
+        with patch("apps.native.process_host.select_processes", wraps=select_processes) as flat:
+            self.host.sortProcesses("pid")
+            first = self.host.rows
+            self.assertEqual(self.host.rows, first)
+            self.host.selectProcess(42, first[0]["selectionToken"])
+            self.assertEqual(flat.call_count, 1)
+            self.host.searchProcesses("missing")
+            self.assertEqual(self.host.rows, [])
+            self.assertEqual(flat.call_count, 2)
+            self.host.searchProcesses("")
+            self.assertEqual(self.host.rows[0]["pid"], 42)
+            self.assertEqual(flat.call_count, 3)
+        with patch("apps.native.process_host.tree_rows", wraps=tree_rows) as tree:
+            self.host.setTreeMode(True)
+            first = self.host.rows
+            self.assertEqual(self.host.rows, first)
+            self.assertEqual(tree.call_count, 1)
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertNotEqual(self.host.rows[0]["selectionToken"], first[0]["selectionToken"])
+            self.assertEqual(tree.call_count, 2)
+
     def test_process_name_pid_sort_and_exact_search(self):
         rows = [
             {"pid": 42, "name": "Zulu Render", "state": "S", "rssBytes": 8192,
