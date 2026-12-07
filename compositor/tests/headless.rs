@@ -558,6 +558,66 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn viewport_clips_oversized_current_page_buffer_to_its_assigned_cell() {
+    let dir = std::env::temp_dir().join(format!("mm-viewport-clip-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("clip dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("clip.png");
+    fs::write(&config, "viewport_workspaces = [1]\n").expect("viewport config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_size(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("viewport configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("clip buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let _bar = create_bar(&mut aq, &mut ac, BAR_HEIGHT, 0xff_00_00_ff);
+    aq.roundtrip(&mut ac).expect("bar roundtrip");
+    let first = create_toplevel(&ac, &aq.handle(), "oversized red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    let height = OUTPUT_SIZE.1 - BAR_HEIGHT as i32;
+    let fill = (OUTPUT_SIZE.0, height);
+    let half = (OUTPUT_SIZE.0 / 2, height);
+    wait_until(&mut aq, &mut ac, "first fill", |c| {
+        c.toplevel_size == Some(fill) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_size(&mut aq, &mut ac, &first, fill, 0xff_ff_00_00);
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "small green");
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut bq, &mut bc, "second half", |c| c.toplevel_size == Some(half));
+    wait_until(&mut aq, &mut ac, "first half", |c| c.toplevel_size == Some(half));
+    // Red deliberately ignores the configured half width. Green submits a
+    // small buffer, exposing the part of its cell that must remain clear.
+    commit_size(&mut aq, &mut ac, &first, fill, 0xff_ff_00_00);
+    commit_size(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    assert!(!path.exists(), "capture must follow both commits");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "clip screenshot missing");
+        bq.roundtrip(&mut bc).expect("clip roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(10, 10), [0, 0, 255, 255], "layer bar unaffected");
+    assert_eq!(image.pixel(half.0 as u32 - 1, BAR_HEIGHT + 20), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(half.0 as u32, BAR_HEIGHT + 20), [0, 255, 0, 255]);
+    assert_ne!(image.pixel(half.0 as u32, BAR_HEIGHT + 250), [255, 0, 0, 255], "red leaked across tile boundary");
+    assert_ne!(image.pixel(image.width - 10, image.height - 10), [255, 0, 0, 255], "red leaked into neighboring tile");
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn viewport_three_columns_reflow_without_reconfiguring_unchanged_parked_tiles() {
     let config = std::env::temp_dir().join(format!("mm-density-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::write(&config, "viewport_workspaces = [1]\nviewport_columns = 3\n").expect("write density config");

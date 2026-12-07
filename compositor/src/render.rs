@@ -15,7 +15,7 @@ use smithay::{
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
-                render_elements, AsRenderElements, Id, Kind, RenderElementStates,
+                render_elements, utils::CropRenderElement, AsRenderElements, Id, Kind, RenderElementStates,
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
         },
@@ -47,6 +47,7 @@ pub const LOCKED_COLOR: Color32F = Color32F::new(0.0, 0.0, 0.0, 1.0);
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
+    pub usable: Rectangle<i32, Logical>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
     /// The topmost window when it is fullscreen; drawn above the top layer.
@@ -72,6 +73,7 @@ impl Scene<'_> {
 render_elements! {
     pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
+    Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
 }
 
@@ -200,22 +202,37 @@ where
     elements
 }
 
-fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Vec<Element<R>>
+fn window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll,
     R::TextureId: Clone + Texture + 'static,
 {
-    if crate::shell::is_offscreen_tile(window) { return Vec::new(); }
-    let Some(location) = space.element_location(window) else {
+    use crate::wm::geometry::ViewportClip;
+    let clip = crate::shell::viewport_clip(window, scene.usable);
+    if clip == ViewportClip::Hidden { return Vec::new(); }
+    let Some(location) = scene.space.element_location(window) else {
         return Vec::new();
     };
     let render_location = location - window.geometry().loc;
-    window.render_elements::<Element<R>>(
+    let elements = window.render_elements::<Element<R>>(
         renderer,
         render_location.to_physical_precise_round(scale),
         scale,
         1.0,
-    )
+    );
+    match clip {
+        ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
+        ViewportClip::Hidden => Vec::new(),
+        ViewportClip::Cell(rect) => {
+            // Round shared boundaries, not the size separately. Crop all
+            // surface-tree elements (including subsurfaces and popups).
+            let crop = preview_physical_rect(rect, scale);
+            if crop.size.w <= 0 || crop.size.h <= 0 { return Vec::new(); }
+            elements.into_iter().filter_map(|element| {
+                CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
+            }).collect()
+        }
+    }
 }
 
 /// Render elements for the whole output, front (topmost) first.
@@ -250,7 +267,7 @@ where
     let output = scene.output;
     elements.extend(layer_elements(renderer, output, Layer::Overlay, scale).into_iter().map(SceneElement::Surface));
     if let Some(window) = scene.fullscreen {
-        elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+        elements.extend(window_elements(renderer, scene, window, scale));
     }
     elements.extend(layer_elements(renderer, output, Layer::Top, scale).into_iter().map(SceneElement::Surface));
     // Above normal windows, below shell overlays, top layers and fullscreen.
@@ -259,7 +276,7 @@ where
     }
     for window in scene.windows.iter().rev() {
         if Some(*window) != scene.fullscreen {
-            elements.extend(window_elements(renderer, scene.space, window, scale).into_iter().map(SceneElement::Surface));
+            elements.extend(window_elements(renderer, scene, window, scale));
         }
     }
     elements.extend(layer_elements(renderer, output, Layer::Bottom, scale).into_iter().map(SceneElement::Surface));

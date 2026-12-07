@@ -279,6 +279,39 @@ impl SnapSide {
     }
 }
 
+/// Authoritative clipping and hit-testing policy for a viewport tile. Normal
+/// floating and grid windows keep their existing unconstrained surface trees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportClip {
+    Unrestricted,
+    Hidden,
+    Cell(Rectangle<i32, Logical>),
+}
+
+impl ViewportClip {
+    pub fn for_side(usable: Rectangle<i32, Logical>, side: Option<SnapSide>) -> Self {
+        let Some(SnapSide::Viewport(cell)) = side else { return Self::Unrestricted; };
+        if cell.offscreen() { return Self::Hidden; }
+        // A committed size hint may be newer than the assigned placement.
+        // Clip to the assigned cell, not the client's hints or buffer.
+        snap_rect(usable, SnapSide::Viewport(cell), SizeLimits::default())
+            .map_or(Self::Hidden, Self::Cell)
+    }
+
+    pub fn allows_point(self, point: Point<f64, Logical>) -> bool {
+        match self {
+            Self::Unrestricted => true,
+            Self::Hidden => false,
+            Self::Cell(rect) => {
+                let x = f64::from(rect.loc.x);
+                let y = f64::from(rect.loc.y);
+                point.x >= x && point.x < x + f64::from(rect.size.w)
+                    && point.y >= y && point.y < y + f64::from(rect.size.h)
+            }
+        }
+    }
+}
+
 /// Keep the first floating geometry through any sequence of fixed placements.
 #[derive(Debug, Default)]
 pub struct PlacementMemory {
@@ -954,6 +987,35 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn viewport_clip_is_half_open_and_uses_assigned_cells_not_buffers() {
+        let area = rect(-40, 20, 1001, 701);
+        let limits = [SizeLimits::default(); 3];
+        let sides = viewport_plan(area, &limits, 0, 2).unwrap();
+        let left = ViewportClip::for_side(area, Some(sides[0]));
+        let right = ViewportClip::for_side(area, Some(sides[1]));
+        let hidden = ViewportClip::for_side(area, Some(sides[2]));
+        assert_eq!(left, ViewportClip::Cell(rect(-40, 20, 500, 701)));
+        assert_eq!(right, ViewportClip::Cell(rect(460, 20, 501, 701)));
+        assert_eq!(hidden, ViewportClip::Hidden);
+        for (point, l, r) in [
+            ((-40.0, 20.0), true, false),
+            ((459.999, 720.999), true, false),
+            ((460.0, 20.0), false, true),
+            ((961.0, 20.0), false, false),
+            ((0.0, 721.0), false, false),
+            ((0.0, 19.99), false, false),
+            ((f64::NAN, 30.0), false, false),
+        ] {
+            assert_eq!(left.allows_point(point.into()), l);
+            assert_eq!(right.allows_point(point.into()), r);
+            assert!(!hidden.allows_point(point.into()));
+        }
+        assert_eq!(ViewportClip::for_side(area, Some(SnapSide::Left)), ViewportClip::Unrestricted);
+        assert_eq!(ViewportClip::for_side(area, None), ViewportClip::Unrestricted);
+        assert_eq!(ViewportClip::for_side(rect(0, 0, 1, 1), Some(sides[0])), ViewportClip::Hidden);
     }
 
     #[test]

@@ -66,6 +66,7 @@ macro_rules! scene {
         Scene {
             output: &$state.output,
             space: &$state.space,
+            usable: $state.usable_area(),
             windows: $state.stack.visible_bottom_to_top().collect(),
             fullscreen: $fullscreen,
             lock: $state

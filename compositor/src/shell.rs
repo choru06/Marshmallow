@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, FocusDirection, MAX_VIEWPORT_COLUMNS, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_target, viewport_plan, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -65,6 +65,10 @@ fn is_viewport_tile(window: &Window) -> bool {
 pub(crate) fn is_offscreen_tile(window: &Window) -> bool {
     matches!(with_extra(window, |extra| extra.placement.side()),
         Some(SnapSide::Viewport(cell)) if cell.offscreen())
+}
+
+pub(crate) fn viewport_clip(window: &Window, usable: Rectangle<i32, Logical>) -> ViewportClip {
+    ViewportClip::for_side(usable, with_extra(window, |extra| extra.placement.side()))
 }
 
 fn title_and_app_id(window: &Window) -> (String, String) {
@@ -1174,8 +1178,9 @@ impl State {
                     )
                 })
         };
+        let usable = self.usable_area();
         let window_hit = |window: &Window| {
-            if is_offscreen_tile(window) { return None; }
+            if !viewport_clip(window, usable).allows_point(point) { return None; }
             let location = self.space.element_location(window)?;
             let render_location = location - window.geometry().loc;
             window
