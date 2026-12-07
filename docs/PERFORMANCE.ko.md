@@ -471,3 +471,28 @@ collect의 Path.is_file 직접 호출 2,008→0회. 12회 교차 실행 중앙�
 ```sh
 python3 -B tests/test_app_icons.py
 ```
+
+## 19차: 앱 카탈로그 변경의 보조 프로세스 실행 병합
+
+DesktopEntries.applicationsChanged는 패키지 설치 또는 데스크톱 파일 갱신
+중 여러 번 발생할 수 있다. 원본 아이콘의 기존 180ms debounce를 유지하고
+실험실 override 조회에도 독립적인 180ms debounce를 적용한다.
+초기 탐색은 즉시 실행하며 실험실의 명시적 아이콘/프로필 변경은 대기 중인
+override 타이머를 취소하고 즉시 요청한다. 실행 중 발생한 요청은 완료 후
+한 번 재조회하며, 오래된 완료 콜백이 이미 처리된 요청을 반복하지 않는다.
+두 스캔의 요청은 서로 독립적이며 기존 아이콘/프로필 JSON 및 경로 선택을
+변경하지 않는다.
+
+실제 QML 함수 추출 V8 검사에서 100개의 catalogue 변경을 한 burst로
+공급하면 debounce 만료 전 실행 0회, 만료 후 original/override 각 1회,
+실행 중 추가 100개 변경은 각 1회 후속 실행으로 통합되었다.
+명시적 갱신 및 오래된 완료 콜백도 검사했다. 이벤트 패턴에 따른 요청
+수 검증이며 실제 프로세스 시간/전체 콜드 스타트 측정은 아니다.
+초기 부하 감소가 아니라 설치/갱신 시 중복 실행 감소가 주목적이다.
+
+```sh
+python3 -B tests/shell_components.py --require-runtime --suite app_icon_refresh
+```
+
+18차 head 1f01c43의 GitHub Actions 7개는 모두 성공했다.
+새 커밋의 실제 Qt 회귀 검사 및 전체 100배 속도 목표는 별도 검증한다.
