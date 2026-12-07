@@ -36,6 +36,26 @@ class Approval:
                 "app_id": self.app_id}
 
 
+@dataclass(frozen=True)
+class PrefixApproval:
+    token: str
+    name: str
+    kind: str
+    plan: object
+    deadline: float
+
+    def public(self):
+        if self.kind == "bind":
+            path, _, folder, entries = self.plan
+            data = {"operation": "bind-engine", "prefix": path, "bin_dir": folder,
+                    "entrypoints": [p for p, directory, _ in entries if not directory],
+                    "verification": "entrypoint-identities-only"}
+        else:
+            data = self.plan.public()
+        return {"token": self.token, "name": display_name(self.name), "kind": self.kind,
+                "plan": json.dumps(data, ensure_ascii=True, indent=2)}
+
+
 class ManagerModel:
     def __init__(self, catalog=None, prefixes=None, *, discover=probe,
                  executor=execute, clock=time.monotonic):
@@ -92,7 +112,7 @@ class ManagerModel:
         # Compare the complete original Plan, including catalog/target/prefix
         # identities and engine binding. Core revalidates immediately before
         # invoking. Never silently rebuild and execute a changed plan.
-        if self.clock() >= approval.deadline:
+        if not isinstance(approval, Approval) or self.clock() >= approval.deadline:
             raise CompatError("실행 승인이 만료되었습니다.")
         current = self.catalog.plan(approval.app_id)
         if current != approval.plan:
@@ -100,6 +120,30 @@ class ManagerModel:
         if self.clock() >= approval.deadline:
             raise CompatError("실행 승인이 만료되었습니다.")
         return self.executor(approval.plan)
+
+    def prepare_prefix(self, name, kind, bin_dir=""):
+        if kind == "bind":
+            plan = self.prefixes.plan_bind(name, bin_dir)
+        elif kind == "init":
+            plan = self.prefixes.plan_init(name)
+        else:
+            raise CompatError("지원하지 않는 Wine 환경 작업입니다.")
+        return PrefixApproval(secrets.token_hex(16), name, kind, plan,
+                              self.clock() + APPROVAL_SECONDS)
+
+    def run_prefix(self, approval):
+        if not isinstance(approval, PrefixApproval) or self.clock() >= approval.deadline:
+            raise CompatError("Wine 환경 작업 승인이 만료되었거나 변경되었습니다.")
+        # The backend compares the exact snapshot again INSIDE the exclusive
+        # prefix lock. No replay of a changed environment or engine.
+        if approval.kind == "bind":
+            return self.prefixes.bind(approval.name, approval.plan[2], expected_plan=approval.plan)
+        if approval.kind == "init":
+            return self.prefixes.initialize(approval.name, expected_plan=approval.plan)
+        raise CompatError("지원하지 않는 Wine 환경 작업입니다.")
+
+    def create_prefix(self, name):
+        return self.prefixes.create(name)
 
     def register(self, name, engine, target, prefix):
         # Explicit GUI registration is not an invocation. Catalog enforces

@@ -12,6 +12,8 @@ MallowWindow {
     minimumWidth: 360
     readonly property var approval: host.approval
     property string selectedId: ""
+    property string selectedPrefix: ""
+    readonly property bool prefixApproval: approval.kind === "bind" || approval.kind === "init"
     property int page: 0
 
     Component.onCompleted: {
@@ -30,6 +32,7 @@ MallowWindow {
             prefixPath.clear()
             root.page = 0
         }
+        function onPrefixCreated() { newPrefix.clear() }
         function onChanged() {
             if (!root.approval.token && launchDialog.visible)
                 launchDialog.close()
@@ -42,14 +45,16 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width - 24)
-        title: qsTr("등록 앱 실행 승인")
+        title: root.prefixApproval ? qsTr("Wine 환경 작업 승인") : qsTr("등록 앱 실행 승인")
         message: (root.approval.name || "") + "\n"
-                 + qsTr("미리보기에서 확인한 실행 계획을 사용합니다. 신뢰하는 프로그램만 실행하세요. 실행 환경은 보안 샌드박스가 아닙니다.")
-        confirmationText: qsTr("실행")
+                 + (root.prefixApproval ? qsTr("미리보기의 환경 및 엔진을 확인하세요. 연결은 되돌릴 수 없으며 초기화는 Wine을 실행합니다. 신뢰하는 엔진만 사용하세요.")
+                    : qsTr("미리보기에서 확인한 실행 계획을 사용합니다. 신뢰하는 프로그램만 실행하세요. 실행 환경은 보안 샌드박스가 아닙니다."))
+        confirmationText: root.prefixApproval ? qsTr("작업 승인") : qsTr("실행")
         onAccepted: {
-            if (root.active && root.visible && root.approval.token)
-                root.host.approveLaunch(root.approval.token)
-            else root.host.cancelApproval()
+            if (root.active && root.visible && root.approval.token) {
+                if (root.prefixApproval) root.host.approvePrefix(root.approval.token)
+                else root.host.approveLaunch(root.approval.token)
+            } else root.host.cancelApproval()
         }
         onRejected: root.host.cancelApproval()
     }
@@ -146,14 +151,14 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
-                    visible: !!root.approval.token
+                    visible: !!root.approval.token && !root.prefixApproval
                     heading: true
                     text: qsTr("실행 계획 — 아직 실행되지 않았습니다.")
                 }
                 ScrollView {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 190
-                    visible: !!root.approval.token
+                    visible: !!root.approval.token && !root.prefixApproval
                     clip: true
                     TextArea {
                         text: root.approval.plan || ""
@@ -166,7 +171,7 @@ MallowWindow {
                     }
                 }
                 RowLayout {
-                    visible: !!root.approval.token
+                    visible: !!root.approval.token && !root.prefixApproval
                     Layout.fillWidth: true
                     MallowButton {
                         theme: root.theme
@@ -247,31 +252,132 @@ MallowWindow {
                     MallowLabel {
                         theme: root.theme
                         Layout.fillWidth: true
-                        text: qsTr("등록 후 목록을 갱신합니다. Wine 환경 초기화·엔진 연결은 기존 CLI를 사용합니다.")
+                        text: qsTr("등록 후 목록을 갱신합니다. Wine 환경은 Wine 환경 탭에서 생성·연결·초기화할 수 있습니다.")
                     }
                 }
             }
 
-            ListView {
-                id: prefixList
-                clip: true
-                spacing: 8
-                model: root.host.prefixes
-                reuseItems: true
-                ScrollBar.vertical: ScrollBar {}
-                delegate: MallowLabel {
-                    required property var modelData
+            ColumnLayout {
+                spacing: 6
+                MallowLabel {
                     theme: root.theme
-                    width: prefixList.width - 12
-                    padding: 8
-                    text: modelData.name + " · " + (modelData.state === "layout-present" ? qsTr("구조 확인")
-                           : modelData.state === "empty" ? qsTr("비어 있음") : qsTr("미확인/부분 초기화"))
+                    Layout.fillWidth: true
+                    text: qsTr("빈 환경을 만들고 선택하세요. 기존 환경은 덮어쓰지 않습니다.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowField {
+                        id: newPrefix
+                        objectName: "compatNewPrefix"
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        maximumLength: 64
+                        placeholderText: qsTr("새 환경 이름 (영문/숫자)")
+                        Accessible.name: placeholderText
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        text: qsTr("생성")
+                        enabled: !root.host.busy && !newPrefix.inputMethodComposing
+                                 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(newPrefix.text)
+                        onClicked: root.host.createPrefix(newPrefix.text)
+                    }
+                }
+                ListView {
+                    id: prefixList
+                    objectName: "compatPrefixList"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    spacing: 6
+                    model: root.host.prefixes
+                    reuseItems: true
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: MallowButton {
+                        required property var modelData
+                        theme: root.theme
+                        width: prefixList.width - 12
+                        primary: root.selectedPrefix === modelData.name
+                        enabled: !root.host.busy && modelData.state === "empty"
+                        text: modelData.name + " · " + (modelData.state === "layout-present" ? qsTr("구조 확인")
+                               : modelData.state === "empty" ? qsTr("비어 있음") : qsTr("미확인/부분 초기화"))
+                        onClicked: {
+                            root.host.cancelApproval()
+                            root.selectedPrefix = modelData.name
+                        }
+                    }
+                    MallowLabel {
+                        anchors.centerIn: parent
+                        theme: root.theme
+                        visible: prefixList.count === 0
+                        text: qsTr("관리 Wine 환경이 없습니다.")
+                    }
                 }
                 MallowLabel {
-                    anchors.centerIn: parent
                     theme: root.theme
-                    visible: prefixList.count === 0
-                    text: qsTr("관리 Wine 환경이 없습니다.")
+                    Layout.fillWidth: true
+                    text: root.selectedPrefix ? qsTr("선택: ") + root.selectedPrefix : qsTr("빈 환경을 선택하세요.")
+                }
+                MallowField {
+                    id: engineBin
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    maximumLength: 4096
+                    placeholderText: qsTr("설치된 Wine bin 절대 경로 (선택)")
+                    Accessible.name: placeholderText
+                    onTextEdited: root.host.cancelApproval()
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: width >= 480 ? 2 : 1
+                    MallowButton {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("엔진 연결 계획")
+                        enabled: !root.host.busy && !!root.selectedPrefix && engineBin.text.startsWith("/")
+                                 && !engineBin.inputMethodComposing
+                        onClicked: root.host.preparePrefix(root.selectedPrefix, "bind", engineBin.text)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("초기화 계획")
+                        enabled: !root.host.busy && !!root.selectedPrefix && !engineBin.inputMethodComposing
+                        onClicked: root.host.preparePrefix(root.selectedPrefix, "init", "")
+                    }
+                }
+                ScrollView {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 150
+                    visible: root.prefixApproval
+                    clip: true
+                    TextArea {
+                        text: root.prefixApproval ? root.approval.plan : ""
+                        readOnly: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.WrapAnywhere
+                        color: root.theme.ink
+                        selectByMouse: true
+                        Accessible.name: qsTr("Wine 환경 작업 계획 원문")
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    visible: root.prefixApproval
+                    MallowButton {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("취소")
+                        onClicked: root.host.cancelApproval()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        primary: true
+                        text: qsTr("계획 확인 및 승인")
+                        enabled: !root.host.busy && root.prefixApproval
+                        onClicked: launchDialog.open()
+                    }
                 }
             }
 

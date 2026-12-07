@@ -102,6 +102,38 @@ class GuiHostTests(unittest.TestCase):
         self.assertIn("4", self.host.status)
         self.assertTrue(self.host.requestClose())
 
+    def test_prefix_approval_dispatched_and_single_use(self):
+        self.prefixes.list.return_value = {"prefixes": [{"name": "work", "state": "empty"}], "invalid_count": 0}
+        self.prefixes.plan_init.return_value = Plan("wine", "initialize-prefix", ("/wineboot", "--init"))
+        self.prefixes.initialize.return_value = {"returncode": 0, "state": "layout-present"}
+        self.refresh()
+        self.host.preparePrefix("work", "init", "")
+        self.until(lambda: not self.host.busy)
+        token = self.host.approval["token"]
+        self.prefixes.initialize.assert_not_called()
+        self.host.approvePrefix(token)
+        self.until(lambda: not self.host.busy)
+        self.prefixes.initialize.assert_called_once_with("work", expected_plan=self.prefixes.plan_init.return_value)
+        self.host.approvePrefix(token)
+        self.prefixes.initialize.assert_called_once()
+        self.executor.assert_not_called()
+
+    def test_prefix_approval_wrong_slot_and_cancel(self):
+        self.prefixes.list.return_value = {"prefixes": [{"name": "work", "state": "empty"}], "invalid_count": 0}
+        self.prefixes.plan_init.return_value = Plan("wine", "initialize-prefix", ("/wineboot", "--init"))
+        self.refresh()
+        self.host.preparePrefix("work", "init", "")
+        self.until(lambda: not self.host.busy)
+        self.host.approveLaunch(self.host.approval["token"])
+        self.assertFalse(self.host.approval)
+        self.host.preparePrefix("work", "init", "")
+        self.until(lambda: not self.host.busy)
+        token = self.host.approval["token"]
+        self.host.setActive(False)
+        self.host.approvePrefix(token)
+        self.prefixes.initialize.assert_not_called()
+        self.executor.assert_not_called()
+
     def test_successful_registration_not_replayed_after_refresh_error(self):
         self.refresh()
         self.store.list.side_effect = OSError("unavailable")

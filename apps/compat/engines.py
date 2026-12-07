@@ -143,13 +143,15 @@ def read_binding(root_fd, root, name, prefix_path, prefix_fd):
         raise CompatError("Wine 엔진 연결 정보를 읽을 수 없습니다.") from exc
 
 
-def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir):
+def publish_binding(root_fd, root, name, prefix_path, prefix_fd, bin_dir, *, expected_plan=None):
     if marker_present(prefix_fd) or read_binding(root_fd, root, name, prefix_path, prefix_fd) is not None:
         raise CompatError("Wine 엔진이 이미 연결되었거나 연결 정보가 손상되었습니다.")
     folder, entries = capture_bundle(bin_dir)
     prefix_fp = optional_fingerprint(prefix_path, True)
     if prefix_fp is None:
         raise CompatError("Wine 환경 식별 정보를 확인하지 못했습니다.")
+    if expected_plan is not None and (prefix_path, prefix_fp, folder, entries) != expected_plan:
+        raise CompatError("Wine 엔진 연결 계획이 변경되었습니다. 다시 확인해 주세요.")
     record = {"version": 1, "prefix": list(prefix_fp), "bundle": folder,
               "identities": [[p, d, list(fp)] for p, d, fp in entries]}
     raw = json.dumps(record, ensure_ascii=False).encode("utf-8")
