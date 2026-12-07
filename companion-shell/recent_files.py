@@ -17,6 +17,9 @@ MAX_BYTES = 2 * 1024 * 1024
 LIMIT = 20
 UNSAFE_SUFFIXES = {'.desktop', '.appimage', '.sh', '.bash', '.zsh', '.fish', '.run', '.exe', '.bat', '.cmd', '.com', '.msi', '.lnk', '.url', '.service', '.py', '.pl', '.jar'}
 PRIVATE = '{http://www.freedesktop.org/standards/desktop-bookmarks}private'
+URI_CONTROLS = re.compile(r'[\x00-\x1f]')
+PATH_CONTROLS = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+BAD_PERCENT = re.compile(r'%(?![0-9a-fA-F]{2})')
 
 
 class RecentError(ValueError):
@@ -31,15 +34,15 @@ def database(env):
 
 def local_path(uri):
     try:
-        if not isinstance(uri, str) or len(uri) > 8192 or any(ord(c) < 32 for c in uri):
+        if not isinstance(uri, str) or len(uri) > 8192 or URI_CONTROLS.search(uri):
             return None
         parts = urlsplit(uri)
         if parts.scheme != 'file' or parts.netloc not in ('', 'localhost') or parts.query or parts.fragment:
             return None
-        if re.search(r'%(?![0-9a-fA-F]{2})', parts.path):
+        if BAD_PERCENT.search(parts.path):
             return None
         decoded = unquote(parts.path, errors='strict')
-        if any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in decoded):
+        if PATH_CONTROLS.search(decoded):
             return None
         path = Path(decoded)
         if not path.is_absolute() or '..' in path.parts or decoded.startswith('//'):
