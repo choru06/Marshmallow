@@ -2406,6 +2406,53 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
         self.assertFalse(self.warnings, self.warnings)
 
+    def assert_selection_palette(self, control):
+        theme = self.host.theme
+        minimum = 7 if theme["highContrast"] else 4.5
+        background = control.property("selectionColor").name()
+        foreground = control.property("selectedTextColor").name()
+        self.assertEqual(background.upper(), theme["accent"].upper())
+        self.assertEqual(foreground.upper(), theme["onAccent"].upper())
+        self.assertGreaterEqual(contrast(background, theme["view"]), minimum)
+        self.assertGreaterEqual(contrast(foreground, background), minimum)
+
+    def test_field_selection_visible_across_live_themes(self):
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                QTest.qWait(30)
+                self.assert_selection_palette(field)
+                self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.host._appearance_settings.update(highContrast=True, colorMode="custom",
+                                              customAccent="#888888", customTint="#777777")
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        QTest.qWait(30)
+        self.assertTrue(self.host.theme["highContrast"])
+        self.assert_selection_palette(field)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_note_body_selection_visible_in_high_contrast(self):
+        self.load("notes", appearance_settings={"highContrast": True})
+        self.click("newNote")
+        body = self.item("noteBody")
+        body.setProperty("text", "한글 메모")
+        body.forceActiveFocus()
+        self.shortcut(Qt.Key.Key_A)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.assertTrue(self.host.selectTheme("Cream", True, 16, True))
+        QTest.qWait(30)
+        self.assert_selection_palette(body)
+        self.assertEqual(body.property("selectedText"), "한글 메모")
+        self.click("discardNote")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_gallery(self):
         self.load("gallery")
         self.click("paletteMint")
