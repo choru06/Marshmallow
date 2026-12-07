@@ -40,6 +40,19 @@ fn consume_discarded<T: PartialEq>(discarded: &mut Vec<T>, id: T, pressed: bool)
     !pressed
 }
 
+/// Number shortcuts are intentionally exact: other desktop/app chords
+/// must not become an Overview move merely because Shift is also held.
+fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) -> Option<Action> {
+    if !(1..=crate::wm::stack::WORKSPACE_COUNT).contains(&workspace) || modifiers.alt || modifiers.logo {
+        return None;
+    }
+    match (searching, modifiers.ctrl, modifiers.shift) {
+        (false, false, false) => Some(Action::OverviewWorkspace(workspace)),
+        (false, false, true) | (true, true, true) => Some(Action::OverviewMove(workspace)),
+        _ => None,
+    }
+}
+
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.validate_overview();
@@ -205,33 +218,39 @@ impl State {
                 use smithay::input::keyboard::xkb;
                 let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
                 let searching = state.overview.as_ref().is_some_and(|view| view.search.is_some());
+                let chord = Modifiers::from(modifiers);
+                let bare = chord == Modifiers::default();
+                let ctrl_only = chord == Modifiers { ctrl: true, ..Modifiers::default() };
+                let shift_only = chord == Modifiers { shift: true, ..Modifiers::default() };
+                let workspace_action = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter()
+                    .position(|key| has(key))
+                    .and_then(|number| overview_number_action(searching, chord, number as u8 + 1));
                 let action = if binding.is_some_and(|b| b.action == Action::Quit || b.action == Action::ToggleOverview) {
                     binding.map(|b| b.action.clone())
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
-                } else if modifiers.ctrl && !modifiers.alt && !modifiers.logo && !modifiers.shift && has("m") {
+                } else if ctrl_only && has("m") {
                     Some(Action::OverviewManage(Manage::ToggleMinimized))
-                } else if modifiers.ctrl && !modifiers.alt && !modifiers.logo && !modifiers.shift && has("q") {
+                } else if ctrl_only && has("q") {
                     Some(Action::OverviewManage(Manage::Close))
-                } else if modifiers.ctrl && has("f") {
+                } else if ctrl_only && has("f") {
                     Some(Action::OverviewSearch)
-                } else if searching && has("BackSpace") {
-                    Some(Action::OverviewSearchEdit(if modifiers.ctrl { crate::overview::SearchEdit::Clear } else { crate::overview::SearchEdit::Backspace }))
-                } else if !searching && has("slash") && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                } else if searching && (bare || ctrl_only) && has("BackSpace") {
+                    Some(Action::OverviewSearchEdit(if ctrl_only { crate::overview::SearchEdit::Clear } else { crate::overview::SearchEdit::Backspace }))
+                } else if !searching && bare && has("slash") {
                     Some(Action::OverviewSearch)
-                } else if let Some(workspace) = (!searching || (modifiers.ctrl && modifiers.shift)).then(|| ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key))).flatten() {
-                    Some(if modifiers.shift { Action::OverviewMove(workspace as u8 + 1) }
-                        else { Action::OverviewWorkspace(workspace as u8 + 1) })
-                } else if has("Return") || has("KP_Enter") {
+                } else if workspace_action.is_some() {
+                    workspace_action
+                } else if bare && (has("Return") || has("KP_Enter")) {
                     Some(Action::OverviewConfirm)
-                } else if has("Tab") || has("ISO_Left_Tab") {
-                    Some(Action::OverviewStep { reverse: modifiers.shift, page: false })
+                } else if (bare || shift_only) && (has("Tab") || has("ISO_Left_Tab")) {
+                    Some(Action::OverviewStep { reverse: shift_only, page: false })
                 } else if let Some((_, direction)) = [
                     ("Left", crate::overview::Direction::Left), ("Right", crate::overview::Direction::Right),
                     ("Up", crate::overview::Direction::Up), ("Down", crate::overview::Direction::Down),
-                ].into_iter().find(|(key, _)| has(key)) {
+                ].into_iter().find(|(key, _)| bare && has(key)) {
                     Some(Action::OverviewDirection(direction))
-                } else if has("Page_Up") || has("Page_Down") {
+                } else if bare && (has("Page_Up") || has("Page_Down")) {
                     Some(Action::OverviewStep { reverse: has("Page_Up"), page: true })
                 } else if ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name)) {
                     return FilterResult::Forward;
@@ -241,6 +260,12 @@ impl State {
                             .map(|ch| Action::OverviewSearchEdit(crate::overview::SearchEdit::Insert(ch)))
                     } else { None }
                 };
+                // Unrecognized chords must not leave an armed close behind.
+                // Modifier-only presses remain forwarded above, allowing the
+                // intentional second Ctrl+Q after releasing Ctrl.
+                if action.is_none() && state.overview.as_mut().is_some_and(|view| view.disarm_close()) {
+                    state.needs_redraw = true;
+                }
                 state.suppressed_keys.push(keycode);
                 return FilterResult::Intercept(action);
             }
@@ -529,7 +554,29 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::consume_discarded;
+    use super::{consume_discarded, overview_number_action, Action, Modifiers};
+
+    #[test]
+    fn overview_number_shortcuts_match_only_documented_chords() {
+        for searching in [false, true] {
+            for mask in 0..16 {
+                let mods = Modifiers {
+                    shift: mask & 1 != 0, ctrl: mask & 2 != 0,
+                    alt: mask & 4 != 0, logo: mask & 8 != 0,
+                };
+                for workspace in 1..=9 {
+                    let expected = match (searching, mask) {
+                        (false, 0) => Some(Action::OverviewWorkspace(workspace)),
+                        (false, 1) | (true, 3) => Some(Action::OverviewMove(workspace)),
+                        _ => None,
+                    };
+                    assert_eq!(overview_number_action(searching, mods, workspace), expected);
+                }
+            }
+        }
+        assert_eq!(overview_number_action(false, Modifiers::default(), 0), None);
+        assert_eq!(overview_number_action(false, Modifiers::default(), 10), None);
+    }
 
     #[test]
     fn host_reset_only_filters_releases_of_explicitly_reset_keys() {

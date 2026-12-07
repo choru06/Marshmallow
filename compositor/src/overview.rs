@@ -558,8 +558,12 @@ fn card_center(rect: &Rectangle<i32, Logical>) -> (i64, i64) {
 /// keyboard and arrow controls remain available for sub-pixel segments.
 fn progress_page(rect: Rectangle<i32, Logical>, pages: usize, point: Point<f64, Logical>) -> Option<usize> {
     if pages < 2 || rect.size.w <= 0 || rect.size.h <= 0 || !contains(rect, point) { return None; }
-    let fraction = (point.x - f64::from(rect.loc.x)) / f64::from(rect.size.w);
-    Some(((fraction * pages as f64).floor() as usize).min(pages - 1))
+    // Match the rendered integer boundaries floor(width * page / pages).
+    // Inverting those boundaries gives the last page whose start is at
+    // or before this logical pixel, with no floating-point page arithmetic.
+    let pixel = (point.x - f64::from(rect.loc.x)).floor() as u128;
+    let page = ((pixel + 1) * pages as u128 - 1) / rect.size.w as u128;
+    Some((page as usize).min(pages - 1))
 }
 
 /// The selected segment, never zero-width even when pages outnumber pixels.
@@ -1562,6 +1566,30 @@ mod tests {
         assert!(view.matches(1, snapshot.iter().map(|e| (&e.window, e.workspace, e.minimized))));
         assert!(!view.browse(10));
         assert_eq!(view.entries, snapshot);
+    }
+
+    #[test]
+    fn page_hit_matches_every_rendered_pixel_at_uneven_boundaries() {
+        for width in 1..=128 {
+            let track = Rectangle::new((-37, 9).into(), (width, 4).into());
+            for pages in 2..=width as usize {
+                let mut previous_end = track.loc.x;
+                for page in 0..pages {
+                    let segment = progress_segment(track, pages, page).unwrap();
+                    assert_eq!(segment.loc.x, previous_end);
+                    previous_end = segment.loc.x + segment.size.w;
+                    for x in segment.loc.x..previous_end {
+                        assert_eq!(progress_page(track, pages, (f64::from(x), 10.0).into()), Some(page));
+                        assert_eq!(progress_page(track, pages, (f64::from(x) + 0.99, 10.0).into()), Some(page));
+                    }
+                }
+                assert_eq!(previous_end, track.loc.x + width);
+            }
+        }
+        let tiny = Rectangle::new((-1, 0).into(), (1, 4).into());
+        assert_eq!(progress_page(tiny, usize::MAX, (-0.5, 2.0).into()), Some(usize::MAX - 1));
+        assert_eq!(progress_page(tiny, 2, (0.0, 2.0).into()), None);
+        assert_eq!(progress_page(tiny, 2, (f64::NAN, 2.0).into()), None);
     }
 
     #[test]

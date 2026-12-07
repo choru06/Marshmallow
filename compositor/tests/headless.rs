@@ -773,6 +773,14 @@ fn nested_overview_search_and_workspace_move() {
     assert!(second_frame.wrapping_sub(first_frame) >= 1000, "hidden client bypassed throttle");
     assert!(client.keyboard_focus.is_none());
 
+    // Unrelated modified keys cannot activate or move the result.
+    // Ctrl+Shift+3 is the only valid number move chord during search.
+    xdo(&["key", "alt+shift+3", "ctrl+alt+shift+3", "alt+Return", "ctrl+Return"]);
+    queue.roundtrip(&mut client).expect("ignored modified overview chords");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
     // Move the search result while browsing across workspaces. Verify the
     // compositor's actual protocol membership, not just its pure model.
     xdo(&["key", "ctrl+shift+3"]);
@@ -1041,6 +1049,10 @@ fn nested_overview_multiple_pages() {
     xdo(&["key", "Super_L+Tab"]);
     wait_until(&mut queue, &mut client, "eight-window overview", |c| c.keyboard_focus.is_none());
     client.keyboard_enters.clear();
+    xdo(&["key", "alt+shift+3", "ctrl+shift+3", "ctrl+Return"]);
+    queue.roundtrip(&mut client).expect("ignored modified gallery chords");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
     xdo(&["mousemove", "--window", id, "1000", "726"]);
     xdo(&["click", "1"]);
     thread::sleep(Duration::from_millis(100));
