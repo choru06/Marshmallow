@@ -10,6 +10,7 @@ from .inspect import inspect_file
 from .catalog import Catalog
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
+from .recipes import DEBUG, GRAPHICS, HUD
 
 
 def main(argv=None):
@@ -39,6 +40,14 @@ def main(argv=None):
     add.add_argument("engine", choices=["auto", *RUNTIMES])
     add.add_argument("target")
     add.add_argument("--prefix")
+    catalog_sub.add_parser("recipe", help="show saved Wine recipe and revision").add_argument("app_id")
+    configure = catalog_sub.add_parser("configure", help="replace a Wine recipe explicitly")
+    configure.add_argument("app_id")
+    configure.add_argument("--revision", required=True)
+    configure.add_argument("--graphics", choices=GRAPHICS, default="default")
+    configure.add_argument("--debug", choices=DEBUG, default="default")
+    configure.add_argument("--hud", choices=HUD, default="default")
+    configure.add_argument("--dxvk-fps", type=int, default=0)
     for action in ("plan", "run", "remove"):
         catalog_sub.add_parser(action).add_argument("app_id")
     for action in ("plan", "run"):
@@ -90,6 +99,12 @@ def main(argv=None):
                 result = store.add(args.name, args.engine, args.target, args.prefix)
             elif action == "remove":
                 result = store.remove(args.app_id)
+            elif action == "recipe":
+                result = store.recipe(args.app_id)
+            elif action == "configure":
+                result = store.configure(args.app_id, args.revision, {
+                    "graphics": args.graphics, "debug": args.debug,
+                    "hud": args.hud, "dxvk_fps": args.dxvk_fps})
             else:
                 plan = store.plan(args.app_id)
                 if action == "run":
