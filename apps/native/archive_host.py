@@ -167,6 +167,8 @@ class ArchiveHost(AppHost):
             self._message('중단 요청… 이미 공개된 결과는 유지됩니다.')
 
     def _finish(self):
+        if self._future is None:
+            return
         if not self._future.done():
             self.archiveChanged.emit()
             return

@@ -12,6 +12,8 @@ MallowWindow {
     minimumHeight: 540
     readonly property bool creating: host.archiveMode === "create"
     readonly property var catalog: host.archiveCatalog
+    property string pendingName: ""
+    property bool pendingStored: false
     function bytes(value) {
         let number = Math.max(0, Number(value) || 0)
         const units = ["B", "KiB", "MiB", "GiB"]
@@ -44,7 +46,7 @@ MallowWindow {
     }
     Shortcut {
         sequence: StandardKey.Open
-        enabled: !root.host.archiveBusy && !sourceDialog.visible && !sourceFolder.visible && !destinationDialog.visible
+        enabled: !root.host.archiveBusy && !sourceDialog.visible && !sourceFolder.visible && !destinationDialog.visible && !confirm.visible
         onActivated: sourceDialog.open()
     }
     MallowConfirmDialog {
@@ -53,9 +55,9 @@ MallowWindow {
         theme: root.theme
         width: Math.min(460, parent.width-24)
         title: root.creating ? qsTr("새 ZIP 생성") : qsTr("새 폴더로 압축 해제")
-        message: qsTr("대상 폴더에 새 항목을 만듭니다. 기존 항목과 원본은 변경하지 않습니다.")
+        message: qsTr("저장 대상: %1/%2\n기존 항목과 원본은 변경하지 않습니다.").arg(root.host.archiveDestination).arg(root.pendingName)
         confirmationText: qsTr("실행")
-        onAccepted: root.host.runArchive(output.text, stored.checked)
+        onAccepted: root.host.runArchive(root.pendingName, root.pendingStored)
     }
     ColumnLayout {
         anchors.fill: parent
@@ -197,7 +199,7 @@ MallowWindow {
         ProgressBar {
             Layout.fillWidth: true
             visible: root.host.archiveBusy
-            indeterminate: !root.host.archiveDeterminate
+            indeterminate: !root.host.archiveDeterminate && !root.theme.reducedMotion
             from: 0
             to: 1
             value: root.host.archiveProgress
@@ -212,7 +214,11 @@ MallowWindow {
                 Layout.fillWidth: true
                 text: root.creating ? qsTr("압축") : qsTr("해제")
                 enabled: root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
-                onClicked: confirm.open()
+                onClicked: {
+                    root.pendingName = output.text
+                    root.pendingStored = stored.checked
+                    confirm.open()
+                }
             }
             MallowButton {
                 theme: root.theme

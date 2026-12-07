@@ -51,6 +51,8 @@ class QmlTests(unittest.TestCase):
             self.host.wait_for_monitor()
         if hasattr(self.host, "wait_for_scan"):
             self.host.wait_for_scan()
+        if hasattr(self.host, "close_archive"):
+            self.host.close_archive()
         self.engine.deleteLater()
         QTest.qWait(30)
         if self.notes_temp:
@@ -1627,7 +1629,6 @@ class QmlTests(unittest.TestCase):
             source = root / "작업.txt"
             source.write_bytes(b"hello")
             self.load("archive")
-            self.addCleanup(self.host.close_archive)
             self.window.resize(900, 720)
 
             def settle():

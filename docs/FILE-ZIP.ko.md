@@ -4,7 +4,7 @@
 
 ## 호출 계약
 
-- `create_zip(source, expected, destination, destination_id, name, cancel, progress=None)`: 일반 파일 또는 폴더 하나를 대상 폴더의 새 .zip 파일로 묶습니다. 원본 루트 이름을 포함합니다.
+- `create_zip(source, expected, destination, destination_id, name, cancel, progress=None, *, compression=zipfile.ZIP_DEFLATED)`: 일반 파일 또는 폴더 하나를 대상 폴더의 새 .zip 파일로 묶습니다. 원본 루트 이름을 포함합니다. 생성 방식은 Deflate(기본) 또는 Stored입니다.
 - `extract_zip(source, expected, destination, destination_id, name, cancel, progress=None)`: 일반 ZIP 파일을 새 폴더 하나에 해제합니다. 기존 폴더에 병합하지 않습니다.
 - expected는 목록의 entry_identity, destination_id는 directory_identity, cancel은 Event입니다. progress(done,total)은 압축 전/해제 후 논리적 바이트 기준이며 완료 공개 전에는 100% 성공으로 표시하지 않습니다.
 - True는 공개 및 동기화/정리 확인, False는 공개 후 동기화 또는 정리 미확인입니다. 예외는 자동 재시도하지 않습니다.
@@ -21,3 +21,5 @@
 ## 검증
 
 `python3 -B -m unittest discover -s apps/native/tests -p test_files_zip.py -v`로 한글 프로젝트 왕복, 일반 파일, 숨김/빈 폴더, 이름 충돌, 링크/경로 탈출, 용량 제한, 취소, 변경/교체 감지, CRC 손상, 위조 개수, 동기화 실패를 확인합니다.
+
+독립 압축 관리자 `python -m apps.native archive`가 이 계약을 재사용합니다. 목록 조회는 동일 중앙 디렉터리/경로 검증을 적용하나 실제 파일 데이터나 CRC를 확인하지 않습니다. 출력은 새 파일/폴더 이름과 대상 폴더를 명시적으로 확인하여 작업합니다.
