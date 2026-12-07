@@ -343,7 +343,8 @@ impl State {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
-        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
+        let was_grabbed = pointer.is_grabbed();
+        if button_state == ButtonState::Pressed && !was_grabbed {
             let location = pointer.current_location();
             let hit = self.hit_test(location);
             let super_held = self
@@ -360,7 +361,7 @@ impl State {
                     let seat = self.seat.clone();
                     if button == BTN_LEFT {
                         self.start_move(&seat, window.clone(), start, serial);
-                    } else if self.start_viewport_boundary_resize(&seat, window, start.clone(), serial) {
+                    } else if self.start_viewport_boundary_resize(&seat, window, GrabStartData { focus: None, button, location }, serial) {
                         // The dedicated grab consumes the press and release.
                     } else if let Some(geometry) = self.space.element_geometry(window) {
                         let edges = nearest_corner(geometry, location);
@@ -389,6 +390,11 @@ impl State {
             },
         );
         pointer.frame(self);
+        if was_grabbed && !pointer.is_grabbed() {
+            // Re-hit-test after releasing a compositor grab. Its last motion
+            // may have moved the cell boundary underneath the stationary mouse.
+            self.refresh_workspace_pointer();
+        }
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {

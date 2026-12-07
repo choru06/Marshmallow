@@ -530,6 +530,8 @@ impl State {
             || self.stack.layout_candidates().as_deref() != Some(drag.windows.as_slice())
             || drag.windows.iter().enumerate().any(|(index, window)| {
                 self.space.element_location(window).is_none() || window.toplevel().is_none()
+                    || has_state(window, xdg_toplevel::State::Maximized)
+                    || has_state(window, xdg_toplevel::State::Fullscreen)
                     || window_size_limits(window) != drag.limits[index]
                     || with_extra(window, |extra| extra.placement.side()) != Some(drag.sides[index])
             })

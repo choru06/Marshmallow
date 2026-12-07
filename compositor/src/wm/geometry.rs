@@ -1282,6 +1282,29 @@ mod tests {
     }
 
     #[test]
+    fn boundary_drag_can_resize_second_divider_without_changing_first_tile() {
+        let area = rect(-13, 30, 997, 700);
+        let normal = SizeLimits::default();
+        let limits = [normal; 6];
+        let weights = [2, 5, 3, 8, 4, 2];
+        let sides = viewport_weighted_plan(area, &limits, &weights, 1, 3).unwrap();
+        let first = snap_rect(area, sides[0], normal).unwrap();
+        let x = snap_rect(area, sides[2], normal).unwrap().loc.x;
+        let boundary = viewport_boundary(area, &sides, 2, (f64::from(x), 100.0).into()).unwrap();
+        assert_eq!((boundary.left, boundary.right), (1, 2));
+        let choices = viewport_boundary_choices(area, &limits, &weights, &sides, boundary).unwrap();
+        for choice in &choices {
+            assert_eq!(snap_rect(area, choice.sides[0], normal), Some(first));
+            assert_eq!(&choice.sides[3..], &sides[3..]);
+            let left = snap_rect(area, choice.sides[1], normal).unwrap();
+            let right = snap_rect(area, choice.sides[2], normal).unwrap();
+            assert_eq!(left.loc.x + left.size.w, right.loc.x);
+            assert_eq!(right.loc.x + right.size.w, area.loc.x + area.size.w);
+            assert_eq!(choice.weights[0] + choice.weights[1], 8);
+        }
+    }
+
+    #[test]
     fn boundary_drag_refuses_fixed_pairs_and_keeps_current_at_equal_distance() {
         let area = rect(0, 0, 1000, 600);
         let normal = SizeLimits::default();
