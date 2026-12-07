@@ -91,6 +91,12 @@ class PhotosTests(unittest.TestCase):
             index = host.index
             host.rotate()
             self.assertTrue(host.dirty)
+            self.assertTrue(host.canUndo)
+            host.undo()
+            self.assertFalse(host.dirty)
+            self.assertTrue(host.canRedo)
+            host.redo()
+            self.assertTrue(host.dirty)
             host.select(1 - index)
             self.assertEqual(host.index, index)
             def item(name):
@@ -126,6 +132,8 @@ class PhotosTests(unittest.TestCase):
             host.select(1 - index)
             settled()
             self.assertEqual(host.index, 1 - index)
+            self.assertFalse(host.canUndo)
+            self.assertFalse(host.canRedo)
             host.rotate()
             destination = self.folder / "edited.png"
             host.saveCopy(QUrl.fromLocalFile(str(destination)))
@@ -137,6 +145,8 @@ class PhotosTests(unittest.TestCase):
             host.discardEdits()
             self.assertEqual(host.brightness, 0)
             self.assertFalse(host.dirty)
+            self.assertFalse(host.canUndo)
+            self.assertFalse(host.canRedo)
             for width, height in ((320, 700), (1000, 700)):
                 window.resize(width, height)
                 QTest.qWait(100)

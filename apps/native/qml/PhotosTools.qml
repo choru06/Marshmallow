@@ -29,6 +29,25 @@ ScrollView {
             enabled: tools.host.ready && !tools.host.busy
             onClicked: tools.compareRequested()
         }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                theme: tools.theme
+                objectName: "photoUndo"
+                text: qsTr("실행 취소")
+                Layout.fillWidth: true
+                enabled: tools.host.canUndo
+                onClicked: tools.host.undo()
+            }
+            MallowButton {
+                theme: tools.theme
+                objectName: "photoRedo"
+                text: qsTr("다시 실행")
+                Layout.fillWidth: true
+                enabled: tools.host.canRedo
+                onClicked: tools.host.redo()
+            }
+        }
         MallowButton {
             theme: tools.theme
             objectName: "photoRotate"

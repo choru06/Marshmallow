@@ -30,17 +30,20 @@ def _main_locked(argv):
     parser.add_argument("--reduced-motion", action="store_true")
     parser.add_argument("--ai-demo", action="store_true", help="show offline calculator proposal demo")
     parser.add_argument("--check-runtime", action="store_true",
-                        help="load task manager QML, check warnings and exit")
+                        help="load supported app QML, check warnings and exit")
+    parser.add_argument("photo_path", nargs="?", help="local photo path (photos only)")
     options = parser.parse_args(argv)
-    if options.check_runtime and options.app != "processes":
-        parser.error("--check-runtime은 작업 관리자 전용입니다.")
+    if options.photo_path is not None and options.app != "photos":
+        parser.error("사진 경로는 사진 앱 전용입니다.")
+    if options.check_runtime and options.app not in ("processes", "photos"):
+        parser.error("--check-runtime은 작업 관리자와 사진 앱 전용입니다.")
     return _run(options)
 
 
 def _run(options):
     try:
         from PySide6.QtGui import QGuiApplication
-        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtQuickControls2 import QQuickStyle
         from .host import make_host, create_engine
     except ImportError as error:
@@ -74,6 +77,8 @@ def _run(options):
         engine.load(url)
         if not engine.rootObjects():
             return 1
+        if options.photo_path is not None:
+            host.openFile(QUrl.fromLocalFile(str(Path(options.photo_path).absolute())))
         if options.check_runtime:
             QTimer.singleShot(100, app.quit)
         result = app.exec()

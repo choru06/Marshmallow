@@ -82,6 +82,16 @@ MallowWindow {
         onActivated: root.navigate(function() { folderDialog.open() })
     }
     Shortcut {
+        sequence: StandardKey.Undo
+        enabled: root.host.canUndo
+        onActivated: { root.compare = false; root.host.undo() }
+    }
+    Shortcut {
+        sequence: StandardKey.Redo
+        enabled: root.host.canRedo
+        onActivated: { root.compare = false; root.host.redo() }
+    }
+    Shortcut {
         sequence: StandardKey.SaveAs
         enabled: root.host.ready && !root.host.busy
         onActivated: saveDialog.open()

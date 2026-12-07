@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID
+from apps.native.task_launcher import desktop_entry, manage_entry, data_home, DESKTOP_ID, PHOTO_DESKTOP_ID
+from apps.native.photos_launcher import desktop_entry as photo_entry
 
 
 class LauncherTests(unittest.TestCase):
@@ -62,6 +63,21 @@ class LauncherTests(unittest.TestCase):
         other = desktop_entry(Path('/opt/other'), Path('/opt/venv/bin/python'))
         self.assertEqual(manage_entry(self.data, other, 'remove'), 'conflict')
         self.assertEqual(self.path.read_bytes(), self.entry)
+
+    def test_photos_entry_is_independent_and_preserves_user_changes(self):
+        entry = photo_entry(Path('/opt/marshmallow'), Path('/opt/venv/bin/python'))
+        self.assertIn(b'-m apps.native photos -- %f\n', entry)
+        self.assertIn(b'MimeType=image/png;image/jpeg;image/webp;image/bmp;\n', entry)
+        self.assertEqual(manage_entry(self.data, self.entry, 'register'), 'registered')
+        self.assertEqual(manage_entry(self.data, entry, 'register', desktop_id=PHOTO_DESKTOP_ID), 'registered')
+        photo = self.path.parent / PHOTO_DESKTOP_ID
+        self.assertEqual(photo.read_bytes(), entry)
+        self.assertEqual(self.path.read_bytes(), self.entry)
+        photo.write_text('user edited')
+        self.assertEqual(manage_entry(self.data, entry, 'remove', desktop_id=PHOTO_DESKTOP_ID), 'conflict')
+        self.assertEqual(photo.read_text(), 'user edited')
+        with self.assertRaises(ValueError):
+            manage_entry(self.data, entry, 'register', desktop_id='../unsafe')
 
     def test_relative_xdg_fallback(self):
         self.assertEqual(data_home({'XDG_DATA_HOME':'relative'}, Path('/home/test')), Path('/home/test/.local/share'))

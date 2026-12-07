@@ -8,6 +8,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 
 from .host import AppHost
+from .photo_history import EditHistory
 from .notes_store import NotesError
 from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS
 
@@ -29,7 +30,10 @@ class PhotoImages(QQuickImageProvider):
             try:
                 image = read_photo(path, 160)
             except (OSError, ValueError, NotesError):
-                pass
+                # A transparent placeholder prevents an expected corrupt file
+                # from becoming an engine-level missing-provider warning.
+                image = QImage(1, 1, QImage.Format.Format_ARGB32)
+                image.fill(Qt.GlobalColor.transparent)
         if size is not None:
             size.setWidth(image.width())
             size.setHeight(image.height())
@@ -62,6 +66,7 @@ class PhotosHost(AppHost):
         self._ratio = "original"
         self._brightness = 0
         self._saved = (0, "original", 0)
+        self._history = EditHistory(self._saved)
         self._revision = 0
         self._generation = 0
         self._status = "폴더를 열어 사진을 둘러보세요."
@@ -115,12 +120,36 @@ class PhotosHost(AppHost):
     def brightness(self):
         return self._brightness
 
+    @Property(bool, notify=changed)
+    def canUndo(self):
+        return self.ready and not self.busy and self._history.can_undo
+
+    @Property(bool, notify=changed)
+    def canRedo(self):
+        return self.ready and not self.busy and self._history.can_redo
+
     @Property(str, notify=changed)
     def status(self):
         return self._status
 
     def _edit(self):
         return self._turns, self._ratio, self._brightness
+
+    def _apply_edit(self, recipe, *, record=True):
+        if record and not self._history.push(recipe):
+            return
+        self._turns, self._ratio, self._brightness = recipe
+        self._refresh()
+
+    @Slot()
+    def undo(self):
+        if self.canUndo:
+            self._apply_edit(self._history.undo(), record=False)
+
+    @Slot()
+    def redo(self):
+        if self.canRedo:
+            self._apply_edit(self._history.redo(), record=False)
 
     def _start(self, work, done, message):
         if self.busy:
@@ -164,11 +193,13 @@ class PhotosHost(AppHost):
         self._full = image
         self._turns, self._ratio, self._brightness = 0, "original", 0
         self._saved = self._edit()
+        self._history.reset(self._saved)
         if image.isNull():
             self._preview = QImage()
             with self.images.lock:
                 self.images.original = self.images.edited = QImage()
-            self._status = "지원하는 사진이 없습니다. 다른 폴더를 열어 보세요."
+            self._status = ("이 사진을 열 수 없습니다. 다른 사진을 선택하세요." if index >= 0
+                            else "지원하는 사진이 없습니다. 다른 폴더를 열어 보세요.")
         else:
             self._preview = image.scaled(QSize(1600, 1600), Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation) if max(image.width(), image.height()) > 1600 else QImage(image)
@@ -235,40 +266,44 @@ class PhotosHost(AppHost):
         if self.busy or self.dirty or not 0 <= index < len(self._photos) or index == self._index:
             return
         path = self._photos[index]
-        self._start(lambda: read_photo(path), lambda image: self._set_photo(index, image), "사진을 여는 중입니다.")
+        def work():
+            try:
+                return read_photo(path)
+            except (OSError, ValueError, NotesError):
+                # Select the failed entry so previous/next can move past it.
+                return QImage()
+
+        self._start(work, lambda image: self._set_photo(index, image), "사진을 여는 중입니다.")
 
     @Slot()
     def discardEdits(self):
         """Restore the last exported edit (or the original), not an unrelated image."""
         if self.ready and not self.busy and self.dirty:
-            self._turns, self._ratio, self._brightness = self._saved
+            self._history.reset(self._saved)
             self._status = "미저장 편집을 취소했습니다."
-            self._refresh()
+            self._apply_edit(self._saved, record=False)
 
     @Slot()
     def rotate(self):
         if self.ready and not self.busy:
-            self._turns = (self._turns + 1) % 4
-            self._refresh()
+            self._apply_edit(((self._turns + 1) % 4, self._ratio, self._brightness))
 
     @Slot(str)
     def setRatio(self, ratio):
         if self.ready and not self.busy and ratio in RATIOS and ratio != self._ratio:
-            self._ratio = ratio
-            self._refresh()
+            self._apply_edit((self._turns, ratio, self._brightness))
 
     @Slot(int)
     def setBrightness(self, value):
         if self.ready and not self.busy and -100 <= value <= 100 and value != self._brightness:
-            self._brightness = value
-            self._refresh()
+            self._apply_edit((self._turns, self._ratio, value))
 
     @Slot()
     def reset(self):
         if self.ready and not self.busy:
-            self._turns, self._ratio, self._brightness = 0, "original", 0
             self._status = "원본 보기로 돌아왔습니다."
-            self._refresh()
+            self._apply_edit((0, "original", 0))
+            self.changed.emit()
 
     @Slot(QUrl)
     def saveCopy(self, url):
