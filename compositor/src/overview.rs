@@ -20,6 +20,7 @@ pub enum Hit {
     Window(usize),
     Previous,
     Next,
+    Page(usize),
     Dismiss,
     Workspace(u8),
     EnterWorkspace,
@@ -416,7 +417,19 @@ impl<T> Overview<T> {
     fn layout_for_page(&self, area: Rectangle<i32, Logical>, page: usize) -> Option<Layout> {
         if page >= self.pages() { return None; }
         let first = page.checked_mul(PAGE_SIZE)?;
-        layout_with_search(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1, self.search.is_some())
+        let mut layout = layout_with_search(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1, self.search.is_some())?;
+        layout.progress_pages = self.pages();
+        Some(layout)
+    }
+
+    /// Jump without activating a window. Retain the selected row only for
+    /// the same page; a new page starts on its first available card.
+    pub fn select_page(&mut self, page: usize) -> bool {
+        self.drag = None;
+        self.disarm_close();
+        if page >= self.pages() || page == self.page() { return false; }
+        self.selected = page * PAGE_SIZE;
+        true
     }
 
     /// Navigate spatially within the page first. At an edge, enter the
@@ -497,6 +510,7 @@ pub struct Layout {
     pub previous: Option<Rectangle<i32, Logical>>,
     pub next: Option<Rectangle<i32, Logical>>,
     pub progress: Option<Rectangle<i32, Logical>>,
+    pub progress_pages: usize,
     pub workspaces: Vec<(u8, Rectangle<i32, Logical>)>,
     pub empty: Option<Rectangle<i32, Logical>>,
     pub search: Option<Rectangle<i32, Logical>>,
@@ -537,6 +551,25 @@ fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
 fn card_center(rect: &Rectangle<i32, Logical>) -> (i64, i64) {
     (2 * i64::from(rect.loc.x) + i64::from(rect.size.w),
      2 * i64::from(rect.loc.y) + i64::from(rect.size.h))
+}
+
+/// Map a logical point into a page segment. The full footer height is
+/// clickable, not just the narrow indicator. Huge page counts are safe;
+/// keyboard and arrow controls remain available for sub-pixel segments.
+fn progress_page(rect: Rectangle<i32, Logical>, pages: usize, point: Point<f64, Logical>) -> Option<usize> {
+    if pages < 2 || rect.size.w <= 0 || rect.size.h <= 0 || !contains(rect, point) { return None; }
+    let fraction = (point.x - f64::from(rect.loc.x)) / f64::from(rect.size.w);
+    Some(((fraction * pages as f64).floor() as usize).min(pages - 1))
+}
+
+/// The selected segment, never zero-width even when pages outnumber pixels.
+pub fn progress_segment(rect: Rectangle<i32, Logical>, pages: usize, page: usize) -> Option<Rectangle<i32, Logical>> {
+    if pages < 2 || page >= pages || rect.size.w <= 0 || rect.size.h <= 0 { return None; }
+    let width = rect.size.w as u128;
+    let start = (width * page as u128 / pages as u128) as i32;
+    let end = (width * (page as u128 + 1) / pages as u128) as i32;
+    let start = start.min(rect.size.w - 1);
+    Some(Rectangle::new((rect.loc.x.checked_add(start)?, rect.loc.y).into(), ((end - start).max(1), rect.size.h).into()))
 }
 
 impl Layout {
@@ -608,6 +641,9 @@ impl Layout {
         if self.empty.is_some_and(|r| contains(r, point)) { return if self.searching { Hit::Search } else { Hit::EnterWorkspace }; }
         if self.previous.is_some_and(|r| contains(r, point)) { return Hit::Previous; }
         if self.next.is_some_and(|r| contains(r, point)) { return Hit::Next; }
+        if let Some(page) = self.progress.and_then(|rect| progress_page(rect, self.progress_pages, point)) {
+            return Hit::Page(page);
+        }
         self.cards.iter().find(|(_, rect)| contains(*rect, point))
             .map_or(Hit::Dismiss, |(index, card)| {
                 if let Some(controls) = card_controls(*card) {
@@ -684,14 +720,14 @@ fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize,
         let track_w = (w - 2 * margin - 2 * button - 2 * gap).max(1);
         (Some(rect(margin, y, button, height)?),
          Some(rect(w - margin - button, y, button, height)?),
-         Some(rect(margin + button + gap, y + (height - 4) / 2, track_w, 4)?))
+         Some(rect(margin + button + gap, y, track_w, height)?))
     } else { (None, None, None) };
     let empty = if count == 0 {
         let ew = grid_w.min(300);
         let eh = grid_h.min(120);
         Some(rect((w - ew) / 2, grid_top + (grid_h - eh) / 2, ew, eh)?)
     } else { None };
-    Some(Layout { cards, previous, next, progress, workspaces, empty, search, searching, minimaps })
+    Some(Layout { cards, previous, next, progress, progress_pages: if paged { 2 } else { 1 }, workspaces, empty, search, searching, minimaps })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1152,6 +1188,15 @@ impl State {
             Hit::Manage(index, action) => self.manage_overview_window(index, action),
             Hit::Previous => self.step_overview(true, true),
             Hit::Next => self.step_overview(false, true),
+            Hit::Page(page) => {
+                self.cancel_overview_press();
+                if let Some(view) = &mut self.overview {
+                    if view.select_page(page) {
+                        view.start_reveal(self.config.overview_animations, Instant::now());
+                        self.needs_redraw = true;
+                    }
+                }
+            }
             Hit::Dismiss => self.dismiss_overview(),
             Hit::Search => {
                 if self.overview.as_ref().is_some_and(|view| view.search.is_none()) { self.toggle_overview_search(); }
@@ -1520,6 +1565,36 @@ mod tests {
     }
 
     #[test]
+    fn page_indicator_jumps_without_activation_and_has_consistent_hit_segments() {
+        let area = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let mut view = Overview::new(entries(0..19, 1), 1).unwrap();
+        let layout = view.layout(area).unwrap();
+        assert_eq!(layout.progress_pages, 4);
+        let track = layout.progress.unwrap();
+        for page in 0..4 {
+            let x = f64::from(track.loc.x) + (page as f64 + 0.5) * f64::from(track.size.w) / 4.0;
+            let y = f64::from(track.loc.y) + 1.0;
+            assert_eq!(layout.hit((x, y).into()), Hit::Page(page));
+            let segment = progress_segment(track, 4, page).unwrap();
+            assert!(contains(segment, (x, y).into()));
+            assert_eq!(view.select_page(page), page != 0);
+            assert_eq!(view.selected, page * PAGE_SIZE);
+            assert_eq!(view.active_workspace, 1);
+            assert_eq!(view.workspace, 1);
+        }
+        assert!(!view.select_page(4));
+        assert!(!view.select_page(usize::MAX));
+        assert_eq!(view.page(), 3);
+        assert_eq!(layout.hit((f64::from(track.loc.x + track.size.w), f64::from(track.loc.y)).into()), Hit::Dismiss);
+        let tiny = Rectangle::new((0, 0).into(), (1, 4).into());
+        assert_eq!(progress_segment(tiny, usize::MAX, usize::MAX - 1).unwrap(), tiny);
+        assert_eq!(progress_page(tiny, 0, (0.5, 2.0).into()), None);
+        let mut press = Press::new(Hit::Page(0), (0.0, 0.0).into());
+        press.advance((20.0, 0.0).into(), Hit::Page(1));
+        assert_eq!(press.release(1), None);
+    }
+
+    #[test]
     fn directional_navigation_crosses_pages_and_keeps_nearest_row_or_column() {
         let landscape = Rectangle::new((-20, 17).into(), (1280, 800).into());
         let mut view = Overview::new(entries(0..11, 1), 1).unwrap();
@@ -1672,6 +1747,8 @@ mod tests {
         let two = layout(area, 0, 2, false).unwrap();
         assert_eq!(two.hit((564.0, 236.0).into()), Hit::Manage(0, Manage::ToggleMinimized));
         assert_eq!(two.hit((604.0, 236.0).into()), Hit::Manage(0, Manage::Close));
+        let paged = Overview::new(entries(0..8, 1), 1).unwrap().layout(area).unwrap();
+        assert_eq!(paged.hit((1000.0, 726.0).into()), Hit::Page(1));
         let search = layout_with_search(area, 0, 0, false, true).unwrap();
         assert_eq!(search.hit((1212.0, 174.0).into()), Hit::ClearSearch);
     }

@@ -1005,6 +1005,77 @@ fn nested_overview_search_and_workspace_move() {
     assert_eq!(client.workspace_committed, ["marshmallow:1"]);
 }
 
+/// A separate real-client scenario for pagination. Each test gets a
+/// fresh compositor and runs serially on the private Xvfb display.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_multiple_pages() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    assert!(std::env::var("DISPLAY").expect("private Xvfb display").starts_with(':'));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let mut windows = Vec::new();
+    for n in 0..8u32 {
+        let window = create_toplevel(&client, &qh, &format!("Page fixture {n}"));
+        map_toplevel(&mut queue, &mut client, &window, (320, 240), 0xff_20_40_80 + n * 0x000a_0804);
+        wait_until(&mut queue, &mut client, "fixture focus", |c| c.keyboard_focus.as_ref() == Some(&window.surface));
+        windows.push(window);
+    }
+    wait_until(&mut queue, &mut client, "all eight window memberships", |c| c.membership_rows.len() == 8);
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success());
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested window");
+    assert!(ids.next().is_none());
+    let xdo = |args: &[&str]| {
+        assert!(Command::new("xdotool").args(args).status().expect("xdotool").success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    // Stacking order initially newest first: [7,6,5,4,3,2,1,0].
+    // Click the second page segment; a click on this area used to dismiss.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "eight-window overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["mousemove", "--window", id, "1000", "726"]);
+    xdo(&["click", "1"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("direct second page");
+    assert!(client.keyboard_focus.is_none());
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "page two first window", |c| c.keyboard_focus.as_ref() == Some(&windows[1].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[1].surface));
+    // Activation raises window 1: [1,7,6,5,4,3,2,0]. Wheel down moves
+    // to page two, and an extra wheel step at the edge must not wrap.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "wheel paging overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["click", "--repeat", "2", "--delay", "100", "5"]);
+    thread::sleep(Duration::from_millis(100));
+    queue.roundtrip(&mut client).expect("wheel page boundary");
+    assert!(client.keyboard_focus.is_none());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "wheel page two focus", |c| c.keyboard_focus.as_ref() == Some(&windows[2].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[2].surface));
+    // New order: [2,1,7,6,5,4,3,0]. Right from the outer edge
+    // crosses to the first card on the next page.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "direction paging overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "Right", "Right", "Right", "Return"]);
+    wait_until(&mut queue, &mut client, "direction across page", |c| c.keyboard_focus.as_ref() == Some(&windows[3].surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&windows[3].surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.membership_rows.values().all(|&workspace| workspace == 1));
+    assert!(client.close_requests.is_empty());
+}
+
 #[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));

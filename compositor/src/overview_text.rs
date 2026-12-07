@@ -73,7 +73,7 @@ struct Label {
 /// Six card labels plus query, result count, empty message and clear button.
 #[derive(Default)]
 pub struct Labels {
-    slots: RefCell<[Option<Label>; 10]>,
+    slots: RefCell<[Option<Label>; 11]>,
 }
 
 impl Labels {
@@ -117,7 +117,7 @@ mod tests {
         assert_eq!(pixels.len(), (16 * HEIGHT * 16 * 4) as usize);
         let labels = Labels::default();
         assert!(labels.with_buffer(0, "A", 160, 1, |_| ()).is_some());
-        assert!(labels.with_buffer(10, "A", 160, 1, |_| ()).is_none());
+        assert!(labels.with_buffer(11, "A", 160, 1, |_| ()).is_none());
         assert!(labels.with_buffer(0, "B", 160, 1, |_| ()).is_some());
         assert!(labels.with_buffer(0, "B", 8, 1, |_| ()).is_none());
     }

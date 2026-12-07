@@ -50,7 +50,7 @@ jobs:
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET LIBGL_ALWAYS_SOFTWARE=1 WINIT_X11_SCALE_FACTOR=1 MM_NESTED_TEST=1 \
             xvfb-run -a -s "-screen 0 1600x1000x24" \
             cargo test --locked --manifest-path compositor/Cargo.toml --test headless \
-              nested_overview_search_and_workspace_move -- --ignored --exact --nocapture
+              nested_overview_ -- --ignored --test-threads=1 --nocapture
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

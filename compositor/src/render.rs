@@ -802,10 +802,22 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
             }
         }
     }
-    if let Some(track) = layout.progress {
-        let width = ((track.size.w as u128 * (view.page() + 1) as u128) / view.pages() as u128).max(1) as i32;
-        let fill = Rectangle::new(track.loc, (width, track.size.h).into());
-        gallery_solid(&mut elements, &paint.ids[40], fill, scale, opacity, selected);
+    if let Some(footer) = layout.progress {
+        // The indicator is a direct page jump target over the whole footer.
+        // Draw a moving segment rather than a cumulative completion bar.
+        let tall = footer.size.h >= 34;
+        let track = Rectangle::new(
+            (footer.loc.x, footer.loc.y + if tall { footer.size.h - 10 } else { (footer.size.h - 4) / 2 }).into(),
+            (footer.size.w, 4).into());
+        if tall {
+            let width = footer.size.w.min(180);
+            let label_rect = Rectangle::new((footer.loc.x + (footer.size.w - width) / 2, footer.loc.y).into(), (width, 22).into());
+            let label = format!("Page {} / {}", view.page() + 1, view.pages());
+            append_label(renderer, &mut elements, paint, 10, &label, label_rect, scale, opacity);
+        }
+        if let Some(fill) = crate::overview::progress_segment(track, view.pages(), view.page()) {
+            gallery_solid(&mut elements, &paint.ids[40], fill, scale, opacity, selected);
+        }
         gallery_solid(&mut elements, &paint.ids[41], track, scale, opacity, muted);
     }
     if let Some(drag) = view.drag.filter(|_| !furniture_only) {
