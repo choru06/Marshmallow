@@ -198,5 +198,6 @@ def append_history(history, resources, stamp):
     if history and stamp - history[-1]['stamp'] > 5:
         history.append({'stamp': stamp-0.001, 'cpu': None, 'memory': None})
     history.append({'stamp': stamp, 'cpu': resources.get('cpuPercent'),
-                    'memory': (resources.get('memory') or {}).get('percent')})
+                    'memory': (resources.get('memory') or {}).get('percent'),
+                    'io': resources.get('io', {})})
     return history[-MAX_HISTORY:]

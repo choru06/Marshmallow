@@ -8,6 +8,8 @@ MallowCard {
     required property string metric
     required property string metricName
     required property string currentText
+    property real maximum: 100
+    property string scaleText: "0–100%"
     implicitHeight: content.implicitHeight + 24
 
     ColumnLayout {
@@ -41,7 +43,7 @@ MallowCard {
                     readonly property bool known: typeof value === "number" && isFinite(value)
                     visible: known
                     width: Math.max(1, plot.width / 60 - 1)
-                    height: known ? Math.max(1, plot.height * Math.max(0, Math.min(100, value)) / 100) : 0
+                    height: known ? Math.max(1, plot.height * Math.max(0, Math.min(graph.maximum, value)) / Math.max(1, graph.maximum)) : 0
                     x: index * plot.width / 60
                     y: plot.height - height
                     color: graph.theme.accent
@@ -51,7 +53,7 @@ MallowCard {
         MallowLabel {
             theme: graph.theme
             Layout.fillWidth: true
-            text: qsTr("0–100% · 최근 최대 60개 샘플 · 빈 칸: 미확인/중단")
+            text: graph.scaleText + qsTr(" · 최근 최대 60개 샘플 · 빈 칸: 미확인/중단")
         }
     }
 }
