@@ -127,8 +127,13 @@ function previewKind(row) {
 }
 
 function validPreview(value, row) {
-    if (!value || !row || !/^[0-9a-f]{64}$/.test(row.id) || value.id !== row.id
-            || !previewKind(row) || value.kind !== previewKind(row)) return false;
+    return !!value && !!row && /^[0-9a-f]{64}$/.test(row.id) && value.id === row.id
+        && validPreviewContent(value, previewKind(row));
+}
+
+// The selected target is checked by the caller (recent id or scoped path).
+function validPreviewContent(value, kind) {
+    if (!value || !["text", "image", "pdf"].includes(kind) || value.kind !== kind) return false;
     if (value.kind === "text") return typeof value.text === "string" && value.text.length <= 4096
         && value.text.split("\n").length <= 24 && typeof value.truncated === "boolean"
         && !/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(value.text);

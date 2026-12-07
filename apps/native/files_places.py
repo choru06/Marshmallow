@@ -25,6 +25,16 @@ def validate_path(path):
     return path
 
 
+def _unique_object(pairs):
+    # Match the notes backup reader: never silently discard ambiguous fields.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate favorites key')
+        result[key] = value
+    return result
+
+
 class PlacesStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -56,7 +66,7 @@ class PlacesStore:
             data = file.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise ValueError('favorites limit')
-        value = json.loads(data.decode('utf-8'))
+        value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
         if (type(value) is not dict or set(value) != {'version', 'paths'}
                 or type(value['version']) is not int or value['version'] != 1
                 or type(value['paths']) is not list or len(value['paths']) > MAX_FAVORITES):
@@ -94,6 +104,8 @@ class PlacesStore:
                     file.flush()
                     os.fsync(file.fileno())
                 os.replace(temporary, self.path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                # Persist the replacement directory entry, not just its data.
+                os.fsync(directory)
             finally:
                 try:
                     os.unlink(temporary, dir_fd=directory)

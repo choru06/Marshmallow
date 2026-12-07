@@ -1,4 +1,4 @@
-"""Qt host for the read-only file browser; one scan runs outside the UI thread."""
+"""Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -6,7 +6,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer
 from PySide6.QtGui import QGuiApplication
 
 from .host import AppHost
-from .files import scan_directory, filter_rows
+from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
@@ -27,6 +27,7 @@ class FilesHost(AppHost):
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
         self._rows = []
+        self._order = 'name'
         self._closed = False
         self._future = None
         self._action = ''
@@ -34,6 +35,9 @@ class FilesHost(AppHost):
         self._preview_future = None
         self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        # A cancelled preview may still be reading or decoding. Never queue
+        # folder navigation behind it; each lane admits only one in-flight job.
+        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
@@ -84,7 +88,7 @@ class FilesHost(AppHost):
 
     def _activate_tab(self):
         # Re-filter the cached snapshot; there is no new directory scan.
-        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden)
+        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, self._order)
         self.snapshotChanged.emit()
         self.pathChanged.emit()
         self.placesChanged.emit()
@@ -174,6 +178,10 @@ class FilesHost(AppHost):
         return self._rows
 
     @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Property(str, notify=snapshotChanged)
     def error(self):
         return self._tab.error
 
@@ -223,7 +231,7 @@ class FilesHost(AppHost):
             self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
             changed = self._tab.commit(result, self._action)
-            self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden)
+            self._rows = filter_rows(result['rows'], self._tab.query, self._tab.hidden, self._order)
             if changed:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
@@ -261,10 +269,19 @@ class FilesHost(AppHost):
     @Slot(str, bool)
     def filterFiles(self, query, hidden):
         query = query[:256]
-        if (query, hidden) != (self._tab.query, self._tab.hidden):
+        if (query, hidden) != (self._tab.query, self._tab.hidden, self._order):
             self._tab.query, self._tab.hidden = query, hidden
-            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden)
+            self._rows = filter_rows(self._tab.snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
+
+    @Slot(str, result=bool)
+    def sortFiles(self, order):
+        if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
+            return False
+        self._order = order
+        self._rows = filter_rows(self._tab.snapshot['rows'], self._tab.query, self._tab.hidden, order)
+        self.snapshotChanged.emit()
+        return True
 
     @Slot(str)
     def activateEntry(self, path):
@@ -301,7 +318,7 @@ class FilesHost(AppHost):
             return False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -336,7 +353,9 @@ class FilesHost(AppHost):
             self._preview_poll.stop()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
+        self._preview_pool.shutdown(wait=True)

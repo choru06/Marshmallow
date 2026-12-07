@@ -77,3 +77,13 @@ python3 -B tests/motion_report.py island-motion.json --json --require-island-fin
 - `visibleSamples`: 유효한 프레임 콜백 중 Canvas가 표시되고 사용 가능한 샘플 수. `heldSamples`: 그중 유효한 래스터 크기를 hold한 샘플 수. `comparedPairs`: 같은 모핑에서 연속으로 관찰된 hold 샘플 쌍 수. `rasterChanges`: 그 쌍 사이의 캐시 크기·반경 변경 횟수.
 - `paintedDuringMorph`: 모핑 중 표시된 Canvas가 방출한 Qt painted 신호 수. 초기화·장식 변경에 따른 정상적인 페인트도 포함하며 GPU 업로드나 present 수가 아니다.
 - 새 게이트는 창 치수 검증과 함께 표시된 샘플 2개 이상, 전체 표시 샘플 hold, 비교 가능한 연속 샘플 쌍 1개 이상, 관찰된 캐시 기하 변경 0회를 요구한다. 숨겨진/무재질/이전 버전 보고서는 합격하지 않는다. painted 횟수는 관찰값이며 이 게이트로 모든 페인트가 0회였다고 주장하지 않는다.
+
+## 파일 관리자 — 탐색과 미리보기 작업 격리
+
+폴더 조회와 명시적 빠른 미리보기는 각각 최대 한 작업을 실행하는 별도 worker를 사용한다. 미리보기를 닫거나 폴더를 이동하면 기존 결과는 폐기하되, 이미 실행 중인 파일 읽기/디코딩을 강제로 중단하지 않는다. 완료 전 새 미리보기를 쌓지 않으며 탐색(뒤로/앞으로 포함)은 그 완료를 기다리지 않는다. 두 worker는 앱 종료 시 정리한다. 파일 검증과 읽기 상한은 기존 정책을 유지한다.
+
+```sh
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B -m unittest apps.native.tests.test_qml.QmlTests.test_files_navigation_does_not_wait_for_cancelled_preview -v
+```
+
+회귀 검사는 테스트 대역으로 디코딩을 의도적으로 보류한 채 닫기, 폴더 이동, 뒤로/앞으로, 늦은 결과 폐기 및 새 미리보기를 확인한다. 실제 저장 장치의 지연이나 이미지 디코딩 속도 측정은 아니다. 실기기에서 큰 지원 이미지 미리보기를 닫자마자 로컬 폴더로 이동하는 동작을 비교하며, 네트워크 파일시스템 자체의 느린 조회나 앱 종료 대기는 여전히 발생할 수 있다.
