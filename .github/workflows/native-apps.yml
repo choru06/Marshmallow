@@ -4,6 +4,8 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'tests/test_native_installed.py'
+      - 'tests/benchmark_native_startup.py'
+      - 'tests/test_native_startup_benchmark.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/qml_js_loader.js'
@@ -22,6 +24,8 @@ name: Native apps / MallowKit
     paths:
       - 'apps/native/**'
       - 'tests/test_native_installed.py'
+      - 'tests/benchmark_native_startup.py'
+      - 'tests/test_native_startup_benchmark.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
       - 'tests/qml_js_loader.js'
@@ -76,6 +80,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
+          python3 -B tests/test_native_startup_benchmark.py
           node --test tests/test_note_editor.js
       - name: Prepare required Qt runtime
         run: |
@@ -95,3 +100,35 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
+
+  native-startup-comparison:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Prepare identical Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/mallowkit-benchmark"
+          "$RUNNER_TEMP/mallowkit-benchmark/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Compare native app readiness
+        run: |
+          code=0
+          "$RUNNER_TEMP/mallowkit-benchmark/bin/python" -B candidate/tests/benchmark_native_startup.py \
+            --baseline baseline --candidate candidate --runs 5 --target-speedup 100 || code=$?
+          if [ "$code" -eq 2 ]; then
+            echo "::notice::Complete comparison, 100x target not met; see MM-NATIVE-COMPARISON."
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
