@@ -448,6 +448,50 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_view_mode_preserves_visible_row_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(240):
+                (path / f"asset-{index:03d}.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            self.assertEqual(listing.property("count"), 240)
+            self.click("fileEntry0")
+            selected = str(path / "asset-000.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            # Browse well away from the selected item. A view-mode switch
+            # must not jump back to that selection or change it.
+            listing.setProperty("contentY", listing.property("originY")
+                                + 120 * listing.property("cellHeight"))
+            QTest.qWait(100)
+
+            def visible(index):
+                item = self.item("fileEntry" + str(index))
+                pos = item.mapToItem(listing, item.boundingRect().center())
+                return 0 <= pos.y() <= listing.height()
+
+            self.assertTrue(visible(120))
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
