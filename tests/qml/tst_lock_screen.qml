@@ -191,7 +191,7 @@ TestCase {
         const toggle = findChild(surface, "lockTogglePassword");
         const submit = findChild(surface, "lockSubmit");
         const notice = findChild(surface, "lockMessage");
-        for (const width of [900, 340, 220]) {
+        for (const width of [900, 340, 220, 120]) {
             surface.width = width;
             surface.height = 700;
             surface.field.forceActiveFocus();
@@ -220,6 +220,8 @@ TestCase {
                 }
                 compare(notice.visible,state);
             }
+            for (const item of [surface.field,toggle,submit])
+                verify(item.width >= 48 && item.height >= 48);
         }
     }
 

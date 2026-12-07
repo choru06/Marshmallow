@@ -342,7 +342,7 @@ FocusScope {
                 font.weight: Font.DemiBold
                 font.pixelSize: surface.theme.typeScale.body
             }
-            GridLayout {
+            Item {
                 id: inputGrid
                 objectName: "lockInputGrid"
                 x: promptCard.padding
@@ -352,21 +352,19 @@ FocusScope {
                 readonly property real toggleWidth: Math.max(48,
                     Math.ceil(Math.max(showMetrics.advanceWidth, hideMetrics.advanceWidth)) + 28)
                 readonly property real rowHeight: Math.max(52, Math.ceil(fieldMetrics.height) + 28)
-                readonly property bool compact: width < 120 + toggleWidth + submitButton.implicitWidth + 12
-                height: compact ? 2 * rowHeight + rowSpacing : rowHeight
-                columns: compact ? 2 : 3
-                columnSpacing: 6
-                rowSpacing: 6
+                readonly property real gap: 6
+                readonly property bool stacked: width < 2 * 48 + gap
+                readonly property bool compact: stacked || width < 120 + toggleWidth + submitButton.implicitWidth + 2 * gap
+                readonly property real pairWidth: Math.max(0, (width - gap) / 2)
+                height: stacked ? 3 * rowHeight + 2 * gap : compact ? 2 * rowHeight + gap : rowHeight
                 TextField {
                     id: passwordField
                     objectName: "lockPasswordField"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 48
-                    Layout.columnSpan: inputGrid.compact ? 2 : 1
-                    Layout.preferredHeight: inputGrid.rowHeight
-                    Layout.minimumHeight: inputGrid.rowHeight
-                    Layout.maximumHeight: inputGrid.rowHeight
-                    implicitHeight: inputGrid.rowHeight
+                    x: 0
+                    y: 0
+                    width: inputGrid.compact ? inputGrid.width
+                        : Math.max(0, inputGrid.width - togglePassword.width - submitButton.width - 2 * inputGrid.gap)
+                    height: inputGrid.rowHeight
                     padding: 14
                     focus: true
                     maximumLength: 512
@@ -396,11 +394,10 @@ FocusScope {
                 Shell.TouchButton {
                     id: togglePassword
                     objectName: "lockTogglePassword"
-                    Layout.fillWidth: inputGrid.compact
-                    Layout.preferredWidth: inputGrid.toggleWidth
-                    Layout.minimumHeight: inputGrid.rowHeight
-                    Layout.preferredHeight: inputGrid.rowHeight
-                    Layout.maximumHeight: inputGrid.rowHeight
+                    x: inputGrid.compact ? 0 : passwordField.width + inputGrid.gap
+                    y: inputGrid.compact ? inputGrid.rowHeight + inputGrid.gap : 0
+                    width: inputGrid.stacked ? inputGrid.width : inputGrid.compact ? inputGrid.pairWidth : inputGrid.toggleWidth
+                    height: inputGrid.rowHeight
                     enabled: surface.inputEnabled
                     onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(togglePassword)
                     theme: surface.theme
@@ -418,10 +415,10 @@ FocusScope {
                 Shell.TouchButton {
                     id: submitButton
                     objectName: "lockSubmit"
-                    Layout.fillWidth: inputGrid.compact
-                    Layout.minimumHeight: inputGrid.rowHeight
-                    Layout.preferredHeight: inputGrid.rowHeight
-                    Layout.maximumHeight: inputGrid.rowHeight
+                    x: inputGrid.stacked ? 0 : togglePassword.x + togglePassword.width + inputGrid.gap
+                    y: inputGrid.stacked ? 2 * (inputGrid.rowHeight + inputGrid.gap) : togglePassword.y
+                    width: inputGrid.stacked ? inputGrid.width : inputGrid.compact ? inputGrid.pairWidth : implicitWidth
+                    height: inputGrid.rowHeight
                     onActiveFocusChanged: if (activeFocus) promptViewport.revealControl(submitButton)
                     theme: surface.theme
                     accent: true
