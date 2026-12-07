@@ -700,6 +700,121 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("filesTab0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_refresh_keeps_selected_path_after_reorder_and_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").write_text("alpha")
+            selected = path / "c.txt"
+            selected.write_text("charlie")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            (path / "b.txt").write_text("bravo")
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 2)
+
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), str(selected))
+
+            selected.unlink()
+            self.click("filesRefresh")
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            # A subsequent refresh must not resurrect the removed selection.
+            selected.write_text("new file")
+            QTest.keyClick(self.window, Qt.Key.Key_F5)
+            settled()
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+
+            self.click("fileEntry0")
+            self.click("filesNewTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.click("filesCloseTab")
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_refresh_respects_filter_changed_during_scan(self):
+        from threading import Event
+        from unittest.mock import patch
+        from apps.native.files_host import scan_directory
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "a.txt").touch()
+            (path / "b.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.assertEqual(self.window.property("selectedPath"), str(path / "b.txt"))
+            gate = Event()
+
+            def delayed(directory):
+                if not gate.wait(5):
+                    raise RuntimeError("test scan gate timed out")
+                return scan_directory(directory)
+
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.assertEqual(self.host.searchQuery, "a.txt")
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.host.filterFiles("", False)
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("selectedPath"), "")
+
+            # Clearing the filter before the scan completes must not revive
+            # a selection that was already excluded by the intermediate filter.
+            self.click("fileEntry1")
+            gate.clear()
+            with patch("apps.native.files_host.scan_directory", side_effect=delayed):
+                try:
+                    self.click("filesRefresh")
+                    self.assertTrue(self.host.busy)
+                    self.host.filterFiles("a.txt", False)
+                    self.host.filterFiles("", False)
+                finally:
+                    gate.set()
+                settled()
+            self.assertFalse(self.host.error)
+            self.assertEqual(self.item("filesListing").property("count"), 2)
+            self.assertEqual(self.item("filesListing").property("currentIndex"), -1)
+            self.assertEqual(self.window.property("selectedPath"), "")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_places_responsive_persistent_and_missing(self):
         from apps.native.files_places import PlacesStore
         with tempfile.TemporaryDirectory() as tmp:
@@ -1311,6 +1426,83 @@ class QmlTests(unittest.TestCase):
             self.window.resize(320, 700)
             QTest.qWait(50)
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_visible_row_index_tracks_filtered_sorted_tabs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Folder").mkdir()
+            (path / "a.txt").write_text("a")
+            (path / "한글.txt").write_text("bbbb")
+            (path / ".hidden").touch()
+            self.load("files", files_home=path)
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            self.assertEqual(self.host.visibleRowIndex(""), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "missing")), -1)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "Folder")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 2)
+            self.assertTrue(self.host.sortFiles("size"))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("a.txt", False)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), -1)
+            self.assertTrue(self.host.newTab())
+            self.assertEqual(self.host.visibleRowIndex(str(path / "한글.txt")), 1)
+            self.host.filterFiles("", True)
+            for i, row in enumerate(self.host.rows):
+                self.assertEqual(self.host.visibleRowIndex(row["path"]), i)
+            self.assertTrue(self.host.selectTab(0))
+            self.assertEqual(self.host.visibleRowIndex(str(path / "a.txt")), 0)
+            self.assertEqual(self.host.visibleRowIndex(str(path / ".hidden")), -1)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_view_mode_preserves_visible_row_and_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for index in range(240):
+                (path / f"asset-{index:03d}.txt").touch()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            listing = self.item("filesListing")
+            self.assertEqual(listing.property("count"), 240)
+            self.click("fileEntry0")
+            selected = str(path / "asset-000.txt")
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            # Browse well away from the selected item. A view-mode switch
+            # must not jump back to that selection or change it.
+            listing.setProperty("contentY", listing.property("originY")
+                                + 120 * listing.property("cellHeight"))
+            QTest.qWait(100)
+
+            def visible(index):
+                item = self.item("fileEntry" + str(index))
+                pos = item.mapToItem(listing, item.boundingRect().center())
+                return 0 <= pos.y() <= listing.height()
+
+            self.assertTrue(visible(120))
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertTrue(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesViewMode")
+            QTest.qWait(100)
+            self.assertFalse(self.window.property("gridMode"))
+            self.assertTrue(visible(120))
+            self.assertEqual(listing.property("currentIndex"), 0)
+            self.assertEqual(self.window.property("selectedPath"), selected)
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_sort_keeps_selected_path_and_search(self):
@@ -2146,6 +2338,55 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(field.hasActiveFocus())
         self.assertEqual(field.property("text"), "7")
         self.assertEqual(len(self.host.calculationHistory), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_history_actions_reflow_without_losing_focus(self):
+        self.load("calculator", appearance_settings={"textScale": 1.3})
+        self.window.resize(600, 700)
+        field = self.item("expression")
+        field.setProperty("text", "7+2")
+        self.host.evaluateCalculator()
+        QTest.qWait(80)
+        self.click("openCalculationHistory")
+        actions = self.item("historyActions0")
+        buttons = [self.item(name) for name in
+                   ("historyExpression0", "historyAnswer0", "historyCopy0")]
+        # Simulate wider translated labels/font metrics independently of the
+        # fonts installed in CI; the actual controls keep their hit targets.
+        for button, width in zip(buttons, (120, 150, 80)):
+            self.assertTrue(button.setProperty("implicitWidth", width))
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 3)
+        self.assertTrue(all(b.width() >= b.property("implicitWidth") for b in buttons))
+        buttons[2].forceActiveFocus()
+        self.window.resize(380, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 2)
+        self.assertTrue(buttons[2].hasActiveFocus())
+        self.assertAlmostEqual(buttons[0].y(), buttons[1].y(), delta=1)
+        self.assertGreaterEqual(buttons[2].y(), buttons[0].y() + buttons[0].height())
+        self.assertAlmostEqual(buttons[2].width(), actions.width(), delta=1)
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 1)
+        self.assertTrue(buttons[2].hasActiveFocus())
+        for i, button in enumerate(buttons):
+            self.assertGreaterEqual(button.width(), 48)
+            self.assertGreaterEqual(button.height(), 48)
+            self.assertGreaterEqual(button.width(), button.property("implicitWidth"))
+            self.assertLessEqual(button.x() + button.width(), actions.width() + 1)
+            if i:
+                self.assertGreaterEqual(button.y(), buttons[i-1].y() + buttons[i-1].height())
+        self.app.clipboard().setText("unchanged")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.app.clipboard().text(), "9")
+        self.assertEqual(field.property("text"), "7+2")
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.window.resize(600, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 3)
+        self.assertTrue(buttons[2].hasActiveFocus())
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator(self):
@@ -3175,6 +3416,42 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(300)
             self.assertEqual(self.host.theme, theme)
             self.assertIs(field, self.item("sampleField"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_switch_wraps_label_and_preserves_track_and_keyboard(self):
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        switch = self.item("sampleSwitch")
+        label = switch.property("contentItem")
+        track = switch.property("indicator")
+        long_label = "파일을 열 때 이전에 사용한 폴더를 기억하고 자동으로 복원합니다"
+        switch.setProperty("text", long_label)
+        QTest.qWait(100)
+        self.assertEqual(label.property("text"), long_label)
+        self.assertGreater(label.property("lineCount"), 1)
+        self.assertGreater(switch.height(), 48)
+        self.assertGreaterEqual(label.height() + 1, label.property("contentHeight"))
+        self.assertFalse(label.property("truncated"))
+        self.assertGreaterEqual(switch.property("minimumControlWidth"), 120)
+        self.assertGreaterEqual(track.x(), 0)
+        self.assertLessEqual(track.x() + track.width(), switch.width())
+        self.assertGreaterEqual(track.y(), 0)
+        self.assertLessEqual(track.y() + track.height(), switch.height())
+        switch.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(switch.property("checked"))
+        self.window.resize(720, 700)
+        QTest.qWait(100)
+        self.assertTrue(switch.property("checked"))
+        self.assertTrue(switch.hasActiveFocus())
+        self.assertEqual(label.property("text"), long_label)
+        self.assertLessEqual(track.x() + track.width(), switch.width())
+        # Even a label-free switch needs its entire 48px track and padding.
+        switch.setProperty("text", "")
+        QTest.qWait(30)
+        self.assertGreaterEqual(switch.property("minimumControlWidth"), 64)
+        self.assertGreaterEqual(switch.property("implicitWidth"), track.width() + 16)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertFalse(switch.property("checked"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_switch_and_tab_use_shared_motion_and_real_input(self):

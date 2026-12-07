@@ -179,8 +179,9 @@ Item {
                 const short = findChild(history, "notificationQuiet15");
                 const half = findChild(history, "notificationQuiet30");
                 const hour = findChild(history, "notificationTimedQuiet");
-                tryVerify(() => short.visible && half.visible && hour.visible);
-                for (const button of [short, half, hour])
+                const twoHours = findChild(history, "notificationQuiet120");
+                tryVerify(() => short.visible && half.visible && hour.visible && twoHours.visible);
+                for (const button of [short, half, hour, twoHours])
                     verify(button.width >= 48 && button.height >= 48);
                 short.forceActiveFocus(Qt.TabFocusReason);
                 keyClick(Qt.Key_Return);
@@ -204,7 +205,14 @@ Item {
                 verify(!hour.enabled);
                 verify(!short.visible && !half.visible);
                 liveCenter.quiet = false;
-                for (const value of [0, 1, 16, 61, "15", null, NaN])
+                twoHours.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Return);
+                tryCompare(liveCenter, "temporaryQuietRemaining", 120);
+                verify(hour.activeFocus);
+                verify(!twoHours.visible);
+                liveCenter.refreshTemporaryQuiet(liveCenter.temporaryQuietUntil - 120 * 60000 - 1);
+                compare(liveCenter.temporaryQuietRemaining, 0);
+                for (const value of [0, 1, 16, 61, 121, "15", null, NaN])
                     verify(!liveCenter.startTemporaryQuiet(value));
                 compare(liveCenter.temporaryQuietRemaining, 0);
                 verify(liveCenter.startTemporaryQuiet());

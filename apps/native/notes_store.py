@@ -108,6 +108,23 @@ class NotesStore:
             raise
 
     def _initialize(self):
+        # Opening an up-to-date database only needs a consistent read snapshot.
+        # Do not contend with a saving window or invalidate its search cache.
+        self.db.execute("BEGIN")
+        try:
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 3:
+                self._verify_current_schema()
+            elif version not in (0, 1, 2):
+                raise NotesError("unsupported-schema")
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        if version == 3:
+            return
+        # Never upgrade a held read lock. Another window may migrate between
+        # the two transactions, so re-read the version under the writer lock.
         self.db.execute("BEGIN IMMEDIATE")
         try:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -124,13 +141,17 @@ class NotesStore:
                 self.db.execute("ALTER TABLE notes ADD COLUMN " + TAG_COLUMN)
             elif version != 3:
                 raise NotesError("unsupported-schema")
-            self._verify_schema(SCHEMA_V3)
-            self.db.execute("PRAGMA user_version=3")
-            self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
+            self._verify_current_schema()
+            if version != 3:
+                self.db.execute("PRAGMA user_version=3")
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+
+    def _verify_current_schema(self):
+        self._verify_schema(SCHEMA_V3)
+        self.db.execute("SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes LIMIT 0")
 
     def _verify_schema(self, expected):
         # Reject unexpected tables, views, triggers or altered columns.

@@ -147,6 +147,18 @@ def search_text(value):
     return unicodedata.normalize("NFKC", value).casefold()
 
 
+# Match the state groups displayed by Processes.qml, including both stop codes.
+_STATE_GROUPS = {
+    **dict.fromkeys(("r", "running", "실행", "실행중"), "R"),
+    **dict.fromkeys(("s", "sleeping", "대기"), "S"),
+    **dict.fromkeys(("d", "io", "입출력대기"), "D"),
+    **dict.fromkeys(("z", "zombie", "종료대기"), "Z"),
+    **dict.fromkeys(("t", "stopped", "정지"), "Tt"),
+    **dict.fromkeys(("i", "idle", "유휴"), "I"),
+    **dict.fromkeys(("other", "기타"), "XxKWP"),
+}
+
+
 def filter_processes(rows, query):
     terms = search_text(query).split()
     if not terms:
@@ -157,8 +169,18 @@ def filter_processes(rows, query):
         name = search_text(row["name"])
         # The explicit PID prefix is exact, never a substring or a name match.
         # Unprefixed terms keep ordinary name/PID substring search.
-        return all(term[4:] == pid if term.startswith("pid:")
-                   else term in name or term in pid for term in terms)
+        state = row.get("state")
+        for term in terms:
+            if term.startswith("pid:"):
+                if term[4:] != pid:
+                    return False
+            elif term.startswith(("state:", "상태:")):
+                allowed = _STATE_GROUPS.get(term.split(":", 1)[1], "")
+                if not isinstance(state, str) or len(state) != 1 or state not in allowed:
+                    return False
+            elif term not in name and term not in pid:
+                return False
+        return True
 
     return [row for row in rows if matches(row)]
 

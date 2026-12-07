@@ -43,6 +43,7 @@ class FilesHost(AppHost):
     copySelectionChanged = Signal()
     autoRefreshApplying = Signal()
     autoRefreshApplied = Signal()
+    manualRefreshApplied = Signal(str)
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -101,6 +102,7 @@ class FilesHost(AppHost):
         self._auto_future = None
         self._auto_token = None
         self._refresh_candidate = None
+        self._manual_refresh_path = ''
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._directory_changed)
         self._refresh_delay = QTimer(self)
@@ -247,6 +249,15 @@ class FilesHost(AppHost):
     @Property('QVariantList', notify=snapshotChanged)
     def rows(self):
         return self._rows
+
+    @Slot(str, result=int)
+    def visibleRowIndex(self, path):
+        """Find an exact path in the current filtered and sorted view."""
+        if path:
+            for index, row in enumerate(self._rows):
+                if row['path'] == path:
+                    return index
+        return -1
 
     @Property(str, notify=snapshotChanged)
     def order(self):
@@ -426,6 +437,8 @@ class FilesHost(AppHost):
             self._finish_open(future)
             self.busyChanged.emit()
             return
+        selected_path, self._manual_refresh_path = self._manual_refresh_path, ''
+        retained_path = ''
         try:
             result = future.result()
         except (OSError, ValueError, RuntimeError):
@@ -434,6 +447,8 @@ class FilesHost(AppHost):
                 self._mutation_serial += 1
             self._tab.error = '폴더를 열 수 없습니다. 경로와 접근 권한을 확인하세요.'
         else:
+            if selected_path and retains_selection(self._tab.snapshot, result, selected_path):
+                retained_path = selected_path
             rebind = watch_needs_reset(self._tab.snapshot, result, self._watcher.directories())
             changed = self._tab.commit(result, 'refresh' if self._action == 'mutation-refresh' else self._action)
             self._mutation_serial += 1
@@ -445,6 +460,8 @@ class FilesHost(AppHost):
             if rebind:
                 self._watch_current()
         self.snapshotChanged.emit()
+        if retained_path:
+            self.manualRefreshApplied.emit(retained_path)
         self.busyChanged.emit()
 
     @Slot(str)
@@ -471,7 +488,11 @@ class FilesHost(AppHost):
             self._start(self._tab.forward[-1], 'forward')
 
     @Slot()
-    def refreshFiles(self):
+    @Slot(str)
+    def refreshFiles(self, selected_path=''):
+        if self._closed or self.busy:
+            return
+        self._manual_refresh_path = selected_path if self.visibleRowIndex(selected_path) >= 0 else ''
         self._start(self.currentPath or self._home, 'refresh')
 
     @Slot(str, bool)
@@ -483,6 +504,8 @@ class FilesHost(AppHost):
             self._open_target = None
             self._set_open_message('')
             self._rows = self._tab.visible_rows(self._order)
+            if self._manual_refresh_path and self.visibleRowIndex(self._manual_refresh_path) < 0:
+                self._manual_refresh_path = ''
             self.snapshotChanged.emit()
 
     @Property(str, notify=openMessageChanged)

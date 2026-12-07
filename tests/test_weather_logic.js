@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../companion-shell/weather/WeatherLogic.js'), 'utf8');
 const W = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')
-    + '\n({searchUrl, parseLocations, temperatureText, windText, amountText, conditionLabel, resolveScene})');
+    + '\n({searchUrl, parseLocations, temperatureText, windText, amountText, conditionLabel, resolveScene, daylightForMinute})');
 
 const wellFormed = (text) => { try { encodeURIComponent(text); return true; } catch (_) { return false; } };
 
@@ -131,4 +131,19 @@ test('detailLine shows feels-like and wind, and rain or snow only when falling',
     assert.equal(D.detailLine(Object.assign({}, dry, {wind: 16.09344}), 'fahrenheit'), '체감 30°F · 바람 10 mph');
     assert.equal(D.detailLine({code: 0, temperature: 3, apparent: null, wind: null, precipitation: null, snowfall: null}, 'celsius'), '');
     assert.equal(D.detailLine(null, 'celsius'), '');
+});
+
+test('local illustrative twilight is continuous and yields to observed daylight', () => {
+    for (let minute = 0; minute < 1440; minute++) {
+        const light = W.daylightForMinute(minute);
+        assert.ok(light >= 0 && light <= 1);
+        assert.equal(W.daylightForMinute(minute, true), 1);
+        assert.equal(W.daylightForMinute(minute, false), 0);
+        if (minute > 0) assert.ok(Math.abs(light - W.daylightForMinute(minute - 1)) <= 0.013);
+        if (minute < 300 || minute >= 1200) assert.equal(light, 0);
+        if (minute >= 420 && minute <= 1080) assert.equal(light, 1);
+    }
+    assert.equal(W.daylightForMinute(360), 0.5);
+    assert.equal(W.daylightForMinute(1140), 0.5);
+    for (const value of [NaN, Infinity, -1, 1440, undefined, "360"]) assert.equal(W.daylightForMinute(value), 0);
 });

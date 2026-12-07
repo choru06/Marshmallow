@@ -103,7 +103,12 @@ class Store:
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise LabError("storage-path", "실험실 잠금 파일을 사용할 수 없습니다. 기존 파일은 유지했습니다.")
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            # Another helper may be saving. Do not wait until the shell's
+            # transport timeout and turn a known refusal into an unknown outcome.
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise LabError("storage-busy", "다른 실험실 작업이 설정을 저장 중입니다. 잠시 뒤 다시 시도해 주세요.") from error
             yield
         finally:
             os.close(fd)

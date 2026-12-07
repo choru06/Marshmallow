@@ -11,6 +11,7 @@ TestCase {
     Shell.Config { id: config }
     Shell.TimerState { id: countdown; theme: config }
     readonly property var store: findChild(config, "settingsStore")
+    SignalSpy { id: earcons; target: countdown; signalName: "audibleCompleted" }
 
     function init() {
         countdown.cancel();
@@ -21,6 +22,7 @@ TestCase {
         countdown.clearRetryState();
         store.writeCount = 0;
         store.persistedText = "";
+        earcons.clear();
     }
     function cleanup() {
         countdown.cancel();
@@ -37,6 +39,56 @@ TestCase {
         tryVerify(() => store.writeCount > previousWrites || !config.optionsSaving);
         if (config.pendingOptions) store.finishSave();
         tryVerify(() => !config.optionsSaving);
+    }
+    function test_completion_sound_is_opt_in_and_emitted_once() {
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 0);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        verify(countdown.startSeconds(1));
+        const deadline = countdown.endsAt;
+        countdown.tick(deadline);
+        countdown.tick(deadline + 1);
+        compare(earcons.count, 1);
+        compare(earcons.signalArguments[0][0], "timer");
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startBreak(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 2);
+        compare(earcons.signalArguments[1][0], "break");
+        finishBothWrites();
+    }
+    function test_completion_sound_respects_quiet_late_and_restored_expiry() {
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true,doNotDisturb:true}));
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 0);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        verify(countdown.startFocus(5));
+        countdown.tick(countdown.endsAt);
+        compare(earcons.count, 1);
+        compare(earcons.signalArguments[0][0], "focus");
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt + 5001);
+        compare(earcons.count, 1);
+        finishBothWrites();
+        countdown.cancel();
+        finishBothWrites();
+        verify(countdown.startSeconds(1));
+        countdown.tick(countdown.endsAt, true);
+        compare(earcons.count, 1);
+        finishBothWrites();
     }
     function test_custom_seconds_persist_pause_restore_and_complete() {
         for (const bad of [0, -1, 10801, 1.5, "30", null])
