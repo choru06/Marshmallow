@@ -12,6 +12,7 @@ from .host import AppHost
 from .files import scan_directory, SORT_ORDERS
 from .files_open import validate_open, verify_open_dispatch
 from .files_image_preview import load_preview, load_thumbnail
+from .files_preview import preview_for_display
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
@@ -69,7 +70,7 @@ class FilesHost(AppHost):
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
-        self._preview_wanted = False
+        self._preview_request = None
         self._preview_cache = PreviewCache()
         self._thumbnail_cache = PreviewCache(max_entries=96, max_bytes=8 * 1024 * 1024)
         self._thumbnail_window = ThumbnailWindow()
@@ -151,7 +152,7 @@ class FilesHost(AppHost):
             self.viewChanged.emit()
 
     def _can_change_tabs(self):
-        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
+        return not (self._closed or self.busy or self.previewBusy or self._preview_request)
 
     def _activate_tab(self):
         self._mutation_serial += 1
@@ -306,7 +307,7 @@ class FilesHost(AppHost):
             self._schedule_refresh()
 
     def _can_auto_refresh(self):
-        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted
+        return not (self._closed or self.busy or self.previewBusy or self._preview_request
                     or self._refresh.blocked)
 
     def _schedule_refresh(self):
@@ -932,7 +933,7 @@ class FilesHost(AppHost):
         # QML supplies viewport indices, not arbitrary file paths. Bound the
         # requested slice even if called outside the normal viewport logic.
         if (self._closed or self.busy or not self.gridMode or self.previewBusy
-                or self._preview_wanted or first < 0 or last <= first):
+                or self._preview_request or first < 0 or last <= first):
             self.suspendThumbnails()
             return
         self._thumbnail_paused = not allow_work
@@ -946,7 +947,7 @@ class FilesHost(AppHost):
         self._pump_thumbnail()
 
     def _pump_thumbnail(self):
-        if (self._closed or self.busy or self.previewBusy or self._preview_wanted
+        if (self._closed or self.busy or self.previewBusy or self._preview_request
                 or not self.gridMode or self._thumbnail_paused or self._thumbnail_future is not None):
             return
         job = self._thumbnail_window.next_job()
@@ -991,7 +992,7 @@ class FilesHost(AppHost):
             return False
         self._invalidate_auto_refresh()
         self.suspendThumbnails()
-        self._preview_wanted = True
+        self._preview_request = (path, expected)
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_future = self._preview_pool.submit(self._preview_cache.load, path, expected, load_preview)
         self._preview_poll.start()
@@ -1003,10 +1004,11 @@ class FilesHost(AppHost):
             return
         future, self._preview_future = self._preview_future, None
         self._preview_poll.stop()
-        if self._preview_wanted and not self._closed:
+        if self._preview_request is not None and not self._closed:
+            path, expected = self._preview_request
             name = self._preview['name']
             try:
-                self._preview = dict(future.result(), name=name)
+                self._preview = preview_for_display(path, expected, future.result())
             except (OSError, ValueError, RuntimeError):
                 self._preview = {'kind': 'error', 'name': name,
                                  'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
@@ -1016,7 +1018,7 @@ class FilesHost(AppHost):
 
     @Slot()
     def cancelPreview(self):
-        self._preview_wanted = False
+        self._preview_request = None
         if self._preview:
             self._preview = {}
             self.previewChanged.emit()
