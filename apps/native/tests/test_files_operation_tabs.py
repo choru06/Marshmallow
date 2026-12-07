@@ -1,7 +1,7 @@
 import unittest
-from types import SimpleNamespace
 
 from apps.native.files_operation_tabs import invalidate_operation_snapshots
+from apps.native.files_tabs import BrowserTab
 
 
 class OperationTabsTests(unittest.TestCase):
@@ -9,8 +9,8 @@ class OperationTabsTests(unittest.TestCase):
         snapshot = {'path': '/work', 'rows': [{'path': '/work/a'}],
                     'directoryIdentity': (1, 2, 3), 'mutationIdentities': {'a': (1,)},
                     'identities': {'a': (2,)}}
-        first = SimpleNamespace(snapshot=snapshot)
-        second = SimpleNamespace(snapshot=snapshot)
+        first = BrowserTab(snapshot=snapshot)
+        second = BrowserTab(snapshot=snapshot)
         invalidate_operation_snapshots([first, second])
         self.assertIsNot(first.snapshot, snapshot)
         self.assertIsNot(second.snapshot, snapshot)
@@ -22,8 +22,8 @@ class OperationTabsTests(unittest.TestCase):
             self.assertEqual(tab.snapshot['identities'], snapshot['identities'])
 
     def test_empty_and_unrelated_tabs_remain_readable(self):
-        empty = SimpleNamespace(snapshot={'path': '', 'rows': []})
-        other = SimpleNamespace(snapshot={'path': '/else', 'rows': [], 'directoryIdentity': (2,)})
+        empty = BrowserTab(snapshot={'path': '', 'rows': []})
+        other = BrowserTab(snapshot={'path': '/else', 'rows': [], 'directoryIdentity': (2,)})
         invalidate_operation_snapshots([empty, other])
         self.assertEqual(empty.snapshot['path'], '')
         self.assertEqual(other.snapshot['path'], '/else')
