@@ -114,3 +114,20 @@ test("spoken summary is one sentence a screen reader can read", () => {
     ];
     for (const [value, expected] of entries) assert.equal(policy.spokenSummary(value), expected);
 });
+
+test("battery gauge uses validated capacity and a separate external power indicator", () => {
+    for (const percent of [0,5,20,50,100]) {
+        assert.deepEqual(plain(policy.gauge(row(percent))),{fraction:percent/100,externalPower:false,low:percent<=20});
+        assert.deepEqual(plain(policy.gauge(row(percent,true))),{fraction:percent/100,externalPower:true,low:false});
+    }
+    for(const invalid of [null,undefined,row(-1),row(101),row(NaN),{...row(50),present:false}])
+        assert.equal(policy.gauge(invalid),null);
+});
+test("battery detail includes a bounded estimate only for the observed power state", () => {
+    assert.equal(policy.detailSummary({...row(42),state:"discharging",remainingSeconds:3661}),"배터리 42%, 배터리 사용 중, 약 1시간 2분 사용 가능");
+    assert.equal(policy.detailSummary({...row(42,true),state:"charging",remainingSeconds:1}),"배터리 42%, 충전 중, 완충까지 약 1분");
+    assert.equal(policy.detailSummary({...row(42,true),state:"discharging",remainingSeconds:3600}),"배터리 42%, 전원 연결됨");
+    assert.equal(policy.detailSummary({...row(100,true),state:"full",remainingSeconds:60}),"배터리 100%, 충전 완료");
+    assert.equal(policy.detailSummary({...row(5),state:"discharging",remainingSeconds:604801}),"배터리 5%, 배터리 매우 부족");
+    assert.equal(policy.detailSummary(null),"");
+});

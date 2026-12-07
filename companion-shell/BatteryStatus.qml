@@ -21,6 +21,7 @@ QtObject {
     readonly property bool critical: onBatteryPower && percent <= 5
     // "배터리 42%, 충전 중" for screen readers; empty while unknown.
     readonly property string spokenSummary: Logic.spokenSummary(reading)
+    readonly property string detailSummary: Logic.detailSummary(reading)
     property bool armed: false
     property var history: Logic.initial()
     signal notice(string kind, string message)

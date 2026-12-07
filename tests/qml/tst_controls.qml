@@ -1668,6 +1668,9 @@ Item {
             compare(status.text,"50% · 배터리 사용");
             compare(estimate.text,"약 1시간 2분 사용 가능");
             verify(estimate.visible);
+            verify(controls.focusControl("batteryInfoStatus"), "direct battery shortcut focuses the read-only status");
+            verify(status.activeFocus);
+            verify(!controls.infoExpanded);
             scene.batteryState = {reading:{present:true,plugged:true,percent:51,state:"charging",remainingSeconds:60}};
             compare(status.text,"51% · 충전 중");
             compare(estimate.text,"완충까지 약 1분");

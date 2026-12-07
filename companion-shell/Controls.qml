@@ -36,13 +36,7 @@ Item {
         }
     }
     function batteryEstimateLabel(reading) {
-        if (!reading || (reading.state !== "charging" && reading.state !== "discharging")) return "";
-        const minutes = reading.minutes;
-        if (!minutes) return "";
-        const hours = Math.floor(minutes / 60), rest = minutes % 60;
-        const duration = hours && rest ? qsTr("%1시간 %2분").arg(hours).arg(rest)
-            : hours ? qsTr("%1시간").arg(hours) : qsTr("%1분").arg(rest);
-        return reading.state === "charging" ? qsTr("완충까지 약 %1").arg(duration) : qsTr("약 %1 사용 가능").arg(duration);
+        return BatteryLogic.estimateLabel(reading);
     }
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
@@ -3332,8 +3326,20 @@ Item {
                             Accessible.role: Accessible.Heading
                         }
                         Text {
+                            id: batteryInfoStatus
                             objectName: "batteryInfoStatus"
                             Layout.fillWidth: true
+                            // A direct status-chip jump lands here without adding a tab stop.
+                            activeFocusOnTab: false
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: -2
+                                radius: 4
+                                color: "transparent"
+                                border.width: controls.theme.highContrast ? 3 : 2
+                                border.color: controls.theme.berry
+                                visible: batteryInfoStatus.activeFocus
+                            }
                             text: controls.batteryReading
                                 ? qsTr("%1% · %2").arg(controls.batteryReading.percent).arg(controls.batteryStateLabel(controls.batteryReading)) : ""
                             color: controls.batteryReading?.low ? controls.theme.berry : controls.theme.ink

@@ -2414,17 +2414,17 @@ Scope {
                     spacing: 4
                     Accessible.ignored: true
                     // Reuse the shared summary in the parent button's accessible name.
-                    readonly property string statusName: !visible ? "" : scene.batteryState.spokenSummary
+                    readonly property string statusName: !visible ? "" : scene.batteryState.detailSummary
+                        || scene.batteryState.spokenSummary
                         || "배터리 " + scene.batteryState.percent + "%, "
                             + (scene.charging ? "전원 연결됨" : scene.batteryState.critical ? "배터리 매우 부족"
                                 : scene.batteryState.low ? "배터리 부족" : "배터리 사용 중")
-                    ShellGlyph {
+                    BatteryGauge {
                         theme: scene.theme
-                        tone: scene.charging ? scene.theme.berry : scene.theme.ink
-                        source: Fluent.urlFor("battery")
-                        Accessible.ignored: true
-                        Layout.preferredWidth: 18
-                        Layout.preferredHeight: 18
+                        reading: batterySegment.visible ? (scene.batteryState.reading || {
+                            present:true, plugged:scene.charging, percent:scene.batteryState.percent}) : null
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
                     }
                     Text {
                         text: scene.batteryState ? scene.batteryState.percent + "%" : ""
@@ -2471,6 +2471,12 @@ Scope {
             // A key press reports the chip's centre as its press point, so the
             // pointer's own position is read by a passive handler instead.
             property bool bellPressed: false
+            property bool batteryPressed: false
+            function overBattery(x) {
+                if (!batterySegment.visible) return false;
+                const left = batterySegment.mapToItem(status, 0, 0).x;
+                return x >= left && x <= left + batterySegment.width;
+            }
             function overBell(x) {
                 if (!bellSegment.visible || !scene.notify) return false;
                 const left = bellSegment.mapToItem(status, 0, 0).x;
@@ -2480,15 +2486,26 @@ Scope {
                 id: statusPointer
                 gesturePolicy: TapHandler.DragThreshold
                 onPressedChanged: {
-                    if (pressed) status.bellPressed = status.overBell(point.position.x);
-                    // After the button's own click, which reads it.
-                    else Qt.callLater(() => { if (!statusPointer.pressed) status.bellPressed = false; });
+                    if (pressed) {
+                        status.bellPressed = status.overBell(point.position.x);
+                        status.batteryPressed = !status.bellPressed && status.overBattery(point.position.x);
+                    }
+                    // After the button's own click, which reads the captured intent.
+                    else Qt.callLater(() => {
+                        if (!statusPointer.pressed) {
+                            status.bellPressed = false;
+                            status.batteryPressed = false;
+                        }
+                    });
                 }
             }
             onClicked: {
                 const toBell = bellPressed;
+                const toBattery = batteryPressed && batterySegment.visible;
                 bellPressed = false;
-                scene.openPage(toBell ? "notifications" : "controls", "status");
+                batteryPressed = false;
+                if (scene.openPage(toBell ? "notifications" : "controls", "status") && toBattery)
+                    scene.focusSetting("batteryInfoStatus");
             }
             // The wheel over the chip changes the volume, one step per notch.
             // Trackpads send many small deltas; they add up to whole steps.

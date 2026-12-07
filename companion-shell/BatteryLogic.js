@@ -49,6 +49,24 @@ function presentation(value) {
     return result;
 }
 
+// Draw only from a validated system battery, not a peripheral or unknown level.
+function gauge(value) {
+    return valid(value) ? {fraction:value.percent / 100, externalPower:value.plugged,
+        low:!value.plugged && value.percent <= 20} : null;
+}
+function estimateLabel(value) {
+    const data = presentation(value);
+    if (!data || !data.minutes) return "";
+    const hours = Math.floor(data.minutes / 60), rest = data.minutes % 60;
+    const duration = [hours ? hours + "시간" : "", rest ? rest + "분" : ""].filter(Boolean).join(" ");
+    return data.state === "charging" ? "완충까지 약 " + duration : "약 " + duration + " 사용 가능";
+}
+function detailSummary(value) {
+    const summary = spokenSummary(value);
+    const estimate = estimateLabel(value);
+    return estimate ? summary + ", " + estimate : summary;
+}
+
 function initial() { return {stage: 0, plugged: null}; }
 
 // One discharge cycle, not one warning per screen or per percentage update.

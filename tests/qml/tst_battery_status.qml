@@ -9,6 +9,10 @@ Item {
         id: batteryComponent
         Shell.BatteryStatus { nativeEnabled: false }
     }
+    Component {
+        id: gaugeComponent
+        Shell.BatteryGauge { theme: ({ink:"#222222",berry:"#aa3366"}) }
+    }
     TestCase {
         id: tests
         name: "BatteryStatus"
@@ -42,6 +46,33 @@ Item {
             tryCompare(notices, "count", 2);
             compare(notices.signalArguments[1][0], "critical");
             verify(battery.critical);
+        }
+        function test_gauge_and_detail_follow_validated_observation() {
+            const gauge = createTemporaryObject(gaugeComponent, root);
+            verify(!!gauge);
+            const fill = findChild(gauge,"batteryGaugeFill");
+            const plug = findChild(gauge,"batteryGaugePlug");
+            verify(!gauge.visible);
+            battery.daemonReading = Object.assign(row(50),{state:"discharging",remainingSeconds:3661});
+            gauge.reading = battery.reading;
+            verify(gauge.visible);
+            compare(gauge.fraction,0.5);
+            compare(fill.width,5);
+            verify(!plug.visible);
+            compare(battery.detailSummary,"배터리 50%, 배터리 사용 중, 약 1시간 2분 사용 가능");
+            battery.daemonReading = Object.assign(row(100,true),{state:"full"});
+            gauge.reading = battery.reading;
+            compare(fill.width,10);
+            verify(plug.visible);
+            compare(battery.detailSummary,"배터리 100%, 충전 완료");
+            battery.daemonReading = row(0);
+            gauge.reading = battery.reading;
+            compare(fill.width,0);
+            verify(!plug.visible);
+            battery.daemonReading = null;
+            gauge.reading = battery.reading;
+            verify(!gauge.visible);
+            compare(battery.detailSummary,"");
         }
         function test_spoken_summary_follows_the_reading() {
             compare(battery.spokenSummary, "");
