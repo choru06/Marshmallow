@@ -23,6 +23,7 @@ pub enum Hit {
     Workspace(u8),
     EnterWorkspace,
     Search,
+    ClearSearch,
     Manage(usize, Manage),
 }
 
@@ -147,7 +148,7 @@ const MAX_QUERY: usize = 64;
 const MAX_TITLE: usize = 160;
 
 fn safe_text(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    text.chars().take(MAX_TITLE * 8).filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .take(MAX_TITLE).collect::<String>().trim().to_owned()
 }
 
@@ -407,6 +408,30 @@ pub struct Layout {
     pub minimaps: bool,
 }
 
+/// Reserve independent result-count and clear-button hit areas.
+pub struct SearchParts {
+    pub query: Rectangle<i32, Logical>,
+    pub count: Rectangle<i32, Logical>,
+    pub clear: Rectangle<i32, Logical>,
+}
+
+pub fn search_parts(rect: Rectangle<i32, Logical>) -> Option<SearchParts> {
+    if rect.size.w < 240 || rect.size.h < 26 { return None; }
+    let right = rect.loc.x.checked_add(rect.size.w)?;
+    rect.loc.y.checked_add(rect.size.h)?;
+    let count_width = 104;
+    let clear_width = 36;
+    let count_x = right.checked_sub(clear_width + count_width + 4)?;
+    let clear_x = right.checked_sub(clear_width + 2)?;
+    Some(SearchParts {
+        query: Rectangle::new((rect.loc.x.checked_add(4)?, rect.loc.y).into(),
+            (rect.size.w - clear_width - count_width - 12, rect.size.h).into()),
+        count: Rectangle::new((count_x, rect.loc.y).into(), (count_width, rect.size.h).into()),
+        clear: Rectangle::new((clear_x, rect.loc.y.checked_add(2)?).into(),
+            (clear_width, rect.size.h - 4).into()),
+    })
+}
+
 fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
     p.x >= f64::from(rect.loc.x) && p.y >= f64::from(rect.loc.y)
         && p.x < f64::from(rect.loc.x) + f64::from(rect.size.w)
@@ -442,7 +467,12 @@ impl Layout {
         if let Some((workspace, _)) = self.workspaces.iter().find(|(_, rect)| contains(*rect, point)) {
             return Hit::Workspace(*workspace);
         }
-        if self.search.is_some_and(|r| contains(r, point)) { return Hit::Search; }
+        if let Some(rect) = self.search {
+            if self.searching && search_parts(rect).is_some_and(|parts| contains(parts.clear, point)) {
+                return Hit::ClearSearch;
+            }
+            if contains(rect, point) { return Hit::Search; }
+        }
         if self.empty.is_some_and(|r| contains(r, point)) { return if self.searching { Hit::Search } else { Hit::EnterWorkspace }; }
         if self.previous.is_some_and(|r| contains(r, point)) { return Hit::Previous; }
         if self.next.is_some_and(|r| contains(r, point)) { return Hit::Next; }
@@ -913,6 +943,7 @@ impl State {
             Hit::Search => {
                 if self.overview.as_ref().is_some_and(|view| view.search.is_none()) { self.toggle_overview_search(); }
             }
+            Hit::ClearSearch => self.edit_overview_search(SearchEdit::Clear),
             Hit::Workspace(workspace) => self.browse_overview(workspace),
             Hit::EnterWorkspace => {
                 let workspace = self.overview.as_ref().filter(|view| view.entry(0).is_none() && view.search.is_none()).map(|view| view.workspace);
@@ -1252,6 +1283,38 @@ mod tests {
         assert_eq!(portrait.neighbor(5, Direction::Up), Some(3));
         assert_eq!(portrait.neighbor(1, Direction::Right), None);
         assert_eq!(portrait.neighbor(1, Direction::Left), Some(0));
+    }
+
+    #[test]
+    fn search_clear_is_separate_and_never_switches_workspace() {
+        let area = Rectangle::new((-20, 17).into(), (1280, 800).into());
+        let mut view = Overview::new(entries([1, 2], 1), 1).unwrap();
+        view.toggle_search();
+        view.edit_search(SearchEdit::Insert('z'));
+        assert_eq!(view.result_count(), 0);
+        let layout = view.layout(area).unwrap();
+        let parts = search_parts(layout.search.unwrap()).unwrap();
+        assert!(parts.query.loc.x + parts.query.size.w <= parts.count.loc.x);
+        assert!(parts.count.loc.x + parts.count.size.w <= parts.clear.loc.x);
+        assert_eq!(layout.hit(parts.clear.loc.to_f64()), Hit::ClearSearch);
+        assert_eq!(layout.hit(parts.count.loc.to_f64()), Hit::Search);
+        let mut press = Press::new(Hit::ClearSearch, parts.clear.loc.to_f64());
+        assert_eq!(press.release(1), Some(Release::Activate(Hit::ClearSearch)));
+        press.advance(parts.query.loc.to_f64(), Hit::Search);
+        assert_eq!(press.release(1), None);
+        assert!(view.edit_search(SearchEdit::Clear));
+        assert_eq!(view.result_count(), 2);
+        assert_eq!(view.workspace, 1);
+        assert_eq!(view.search.as_deref(), Some(""));
+        view.toggle_search();
+        assert_eq!(view.layout(area).unwrap().hit(parts.clear.loc.to_f64()), Hit::Search);
+        assert!(search_parts(Rectangle::new((0, 0).into(), (239, 28).into())).is_none());
+    }
+
+    #[test]
+    fn client_title_scanning_is_bounded_even_for_control_only_input() {
+        assert_eq!(safe_text(&format!("{}visible", "\u{0001}".repeat(MAX_TITLE * 8))), "");
+        assert_eq!(safe_text("  Blender  "), "Blender");
     }
 
     #[test]

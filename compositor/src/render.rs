@@ -226,7 +226,7 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 251],
+    ids: [Id; 252],
     labels: crate::overview_text::Labels,
     skins: crate::overview_skin::Skins,
     // Fixed per-workspace slots: background, minimized badge, and two
@@ -736,15 +736,32 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
         }
     }
     if let Some(rect) = layout.search {
-        let label = if let Some(query) = &view.search {
-            format!("Search: {}  |  {} results  |  Esc: back", query, view.result_count())
-        } else { "Search all windows  /  Ctrl+F".to_owned() };
-        append_label(renderer, &mut elements, paint, 6, &label,
-            Rectangle::new((rect.loc.x + 4, rect.loc.y + 3).into(), (rect.size.w - 8, 22).into()), scale, opacity);
+        let label_rect = |r: Rectangle<i32, Logical>| Rectangle::new(
+            (r.loc.x + 4, r.loc.y + (r.size.h - 22) / 2).into(), ((r.size.w - 8).max(1), 22).into());
+        if let Some(query) = &view.search {
+            if let Some(parts) = crate::overview::search_parts(rect) {
+                let label = if query.is_empty() { "Type to search windows".to_owned() }
+                    else { format!("Search: {query}") };
+                append_label(renderer, &mut elements, paint, 6, &label, label_rect(parts.query), scale, opacity);
+                let count = format!("{} results", view.result_count());
+                append_label(renderer, &mut elements, paint, 7, &count, label_rect(parts.count), scale, opacity);
+                append_label(renderer, &mut elements, paint, 9, "X", label_rect(parts.clear), scale, opacity);
+                gallery_solid(&mut elements, &paint.ids[251], parts.clear, scale, opacity, muted);
+            } else {
+                let label = format!("{} results | {query}", view.result_count());
+                append_label(renderer, &mut elements, paint, 6, &label, label_rect(rect), scale, opacity);
+            }
+        } else {
+            append_label(renderer, &mut elements, paint, 6, "Search all windows / Ctrl+F", label_rect(rect), scale, opacity);
+        }
         if !append_skin(renderer, &mut elements, paint, 15, rect,
             crate::overview_skin::Style::new(card_bg, muted, 8, 1, false), scale, opacity) {
             gallery_solid(&mut elements, &paint.ids[250], rect, scale, opacity, card_bg);
         }
+    }
+    if let Some(rect) = layout.empty.filter(|_| layout.searching) {
+        let label = Rectangle::new((rect.loc.x + 4, rect.loc.y + (rect.size.h - 22).max(0) / 2).into(), ((rect.size.w - 8).max(1), 22).into());
+        append_label(renderer, &mut elements, paint, 8, "No matching windows / Esc: back", label, scale, opacity);
     }
     if let Some(rect) = layout.empty.filter(|_| !layout.searching) {
         // Enter arrow in an otherwise empty workspace; clicking the card
@@ -940,16 +957,38 @@ pub fn update_primary_outputs(scene: &Scene<'_>, states: &RenderElementStates) {
     }
 }
 
-/// Sends `wl_surface.frame` callbacks to everything on the output.
+/// Whether a mapped native window is actually represented in the current scene.
+fn window_visible_in_scene(scene: &Scene<'_>, window: &Window) -> bool {
+    scene.lock.is_none()
+        && scene.overview.map_or(true, |(view, _)| view.shows_live(window) || entry_opacity(view.entering, view.reveal) < 1.0)
+        && scene.overview_exit.map_or(true, |(exit, _)| exit.contains(window) || exit.opacity() < 1.0)
+}
+
+fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
+    scene.lock.is_none() && (layer == Layer::Background
+        || (scene.overview.map_or(true, |(view, _)| entry_opacity(view.entering, view.reveal) < 1.0)
+            && scene.overview_exit.map_or(true, |(exit, _)| exit.opacity() < 1.0)))
+}
+
+/// Give hidden native windows throttled callbacks even if their old primary
+/// output is still recorded. The visible live thumbnails stay responsive.
 pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     let output = scene.output;
     // Surfaces that are not primarily on this output get at most one callback a second.
     let throttle = Some(Duration::from_secs(1));
     for window in &scene.windows {
-        window.send_frame(output, time, throttle, surface_primary_scanout_output);
+        if window_visible_in_scene(scene, window) {
+            window.send_frame(output, time, throttle, surface_primary_scanout_output);
+        } else {
+            window.send_frame(output, time, throttle, |_, _| None);
+        }
     }
     for layer in layer_map_for_output(output).layers() {
-        layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+        if layer_visible_in_scene(scene, layer.layer()) {
+            layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+        } else {
+            layer.send_frame(output, time, throttle, |_, _| None);
+        }
     }
     if let Some(Some(lock_surface)) = scene.lock {
         send_frames_surface_tree(
@@ -974,21 +1013,16 @@ pub fn take_presentation_feedback(
     let mut feedback = OutputPresentationFeedback::new(output);
     if scene.lock.is_some() { return feedback; }
     for window in &scene.windows {
-        if scene.overview.is_some_and(|(view, _)| !view.shows_live(window) && entry_opacity(view.entering, view.reveal) >= 1.0) { continue; }
-        if scene.overview_exit.is_some_and(|(exit, _)| !exit.contains(window) && exit.opacity() >= 1.0) { continue; }
+        if !window_visible_in_scene(scene, window) { continue; }
         window.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
             surface_presentation_feedback_flags_from_states(surface, states)
         });
     }
-    if scene.lock.is_none() {
-        let native_visible = scene.overview.map_or(true, |(view, _)| entry_opacity(view.entering, view.reveal) < 1.0)
-            && scene.overview_exit.map_or(true, |(exit, _)| exit.opacity() < 1.0);
-        for layer in layer_map_for_output(output).layers() {
-            if native_visible || layer.layer() == Layer::Background {
-                layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
-                    surface_presentation_feedback_flags_from_states(surface, states)
-                });
-            }
+    for layer in layer_map_for_output(output).layers() {
+        if layer_visible_in_scene(scene, layer.layer()) {
+            layer.take_presentation_feedback(&mut feedback, surface_primary_scanout_output, |surface, _| {
+                surface_presentation_feedback_flags_from_states(surface, states)
+            });
         }
     }
     feedback
@@ -1109,7 +1143,7 @@ mod tests {
 
     #[test]
     fn pixman_renders_cached_title_pixels_and_damages_changed_text() {
-        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
             reexports::pixman::Image};
         let mut renderer = PixmanRenderer::new().unwrap();
         let paint = OverviewPaint::default();
@@ -1177,7 +1211,7 @@ mod tests {
 
     #[test]
     fn pixman_rounded_skin_keeps_center_opaque_and_reuses_selection_variants() {
-        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
             reexports::pixman::Image};
         let mut renderer = PixmanRenderer::new().unwrap();
         let paint = OverviewPaint::default();
@@ -1218,7 +1252,7 @@ mod tests {
 
     #[test]
     fn pixman_dim_alpha_changes_damage_without_changing_identity() {
-        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer},
+        use smithay::{backend::renderer::{element::Element as _, pixman::PixmanRenderer, Bind},
             reexports::pixman::Image};
         let mut renderer = PixmanRenderer::new().unwrap();
         let paint = OverviewPaint::default();
