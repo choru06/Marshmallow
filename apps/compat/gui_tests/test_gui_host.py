@@ -32,7 +32,8 @@ class GuiHostTests(unittest.TestCase):
         self.prefixes.list.return_value = {"prefixes": [], "invalid_count": 0}
         self.model = ManagerModel(self.store, self.prefixes, discover=lambda: {"engines": {}, "future": {}},
                                   executor=self.executor)
-        self.host = CompatHost(model=self.model)
+        self.starter = Mock(return_value=True)
+        self.host = CompatHost(model=self.model, starter=self.starter)
         self.addCleanup(self.host.shutdown)
 
     def until(self, condition):
@@ -80,27 +81,51 @@ class GuiHostTests(unittest.TestCase):
         self.assertFalse(self.host.approval)
         self.executor.assert_not_called()
 
-    def test_explicit_approval_and_close_protection(self):
+    def test_explicit_approval_dispatches_without_waiting_for_app(self):
         self.refresh()
-        gate = threading.Event()
-        def execute(plan):
-            gate.wait(2)
-            return 4
-        self.executor.side_effect = execute
         self.host.prepareLaunch(self.app_id)
         self.until(lambda: not self.host.busy)
         token = self.host.approval["token"]
-        self.executor.assert_not_called()
+        self.starter.assert_not_called()
         self.host.approveLaunch(token)
+        self.until(lambda: not self.host.busy)
+        self.starter.assert_called_once()
+        argv = self.starter.call_args.args[0]
+        self.assertEqual(argv[:3], ("-B", "-m", "apps.compat.gui_launch"))
+        self.assertFalse(self.host.approval)
+        self.assertIn("구동 여부", self.host.status)
+        self.executor.assert_not_called()
+        self.assertTrue(self.host.requestClose())
+
+    def test_close_blocked_only_during_pending_validation(self):
+        self.refresh()
+        self.host.prepareLaunch(self.app_id)
+        self.until(lambda: not self.host.busy)
+        gate = threading.Event()
+        original = self.model.detached_request
+        def delayed(approval):
+            gate.wait(2)
+            return original(approval)
+        self.model.detached_request = delayed
+        self.host.approveLaunch(self.host.approval["token"])
         try:
             self.assertFalse(self.host.requestClose())
-            self.assertFalse(self.host.approval)
+            self.starter.assert_not_called()
         finally:
             gate.set()
         self.until(lambda: not self.host.busy)
-        self.executor.assert_called_once()
-        self.assertIn("4", self.host.status)
+        self.starter.assert_called_once()
         self.assertTrue(self.host.requestClose())
+
+    def test_failed_dispatch_reports_failure_not_execution(self):
+        self.refresh()
+        self.host.prepareLaunch(self.app_id)
+        self.until(lambda: not self.host.busy)
+        self.starter.return_value = False
+        self.host.approveLaunch(self.host.approval["token"])
+        self.until(lambda: not self.host.busy)
+        self.assertIn("시작하지 못했습니다", self.host.status)
+        self.executor.assert_not_called()
 
     def test_successful_registration_not_replayed_after_refresh_error(self):
         self.refresh()

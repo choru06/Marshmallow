@@ -3,9 +3,10 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import sys
+import os
 from pathlib import Path
 
-from PySide6.QtCore import Property, Signal, Slot, QTimer, Qt, QUrl
+from PySide6.QtCore import Property, Signal, Slot, QTimer, Qt, QUrl, QProcess
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -14,6 +15,7 @@ from apps.native.host import AppHost
 from apps.native.core import shell_preferences
 from .core import CompatError
 from .gui_model import ManagerModel, APPROVAL_SECONDS
+from .gui_launch import ROOT
 
 
 class CompatHost(AppHost):
@@ -21,9 +23,10 @@ class CompatHost(AppHost):
     completed = Signal(object)
     registered = Signal()
 
-    def __init__(self, *args, model=None, **kwargs):
+    def __init__(self, *args, model=None, starter=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.model = ManagerModel() if model is None else model
+        self._starter = self._start_detached if starter is None else starter
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-compat-gui")
         self._future = None
         self._kind = None
@@ -124,7 +127,7 @@ class CompatHost(AppHost):
             self.changed.emit()
             return
         self._clear_approval()
-        self._start("run", self.model.run, approved)
+        self._start("run", self.model.detached_request, approved)
 
     def _register_and_refresh(self, name, engine, target, prefix):
         # Registration is committed separately. A refresh error cannot turn
@@ -179,13 +182,30 @@ class CompatHost(AppHost):
                     self._status = "앱 등록 완료. 목록 조회에 실패했습니다. 새로고침해 주세요."
                 self.registered.emit()
             else:
-                self._status = ("호출 반환 코드 %d · 앱의 정상 동작 또는 전체 종료는 미확인" % result)
+                # The worker returned only a checked request. Never keep
+                # the GUI busy until the actual application exits.
+                try:
+                    if self.model.clock() >= result.deadline:
+                        self._status = "실행 승인이 만료되었습니다."
+                    elif self._starter(result.argv):
+                        self._status = "실행 요청 전달 · 앱 구동 여부와 반환 코드는 미확인"
+                    else:
+                        self._status = "실행 요청을 시작하지 못했습니다."
+                except (CompatError, OSError, RuntimeError):
+                    self._status = "실행 요청을 시작하지 못했습니다."
         self.changed.emit()
+
+    @staticmethod
+    def _start_detached(argv):
+        if os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise CompatError("일반 사용자만 앱을 실행할 수 있습니다.")
+        ok, _pid = QProcess.startDetached(sys.executable, list(argv), str(ROOT))
+        return ok
 
     @Slot(result=bool)
     def requestClose(self):
         if self.busy:
-            self._status = "진행 중인 호출을 강제로 종료하지 않습니다. 반환 후 창을 닫아 주세요."
+            self._status = "실행 계획 확인 또는 조회가 진행 중입니다. 완료 후 창을 닫아 주세요."
             self.changed.emit()
             return False
         self.cancelApproval()
@@ -194,7 +214,7 @@ class CompatHost(AppHost):
     def shutdown(self):
         self._closed = True
         self._clear_approval()
-        # A running invocation is never killed on window destruction.
+        # A pending request may finish validation; no detached app is killed.
         self._pool.shutdown(wait=True, cancel_futures=True)
 
 

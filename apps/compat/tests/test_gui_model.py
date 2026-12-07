@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 from dataclasses import replace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from apps.compat.core import CompatError, Plan
-from apps.compat.gui_model import ManagerModel, display_name
+from apps.compat.gui_model import ManagerModel, display_name, plan_digest
+from apps.compat import gui_launch
 
 
 class GuiModelTests(unittest.TestCase):
@@ -91,6 +92,54 @@ class GuiModelTests(unittest.TestCase):
     def test_registration_not_execution(self):
         self.model.register("App", "appimage", "/app.AppImage", "")
         self.store.add.assert_called_once_with("App", "appimage", "/app.AppImage", None)
+        self.executor.assert_not_called()
+
+    def test_detached_request_uses_fixed_module_and_complete_plan_digest(self):
+        candidate = self.prepare()
+        self.model.install(candidate)
+        request = self.model.detached_request(self.model.consume(candidate.token))
+        self.assertEqual(request.argv, ("-B", "-m", "apps.compat.gui_launch",
+                                       self.app_id, plan_digest(self.plan), "70.000000000"))
+        self.assertEqual(request.deadline, 70)
+        self.executor.assert_not_called()
+
+    def test_detached_child_refuses_changed_plan_and_expired_lease(self):
+        candidate = self.prepare()
+        request = self.model.detached_request(candidate)
+        with patch("apps.compat.gui_launch.check_user"):
+            for deadline in ("10.000000000", "1000.000000000", "nan", "-10.000000000"):
+                with self.assertRaises(CompatError):
+                    gui_launch.launch(self.app_id, request.argv[-2], deadline, catalog=self.store,
+                                      executor=self.executor, clock=lambda: self.now)
+            self.store.plan.return_value = replace(self.plan, environment=(("DXVK_HUD", "fps"),))
+            with self.assertRaises(CompatError):
+                gui_launch.launch(*request.argv[-3:], catalog=self.store, executor=self.executor,
+                                  clock=lambda: self.now)
+        self.executor.assert_not_called()
+
+    def test_detached_child_revalidates_deadline_after_read(self):
+        candidate = self.prepare()
+        request = self.model.detached_request(candidate)
+        with patch("apps.compat.gui_launch.check_user"), \
+                patch("apps.compat.gui_launch.validate_plan_identity"):
+            self.assertEqual(gui_launch.launch(*request.argv[-3:], catalog=self.store,
+                                               executor=self.executor, clock=lambda: self.now), 7)
+            self.executor.assert_called_once_with(self.plan)
+            self.executor.reset_mock()
+            def slow(_):
+                self.now = 70
+                return self.plan
+            self.store.plan.side_effect = slow
+            with self.assertRaises(CompatError):
+                gui_launch.launch(*request.argv[-3:], catalog=self.store, executor=self.executor,
+                                  clock=lambda: self.now)
+        self.executor.assert_not_called()
+
+    def test_detached_preflight_rejects_plan_changed_while_approved(self):
+        candidate = self.prepare()
+        self.store.plan.return_value = replace(self.plan, argv=("/wine", "/new.exe"))
+        with self.assertRaises(CompatError):
+            self.model.detached_request(candidate)
         self.executor.assert_not_called()
 
     def test_control_characters_visible(self):

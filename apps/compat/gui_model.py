@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """GUI-facing catalog observations and one-use explicit launch approvals."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import hashlib
 import json
 import secrets
 import time
@@ -11,6 +12,19 @@ from .core import CompatError, execute, probe
 from .prefixes import PrefixManager
 
 APPROVAL_SECONDS = 60
+
+
+def plan_digest(plan):
+    """Cross-process plan equality, not authentication."""
+    raw = json.dumps(asdict(plan), ensure_ascii=True, sort_keys=True,
+                     separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True)
+class LaunchRequest:
+    argv: tuple
+    deadline: float
 
 
 def display_name(value):
@@ -88,7 +102,7 @@ class ManagerModel:
             raise CompatError("실행 승인이 만료되었거나 변경되었습니다. 다시 확인해 주세요.")
         return pending
 
-    def run(self, approval):
+    def _revalidate(self, approval):
         # Compare the complete original Plan, including catalog/target/prefix
         # identities and engine binding. Core revalidates immediately before
         # invoking. Never silently rebuild and execute a changed plan.
@@ -99,7 +113,18 @@ class ManagerModel:
             raise CompatError("실행 계획이 바뀌었습니다. 다시 미리보기해 주세요.")
         if self.clock() >= approval.deadline:
             raise CompatError("실행 승인이 만료되었습니다.")
-        return self.executor(approval.plan)
+        return current
+
+    def run(self, approval):
+        # Retain the original direct invocation contract for Python callers.
+        return self.executor(self._revalidate(approval))
+
+    def detached_request(self, approval):
+        current = self._revalidate(approval)
+        Catalog.filename(approval.app_id)
+        argv = ("-B", "-m", "apps.compat.gui_launch", approval.app_id,
+                plan_digest(current), format(approval.deadline, ".9f"))
+        return LaunchRequest(argv, approval.deadline)
 
     def register(self, name, engine, target, prefix):
         # Explicit GUI registration is not an invocation. Catalog enforces
