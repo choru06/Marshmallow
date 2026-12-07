@@ -499,6 +499,104 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_wheel_keeps_pointer_anchor_and_drag(self):
+        from PySide6.QtCore import QCoreApplication, QPointF
+        from PySide6.QtGui import QImage, QColor, QWheelEvent
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "texture.png"
+            image = QImage(800, 400, QImage.Format.Format_ARGB32)
+            image.fill(QColor(255, 255, 255, 128))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            preview = self.item("filesPreviewImage")
+            for _ in range(150):
+                if not self.host.previewBusy and preview.property("previewReady"):
+                    break
+                QTest.qWait(20)
+            self.assertTrue(preview.property("previewReady"))
+            QTest.qWait(50)
+            viewport = self.item("filesPreviewViewport")
+            surface = self.item("filesPreviewSurface")
+            checker = self.item("filesPreviewCheckerboard")
+            source_url = preview.property("source")
+            anchor = QPointF(viewport.width() * 0.65, viewport.height() * 0.5)
+
+            def wheel(delta, horizontal=0, modifiers=Qt.KeyboardModifier.NoModifier):
+                scene = viewport.mapToScene(anchor)
+                global_pos = QPointF(self.window.mapToGlobal(scene.toPoint()))
+                event = QWheelEvent(scene, global_pos, QPoint(0, 0),
+                                    QPoint(horizontal, delta),
+                                    Qt.MouseButton.NoButton, modifiers,
+                                    Qt.ScrollPhase.NoScrollPhase, False)
+                QCoreApplication.sendEvent(self.window, event)
+                QTest.qWait(30)
+
+            def image_point():
+                return surface.mapFromItem(viewport, anchor)
+
+            initial = image_point()
+            wheel(60)
+            self.assertEqual(viewport.property("zoom"), 1)
+            wheel(60)
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            self.assertAlmostEqual(image_point().x(), initial.x(), delta=1)
+            wheel(120)
+            self.assertEqual(viewport.property("zoom"), 2)
+            self.assertAlmostEqual(image_point().x(), initial.x(), delta=1)
+            self.assertAlmostEqual(image_point().y(), initial.y(), delta=1)
+            wheel(0, horizontal=120)
+            self.assertEqual(viewport.property("zoom"), 2)
+            wheel(120, modifiers=Qt.KeyboardModifier.ControlModifier)
+            self.assertEqual(viewport.property("zoom"), 2)
+            wheel(-120)
+            self.assertEqual(viewport.property("zoom"), 1.5)
+            wheel(1200)
+            self.assertEqual(viewport.property("zoom"), 4)
+            wheel(60)
+            self.assertEqual(viewport.property("wheelRemainder"), 0)
+            wheel(-120)
+            self.assertEqual(viewport.property("zoom"), 3.5)
+            # The wheel-only overlay must not intercept a left-button drag.
+            self.click("filesPreviewZoomFit")
+            wheel(720)
+            self.assertEqual(viewport.property("zoom"), 4)
+            before = viewport.property("contentX")
+            pos = viewport.mapToScene(viewport.boundingRect().center()).toPoint()
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, pos)
+            QTest.mouseMove(self.window, pos - QPoint(40, 0), 30)
+            QTest.mouseMove(self.window, pos - QPoint(90, 0), 30)
+            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                               Qt.KeyboardModifier.NoModifier, pos - QPoint(90, 0))
+            QTest.qWait(100)
+            self.assertGreater(viewport.property("contentX"), before)
+            self.assertAlmostEqual(checker.width(), surface.width(), delta=1)
+            self.assertEqual(preview.property("source"), source_url)
+            self.assertFalse(self.host.previewBusy)
+            wheel(-1200)
+            self.assertEqual(viewport.property("zoom"), 1)
+            self.assertEqual(viewport.property("contentX"), 0)
+            self.assertEqual(viewport.property("contentY"), 0)
+            wheel(60)
+            self.assertEqual(viewport.property("wheelRemainder"), 60)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertEqual(viewport.property("wheelRemainder"), 0)
+            self.assertEqual(self.host.preview, {})
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
