@@ -252,6 +252,31 @@ impl PointerGrab<State> for ViewportBoundaryGrab {
     forward_pointer_grab_methods!();
 }
 
+/// Reorder preview is held in State so the frame loop can scroll while
+/// the pointer is stationary at a screen edge.
+struct StripReorderGrab {
+    start: PointerGrabStartData<State>,
+}
+
+impl PointerGrab<State> for StripReorderGrab {
+    fn motion(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
+        handle.motion(state, None, event);
+        state.motion_strip_reorder(event.location);
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if handle.current_pressed().is_empty() {
+            state.finish_strip_reorder();
+            handle.unset_grab(self, state, event.serial, event.time, true);
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+    fn unset(&mut self, state: &mut State) { state.cancel_strip_reorder(); }
+    forward_pointer_grab_methods!();
+}
+
 /// Per-surface resize progress, so the final commit can fix the origin when
 /// resizing from the top or left edge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -348,6 +373,13 @@ pub(crate) fn clear_resize_tracking(window: &Window) {
 }
 
 impl State {
+    pub(crate) fn start_strip_reorder(&mut self, seat: &Seat<State>, window: &Window, start: PointerGrabStartData<State>, serial: Serial) -> bool {
+        let Some(pointer) = seat.get_pointer() else { return false; };
+        if !self.begin_strip_reorder(window, start.location) { return false; }
+        pointer.set_grab(self, StripReorderGrab { start }, serial, Focus::Clear);
+        true
+    }
+
     pub(crate) fn start_viewport_boundary_resize(&mut self, seat: &Seat<State>, window: &Window, start: PointerGrabStartData<State>, serial: Serial) -> bool {
         let Some(pointer) = seat.get_pointer() else { return false; };
         let Some(drag) = self.viewport_boundary_drag(window, start.location) else { return false; };

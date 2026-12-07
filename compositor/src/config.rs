@@ -182,6 +182,7 @@ pub struct Config {
     pub viewport_animation_ms: u16,
     pub viewport_swipe: bool,
     pub viewport_boundary_resize: bool,
+    pub strip_pointer_reorder: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -200,6 +201,7 @@ impl Default for Config {
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
             viewport_swipe: true,
             viewport_boundary_resize: true,
+            strip_pointer_reorder: true,
             autostart: Vec::new(),
         }
     }
@@ -249,6 +251,8 @@ struct RawConfig {
     viewport_swipe: bool,
     #[serde(default = "default_true")]
     viewport_boundary_resize: bool,
+    #[serde(default = "default_true")]
+    strip_pointer_reorder: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -358,6 +362,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         viewport_animation_ms: raw.viewport_animation_ms,
         viewport_swipe: raw.viewport_swipe,
         viewport_boundary_resize: raw.viewport_boundary_resize,
+        strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
     })
 }
@@ -685,6 +690,13 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn strip_pointer_reorder_is_optional_and_boolean() {
+        assert!(parse("").unwrap().strip_pointer_reorder);
+        assert!(!parse("strip_pointer_reorder = false").unwrap().strip_pointer_reorder);
+        assert!(parse("strip_pointer_reorder = 1").is_err());
     }
 
     #[test]

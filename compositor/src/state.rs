@@ -121,6 +121,7 @@ pub struct State {
     /// Coalesce membership/geometry changes until event-loop refresh.
     pub auto_layout_dirty: bool,
     pub viewport_slide_requested: bool,
+    pub(crate) strip_reorder_drag: Option<crate::shell::StripReorderDrag>,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub viewport_slide_tick: std::time::Instant,
@@ -327,6 +328,7 @@ impl State {
             stack,
             auto_layout_dirty: false,
             viewport_slide_requested: false,
+            strip_reorder_drag: None,
             viewport_swipe: None,
             viewport_slide: None,
             viewport_slide_tick: std::time::Instant::now(),
@@ -374,6 +376,7 @@ impl State {
         layer_map_for_output(&self.output).cleanup();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_auto_layout();
+        self.advance_strip_reorder();
         self.advance_viewport_slide();
         self.refresh_workspace_subscribers();
         self.membership_subscribers.retain(|manager| smithay::reexports::wayland_server::Resource::is_alive(manager));

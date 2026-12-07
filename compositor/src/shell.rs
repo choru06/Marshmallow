@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
+        geometry::{auto_tile_plan, directional_score, drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, tile_plan, tile_swap_target, viewport_page_range, viewport_page_target_at, viewport_weighted_plan, viewport_width_change, viewport_strip_plan, viewport_strip_width_change, strip_scroll_origin, strip_scroll_bounds, strip_swipe_target, strip_resize_plan, strip_swap_plan, strip_insert_plan, strip_drop_target, move_strip_item, StripResizePlan, viewport_translation, viewport_boundary, viewport_boundary_plan, ViewportBoundary, ViewportBoundaryPlan, ViewportWidthChange, DEFAULT_VIEWPORT_WEIGHT, FocusDirection, MAX_VIEWPORT_COLUMNS, ViewportClip, PlacementMemory, SizeLimits, SnapSide, TileMode},
         stack::DesktopChange,
     },
 };
@@ -38,6 +38,23 @@ use crate::{
 enum BoundaryResizePlan {
     Page { boundary: ViewportBoundary, plan: ViewportBoundaryPlan },
     Strip { source: usize, plan: StripResizePlan },
+}
+
+pub(crate) struct StripReorderDrag {
+    workspace: u8,
+    area: Rectangle<i32, Logical>,
+    columns: u8,
+    windows: Vec<Window>,
+    limits: Vec<SizeLimits>,
+    weights: Vec<u32>,
+    sides: Vec<SnapSide>,
+    source: usize,
+    start: Point<f64, Logical>,
+    pointer: Point<f64, Logical>,
+    center_from_pointer: f64,
+    activated: bool,
+    scroll: crate::wm::gesture::StripEdgeScroll,
+    tick: std::time::Instant,
 }
 
 pub(crate) struct ViewportBoundaryDrag {
@@ -653,6 +670,106 @@ impl State {
         Some((focused, sides[target], windows[target].clone(), sides[source]))
     }
 
+    pub(crate) fn begin_strip_reorder(&mut self, hit: &Window, point: Point<f64, Logical>) -> bool {
+        if !self.config.strip_pointer_reorder || !self.stack.strip_enabled()
+            || !self.can_toggle_auto_layout() || self.viewport_slide.is_some()
+            || self.viewport_swipe.is_some() || self.strip_reorder_drag.is_some() { return false; }
+        let Some((windows, sides, source)) = self.viewport_focus_plan() else { return false; };
+        // Only the focused tile may be dragged. A normal click still
+        // focuses another tile before a later explicit reorder.
+        if &windows[source] != hit || windows.len() < 2 { return false; }
+        let area = self.usable_area();
+        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
+        let columns = self.stack.viewport_columns();
+        let Some((before, after)) = strip_scroll_bounds(&sides, area.size.w) else { return false; };
+        if viewport_strip_plan(area, &limits, &weights, source, columns, before).as_deref() != Some(sides.as_slice()) { return false; }
+        let Some(tile) = snap_rect(area, sides[source], limits[source]) else { return false; };
+        if !ViewportClip::for_side_at_offset(area, Some(sides[source]), 0).allows_point(point) { return false; }
+        let Some(scroll) = crate::wm::gesture::StripEdgeScroll::new(before, after) else { return false; };
+        let center_from_pointer = f64::from(tile.loc.x) + f64::from(tile.size.w) / 2.0 - point.x;
+        self.strip_reorder_drag = Some(StripReorderDrag {
+            workspace: self.stack.active_workspace(), area, columns, windows, limits, weights, sides, source,
+            start: point, pointer: point, center_from_pointer, activated: false, scroll, tick: std::time::Instant::now(),
+        });
+        true
+    }
+
+    fn strip_reorder_valid(&self, drag: &StripReorderDrag) -> bool {
+        !self.lock.is_locked() && !self.seat.keyboard_shortcuts_inhibited()
+            && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
+            && !self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
+            && !self.auto_layout_dirty && self.stack.strip_enabled()
+            && self.stack.active_workspace() == drag.workspace && self.usable_area() == drag.area
+            && self.stack.viewport_columns() == drag.columns
+            && self.focused_window().as_ref() == Some(&drag.windows[drag.source])
+            && self.top_fullscreen_window().is_none()
+            && self.stack.layout_candidates().as_deref() == Some(drag.windows.as_slice())
+            && drag.windows.iter().enumerate().all(|(index, window)| {
+                self.space.element_location(window).is_some() && window.toplevel().is_some()
+                    && !has_state(window, xdg_toplevel::State::Maximized)
+                    && !has_state(window, xdg_toplevel::State::Fullscreen)
+                    && window_size_limits(window) == drag.limits[index]
+                    && with_extra(window, |extra| extra.placement.side()) == Some(drag.sides[index])
+            })
+    }
+
+    pub(crate) fn motion_strip_reorder(&mut self, point: Point<f64, Logical>) {
+        if let Some(drag) = &mut self.strip_reorder_drag {
+            if !point.x.is_finite() || !point.y.is_finite() { return; }
+            drag.pointer = point;
+            if !drag.activated && (point.x - drag.start.x).abs() >= 8.0 {
+                drag.activated = true;
+                drag.tick = std::time::Instant::now();
+            }
+        }
+    }
+
+    pub(crate) fn advance_strip_reorder(&mut self) {
+        let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
+        if !self.strip_reorder_valid(&drag) || !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+            self.needs_redraw = true;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let elapsed = now.saturating_duration_since(drag.tick);
+        drag.tick = now;
+        if drag.activated && drag.pointer.y >= f64::from(drag.area.loc.y)
+            && drag.pointer.y < f64::from(drag.area.loc.y) + f64::from(drag.area.size.h) {
+            let x = drag.pointer.x - f64::from(drag.area.loc.x);
+            let width = drag.area.size.w;
+            if drag.scroll.advance(x, width, elapsed) || drag.scroll.moving(x, width) {
+                self.needs_redraw = true;
+            }
+        }
+        self.strip_reorder_drag = Some(drag);
+    }
+
+    pub(crate) fn cancel_strip_reorder(&mut self) {
+        if self.strip_reorder_drag.take().is_some() { self.needs_redraw = true; }
+    }
+
+    pub(crate) fn finish_strip_reorder(&mut self) {
+        let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
+        self.needs_redraw = true;
+        if !drag.activated || !self.strip_reorder_valid(&drag) { return; }
+        let x = drag.pointer.x - f64::from(drag.area.loc.x);
+        let y = drag.pointer.y - f64::from(drag.area.loc.y);
+        if x < 0.0 || x >= f64::from(drag.area.size.w) || y < 0.0 || y >= f64::from(drag.area.size.h) { return; }
+        let center = x + drag.center_from_pointer - f64::from(drag.scroll.offset());
+        let Some(target) = strip_drop_target(&drag.sides, drag.area.size.w, drag.source, center) else { return; };
+        let Some(plan) = strip_insert_plan(drag.area, &drag.limits, &drag.weights, &drag.sides,
+            drag.source, target, drag.columns, drag.scroll.origin()) else { return; };
+        if target != drag.source {
+            if !self.stack.move_layout_item(&drag.windows[drag.source], target) { return; }
+            move_strip_item(&mut drag.windows, drag.source, target);
+        }
+        for (window, side) in drag.windows.into_iter().zip(plan) {
+            self.apply_snap(&window, side, None, false);
+        }
+        self.sync_space();
+    }
+
     fn strip_swap_targets(&self, direction: FocusDirection) -> Option<(Vec<Window>, Vec<SnapSide>, usize, usize)> {
         if !self.stack.strip_enabled() || !self.can_toggle_auto_layout()
             || self.viewport_slide.is_some() || self.viewport_swipe.is_some() { return None; }
@@ -1090,6 +1207,7 @@ impl State {
     }
 
     pub fn viewport_offset(&self) -> i32 {
+        if let Some(drag) = &self.strip_reorder_drag { return drag.scroll.offset(); }
         if let Some(swipe) = &self.viewport_swipe {
             return if self.config.viewport_animation_ms == 0 { 0 } else { swipe.offset() };
         }
@@ -1098,6 +1216,7 @@ impl State {
 
     fn cancel_viewport_slide(&mut self) {
         self.viewport_slide_requested = false;
+        self.cancel_strip_reorder();
         let swipe = self.viewport_swipe.take().is_some();
         let slide = self.viewport_slide.take().is_some();
         if swipe || slide { self.needs_redraw = true; }

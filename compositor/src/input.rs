@@ -348,10 +348,9 @@ impl State {
         if button_state == ButtonState::Pressed && !was_grabbed {
             let location = pointer.current_location();
             let hit = self.hit_test(location);
-            let super_held = self
-                .seat
-                .get_keyboard()
-                .is_some_and(|keyboard| keyboard.modifier_state().logo);
+            let modifiers = self.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+            let super_held = modifiers.as_ref().is_some_and(|mods| mods.logo);
+            let shift_held = modifiers.as_ref().is_some_and(|mods| mods.shift);
             if let (true, Some((Hit::Window(window), _, _))) = (super_held, &hit) {
                 if !self.lock.is_locked() && (button == BTN_LEFT || button == BTN_RIGHT) {
                     let start = GrabStartData {
@@ -361,7 +360,11 @@ impl State {
                     };
                     let seat = self.seat.clone();
                     if button == BTN_LEFT {
-                        self.start_move(&seat, window.clone(), start, serial);
+                        if shift_held && self.stack.strip_enabled() && self.config.strip_pointer_reorder {
+                            self.start_strip_reorder(&seat, window, start, serial);
+                        } else {
+                            self.start_move(&seat, window.clone(), start, serial);
+                        }
                     } else if self.start_viewport_boundary_resize(&seat, window, GrabStartData { focus: None, button, location }, serial) {
                         // The dedicated grab consumes the press and release.
                     } else if self.stack.strip_enabled() && self.config.viewport_boundary_resize {
