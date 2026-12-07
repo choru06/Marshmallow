@@ -8,7 +8,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 from .host import AppHost
 from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
-from .files_compat import inspect_compat
+from .files_compat import inspect_compat, prepare_compat, start_approved
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
@@ -39,6 +39,9 @@ class FilesHost(AppHost):
         self._open_message = ''
         self._compat = {}
         self._compat_target = ''
+        self._compat_plan = None
+        self._compat_expected = None
+        self._compat_process = None
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -53,6 +56,9 @@ class FilesHost(AppHost):
         self._preview_poll = QTimer(self)
         self._preview_poll.setInterval(30)
         self._preview_poll.timeout.connect(self._finish_preview)
+        self._compat_poll = QTimer(self)
+        self._compat_poll.setInterval(250)
+        self._compat_poll.timeout.connect(self._poll_compat_process)
         self._places = PlacesStore(places_path() if favorites_path is None else favorites_path)
         self._favorites = []
         self._places_error = ''
@@ -236,6 +242,10 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action == 'compat-plan':
+            self._finish_compat_plan(future)
+            self.busyChanged.emit()
+            return
         if self._action == 'compat-file':
             self._finish_compat(future)
             self.busyChanged.emit()
@@ -356,6 +366,8 @@ class FilesHost(AppHost):
         if expected is None:
             return False
         self._compat_target = path
+        self._compat_expected = expected
+        self._compat_plan = None
         self._compat = {'loading': True, 'name': Path(path).name}
         self._action = 'compat-file'
         self._future = self._pool.submit(inspect_compat, path, expected)
@@ -379,9 +391,95 @@ class FilesHost(AppHost):
             self._compat = dict(result, name=Path(target).name)
         self.compatChanged.emit()
 
+    @Property(bool, notify=compatChanged)
+    def compatRunning(self):
+        return self._compat_process is not None
+
+    def _compat_visible(self):
+        return bool(self._compat_target and any(
+            row['path'] == self._compat_target and row.get('canCompat') is True for row in self._rows))
+
+    @Slot(str, str, result=bool)
+    def planCompat(self, engine, prefix):
+        if (self._closed or self.busy or self.compatRunning or not self._compat_visible()
+                or self._compat_expected is None or self._compat_plan is not None):
+            return False
+        candidates = self._compat.get('candidates', [])
+        if not any(c['engine'] == engine and c['status'] in ('command-found', 'file-required')
+                   for c in candidates):
+            return False
+        self._compat = dict(self._compat, planning=True, planError='')
+        self._action = 'compat-plan'
+        self._future = self._pool.submit(prepare_compat, self._compat_target,
+                                         self._compat_expected, engine, prefix or None)
+        self.compatChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_compat_plan(self, future):
+        if self._closed or not self._compat_visible():
+            self.cancelCompat()
+            return
+        try:
+            plan = future.result()
+        except (OSError, ValueError, RuntimeError) as exc:
+            from apps.compat.core import CompatError
+            message = str(exc) if isinstance(exc, CompatError) else '파일 또는 실행 환경을 확인해 주세요.'
+            self._compat = dict(self._compat, planning=False, planError=message)
+        else:
+            self._compat_plan = plan
+            self._compat = dict(self._compat, planning=False, plan=plan.public(), planError='')
+        self.compatChanged.emit()
+
+    @Slot()
+    def discardCompatPlan(self):
+        if self.busy or self._compat_plan is None:
+            return
+        self._compat_plan = None
+        self._compat = {key: value for key, value in self._compat.items() if key != 'plan'}
+        self.compatChanged.emit()
+
+    @Slot(result=bool)
+    def confirmCompat(self):
+        if (self._closed or self.busy or self.compatRunning or not self._compat_visible()
+                or self._compat_expected is None or self._compat_plan is None):
+            return False
+        # Consume even on failure: retry always requires a new approved snapshot.
+        plan, self._compat_plan = self._compat_plan, None
+        self._compat = {key: value for key, value in self._compat.items() if key != 'plan'}
+        try:
+            self._compat_process = start_approved(self._compat_target, self._compat_expected, plan)
+        except (OSError, ValueError, RuntimeError) as exc:
+            from apps.compat.core import CompatError
+            message = str(exc) if isinstance(exc, CompatError) else '호환 실행 요청을 시작하지 못했습니다.'
+            self._set_open_message(message)
+            self.compatChanged.emit()
+            return False
+        self._set_open_message('호환 실행 요청을 전달했습니다. 실제 앱 준비 상태는 확인하지 않았습니다.')
+        self._compat_poll.start()
+        self.compatChanged.emit()
+        return True
+
+    def _poll_compat_process(self):
+        if self._compat_process is None:
+            self._compat_poll.stop()
+            return
+        code = self._compat_process.poll()
+        if code is None:
+            return
+        self._compat_process = None
+        self._compat_poll.stop()
+        self._set_open_message(
+            '호환 실행 호출이 종료되었습니다. 앱의 정상 동작을 보장하지 않습니다.' if code == 0
+            else f'호환 실행 호출이 실패하거나 종료되었습니다 (코드 {code}). 파일과 실행 환경을 다시 확인하세요.')
+        self.compatChanged.emit()
+
     @Slot()
     def cancelCompat(self):
         self._compat_target = ''
+        self._compat_expected = None
+        self._compat_plan = None
         if self._compat:
             self._compat = {}
             self.compatChanged.emit()
@@ -463,6 +561,9 @@ class FilesHost(AppHost):
             self._closed = True
             self._poll.stop()
             self._preview_poll.stop()
+            self._compat_poll.stop()
+            if self._compat_process is not None:
+                self._compat_process.poll()
             self.cancelPreview()
             self.cancelCompat()
             self._pool.shutdown(wait=False, cancel_futures=True)

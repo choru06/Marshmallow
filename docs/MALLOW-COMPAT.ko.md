@@ -146,6 +146,12 @@ upstream: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html) · [
 
 `python3 -B -m apps.native files`에서 프로그램 파일을 선택한 뒤 **호환 엔진 확인** 또는 Ctrl+Shift+O로 `routes`의 후보를 조회한다. 기존 문서 열기/미리보기와 별도 경로이며, 설치 여부 대신 명령 발견 여부를 정확히 표시한다. 알려진 프로그램 확장자, 확장자 없는 파일 및 실행 권한이 있는 일반 파일을 metadata 기준으로 표시한다. 선택 요청에서만 bounded inspector를 호출한다. 파일 identity 재검사, 닫기/검색 변경 시 늦은 결과 폐기, 기본 문서 열기 정책을 유지한다. 이 모달은 실행·설치 또는 명령 복사/실행을 하지 않는다. 실제 실행은 기존 명시적 CLI로 한다. standalone native bundle에는 필요한 compat Python runtime만 포함하고 테스트·캐시는 제외한다.
 
+## 파일 관리자 명시적 실행 및 설치 요청 (Phase 0.10)
+
+호환 엔진 조회 → 엔진 선택 → 계획 확인 → 실행/설치 요청의 두 단계 승인으로 연결한다. Wine은 기존 사용자 소유 prefix 경로가 필수이며 관리 환경 초기화 계약을 유지한다. plan은 순수 Python planner를 재사용하고 파일의 scan identity 및 엔진/prefix fingerprint를 포함한다. 확인 직전 검사한 snapshot을 별도 Python supervisor에 제한된 JSON 인수로 전달한다. supervisor는 같은 허용된 파일 route로 계획을 다시 생성하고 전체 snapshot을 비교한 후 기존 `execute`를 호출하므로 임의 argv, shell, root, 자동 fallback을 허용하지 않는다. 확인은 1회 소비되며 취소·검색 변경·탭 이동·파일 교체 시 계획을 폐기한다.
+
+MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설치 프로그램일 수 있다. 설치/실행은 사용자 권한으로 파일을 수정할 수 있으며 sandbox가 아니다. supervisor는 설치 번들 협력 잠금을 유지하고 관리 Wine prefix guard를 기존과 동일하게 적용한다. 파일 관리자는 supervisor 종료를 비차단 조회하고 호출 결과만 표시하며 한 창에서 동시에 하나의 supervisor만 시작한다. 파일 관리자 종료는 승인한 앱을 종료하지 않는다. 표준 입출력은 폐기하며 터미널·interactive CLI 지원, 실제 앱 readiness, 자식 전체 수명 추적, 런타임 설치 마법사는 별도 단계이다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터
