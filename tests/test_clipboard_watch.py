@@ -45,6 +45,8 @@ class ClipboardWatchTests(unittest.TestCase):
                 child.wait(timeout=2)
 
     def launch(self, args, **kwargs):
+        self.assertEqual(args, ["wl-paste", "--type", "text", "--watch", sys.executable, "-B",
+                                str(Path(extras.__file__).resolve().with_name("clipboard_event.py"))])
         child = self.spawn([sys.executable, '-c', self.code], **kwargs)
         self.children.append(child)
         wait = child.wait
