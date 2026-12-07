@@ -540,7 +540,16 @@ fn membership_opt_in_move_rejects_stale_source_and_preserves_window_identity() {
 #[test]
 fn app_workspace_rules_route_new_windows_without_stealing_focus() {
     let config = std::env::temp_dir().join(format!("mm-app-workspace-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
-    fs::write(&config, "[app_workspaces]\nblender = 3\neditor = 2\n").expect("write app rules");
+    fs::write(&config, r#"
+        [app_workspaces]
+        blender = 3
+        editor = 2
+        [snap_zones]
+        main = [0, 0, 7000, 10000]
+        [[binding]]
+        keys = "Super+Alt+1"
+        action = "snap-zone-main"
+    "#).expect("write shared workspace and snap rules");
     let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
     let (_connection, mut queue, mut client) = compositor.connect();
     let _ = fs::remove_file(config);
