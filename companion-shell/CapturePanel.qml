@@ -174,8 +174,8 @@ Item {
                 panel.clearMark();
             }
         }
-        function onForgetUndoChanged() {
-            if (!panel.captureState.forgetUndo && panel.visible && undoForgetButton.activeFocus) {
+        function onForgetUndoAboutToDisappear() {
+            if (panel.visible && (undoForgetButton.activeFocus || dismissUndoButton.activeFocus)) {
                 const target = historyToggle.visible ? historyToggle
                     : panel.captureState.available ? startButton : recheckButton;
                 if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
@@ -540,6 +540,7 @@ Item {
                     }
                 }
                 TouchButton {
+                    id: dismissUndoButton
                     objectName: "captureDismissUndo"
                     theme: panel.theme
                     Layout.fillWidth: true

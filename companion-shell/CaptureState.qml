@@ -29,10 +29,14 @@ Scope {
     // Shared across outputs; never persisted or used to restore files.
     property var forgetUndo: null
     readonly property bool canUndoForget: !!forgetUndo && !busy && !opening && !opener.running
+    signal forgetUndoAboutToDisappear()
     onRecentCapturesChanged: discardForgetUndo()
     function discardForgetUndo() {
-        forgetUndoDeadline.stop();
-        forgetUndo = null;
+        if (forgetUndoDeadline) forgetUndoDeadline.stop();
+        if (forgetUndo) {
+            forgetUndoAboutToDisappear();
+            forgetUndo = null;
+        }
     }
     function undoForget(expected) {
         if (!canUndoForget || expected !== forgetUndo) return false;
