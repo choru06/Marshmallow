@@ -186,6 +186,40 @@ class GraphicsTests(unittest.TestCase):
         with patch("apps.compat.graphics.scan_directory", side_effect=replace), self.assertRaises(CompatError):
             self.inspect()
 
+    def test_install_plan_missing_only_is_advisory(self):
+        self.fill("dxvk", "x86_64")
+        (self.source / "x64" / "d3d8.dll").unlink()
+        result = graphics.install_plan("dxvk", "x86_64", str(self.source), str(self.prefix), "wow64")
+        self.assertEqual(result["status"], "review-required")
+        self.assertEqual(result["candidate_copy_bytes"], 4 * len(fixture()))
+        self.assertEqual(result["actions"][0]["action"], "skip-optional-absent")
+        self.assertFalse(result["execution_supported"])
+        self.assertEqual(list(self.system32.iterdir()), [])
+
+    def test_install_plan_conflicts_and_no_copy(self):
+        self.fill("dxvk", "x86_64")
+        self.fill("dxvk", "x86_64", self.system32)
+        def plan():
+            return graphics.install_plan("dxvk", "x86_64", str(self.source), str(self.prefix), "wow64")
+        self.assertEqual(plan()["status"], "no-copy-needed-in-snapshot")
+        (self.system32 / "dxgi.dll").write_bytes(fixture(tag=b"diff"))
+        (self.source / "x64" / "d3d9.dll").unlink()
+        result = plan()
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["blocked_count"], 2)
+        actions = {row["dll"]: row["action"] for row in result["actions"]}
+        self.assertEqual(actions["dxgi.dll"], "blocked-replacement-needs-backup")
+        self.assertEqual(actions["d3d9.dll"], "blocked-source-unknown")
+
+    def test_vkd3d_plan_dependency_never_assumed(self):
+        self.fill("vkd3d-proton", "x86_64")
+        self.fill("vkd3d-proton", "x86_64", self.system32)
+        (self.system32 / "dxgi.dll").write_bytes(fixture())
+        result = graphics.install_plan("vkd3d-proton", "x86_64", str(self.source), str(self.prefix), "wow64")
+        self.assertEqual(result["status"], "blocked")
+        self.assertTrue(result["dependency_unverified"])
+        self.assertFalse(result["safe_to_install"])
+
     def test_cli_read_only_json(self):
         self.fill("dxvk", "x86_64")
         output = io.StringIO()
@@ -194,6 +228,11 @@ class GraphicsTests(unittest.TestCase):
                                   "--prefix", str(self.prefix), "--layout", "wow64"])
         self.assertEqual(code, 0)
         self.assertFalse(json.loads(output.getvalue())["writes_performed"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(graphics.main(["plan", "dxvk", "--arch", "x86_64", "--source", str(self.source),
+                                           "--prefix", str(self.prefix), "--layout", "wow64"]), 0)
+        self.assertFalse(json.loads(output.getvalue())["execution_supported"])
 
 
 if __name__ == "__main__":

@@ -241,16 +241,47 @@ def compare_libraries(family, arch, source, prefix, layout):
     return result
 
 
+def install_plan(family, arch, source, prefix, layout):
+    """Classify a future transaction; do not generate executable commands."""
+    comparison = compare_libraries(family, arch, source, prefix, layout)
+    actions = []
+    for name, record in comparison["files"].items():
+        status = record["status"]
+        if name not in REQUIRED[family] and record["source"]["status"] == "missing":
+            action = "skip-optional-absent"
+        else:
+            action = {
+                "same-bytes-observed": "preserve",
+                "missing-at-target": "candidate-copy-missing",
+                "different-bytes-observed": "blocked-replacement-needs-backup",
+                "target-not-verified": "blocked-target-unknown",
+                "source-not-verified": "blocked-source-unknown",
+            }[status]
+        actions.append({"dll": name, "action": action,
+                        "candidate_bytes": record["source"]["size_bytes"] if action == "candidate-copy-missing" else 0})
+    blocked = sum(item["action"].startswith("blocked-") for item in actions)
+    missing = sum(item["action"] == "candidate-copy-missing" for item in actions)
+    # Even all-matching D3D12 files do not establish a compatible DXGI.
+    dependency_unverified = family == "vkd3d-proton"
+    status = ("blocked" if blocked or dependency_unverified else
+              "review-required" if missing else "no-copy-needed-in-snapshot")
+    return {**comparison, "operation": "preview-only", "status": status,
+            "actions": actions, "blocked_count": blocked,
+            "candidate_copy_bytes": sum(item["candidate_bytes"] for item in actions),
+            "dependency_unverified": dependency_unverified,
+            "approval": "not-granted", "execution_supported": False}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Mallow Compat graphics library inspection (no writes)")
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("source", "prefix", "compare"):
+    for action in ("source", "prefix", "compare", "plan"):
         cmd = sub.add_parser(action)
         cmd.add_argument("family", choices=tuple(FAMILIES))
         cmd.add_argument("--arch", choices=tuple(ARCHES), required=True)
-        if action in ("source", "compare"):
+        if action in ("source", "compare", "plan"):
             cmd.add_argument("--source", required=True, help="absolute extracted release root")
-        if action in ("prefix", "compare"):
+        if action in ("prefix", "compare", "plan"):
             cmd.add_argument("--prefix", required=True)
             cmd.add_argument("--layout", choices=tuple(TARGET_DIR), required=True)
     args = parser.parse_args(argv)
@@ -259,8 +290,10 @@ def main(argv=None):
             result = source_inventory(args.family, args.arch, args.source)
         elif args.action == "prefix":
             result = prefix_inventory(args.family, args.arch, args.prefix, args.layout)
-        else:
+        elif args.action == "compare":
             result = compare_libraries(args.family, args.arch, args.source, args.prefix, args.layout)
+        else:
+            result = install_plan(args.family, args.arch, args.source, args.prefix, args.layout)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     except CompatError as exc:

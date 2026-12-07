@@ -7,6 +7,7 @@
     python3 -B -m apps.compat.graphics source dxvk --arch x86_64 --source /path/to/dxvk-release
     python3 -B -m apps.compat.graphics prefix dxvk --arch x86_64 --prefix /path/to/prefix --layout wow64
     python3 -B -m apps.compat.graphics compare dxvk --arch x86_64 --source /path/to/dxvk-release --prefix /path/to/prefix --layout wow64
+    python3 -B -m apps.compat.graphics plan dxvk --arch x86_64 --source /path/to/dxvk-release --prefix /path/to/prefix --layout wow64
     python3 -B -m apps.compat.graphics compare vkd3d-proton --arch x86 --source /path/to/vkd3d-release --prefix /path/to/prefix --layout wow64
 
 ## 지원 범위
@@ -27,6 +28,10 @@ DXVK는 Direct3D 8~11 그래픽 변환 후보, VKD3D-Proton은 Direct3D 12 후�
 - descriptor-relative open, 일반 파일 검증, fstat/경로 비교, 읽기 전후 identity/mtime/ctime 재검증. 폴더가 바뀌면 전체 조회 거부. 파일의 동시 변경이 감지되면 hash를 폐기한다. 파일 시스템 전체에 대한 원자적 스냅샷은 아니다.
 - prefix는 현재 uid의 비공유 쓰기 폴더, 협력 관리 호출과 nonblocking exclusive flock 사용. 외부 Wine/도구 및 이미 분리된 서버의 유휴 여부는 확인되지 않는다. 비교 결과는 서로 별도의 읽기 시점이다. 안전한 설치/백업 가능 여부는 false. 
 - 기존 DLL과 동일/상이/누락/미확인, 원본 미확인, 대소문자 충돌 등을 구분한다. 새 설치 계획 UI의 읽기 전용 사전 증거로 사용한다. 덮어쓰기/교체/백업/복원, DLL override 변경, 자동 실행/fallback은 후속 작업이다.
+
+## 읽기 전용 설치 계획
+
+plan은 compare 결과에 파일별 preserve/candidate-copy-missing/blocked-replacement-needs-backup/blocked-target-unknown/blocked-source-unknown/skip-optional-absent 및 추가 후보 복사 바이트 수를 덧붙인다. 기존 파일과 동일한 경우에도 실제 활성 렌더러는 미확인이다. VKD3D-Proton은 호환 DXGI 의존성을 증명할 수 없어 항상 blocked. 차단 항목이 없고 대상에 없는 파일만 있는 경우 review-required이며, 설치 가능하다는 뜻이 아니다. approval=not-granted, execution_supported=false, safe_to_install=false를 항상 반환. 실행 명령을 생성하거나 파일을 쓰지 않는다.
 
 ## 검증 및 후속
 
