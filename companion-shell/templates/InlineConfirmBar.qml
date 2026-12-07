@@ -64,9 +64,12 @@ Item {
         if ((restoreFocus || hadFocus) && origin && origin.visible && origin.enabled)
             origin.forceActiveFocus(Qt.TabFocusReason);
     }
-    function cancelConfirmation() {
+    function cancelConfirmation(restoreFocus) {
         if (!confirming) return;
-        close(true);
+        // Explicit cancellation retains the existing focus-return behavior.
+        // A caller invalidating a target may opt out; close still restores
+        // focus if a disappearing confirmation button actually owns it.
+        close(restoreFocus !== false);
         canceled();
     }
     function accept() {

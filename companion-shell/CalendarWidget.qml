@@ -75,7 +75,7 @@ FocusScope {
         ddayMessage = savedDday === expected ? "디데이 설정됨 · " + expected : "목표 날짜를 저장하지 못했습니다. 다시 시도하세요.";
     }
     function cancelDday() {
-        if (ddayBar && ddayBar.confirming) ddayBar.cancelConfirmation();
+        if (ddayBar && ddayBar.confirming) ddayBar.cancelConfirmation(false);
         ddayTarget = null;
     }
     onSelectedIsoChanged: cancelDday()

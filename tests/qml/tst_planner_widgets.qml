@@ -169,6 +169,42 @@ Item {
             verify(!calendar.askDday());
             verify(!button.enabled);
         }
+        function test_calendar_external_goal_change_does_not_steal_date_input_focus() {
+            config.settingsLoaded = true;
+            config.applyOptions(config.normalized({animationsEnabled:false,ddayDate:"2024-02-28",ddayTitle:"납품"}));
+            calendar.select(new Date(2024, 1, 29, 12), false);
+            const bar = findChild(calendar, "calendarDdayConfirmation");
+            const button = findChild(calendar, "calendarSetDday");
+            tryVerify(() => button.visible && button.enabled);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(bar.confirming);
+            // The confirmation may stay open while the user edits a date.
+            calendar.openJump();
+            const field = findChild(calendar, "calendarJumpDate");
+            field.text = "2028-02-";
+            tryVerify(() => field.activeFocus);
+            config.ddayTitle = "새 목표";
+            verify(!bar.confirming);
+            wait(20);
+            verify(field.activeFocus);
+            compare(field.text, "2028-02-");
+            compare(store.writeCount, 0);
+            verify(!calendar.acceptDday());
+            field.text = "2028-02-29";
+            keyClick(Qt.Key_Return);
+            tryVerify(() => selectedDay().activeFocus);
+            compareDate(calendar.selectedDate, 2028, 1, 29);
+            // If cancellation removes the focused confirmation itself,
+            // the opener still receives focus.
+            verify(calendar.askDday());
+            tryVerify(() => bar.cancelButton.activeFocus);
+            config.ddayTitle = "다른 목표";
+            verify(!bar.confirming);
+            tryVerify(() => button.activeFocus);
+            compare(store.writeCount, 0);
+        }
+
         function test_calendar_jump_to_typed_date_and_cancel_without_selection() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
