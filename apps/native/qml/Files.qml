@@ -719,6 +719,33 @@ MallowWindow {
                 Layout.fillHeight: true
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: root.host.transferBusy
+            ProgressBar {
+                Layout.fillWidth: true
+                from: 0
+                to: 1
+                value: Math.max(0, root.host.transferProgress)
+                indeterminate: root.host.transferProgress < 0
+                Accessible.name: qsTr("파일 복사 진행률")
+            }
+            MallowButton {
+                objectName: "filesCancelTransfer"
+                theme: root.theme
+                text: qsTr("취소")
+                enabled: !root.host.transferCancelling
+                onClicked: root.host.cancelTransfer()
+            }
+        }
+        MallowLabel {
+            objectName: "filesTransferStatus"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.splitOpen && root.host.transferMessage.length > 0
+            text: root.host.transferMessage
+            Accessible.role: Accessible.AlertMessage
+        }
         MallowLabel {
             theme: root.theme
             objectName: "filesPlacesError"

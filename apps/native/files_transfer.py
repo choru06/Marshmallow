@@ -7,6 +7,10 @@ import uuid
 MAX_COPY_BYTES = 2 * 1024 ** 3
 
 
+class CopyCancelled(RuntimeError):
+    pass
+
+
 def identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
@@ -15,8 +19,14 @@ def directory_identity(info):
     return (info.st_dev, info.st_ino)
 
 
-def copy_file(source, expected, source_directory, destination, destination_directory):
+def copy_file(source, expected, source_directory, destination, destination_directory, *,
+              progress=None, cancelled=None):
     """Return False only if publication succeeded but directory sync failed."""
+    def check_cancelled():
+        if cancelled is not None and cancelled():
+            raise CopyCancelled("copy cancelled")
+
+    check_cancelled()
     source, destination = Path(source), Path(destination)
     if not source.is_absolute() or not destination.is_absolute() or not source.name:
         raise ValueError('invalid path')
@@ -35,6 +45,12 @@ def copy_file(source, expected, source_directory, destination, destination_direc
                 info = os.fstat(pinned)
                 if not stat.S_ISREG(info.st_mode) or identity(info) != expected:
                     raise ValueError('source changed')
+                try:
+                    os.stat(source.name, dir_fd=dst, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(source.name)
                 if info.st_size > MAX_COPY_BYTES:
                     raise ValueError('copy limit')
                 fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -47,18 +63,24 @@ def copy_file(source, expected, source_directory, destination, destination_direc
                     try:
                         with os.fdopen(out, 'wb') as stream:
                             remaining = info.st_size
+                            if progress is not None:
+                                progress(0, info.st_size)
                             while remaining:
+                                check_cancelled()
                                 chunk = os.read(fd, min(remaining, 1024 * 1024))
                                 if not chunk:
                                     raise ValueError('source truncated')
                                 stream.write(chunk)
                                 remaining -= len(chunk)
+                                if progress is not None:
+                                    progress(info.st_size - remaining, info.st_size)
                             if os.read(fd, 1) or identity(os.fstat(fd)) != expected:
                                 raise ValueError('source changed')
                             stream.flush()
                             os.fsync(stream.fileno())
                         if identity(os.stat(source.name, dir_fd=src, follow_symlinks=False)) != expected:
                             raise ValueError('source changed')
+                        check_cancelled()
                         # Atomic, no-replacement publish on the pinned directory.
                         os.link(temporary, source.name, src_dir_fd=dst, dst_dir_fd=dst, follow_symlinks=False)
                     finally:

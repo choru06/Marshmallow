@@ -140,13 +140,5 @@ MallowCard {
             enabled: pane.canCopy && pane.rightIsFile
             onClicked: pane.host.copyBetween(pane.rightPath, true)
         }
-        MallowLabel {
-            objectName: "filesTransferStatus"
-            theme: pane.theme
-            Layout.fillWidth: true
-            text: pane.host.transferMessage
-            visible: text.length > 0
-            Accessible.role: Accessible.AlertMessage
-        }
     }
 }

@@ -1,9 +1,9 @@
-import os
 from pathlib import Path
 import tempfile
 import unittest
+from threading import Event
 
-from apps.native.files_transfer import copy_file, identity, directory_identity
+from apps.native.files_transfer import copy_file, identity, directory_identity, CopyCancelled
 
 
 class TransferTests(unittest.TestCase):
@@ -62,3 +62,20 @@ class TransferTests(unittest.TestCase):
     def test_same_directory_rejected(self):
         with self.assertRaises(ValueError):
             copy_file(self.source, self.expected, self.src_dir, self.left, self.src_dir)
+
+    def test_cancel_before_publication(self):
+        cancel = Event()
+        progress = []
+
+        def report(done, total):
+            progress.append((done, total))
+            if done:
+                cancel.set()
+
+        with self.assertRaises(CopyCancelled):
+            copy_file(self.source, self.expected, self.src_dir, self.right, self.dst_dir,
+                      progress=report, cancelled=cancel.is_set)
+        self.assertEqual(progress, [(0, 10), (10, 10)])
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.right.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), b'\x00\x01contents')

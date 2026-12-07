@@ -1,6 +1,7 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Lock
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
@@ -11,7 +12,7 @@ from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS, empty_snapshot
-from .files_transfer import copy_file
+from .files_transfer import copy_file, CopyCancelled
 
 
 class FilesHost(AppHost):
@@ -26,6 +27,7 @@ class FilesHost(AppHost):
     openMessageChanged = Signal()
     splitChanged = Signal()
     transferMessageChanged = Signal()
+    transferProgressChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -40,6 +42,10 @@ class FilesHost(AppHost):
         self._open_message = ''
         self._split = empty_snapshot()
         self._transfer_message = ''
+        self._copy_cancel = Event()
+        self._transfer_lock = Lock()
+        self._transfer_progress = -1.0
+        self._transfer_reported = -1.0
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -243,6 +249,21 @@ class FilesHost(AppHost):
     def transferBusy(self):
         return self.busy and self._action == 'split-copy'
 
+    @Property(float, notify=transferProgressChanged)
+    def transferProgress(self):
+        with self._transfer_lock:
+            return self._transfer_progress
+
+    @Property(bool, notify=transferMessageChanged)
+    def transferCancelling(self):
+        return self._copy_cancel.is_set()
+
+    @Slot()
+    def cancelTransfer(self):
+        if self.transferBusy and not self._copy_cancel.is_set():
+            self._copy_cancel.set()
+            self._transfer_status('복사를 취소하는 중…')
+
     def _transfer_status(self, message):
         self._transfer_message = message
         self.transferMessageChanged.emit()
@@ -288,13 +309,27 @@ class FilesHost(AppHost):
             return False
 
         folders = (left['path'], self._split['path'])
+        folder_ids = (left['directoryIdentity'], self._split['directoryIdentity'])
+        self._copy_cancel.clear()
+        with self._transfer_lock:
+            self._transfer_progress = -1.0
+        self._transfer_reported = -1.0
+        self.transferProgressChanged.emit()
+        cancel = self._copy_cancel
+        lock = self._transfer_lock
+
+        def report(done, total):
+            with lock:
+                self._transfer_progress = done / total if total else 1.0
 
         def work():
-            synced = copy_file(path, expected, source_id, destination['path'], destination_id)
+            synced = copy_file(path, expected, source_id, destination['path'], destination_id,
+                               progress=report, cancelled=cancel.is_set)
             snapshots = []
-            for folder in folders:
+            for folder, folder_id in zip(folders, folder_ids):
                 try:
-                    snapshots.append(scan_directory(folder))
+                    snapshot = scan_directory(folder)
+                    snapshots.append(snapshot if snapshot['directoryIdentity'] == folder_id else None)
                 except (OSError, ValueError, RuntimeError):
                     snapshots.append(None)
             return synced, snapshots
@@ -309,6 +344,8 @@ class FilesHost(AppHost):
     def _finish_split(self, future):
         try:
             result = future.result()
+        except CopyCancelled:
+            self._transfer_status('복사를 취소했습니다. 원본과 기존 파일은 유지됩니다.')
         except FileExistsError:
             self._transfer_status('같은 이름의 파일이 있습니다. 기존 파일은 변경하지 않았습니다.')
         except (OSError, ValueError, RuntimeError):
@@ -349,12 +386,20 @@ class FilesHost(AppHost):
         self._poll.start()
 
     def _finish(self):
+        if self.transferBusy:
+            progress = self.transferProgress
+            if progress != self._transfer_reported:
+                self._transfer_reported = progress
+                self.transferProgressChanged.emit()
         if self._future is None or not self._future.done():
             return
         future, self._future = self._future, None
         self._poll.stop()
         if self._action in ('split-scan', 'split-copy'):
             self._finish_split(future)
+            if self._action == 'split-copy':
+                self._copy_cancel.clear()
+                self.transferMessageChanged.emit()
             self.busyChanged.emit()
             return
         if self._action == 'open-file':
