@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .files import filter_rows
+from .files import filter_rows, index_names
 
 MAX_TABS = 8
 MAX_HISTORY = 100
@@ -24,6 +24,7 @@ class BrowserTab:
     grid: bool = False
     error: str = ''
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def path(self):
@@ -37,8 +38,11 @@ class BrowserTab:
             if order not in self._ordered_rows:
                 self._ordered_rows[order] = filter_rows(rows, '', True, order)
             rows = self._ordered_rows[order]
+        # Build only on the first nonempty search, not on ordinary navigation.
+        if self.query and self._name_keys is None:
+            self._name_keys = index_names(self.snapshot['rows'])
         # Name mode filters without reordering the supplied rows.
-        return filter_rows(rows, self.query, self.hidden, 'name')
+        return filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys)
 
     def commit(self, snapshot, action):
         previous = self.path
@@ -55,6 +59,7 @@ class BrowserTab:
         self.forward = self.forward[-MAX_HISTORY:]
         self.snapshot = snapshot
         self._ordered_rows.clear()
+        self._name_keys = None
         self.error = ''
         return previous != self.path
 
