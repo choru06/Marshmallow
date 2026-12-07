@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from apps.native.files import scan_directory
-from apps.native.files_compat import compat_candidate, inspect_compat
+from apps.native.files_compat import (compat_candidate, inspect_compat, prepare_compat,
+                                      approval_payload, run_approved)
 from apps.native.files_preview import file_identity
 
 
@@ -78,6 +79,71 @@ class FilesCompatTests(unittest.TestCase):
         with patch("apps.native.files_compat.routes", side_effect=changed):
             with self.assertRaises(ValueError):
                 inspect_compat(str(path), expected)
+
+    def test_plan_requires_candidate_and_keeps_install_distinct(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        apk = self.file("app.apk")
+        expected = file_identity(apk.lstat())
+        with patch("apps.compat.core.subprocess.run") as run:
+            plan = prepare_compat(str(apk), expected, "apk", None, lookup=lambda _: str(engine))
+            self.assertEqual(plan.operation, "install")
+            self.assertEqual(plan.argv, (str(engine), "app", "install", str(apk)))
+            with self.assertRaises(ValueError):
+                prepare_compat(str(apk), expected, "python", None, lookup=lambda _: str(engine))
+            with self.assertRaises(ValueError):
+                prepare_compat(str(apk), expected, "auto", None, lookup=lambda _: str(engine))
+            run.assert_not_called()
+
+    def test_approval_replans_and_compares_identity_before_execution(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        app = self.file("app.jar")
+        expected = file_identity(app.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(app), expected, "java", None, lookup=lookup)
+        payload = approval_payload(str(app), expected, plan)
+        with patch("apps.native.files_compat.execute", return_value=7) as run:
+            self.assertEqual(run_approved(payload, lookup=lookup), 7)
+            self.assertEqual(run.call_args.args[0], plan)
+            run.reset_mock()
+            engine.write_bytes(b"changed engine")
+            with self.assertRaises(ValueError):
+                run_approved(payload, lookup=lookup)
+            run.assert_not_called()
+
+    def test_approval_rejects_mutated_file_and_unapproved_arguments(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        app = self.file("app.jar")
+        expected = file_identity(app.lstat())
+        lookup = lambda _: str(engine)
+        plan = prepare_compat(str(app), expected, "java", None, lookup=lookup)
+        payload = approval_payload(str(app), expected, plan)
+        import json
+        tampered = json.loads(payload)
+        tampered["plan"]["argv"].append("--unexpected")
+        with patch("apps.native.files_compat.execute") as run:
+            with self.assertRaises(ValueError):
+                run_approved(json.dumps(tampered), lookup=lookup)
+            app.write_bytes(b"changed app")
+            with self.assertRaises(ValueError):
+                run_approved(payload, lookup=lookup)
+            run.assert_not_called()
+
+    def test_wine_prefix_is_explicit_and_captured(self):
+        engine = self.file("engine")
+        engine.chmod(0o700)
+        app = self.file("app.exe")
+        expected = file_identity(app.lstat())
+        prefix = self.root / "prefix"
+        prefix.mkdir(mode=0o700)
+        lookup = lambda _: str(engine)
+        with self.assertRaises(ValueError):
+            prepare_compat(str(app), expected, "wine", None, lookup=lookup)
+        plan = prepare_compat(str(app), expected, "wine", str(prefix), lookup=lookup)
+        self.assertEqual(dict(plan.environment)["WINEPREFIX"], str(prefix))
+        self.assertTrue(any(directory and fp for _, directory, fp in plan.identities))
 
 
 if __name__ == "__main__":

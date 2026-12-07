@@ -357,6 +357,49 @@ class QmlTests(unittest.TestCase):
                 run.assert_not_called()
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_compat_launch_requires_prepared_single_use_approval(self):
+        from unittest.mock import patch
+        from apps.native.files_compat import inspect_compat, prepare_compat
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            app = path / "app.jar"
+            app.write_bytes(b"fixture")
+            binary = path / "engine"
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o700)
+            lookup = lambda _: str(binary)
+            self.load("files", files_home=path)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(40)
+
+            settled()
+            with patch("apps.native.files_host.inspect_compat",
+                       side_effect=lambda p, e: inspect_compat(p, e, lookup)), patch(
+                       "apps.native.files_host.prepare_compat",
+                       side_effect=lambda p, e, n, x: prepare_compat(p, e, n, x, lookup)), patch(
+                       "apps.native.files_host.start_approved") as spawn:
+                spawn.return_value.poll.return_value = None
+                self.assertFalse(self.host.confirmCompat())
+                self.click("fileEntry0")
+                self.click("filesCompat")
+                settled()
+                self.assertFalse(self.host.confirmCompat())
+                self.assertTrue(self.host.planCompat("java", ""))
+                settled()
+                self.assertEqual(self.host.compatInfo["plan"]["operation"], "launch")
+                spawn.assert_not_called()
+                self.assertTrue(self.host.confirmCompat())
+                self.assertFalse(self.host.confirmCompat())
+                spawn.assert_called_once()
+                self.host.cancelCompat()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):
         from threading import Event
         from unittest.mock import patch
