@@ -19,7 +19,7 @@ def check_cancel(cancel):
         raise CopyCancelled('copy cancelled')
 
 
-def copy_file(source, expected, destination, destination_id, cancel):
+def copy_file(source, expected, destination, destination_id, cancel, progress=None):
     """Copy bytes only; return whether temporary staging was cleaned up."""
     if not os.path.isabs(source) or not os.path.isabs(destination):
         raise ValueError('absolute paths required')
@@ -64,6 +64,7 @@ def copy_file(source, expected, destination, destination_id, cancel):
             created = True
             try:
                 remaining = before.st_size
+                done = 0
                 while remaining:
                     check_cancel(cancel)
                     chunk = os.read(src, min(CHUNK, remaining))
@@ -77,6 +78,9 @@ def copy_file(source, expected, destination, destination_id, cancel):
                         if written <= 0:
                             raise OSError('short write')
                         view = view[written:]
+                        done += written
+                        if progress is not None:
+                            progress(done)
                 if os.read(src, 1) or file_identity(os.fstat(src)) != expected:
                     raise ValueError('source changed')
                 os.fsync(out)

@@ -10,7 +10,7 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -51,9 +51,9 @@ MallowWindow {
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !showingCompactPlaces
+        && !host.busy && !host.previewBusy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
     readonly property bool canMutate: !host.busy && !host.previewBusy
-        && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !showingCompactPlaces
+        && host.mutationToken.length > 0 && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
     readonly property bool canRename: canMutate && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
     function askName(rename) {
@@ -66,17 +66,28 @@ MallowWindow {
         nameDialog.open()
     }
     readonly property bool copyActionsReady: !host.busy && !host.previewBusy
-        && !previewDialog.visible && !nameDialog.visible && !showingCompactPlaces
+        && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !showingCompactPlaces
     readonly property bool canCopyFile: copyActionsReady && !!listing.currentItem
         && listing.currentItem.modelData.kind === "file" && host.copyDestinationReady
     readonly property bool canPasteFile: copyActionsReady && host.copiedName.length > 0
         && host.copyDestinationReady
+    function pasteSelected() {
+        if (!canPasteFile) return
+        closeTools()
+        if (!host.cutMode) { host.pasteEntry(); return }
+        const token = host.prepareMove()
+        if (!token) return
+        moveDialog.token = token
+        moveDialog.source = host.copySourcePath
+        moveDialog.destination = host.currentPath
+        moveDialog.open()
+    }
     property string toolPanel: ""
     property string operationMessage: ""
     function toggleTools(panel) { toolPanel = toolPanel === panel ? "" : panel }
     function closeTools() { toolPanel = "" }
     function showPreview() {
-        if (canPreview && !previewDialog.visible && !nameDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
@@ -220,6 +231,52 @@ MallowWindow {
             }
         }
     }
+    MallowConfirmDialog {
+        id: moveDialog
+        objectName: "filesMoveConfirm"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width - 32)
+        title: qsTr("파일 이동")
+        confirmationText: qsTr("이동")
+        property string token: ""
+        property string source: ""
+        property string destination: ""
+        onAccepted: root.host.confirmMove(token)
+        onClosed: {
+            root.host.cancelMoveApproval()
+            token = ""
+            source = ""
+            destination = ""
+            if (root.visible) listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: qsTr("원본: %1").arg(moveDialog.source)
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: qsTr("대상 폴더: %1").arg(moveDialog.destination)
+                wrapMode: Text.WrapAnywhere
+                maximumLineCount: 3
+                elide: Text.ElideMiddle
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("같은 이름의 항목은 덮어쓰지 않습니다.")
+            }
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -251,23 +308,24 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible && !nameDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible && !nameDialog.visible
+        enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
     Shortcut { sequence: "F2"; enabled: root.canRename && !nameDialog.visible; onActivated: root.askName(true) }
     Shortcut { sequence: "Ctrl+C"; enabled: listing.activeFocus && root.canCopyFile; onActivated: root.host.copyEntry(root.selectedPath) }
-    Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.host.pasteEntry() }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Ctrl+X"; enabled: listing.activeFocus && root.canCopyFile; onActivated: root.host.cutEntry(root.selectedPath) }
+    Shortcut { sequence: "Ctrl+V"; enabled: listing.activeFocus && root.canPasteFile; onActivated: root.pasteSelected() }
+    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -376,7 +434,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -384,7 +442,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -392,7 +450,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !nameDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !previewDialog.visible && !nameDialog.visible && !moveDialog.visible && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -639,7 +697,7 @@ MallowWindow {
                             objectName: "filesActionTools"
                             theme: root.theme
                             Layout.fillWidth: true
-                            text: root.host.copying ? qsTr("복사 취소") : qsTr("파일 작업")
+                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("파일 작업")
                             primary: root.toolPanel === "actions"
                             enabled: root.host.copying ? !root.host.copyCancelPending : !root.host.busy
                             onClicked: {
@@ -666,7 +724,7 @@ MallowWindow {
                                 objectName: modelData.key
                                 theme: root.theme
                                 Layout.fillWidth: true
-                                enabled: !root.host.busy && !previewDialog.visible && !nameDialog.visible
+                                enabled: !root.host.busy && !previewDialog.visible && !nameDialog.visible && !moveDialog.visible
                                 primary: root.host.order === modelData.order
                                 text: modelData.label
                                 Accessible.name: modelData.spoken
@@ -714,15 +772,24 @@ MallowWindow {
                             onClicked: { root.closeTools(); root.host.copyEntry(root.selectedPath) }
                         }
                         MallowButton {
+                            objectName: "filesCutFile"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("잘라내기")
+                            Accessible.description: qsTr("목록에서 Ctrl+X")
+                            enabled: root.canCopyFile
+                            onClicked: { root.closeTools(); root.host.cutEntry(root.selectedPath) }
+                        }
+                        MallowButton {
                             objectName: "filesPasteFile"
                             theme: root.theme
                             Layout.fillWidth: true
-                            text: root.host.copying ? qsTr("복사 취소") : qsTr("붙여넣기")
-                            Accessible.description: root.host.copying ? qsTr("진행 중인 복사 취소 요청") : qsTr("목록에서 Ctrl+V")
+                            text: root.host.copying ? (root.host.moving ? qsTr("이동 취소") : qsTr("복사 취소")) : qsTr("붙여넣기")
+                            Accessible.description: root.host.copying ? qsTr("진행 중인 작업 취소 요청") : qsTr("목록에서 Ctrl+V")
                             enabled: root.host.copying ? !root.host.copyCancelPending : root.canPasteFile
                             onClicked: {
                                 if (root.host.copying) root.host.cancelCopy()
-                                else { root.closeTools(); root.host.pasteEntry() }
+                                else root.pasteSelected()
                             }
                         }
                     }
@@ -730,7 +797,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.toolPanel === "actions" && root.host.copiedName.length > 0
-                        text: qsTr("복사 대상: %1").arg(root.host.copiedName)
+                        text: (root.host.cutMode ? qsTr("이동 대상: %1") : qsTr("복사 대상: %1")).arg(root.host.copiedName)
                         wrapMode: Text.NoWrap
                         elide: Text.ElideMiddle
                     }
@@ -739,7 +806,7 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         visible: root.operationMessage.length > 0
-                        text: root.operationMessage
+                        text: root.operationMessage + (root.host.copying && !root.host.moving ? qsTr(" · %1%").arg(root.host.copyPercent) : "")
                         Accessible.role: Accessible.AlertMessage
                     }
                     GridView {

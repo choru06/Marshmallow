@@ -1,6 +1,7 @@
 """Qt host for tabbed navigation, previews and serialized file operations."""
 import errno
 from threading import Event
+from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
 from .files_mutations import create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
+from .files_move import move_file
+from .files_progress import CopyProgress
 from .files_operation_tabs import invalidate_operation_snapshots
 
 
@@ -43,6 +46,11 @@ class FilesHost(AppHost):
         self._mutation_serial = 0
         self._mutation_message = ''
         self._copy_source = None
+        self._cut_mode = False
+        self._move_approval = None
+        self._copy_progress = None
+        self._last_progress = 0
+        self.snapshotChanged.connect(self._clear_move_approval)
         self._copy_cancel = Event()
         self._copy_message = ''
         self._open_target = ''
@@ -244,11 +252,18 @@ class FilesHost(AppHost):
         self._poll.start()
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        if self._future is None:
+            return
+        if not self._future.done():
+            if self._action == 'copy-file' and self._copy_progress is not None:
+                percent = self._copy_progress.percent
+                if percent != self._last_progress:
+                    self._last_progress = percent
+                    self.copyChanged.emit()
             return
         future, self._future = self._future, None
         self._poll.stop()
-        if self._action == 'copy-file':
+        if self._action in ('copy-file', 'move-file'):
             self._finish_copy(future)
             return
         if self._action in ('mkdir', 'rename'):
@@ -436,12 +451,28 @@ class FilesHost(AppHost):
         return Path(self._copy_source[0]).name if self._copy_source else ''
 
     @Property(str, notify=copyChanged)
+    def copySourcePath(self):
+        return self._copy_source[0] if self._copy_source else ''
+
+    @Property(bool, notify=copyChanged)
+    def cutMode(self):
+        return self._cut_mode
+
+    @Property(int, notify=copyChanged)
+    def copyPercent(self):
+        return self._last_progress
+
+    @Property(bool, notify=busyChanged)
+    def moving(self):
+        return self.busy and self._action == 'move-file'
+
+    @Property(str, notify=copyChanged)
     def copyMessage(self):
         return self._copy_message
 
     @Property(bool, notify=busyChanged)
     def copying(self):
-        return self.busy and self._action == 'copy-file'
+        return self.busy and self._action in ('copy-file', 'move-file')
 
     @Property(bool, notify=copyChanged)
     def copyCancelPending(self):
@@ -455,31 +486,82 @@ class FilesHost(AppHost):
         self._copy_message = message
         self.copyChanged.emit()
 
-    @Slot(str, result=bool)
-    def copyEntry(self, path):
+    def _clear_move_approval(self):
+        self._move_approval = None
+
+    def _select_transfer(self, path, cut):
         if self._closed or self.busy or self.previewBusy or self._preview:
             return False
         if not self.copyDestinationReady:
             return False
-        expected = self._tab.snapshot.get('identities', {}).get(path)
-        if expected is None or not any(row['path'] == path and row['kind'] == 'file'
-                                       for row in self._rows):
+        snapshot = self._tab.snapshot
+        expected = snapshot.get('identities', {}).get(path)
+        entry = snapshot.get('mutationIdentities', {}).get(path)
+        if expected is None or entry is None or not any(row['path'] == path and row['kind'] == 'file'
+                                                       for row in self._rows):
             return False
-        self._copy_source = (path, expected)
-        self._set_copy_message('복사할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
+        self._clear_move_approval()
+        self._copy_source = (path, expected, entry, snapshot['directoryIdentity'])
+        self._cut_mode = cut
+        self._set_copy_message('이동할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.' if cut else
+                               '복사할 파일을 선택했습니다. 대상 폴더에서 붙여넣으세요.')
         return True
+
+    @Slot(str, result=bool)
+    def copyEntry(self, path):
+        return self._select_transfer(path, False)
+
+    @Slot(str, result=bool)
+    def cutEntry(self, path):
+        return self._select_transfer(path, True)
+
+    def _transfer_ready(self):
+        return (not self._closed and not self.busy and not self.previewBusy and not self._preview
+                and self._copy_source is not None and self.copyDestinationReady)
+
+    @Slot(result=str)
+    def prepareMove(self):
+        self._clear_move_approval()
+        if not self._transfer_ready() or not self._cut_mode:
+            return ''
+        token = uuid4().hex
+        self._move_approval = (token, self._copy_source, self._tab, self._tab.snapshot)
+        return token
+
+    @Slot()
+    def cancelMoveApproval(self):
+        self._clear_move_approval()
+
+    @Slot(str, result=bool)
+    def confirmMove(self, token):
+        pending, self._move_approval = self._move_approval, None
+        if (not self._transfer_ready() or not self._cut_mode or pending is None
+                or token != pending[0] or self._copy_source != pending[1]
+                or self._tab is not pending[2] or self._tab.snapshot is not pending[3]):
+            self._set_copy_message('대상 폴더가 바뀌었습니다. 다시 확인하세요.')
+            return False
+        return self._begin_transfer(True)
 
     @Slot(result=bool)
     def pasteEntry(self):
-        if (self._closed or self.busy or self.previewBusy or self._preview
-                or not self._copy_source or not self.copyDestinationReady):
+        if not self._transfer_ready() or self._cut_mode:
             return False
-        source, expected = self._copy_source
+        return self._begin_transfer(False)
+
+    def _begin_transfer(self, move):
+        source, expected, entry, parent_id = self._copy_source
         self._copy_cancel = Event()
-        self._action = 'copy-file'
-        self._future = self._pool.submit(copy_file, source, expected, self.currentPath,
-                                         self._tab.snapshot['directoryIdentity'], self._copy_cancel)
-        self._set_copy_message('파일을 복사하는 중…')
+        self._copy_progress = None if move else CopyProgress(expected[2])
+        self._last_progress = 0
+        self._action = 'move-file' if move else 'copy-file'
+        destination_id = self._tab.snapshot['directoryIdentity']
+        if move:
+            self._future = self._pool.submit(move_file, source, entry, parent_id,
+                                             self.currentPath, destination_id, self._copy_cancel)
+        else:
+            self._future = self._pool.submit(copy_file, source, expected, self.currentPath,
+                                             destination_id, self._copy_cancel, self._copy_progress.update)
+        self._set_copy_message('파일을 이동하는 중…' if move else '파일을 복사하는 중…')
         self.busyChanged.emit()
         self._poll.start()
         return True
@@ -488,24 +570,35 @@ class FilesHost(AppHost):
     def cancelCopy(self):
         if self.copying and not self.copyCancelPending:
             self._copy_cancel.set()
-            self._set_copy_message('복사 취소를 요청했습니다…')
+            self._set_copy_message('이동 취소를 요청했습니다…' if self.moving else '복사 취소를 요청했습니다…')
 
     def _finish_copy(self, future):
+        move = self._action == 'move-file'
         self._copy_cancel.clear()
+        self._copy_progress = None
         try:
-            cleaned = future.result()
+            clean = future.result()
         except CopyCancelled:
-            self._set_copy_message('복사를 취소했습니다. 원본은 그대로입니다.')
+            self._set_copy_message('이동을 취소했습니다.' if move else '복사를 취소했습니다. 원본은 그대로입니다.')
         except FileExistsError:
             self._set_copy_message('같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.')
         except (OSError, ValueError, RuntimeError) as error:
-            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
-                self._set_copy_message('저장 공간이 부족합니다. 원본은 그대로입니다.')
+            if move and isinstance(error, OSError) and error.errno == errno.EXDEV:
+                self._set_copy_message('다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.')
+            elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                self._set_copy_message('저장 공간이 부족합니다. 파일 상태를 확인하세요.')
             else:
-                self._set_copy_message('복사하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
+                self._set_copy_message('작업 상태를 확인하지 못했습니다. 파일 상태, 권한 및 저장소를 확인하세요.')
         else:
-            self._set_copy_message('파일을 복사했습니다.' if cleaned else
-                                   '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
+            if move:
+                self._copy_source = None
+                self._cut_mode = False
+                self._set_copy_message('파일을 이동했습니다.' if clean else
+                                       '파일을 이동했지만 저장 동기화 확인이 필요합니다.')
+            else:
+                self._last_progress = 100
+                self._set_copy_message('파일을 복사했습니다.' if clean else
+                                       '파일을 복사했지만 임시 데이터 정리가 필요합니다.')
             invalidate_operation_snapshots(self._tabs.tabs)
             self._mutation_serial += 1
             self._start(self.currentPath, 'refresh')

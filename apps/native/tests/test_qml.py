@@ -80,6 +80,71 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_cut_move_confirmation_and_progress(self):
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Folder"
+            dest.mkdir()
+            source = root / "scene.blend"
+            source.write_bytes(b"12345678")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry1")
+            self.shortcut(Qt.Key.Key_X)
+            self.assertTrue(self.host.cutMode)
+            self.click("fileEntry0")
+            settled()
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(80)
+            self.assertTrue(source.exists())
+            self.assertFalse((dest / source.name).exists())
+            self.assertFalse(self.host.pasteEntry())
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            self.click("confirmButton")
+            settled()
+            target = dest / source.name
+            self.assertEqual(target.read_bytes(), b"12345678")
+            self.assertFalse(source.exists())
+            self.assertFalse(self.host.cutMode)
+            self.assertEqual(self.host.copiedName, "")
+            self.click("fileEntry0")
+            self.shortcut(Qt.Key.Key_C)
+            self.host.goUp()
+            settled()
+
+            def paused_copy(source, expected, destination, destination_id, cancel, progress):
+                progress(4)
+                if not cancel.wait(3):
+                    raise AssertionError("cancel not requested")
+                raise CopyCancelled()
+            with patch('apps.native.files_host.copy_file', side_effect=paused_copy):
+                self.click("filesActionTools")
+                self.click("filesPasteFile")
+                QTest.qWait(100)
+                self.assertEqual(self.host.copyPercent, 50)
+                self.assertIn("50%", self.item("filesOperationStatus").property("text"))
+                self.click("filesActionTools")
+                settled()
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertFalse(source.exists())
+            self.assertEqual(target.read_bytes(), b"12345678")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_operations_across_cached_tabs(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -538,7 +603,7 @@ class QmlTests(unittest.TestCase):
             target.unlink()
             self.click("filesRefresh")
             settled()
-            def wait_for_cancel(source, expected, destination, destination_id, cancel):
+            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None):
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
                 raise CopyCancelled()
