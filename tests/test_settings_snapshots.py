@@ -189,6 +189,20 @@ class SnapshotTests(unittest.TestCase):
         expected = raw.replace(b'"Cream"', b'"Mint"', 1).replace(b'} \n', b',"reducedMotion":true,"textScale":1.1} \n')
         self.assertEqual(self.path.read_bytes(), expected)
 
+    def test_multiple_existing_fields_preserve_interleaved_bytes(self):
+        name = self.store.create()
+        raw = ('{\n  "schemaVersion":5, "textScale":1.2,\n'
+               '  "memo":"한글, }", "flavour":"Cream",\n'
+               '  "unknown":0.1234567890123456789, "reducedMotion":false\n}\n').encode('utf-8')
+        self.path.write_bytes(raw)
+        groups = ['appearance', 'accessibility', 'graphics']
+        preview = self.store.preview(name, groups)
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        result = self.store.restore(name, groups, preview['token'])
+        expected = raw.replace(b'1.2,', b'1.1,', 1).replace(b'"Cream"', b'"Mint"', 1).replace(b'false', b'true', 1)
+        self.assertEqual(self.path.read_bytes(), expected)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)
         env = {**os.environ, 'XDG_CONFIG_HOME': str(self.config), 'XDG_RUNTIME_DIR': str(self.runtime)}
