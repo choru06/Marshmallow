@@ -44,7 +44,12 @@ class CompatHost(AppHost):
 
     @Property("QVariantMap", notify=changed)
     def discovery(self):
-        return self._discovery
+        if self._discovery.get("source") != "wine":
+            return self._discovery
+        # Keep exact nanosecond/inode evidence in Python, not QML JS numbers.
+        return dict(self._discovery, apps=[
+            {key: row[key] for key in ("name", "engine", "target", "prefix")}
+            for row in self._discovery["apps"]])
 
     @Property("QVariantList", constant=True)
     def engines(self):

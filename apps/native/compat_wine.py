@@ -20,23 +20,30 @@ def safe_name(name):
 
 def pe_fingerprint(directory, name, path):
     # Open the actual file relative to the already-pinned directory.
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                 dir_fd=directory)
+    pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
     try:
-        info = os.fstat(fd)
+        info = os.fstat(pinned)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            return None
-        header = os.pread(fd, 64, 0)
-        if len(header) != 64 or header[:2] != b"MZ":
-            return None
-        offset = int.from_bytes(header[60:64], "little")
-        if not 64 <= offset <= MAX_PE_OFFSET or os.pread(fd, 4, offset) != b"PE\0\0":
             return None
         fingerprint = (path, info.st_dev, info.st_ino, info.st_uid, info.st_mode,
                        info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        return fingerprint if optional_fingerprint(path) == fingerprint else None
+        fd = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            header = os.pread(fd, 64, 0)
+            if len(header) != 64 or header[:2] != b"MZ":
+                return None
+            offset = int.from_bytes(header[60:64], "little")
+            if not 64 <= offset <= MAX_PE_OFFSET or os.pread(fd, 4, offset) != b"PE\0\0":
+                return None
+            after = os.fstat(fd)
+            if (after.st_dev, after.st_ino, after.st_uid, after.st_mode,
+                    after.st_size, after.st_mtime_ns, after.st_ctime_ns) != fingerprint[1:]:
+                return None
+            return fingerprint if optional_fingerprint(path) == fingerprint else None
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(pinned)
 
 
 def discover_wine(prefix, *, limit=MAX_ENTRIES):

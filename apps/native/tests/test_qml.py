@@ -80,6 +80,32 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_compat_app_launcher_opens_plan_without_invocation(self):
+        from unittest.mock import patch
+        from apps.compat.catalog import Catalog
+        from apps.compat.core import make_plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = root / "engine"
+            engine.write_bytes(b"fixture")
+            engine.chmod(0o700)
+            store = Catalog(root / "registry",
+                            planner=lambda e, t, p=None: make_plan(e, t, p, lookup=lambda _: str(engine)))
+            app = store.add("Example", "android", "com.example.app")
+            with patch("apps.native.compat_host.start_catalog_approved") as spawn:
+                self.load("compat", compat_store=store, compat_app_id=app["id"])
+                for _ in range(150):
+                    if not self.host.busy and self.host.plan.get("engine"):
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(self.host.plan["engine"], "android")
+                spawn.assert_not_called()
+                self.host.discardPlan()
+                QTest.qWait(100)
+                self.assertFalse(self.host.confirmLaunch())
+                spawn.assert_not_called()
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_compat_center_discovery_registers_only_explicit_candidate(self):
         from unittest.mock import patch
         from apps.compat.catalog import Catalog

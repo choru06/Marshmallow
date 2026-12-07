@@ -56,6 +56,8 @@ def manage_app_launcher(data, expected, app_id, action):
 
 
 def catalog_launcher(store, app_id, action):
+    if os.getuid() == 0 or os.getuid() != os.geteuid():
+        raise ValueError("관리자가 아닌 데스크톱 사용자로 실행해 주세요.")
     row = next((x for x in store.list()["apps"] if x["id"] == app_id), None)
     if row is None:
         raise ValueError("등록된 앱을 찾을 수 없습니다.")
