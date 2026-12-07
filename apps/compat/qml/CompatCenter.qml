@@ -9,7 +9,7 @@ MallowWindow {
     width: 880
     height: 720
     minimumWidth: 360
-    readonly property var data: host.overview
+    readonly property var overviewData: host.overview
     onClosing: function(close) {
         if (host.busy) close.accepted = false
         else host.cancelProposal()
@@ -57,7 +57,7 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
-                    text: qsTr("등록 %1개 · 손상된 등록 %2개").arg(root.data.apps.length).arg(root.data.invalid_count)
+                    text: qsTr("등록 %1개 · 손상된 등록 %2개").arg(root.overviewData.apps.length).arg(root.overviewData.invalid_count)
                 }
                 ListView {
                     id: appList
@@ -66,7 +66,7 @@ MallowWindow {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 8
-                    model: root.data.apps
+                    model: root.overviewData.apps
                     reuseItems: true
                     ScrollBar.vertical: ScrollBar {}
                     delegate: Item {
@@ -108,7 +108,7 @@ MallowWindow {
                 }
                 MallowLabel {
                     theme: root.theme
-                    visible: root.data.apps.length === 0
+                    visible: root.overviewData.apps.length === 0
                     Layout.fillWidth: true
                     text: qsTr("새로고침하여 등록된 앱을 확인하거나 등록 탭에서 추가하세요.")
                 }
@@ -127,7 +127,7 @@ MallowWindow {
                         Layout.fillWidth: true
                     }
                     Repeater {
-                        model: root.data.engines
+                        model: root.overviewData.engines
                         delegate: MallowLabel {
                             required property var modelData
                             theme: root.theme
@@ -145,15 +145,15 @@ MallowWindow {
                     }
                     MallowLabel {
                         theme: root.theme
-                        text: qsTr("환경 %1개 · 미확인 %2개").arg(root.data.prefixes.length).arg(root.data.prefix_invalid_count)
+                        text: qsTr("환경 %1개 · 미확인 %2개").arg(root.overviewData.prefixes.length).arg(root.overviewData.prefix_invalid_count)
                         Layout.fillWidth: true
                     }
                     // Virtualized list avoids constructing thousands of delegates.
                     ListView {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(300, root.data.prefixes.length * 44)
+                        Layout.preferredHeight: Math.min(300, root.overviewData.prefixes.length * 44)
                         clip: true
-                        model: root.data.prefixes
+                        model: root.overviewData.prefixes
                         ScrollBar.vertical: ScrollBar {}
                         delegate: MallowLabel {
                             required property var modelData

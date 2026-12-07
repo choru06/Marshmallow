@@ -1,0 +1,40 @@
+name: Mallow Compat center / Qt Quick
+"on":
+  push:
+    paths:
+      - 'apps/compat/**'
+      - 'apps/native/**'
+      - 'companion-shell/**'
+      - 'source/**'
+      - 'typography/**'
+      - '.github/workflows/mallow-compat-center.yml'
+  pull_request:
+    paths:
+      - 'apps/compat/**'
+      - 'apps/native/**'
+      - 'companion-shell/**'
+      - 'source/**'
+      - 'typography/**'
+      - '.github/workflows/mallow-compat-center.yml'
+permissions:
+  contents: read
+jobs:
+  qt-center:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare Qt (same version as Native apps CI)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/compat-qt"
+          "$RUNNER_TEMP/compat-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Offscreen app center interactions
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/compat-qt/bin/python" -B -m unittest discover -s apps/compat/qt_tests -v
