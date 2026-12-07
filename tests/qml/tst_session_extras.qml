@@ -381,6 +381,39 @@ Item {
             compare(Quickshell.clipboardText, "현재 클립보드");
             stop(watcher);
         }
+        function test_clipboard_literal_search_and_reset() {
+            card = cardComponent.createObject(root, {extras: extras, width: 300});
+            verify(card !== null);
+            const watcher = process("clipboardWatcher");
+            extras.setRecording(true);
+            send(watcher, {ready: true});
+            send(watcher, {text: "Render A"});
+            extras.togglePin("Render A");
+            send(watcher, {text: "render a"});
+            send(watcher, {text: "A Render"});
+            const field = findChild(card, "clipboardHistorySearch");
+            field.text = "Render A";
+            compare(card.visibleHistory.length, 3);
+            const mode = findChild(card, "clipboardLiteralSearch");
+            tryVerify(() => mode.width >= 48 && mode.height >= 48);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Space);
+            verify(mode.Accessible.checked);
+            compare(card.visibleHistory.join(","), "Render A");
+            compare(card.searchIndex, null);
+            Quickshell.clipboardText = "current";
+            compare(Quickshell.clipboardText, "current");
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(!mode.Accessible.checked);
+            compare(field.text, "");
+            compare(card.visibleHistory.length, 3);
+            mode.clicked();
+            extras.setRecording(false);
+            verify(!card.literalSearch);
+            compare(card.visibleHistory.length, 0);
+            stop(watcher);
+        }
         function test_clipboard_search_index_lifetime_and_updates() {
             card = cardComponent.createObject(root,{extras:extras});
             const watcher=process("clipboardWatcher");
