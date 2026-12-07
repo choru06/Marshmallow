@@ -139,5 +139,90 @@ class PortalCaptureTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), PNG)
 
 
+    def test_replaced_capture_name_survives_failure(self):
+        for replacement in ('regular', 'symlink'):
+            with self.subTest(replacement=replacement):
+                self.folder = self.root / replacement
+                self.folder.mkdir()
+                saved = self.root / (replacement + '-moved.png')
+                unrelated = self.root / (replacement + '-unrelated.png')
+                unrelated.write_bytes(b'keep')
+                names = []
+                before = len(os.listdir('/proc/self/fd'))
+
+                def replace_on_validation(fd):
+                    info = validate(fd)
+                    if not os.path.samestat(info, self.source.stat()):
+                        target = next(self.folder.iterdir())
+                        names.append(target)
+                        target.rename(saved)
+                        if replacement == 'regular':
+                            target.write_bytes(b'keep')
+                        else:
+                            target.symlink_to(unrelated)
+                    return info
+
+                with patch.object(capture, 'portal_screenshot', return_value=self.source):
+                    with self.assertRaisesRegex(ValueError, 'Saved screenshot changed'):
+                        capture.save_screenshot(lambda: self.folder, replace_on_validation, lambda: False)
+                self.assertEqual(len(names), 1)
+                self.assertEqual(names[0].read_bytes(), b'keep')
+                self.assertEqual(names[0].is_symlink(), replacement == 'symlink')
+                self.assertEqual(saved.read_bytes(), PNG)
+                self.assertEqual(unrelated.read_bytes(), b'keep')
+                self.assertEqual(self.source.read_bytes(), PNG)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_moved_destination_cancellation_cleans_original_not_replacement(self):
+        self.folder.mkdir()
+        moved = self.root / 'Moved'
+        names = []
+        before = len(os.listdir('/proc/self/fd'))
+
+        def cancelled():
+            if not names and list(self.folder.iterdir()):
+                target = next(self.folder.iterdir())
+                names.append(target)
+                self.folder.rename(moved)
+                self.folder.mkdir()
+                target.write_bytes(b'keep')
+                return True
+            return False
+
+        with patch.object(capture, 'portal_screenshot', return_value=self.source):
+            with self.assertRaises(PortalCancelled):
+                self.save(cancelled)
+        self.assertEqual(len(names), 1)
+        self.assertEqual(names[0].read_bytes(), b'keep')
+        self.assertEqual(list(moved.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), PNG)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_destination_changed_at_final_cancel_check_is_rejected(self):
+        self.folder.mkdir()
+        moved = self.root / 'Moved'
+        names = []
+        before = len(os.listdir('/proc/self/fd'))
+
+        def cancelled():
+            if not names:
+                for target in self.folder.iterdir():
+                    if target.read_bytes() == PNG:
+                        names.append(target)
+                        self.folder.rename(moved)
+                        self.folder.mkdir()
+                        target.write_bytes(b'keep')
+            return False
+
+        with patch.object(capture, 'portal_screenshot', return_value=self.source):
+            with self.assertRaisesRegex(ValueError, 'Saved screenshot changed'):
+                self.save(cancelled)
+        self.assertEqual(len(names), 1)
+        self.assertEqual(names[0].read_bytes(), b'keep')
+        self.assertEqual(list(moved.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), PNG)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+
 if __name__ == '__main__':
     unittest.main()

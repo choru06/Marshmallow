@@ -48,34 +48,52 @@ def save_screenshot(folder, validate, cancelled):
             raise PortalCancelled()
         destination = folder()
         destination.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-'),
-                                    suffix='.png', dir=destination)
-        target = Path(name)
-        keep = False
+        # Pin the destination directory too. A cancelled capture must not
+        # unlink a different file after the selected folder is replaced.
+        directory = os.open(destination, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            with os.fdopen(fd, 'w+b') as output:
-                remaining = info.st_size
-                while remaining:
+            fd, name = tempfile.mkstemp(prefix=datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-'),
+                                        suffix='.png', dir=f'/proc/self/fd/{directory}')
+            target = destination.absolute() / Path(name).name
+            keep = False
+            try:
+                with os.fdopen(fd, 'w+b', closefd=False) as output:
+                    remaining = info.st_size
+                    while remaining:
+                        if cancelled():
+                            raise PortalCancelled()
+                        block = stream.read(min(remaining, 1024 * 1024))
+                        if not block:
+                            raise ValueError('Screenshot changed during copy')
+                        output.write(block)
+                        remaining -= len(block)
+                    after = os.fstat(stream.fileno())
+                    if source_signature(after) != source_signature(info):
+                        raise ValueError('Screenshot changed during copy')
+                    output.flush()
+                    saved = validate(output.fileno())
+                    os.fchmod(output.fileno(), 0o600)
                     if cancelled():
                         raise PortalCancelled()
-                    block = stream.read(min(remaining, 1024 * 1024))
-                    if not block:
-                        raise ValueError('Screenshot changed during copy')
-                    output.write(block)
-                    remaining -= len(block)
-                after = os.fstat(stream.fileno())
-                if source_signature(after) != source_signature(info):
-                    raise ValueError('Screenshot changed during copy')
-                output.flush()
-                saved = validate(output.fileno())
-                os.fchmod(output.fileno(), 0o600)
-                current = target.lstat()
-                if (current.st_dev, current.st_ino) != (saved.st_dev, saved.st_ino) or current.st_nlink != 1:
+                current = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+                if (not os.path.samestat(saved, current) or current.st_nlink != 1
+                        or not os.path.samestat(os.fstat(directory), destination.stat())):
                     raise ValueError('Saved screenshot changed')
-                if cancelled():
-                    raise PortalCancelled()
-            keep = True
-            return {'file': target.name, 'path': str(target), 'folder': str(destination), 'url': target.as_uri()}
+                result = {'file': target.name, 'path': str(target), 'folder': str(destination), 'url': target.as_uri()}
+                keep = True
+                return result
+            finally:
+                try:
+                    if not keep:
+                        # Only remove our still-pinned reservation. Never
+                        # follow a link or remove a known replacement name.
+                        try:
+                            current = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+                            if os.path.samestat(os.fstat(fd), current):
+                                os.unlink(target.name, dir_fd=directory)
+                        except FileNotFoundError:
+                            pass
+                finally:
+                    os.close(fd)
         finally:
-            if not keep:
-                target.unlink(missing_ok=True)
+            os.close(directory)
