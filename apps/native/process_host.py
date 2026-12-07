@@ -73,8 +73,8 @@ class ProcessHost(AppHost):
     def setTreeMode(self, enabled):
         if enabled != self._tree_mode and not self._closed and self._stop is None:
             self._tree_mode = enabled
-            self._clear_selection()
             self._generation += 1
+            self._clear_selection()
             self.snapshotChanged.emit()
 
     def _view_rows(self):
@@ -101,8 +101,8 @@ class ProcessHost(AppHost):
             self._collapsed.remove(key)
         else:
             self._collapsed.add(key)
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.snapshotChanged.emit()
 
     @Slot()
@@ -110,8 +110,8 @@ class ProcessHost(AppHost):
         if self._closed or self._stop is not None or not self._collapsed:
             return
         self._collapsed.clear()
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.snapshotChanged.emit()
 
     @Property("QVariantList", notify=snapshotChanged)
@@ -223,8 +223,8 @@ class ProcessHost(AppHost):
         result = request.confirm()
         self._identities.pop(self._stop_pid, None)
         self._stop_pid = None
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self._target = ""
         self._stop_message = {
             "sent": "종료 신호를 전달했습니다. 실제 종료 여부는 새로 고침하여 확인하세요.",
@@ -267,8 +267,8 @@ class ProcessHost(AppHost):
         if value == self._query:
             return
         self._query = value
-        self._clear_selection()
         self._generation += 1
+        self._clear_selection()
         self.queryChanged.emit()
         self.snapshotChanged.emit()
 
