@@ -168,6 +168,12 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 앱별 표준 desktop entry는 고정된 카탈로그 ID만 인수로 전달하여 앱 센터에서 계획을 열고 별도 승인한다. 앱 경로나 실행 명령을 desktop entry에 넣지 않는다. 메뉴 런처 관리 또는 compat_launcher CLI에서 명시적으로 등록/제거하며 사용자 수정 파일을 보존한다. 앱 등록 해제 전에 런처를 제거해야 한다. 독 고정/실제 창 그룹핑 및 Bottles/Distrobox 탐색은 별도 단계이다.
 
+## 런타임 준비 마법사 (Phase 0.14)
+
+`python3 -B -m apps.compat setup` 또는 앱 센터 런타임 준비에서 모든 실행 엔진의 PATH 상태, os-release의 제한된 ID/version/variant, CPU, 공식 문서 및 준비 조건을 확인한다. OS release는 제한된 일반 파일의 데이터만 읽으며 쉘 평가하지 않는다. Debian/Ubuntu/Fedora/Arch x86-64의 일부 고정 패키지에 대해서만 package manager와 sudo 존재를 확인하고 설치 후보 argv를 제공한다. ID_LIKE로 추측하지 않고 불변 호스트/기타 배포판/CPU에서는 문서 안내만 제공한다. 패키지 버전, 저장소 설정 및 실제 설치 가능 여부는 미검증이다. 앱 센터는 명령 복사만 지원하고 권한 상승/다운로드/저장소 수정/자동 설치를 수행하지 않는다. Wine 환경 탭에서 기존 PrefixManager의 목록 및 빈 디렉터리 생성, 초기화 계획/실행 CLI 복사를 지원한다. 초기화 자체는 기존 CLI에서 명시적으로 수행한다.
+
+공식 참고: [Debian Wine](https://wiki.debian.org/Wine), [Fedora Wine](https://packages.fedoraproject.org/pkgs/wine/wine/), [Arch QEMU](https://archlinux.org/packages/extra/x86_64/qemu-user/), [Waydroid](https://docs.waydro.id/usage/install-on-desktops).
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

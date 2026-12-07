@@ -62,6 +62,14 @@ MallowWindow {
             enabled: !root.host.busy && !root.hasPlan
             onClicked: discoveryDialog.open()
         }
+        MallowButton {
+            objectName: "compatSetup"
+            theme: root.theme
+            Layout.fillWidth: true
+            text: qsTr("런타임 준비")
+            enabled: !root.host.busy && !root.hasPlan
+            onClicked: setupDialog.open()
+        }
         ListView {
             id: listing
             Layout.fillWidth: true
@@ -164,6 +172,12 @@ MallowWindow {
             planDialog.open()
         else if (!hasPlan && planDialog.visible)
             planDialog.close()
+    }
+    CompatSetupDialog {
+        id: setupDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        host: root.host
     }
     CompatDiscoveryDialog {
         id: discoveryDialog

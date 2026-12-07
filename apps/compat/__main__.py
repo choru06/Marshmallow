@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Usage: python3 -m apps.compat {doctor,budget,inspect,routes,inventory,catalog,prefix,plan,run}."""
+"""Usage: python3 -m apps.compat {doctor,setup,budget,inspect,routes,inventory,catalog,prefix,plan,run}."""
 import argparse
 import json
 import sys
@@ -11,12 +11,14 @@ from .catalog import Catalog
 from .inventory import android_inventory, flatpak_inventory, waydroid_status
 from .prefixes import PrefixManager
 from .recipes import DEBUG, GRAPHICS, HUD
+from .setup import setup_report
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Mallow Compat — optional app runtime adapters")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("doctor", help="read-only executable discovery")
+    sub.add_parser("setup", help="read-only runtime preparation guidance")
     budget = sub.add_parser("budget", help="one-shot host memory advisory, no limits applied")
     budget.add_argument("--peak-mib", type=int, help="measured or explicitly estimated incremental peak")
     budget.add_argument("--reserve-mib", type=int, help="user-selected memory headroom")
@@ -60,6 +62,9 @@ def main(argv=None):
     try:
         if args.action == "doctor":
             print(json.dumps(probe(), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "setup":
+            print(json.dumps(setup_report(), ensure_ascii=False, indent=2))
             return 0
         if args.action == "budget":
             print(json.dumps(assess_budget(read_host_memory(), args.peak_mib, args.reserve_mib),

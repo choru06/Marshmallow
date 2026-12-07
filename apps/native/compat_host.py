@@ -3,9 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Property, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 
 from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
+from apps.compat.setup import setup_report, prefix_commands
+from apps.compat.prefixes import PrefixManager
+import shlex
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
 from .compat_discovery import discover, register_discovered
 from .compat_wine import discover_wine, register_wine
@@ -22,6 +26,8 @@ class CompatHost(AppHost):
         self._initial_app = compat_app_id
         self._apps = []
         self._discovery = {}
+        self._setup = {}
+        self._prefixes = {}
         self._invalid = 0
         self._status = ""
         self._plan = None
@@ -50,6 +56,61 @@ class CompatHost(AppHost):
         return dict(self._discovery, apps=[
             {key: row[key] for key in ("name", "engine", "target", "prefix")}
             for row in self._discovery["apps"]])
+
+    @Property("QVariantMap", notify=changed)
+    def setupInfo(self):
+        return self._setup
+
+    @Property("QVariantMap", notify=changed)
+    def prefixInfo(self):
+        return self._prefixes
+
+    @Slot(result=bool)
+    def diagnoseRuntimes(self):
+        if self._closed or self.busy or self._plan is not None:
+            return False
+        self._setup = {}
+        return self._submit("setup", setup_report)
+
+    @Slot(str, result=bool)
+    def copyInstallHint(self, engine):
+        if self._closed or self.busy:
+            return False
+        row = next((item for item in self._setup.get("engines", []) if item["engine"] == engine), None)
+        if row is None or not row["install_command"]:
+            return False
+        QGuiApplication.clipboard().setText(row["install_command"])
+        self._status = "설치 후보 명령을 복사했습니다. 직접 검토 후 터미널에서 실행하세요."
+        self.changed.emit()
+        return True
+
+    @Slot(result=bool)
+    def refreshPrefixes(self):
+        return self._submit("prefixes", lambda: PrefixManager().list())
+
+    @Slot(str, result=bool)
+    def createPrefix(self, name):
+        def create():
+            manager = PrefixManager()
+            result = manager.create(name)
+            return manager.list(), result
+        return self._submit("prefix-create", create)
+
+    @Slot(str, str, result=bool)
+    def copyPrefixHint(self, name, action):
+        if self._closed or self.busy or action not in ("plan", "initialize"):
+            return False
+        if not any(row["name"] == name and row["state"] == "empty"
+                   for row in self._prefixes.get("prefixes", [])):
+            return False
+        try:
+            command = shlex.join(prefix_commands(name)[action])
+        except CompatError:
+            return False
+        QGuiApplication.clipboard().setText(command)
+        self._status = "초기화 명령을 복사했습니다. 리포지토리 또는 설치 번들에서 직접 검토하세요."
+        self.changed.emit()
+        return True
 
     @Property("QVariantList", constant=True)
     def engines(self):
@@ -174,6 +235,15 @@ class CompatHost(AppHost):
             if self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
+            elif self._action == "setup":
+                self._setup = result
+                self._status = "런타임 명령 존재 여부를 확인했습니다."
+            elif self._action == "prefixes":
+                self._prefixes = result
+                self._status = "Wine 관리 환경 구조를 조회했습니다."
+            elif self._action == "prefix-create":
+                self._prefixes, created = result
+                self._status = "빈 Wine 관리 환경을 만들었습니다: " + created["path"]
             elif self._action == "launcher":
                 self._status = {"registered": "메뉴 런처가 등록되었습니다.",
                                 "absent": "메뉴 런처가 없습니다.",
