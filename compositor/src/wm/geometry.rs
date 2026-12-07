@@ -1466,13 +1466,16 @@ mod tests {
         let plan = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
         assert_eq!(strip_scroll_bounds(&plan, 1000), Some((0, 1000)));
         assert_eq!(strip_swipe_target(&plan, 1000, 0, -300), Some((1, 300)));
-        assert_eq!(strip_swipe_target(&plan, 1000, 0, -50), Some((0, 50)));
+        // The first tile would be clipped at scroll 50, so settle back.
+        assert_eq!(strip_swipe_target(&plan, 1000, 0, -50), Some((0, 0)));
         assert_eq!(strip_swipe_target(&plan, 1000, 0, -10_000), Some((3, 1000)));
         assert_eq!(strip_swipe_target(&plan, 1000, 0, 0), None);
         let settled = viewport_strip_plan(area, &limits, &weights, 1, 2, 300).unwrap();
         assert_eq!(strip_scroll_bounds(&settled, 1000), Some((300, 700)));
         assert_eq!(strip_swipe_target(&settled, 1000, 1, 300), Some((0, 0)));
         assert_eq!(viewport_translation(&plan, &settled, 1000), Some(300));
+        // The same focused tile can settle at a different pixel origin.
+        assert_eq!(strip_swipe_target(&settled, 1000, 1, -100), Some((1, 400)));
         assert_eq!(strip_scroll_bounds(&[plan[0], plan[2]], 1000), None);
         assert_eq!(strip_scroll_bounds(&[SnapSide::Fill], 1000), None);
         assert_eq!(strip_scroll_bounds(&[], 1000), None);
