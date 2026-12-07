@@ -117,10 +117,21 @@ MallowWindow {
                 objectName: "filesPreviewStatus"
                 Layout.fillWidth: true
                 visible: text.length > 0
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                readonly property var info: root.host.preview.imageInfo || null
                 text: root.host.preview.kind === "loading" ? qsTr("미리보기를 읽는 중…")
                     : root.host.preview.kind === "error" ? root.host.preview.message
+                    : root.host.preview.kind === "image" && info
+                        ? qsTr("원본(저장 방향) %1 × %2 px · %3")
+                            .arg(root.host.preview.width).arg(root.host.preview.height).arg(info.aspectRatio)
+                            + "\n" + qsTr("미리보기 %1 × %2 px").arg(info.previewWidth).arg(info.previewHeight)
+                            + "\n" + qsTr("%1 · %2 (%3 B)").arg(info.format).arg(info.fileSizeLabel).arg(info.fileBytes)
+                            + "\n" + (info.previewHasAlpha ? qsTr("미리보기 알파 채널 있음") : qsTr("미리보기 알파 채널 없음"))
+                            + " · " + (info.powerOfTwo ? qsTr("POT") : qsTr("NPOT"))
                     : root.host.preview.kind === "image" ? qsTr("%1 × %2 px · 축소 미리보기").arg(root.host.preview.width).arg(root.host.preview.height)
                     : root.host.preview.truncated ? qsTr("앞부분 64 KiB만 표시합니다.") : ""
+                Accessible.description: info ? qsTr("POT는 원본의 두 변이 모두 2의 거듭제곱임을 뜻합니다. 알파 채널 유무는 미리보기 기준입니다.") : ""
             }
             ScrollView {
                 visible: root.host.preview.kind === "text"
