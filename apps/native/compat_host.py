@@ -36,6 +36,8 @@ class CompatHost(AppHost):
         self._vm_profiles = {}
         self._vm_plan = None
         self._vm_wanted = False
+        self._managed_vm = None
+        self._vm_control = {}
         self._prefixes = {}
         self._invalid = 0
         self._status = ""
@@ -74,7 +76,21 @@ class CompatHost(AppHost):
     def vmInfo(self):
         return dict(self._vm_info, profiles=self._vm_profiles.get("profiles", []),
                     invalid_profiles=self._vm_profiles.get("invalid_count", 0),
-                    plan=self._vm_plan.public() if self._vm_plan else {})
+                    plan=dict(self._vm_plan.public(), management="private-qmp") if self._vm_plan else {})
+
+    @Property("QVariantMap", notify=changed)
+    def vmControlInfo(self):
+        return dict(self._vm_control, active=self._managed_vm is not None)
+
+    @Slot(str, result=bool)
+    def controlVM(self, action):
+        if self._managed_vm is None or action not in ("status", "pause", "resume", "shutdown", "reset"):
+            return False
+        status = self._vm_control.get("status", "unknown")
+        if (status == "unavailable" or (action in ("pause", "shutdown", "reset") and status != "running")
+                or (action == "resume" and status != "paused")):
+            return False
+        return self._submit("vm-control", self._managed_vm.control, action)
 
     @Slot(result=bool)
     def diagnoseVM(self):
@@ -156,6 +172,8 @@ class CompatHost(AppHost):
         self._vm_wanted = False
         try:
             self._process = start_vm(plan)
+            self._managed_vm = self._process
+            self._vm_control = {"status": "unknown"}
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "가상 머신 요청을 시작하지 못했습니다."
             self.changed.emit()
@@ -341,8 +359,14 @@ class CompatHost(AppHost):
         except (OSError, ValueError, RuntimeError) as exc:
             self._status = str(exc) if isinstance(exc, CompatError) else "앱 정보를 다시 확인해 주세요."
             self._plan_id = ""
+            if self._action == "vm-control" and self._managed_vm is not None:
+                self._vm_control = {"status": "unavailable"}
         else:
-            if self._action == "plan":
+            if self._action == "vm-control":
+                if self._managed_vm is not None:
+                    self._vm_control = result
+                    self._status = "QMP 요청 응답을 확인했습니다. 게스트 OS 준비 또는 정상 종료 완료를 보장하지 않습니다."
+            elif self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
             elif self._action == "vm-status":
@@ -431,6 +455,8 @@ class CompatHost(AppHost):
         if code is None:
             return
         self._process = None
+        self._managed_vm = None
+        self._vm_control = {}
         self._process_timer.stop()
         self._status = ("실행 호출이 종료되었습니다. 앱 정상 동작을 보장하지 않습니다." if code == 0
                         else f"실행 호출이 실패하거나 종료되었습니다 (코드 {code}).")
@@ -446,6 +472,9 @@ class CompatHost(AppHost):
         self._plan = None
         self._vm_plan = None
         self._vm_wanted = False
+        if self._managed_vm is not None:
+            self._managed_vm.detach()
+            self._managed_vm = None
         if self._process is not None:
             self._process.poll()
         self._pool.shutdown(wait=False, cancel_futures=True)

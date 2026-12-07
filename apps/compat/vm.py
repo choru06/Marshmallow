@@ -21,6 +21,7 @@ from .identity import optional_fingerprint
 from .resources import read_host_memory, assess_budget
 from .firmware import flash_fd, check_pair
 from .tpm import state_fd, tpm_session, SOCKET_OPTION
+from .qmp import monitor_options
 
 MAX_PAYLOAD = 65536
 MAX_DISK = 2 * 1024**4
@@ -233,7 +234,7 @@ def make_vm_plan(request, lookup=shutil.which, machine=None, kvm_check=kvm_avail
     return VMPlan(request, tuple(argv), tuple(identities))
 
 
-def execute_vm(plan):
+def execute_vm(plan, *, monitor_fd=None):
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 가상 머신을 실행하지 않습니다.")
     if not isinstance(plan, VMPlan) or optional_fingerprint(plan.argv[0]) != plan.identities[0]:
@@ -278,6 +279,9 @@ def execute_vm(plan):
                          for arg in argv)
         if optional_fingerprint(plan.argv[0]) != plan.identities[0]:
             raise CompatError("QEMU 실행 파일이 변경되었습니다.")
+        if monitor_fd is not None:
+            options.extend(monitor_options(monitor_fd))
+            fds.append(monitor_fd)
         try:
             result = subprocess.run((argv[0], *options, *argv[1:]),
                                     pass_fds=tuple(fds), shell=False, check=False)
@@ -293,7 +297,7 @@ def vm_payload(plan):
     return payload
 
 
-def run_approved_vm(payload):
+def run_approved_vm(payload, *, monitor_fd=None):
     if not isinstance(payload, str) or len(payload.encode("utf-8")) > MAX_PAYLOAD:
         raise CompatError("가상 머신 실행 계획을 확인해 주세요.")
     try:
@@ -307,4 +311,4 @@ def run_approved_vm(payload):
         if isinstance(exc, CompatError):
             raise
         raise CompatError("가상 머신 실행 계획을 다시 확인해 주세요.") from exc
-    return execute_vm(plan)
+    return execute_vm(plan) if monitor_fd is None else execute_vm(plan, monitor_fd=monitor_fd)

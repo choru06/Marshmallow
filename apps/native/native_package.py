@@ -10,7 +10,7 @@ from .task_launcher import desktop_entry
 
 COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
     '__init__.py', '__main__.py', 'core.py', 'inspect.py', 'identity.py',
-    'catalog.py', 'inventory.py', 'prefixes.py', 'recipes.py', 'resources.py', 'setup.py', 'vm.py', 'vm_profiles.py', 'firmware.py', 'tpm.py',
+    'catalog.py', 'inventory.py', 'prefixes.py', 'recipes.py', 'resources.py', 'setup.py', 'vm.py', 'vm_profiles.py', 'firmware.py', 'tpm.py', 'qmp.py',
 ))
 
 REQUIRED = COMPAT_RUNTIME | frozenset({
