@@ -252,16 +252,46 @@ Canvas {
             ellipse(Math.max(8, r * 0.42), 14, 4, Math.min(28, h * 0.22), alpha(white, 0.46 * shine));
             ellipse(w - Math.min(43, w * 0.25), h - 10, Math.min(26, w * 0.16), 3, alpha(white, 0.5 * shine));
         } else if (material === "marshmallow") {
-            wash(alpha(white, 0.38 * shine), alpha(white, 0), alpha(accent, 0.055 * grain));
-            // A soft padded lip is built from translucent nested outlines.
-            for (let i = 0; i < 7; ++i) outline(1.5 + i * 1.15, 2.2, alpha(white, (0.19 - i * 0.023) * shine));
-            p.strokeStyle = alpha(accent, 0.07 * grain); p.lineWidth = 3;
-            p.beginPath(); p.moveTo(r, h - 3); p.quadraticCurveTo(w * 0.5, h + 3, w - r, h - 3); p.stroke();
-            // The flecks are confined to the lower lip, like a little icing sugar.
-            for (let i = 0; i < Math.min(36, Math.floor(w / 12)); ++i) {
-                const x = 10 + (i * 29 % Math.max(1, w - 20));
-                const y = h - 4 - (i % 3) * 2;
-                ellipse(x, y, 1.2, 1.2, alpha(white, 0.7 * grain));
+            // Diffuse directional lighting, not a glossy plastic rim. The grain
+            // channel owns the padded volume even on low-gloss cloud/cocoa recipes.
+            const band = Math.min(10, w * 0.19, h * 0.19);
+            const shade = mix(accent, Qt.rgba(0, 0, 0, 1), dark ? 0.72 : 0.38);
+            const light = Math.min(0.46, (dark ? 0.18 : 0.28) * grain + 0.24 * shine);
+            const occlusion = (dark ? 0.48 : 0.34) * grain;
+            if (band > 0 && (light > 0 || occlusion > 0)) {
+                // Five overlapping, progressively softer bands make the surface
+                // appear rounded without allocating another image or using a blur.
+                for (let i = 0; i < 5; ++i) {
+                    const falloff = 1 - i / 5;
+                    const rim = p.createLinearGradient(0, 0, 0, h);
+                    rim.addColorStop(0, alpha(white, light * falloff));
+                    rim.addColorStop(0.36, alpha(white, light * 0.23 * falloff));
+                    rim.addColorStop(0.64, alpha(shade, occlusion * 0.24 * falloff));
+                    rim.addColorStop(1, alpha(shade, occlusion * falloff));
+                    outline(band * (i + 0.5) / 5, band / 3, rim);
+                }
+            }
+            // Tiny paired marks resemble aerated dough dusted with starch rather
+            // than glitter. Keep them on the straight edge gutters, off the text.
+            // A fixed sequence and per-side cap keep repaint cost bounded.
+            if (!small && grain > 0 && band >= 4) {
+                for (let side = 0; side < 4; ++side) {
+                    const horizontal = side < 2;
+                    const length = (horizontal ? w : h) - 2 * (r + 3);
+                    const count = Math.min(18, Math.max(0, Math.floor(length / 9)));
+                    for (let i = 0; i < count; ++i) {
+                        const jitter = ((i * 13 + side * 5) % 7 - 3) / 14;
+                        const along = r + 3 + length * (i + 0.5 + jitter) / count;
+                        const depth = band * (0.25 + ((i * 5 + side * 3) % 7) * 0.075);
+                        const x = horizontal ? along : side === 2 ? depth : w - depth;
+                        const y = horizontal ? side === 0 ? depth : h - depth : along;
+                        const size = 0.65 + ((i * 11 + side * 3) % 5) * 0.20;
+                        ellipse(x - size / 2, y - size / 2, size, size,
+                            alpha(shade, (dark ? 0.28 : 0.18) * grain));
+                        ellipse(x - size / 2 - 0.35, y - size / 2 - 0.45, size * 0.7, size * 0.7,
+                            alpha(white, (dark ? 0.24 : 0.38) * grain));
+                    }
+                }
             }
         } else if (material === "porcelain") {
             wash(alpha(white, 0.30 * shine), alpha(white, 0), alpha(accent, 0.06 * grain));

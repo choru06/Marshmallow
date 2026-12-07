@@ -189,6 +189,55 @@ Item {
             verify(waitForRendering(surface));
             verify(grabImage(surface).equals(images[0]), "explicit solid fills suppress all finish paint");
         }
+        function test_marshmallow_diffuse_volume_data() {
+            return [
+                {tag: "light_panel", tone: "#c7b4bb", width: 260, height: 150, radius: 28},
+                {tag: "dark_panel", tone: "#554555", width: 260, height: 150, radius: 28},
+                {tag: "light_control", tone: "#c7b4bb", width: 64, height: 48, radius: 24},
+                {tag: "dark_control", tone: "#554555", width: 64, height: 48, radius: 24}
+            ];
+        }
+        function test_marshmallow_diffuse_volume(data) {
+            const surface = createTemporaryObject(specimenComponent, root, {
+                width: data.width, height: data.height, radius: data.radius, color: data.tone,
+                materialOverride: "marshmallow", decorationOverride: "none", effectLayersOverride: [],
+                glossOverride: 0, textureOverride: 0
+            });
+            verify(surface !== null);
+            verify(waitForRendering(surface));
+            const x = Math.floor(data.width / 2), y = Math.floor(data.height / 2);
+            const baseline = grabImage(surface);
+            function luma(tone) { return tone.r * 0.2126 + tone.g * 0.7152 + tone.b * 0.0722; }
+            fuzzyCompare(baseline.pixel(x, 3), surface.color, 0.005);
+            fuzzyCompare(baseline.pixel(x, y), surface.color, 0.005);
+
+            // The matte recipe must have a padded lip with zero gloss.
+            surface.textureOverride = 72;
+            tryVerify(() => luma(grabImage(surface).pixel(x, 3)) > luma(surface.color) + 0.01, 1000,
+                      "diffuse upper rim is lit without gloss");
+            const matte = grabImage(surface);
+            verify(luma(matte.pixel(x, data.height - 4)) < luma(surface.color) - 0.01,
+                   "the lower rim has directional occlusion");
+            fuzzyCompare(matte.pixel(x, y), surface.color, 0.005);
+
+            // Gloss is independent of grain; both at zero restore the plain fill.
+            surface.textureOverride = 0;
+            surface.glossOverride = 100;
+            tryVerify(() => luma(grabImage(surface).pixel(x, 3)) > luma(surface.color) + 0.01
+                      && Qt.colorEqual(grabImage(surface).pixel(x, data.height - 4), surface.color), 1000,
+                      "gloss-only finish lights the upper edge without grain shading");
+            fuzzyCompare(grabImage(surface).pixel(x, y), surface.color, 0.005);
+            surface.glossOverride = 0;
+            tryVerify(() => grabImage(surface).equals(baseline), 1000,
+                      "zero strengths clear the cached finish");
+
+            surface.glossOverride = 24;
+            surface.textureOverride = 72;
+            tryVerify(() => !grabImage(surface).equals(baseline), 1000);
+            surface.preserveContentColor = true;
+            tryVerify(() => grabImage(surface).equals(baseline), 1000,
+                      "semantic solid fills still suppress the finish");
+        }
         function test_every_topping_changes_the_edge_and_can_be_removed() {
             const surface = createTemporaryObject(specimenComponent, root, {
                 materialOverride: "jelly", decorationStrengthOverride: 100, decorationOverride: "none"});
