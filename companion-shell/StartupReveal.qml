@@ -7,6 +7,7 @@ QtObject {
     id: reveal
     required property var theme
     property bool finished: false
+    property bool initialized: false
     property int stage: 0
     readonly property bool enabled: style.spatial
     readonly property real bar: opacityFor(barPose)
@@ -36,12 +37,16 @@ QtObject {
     }
     onEnabledChanged: if (!enabled && tick && deadline && completion && barPose && dockPose && widgetsPose) finish()
     Component.onCompleted: {
+        initialized = true;
         if (!enabled) finish();
         else { tick.start(); deadline.start(); }
     }
     readonly property MotionStyle style: MotionStyle {
         theme: reveal.theme
         channel: "sheet"
+        // If the recipe changes mid-startup, settle the entire sequence
+        // together rather than letting stagger timers replay old poses.
+        onSignatureChanged: if (reveal.initialized && !reveal.finished) reveal.finish()
     }
     readonly property MotionTransition barPose: MotionTransition {
         style: reveal.style

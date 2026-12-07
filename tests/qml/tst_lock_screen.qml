@@ -119,6 +119,69 @@ TestCase {
         }
     }
 
+    function test_lock_seal_reports_only_confirmed_state_and_keeps_input_stable() {
+        const seal = findChild(surface, "lockConfirmedSeal");
+        const label = findChild(surface, "lockStatusLabel");
+        verify(!seal.visible);
+        compare(surface.lockPresentation, "unconfirmed");
+        verify(control.lock());
+        compare(surface.lockPresentation, "pending");
+        compare(label.text, "잠금 확인 중");
+        verify(!seal.visible);
+        const before = surface.field.mapToItem(surface, 0, 0);
+        lock.secure = true;
+        compare(surface.lockPresentation, "secure");
+        compare(label.text, "잠금됨");
+        verify(seal.visible);
+        compare(surface.field.mapToItem(surface, 0, 0), before);
+        surface.showPassword = true;
+        typeAndSubmit("fixture");
+        verify(!surface.showPassword);
+        verify(lock.locked);
+        pam.ask("Password: ");
+        control.pamMessage();
+        pam.finish();
+        control.pamCompleted("failed");
+        compare(surface.lockPresentation, "secure");
+        verify(seal.visible);
+        compare(surface.field.mapToItem(surface, 0, 0), before);
+        verify(control.sessionUnlockRequested());
+        compare(surface.lockPresentation, "unconfirmed");
+        verify(!seal.visible);
+        const preview = createTemporaryObject(surfaceComponent, test, {preview:true, controller:null});
+        compare(preview.lockPresentation, "preview");
+        verify(!findChild(preview, "lockConfirmedSeal").visible);
+    }
+    function test_compact_lock_keeps_touch_targets_and_scrollable_prompt() {
+        surface.width = 220;
+        surface.height = 180;
+        control.lock();
+        lock.secure = true;
+        const grid = findChild(surface, "lockInputGrid");
+        const viewport = findChild(surface, "lockPromptViewport");
+        const toggle = findChild(surface, "lockTogglePassword");
+        const submit = findChild(surface, "lockSubmit");
+        tryCompare(grid, "compact", true);
+        wait(20);
+        for (const item of [surface.field, toggle, submit]) {
+            verify(item.width >= 48 && item.height >= 48);
+            const point = item.mapToItem(viewport.contentItem, 0, 0);
+            verify(point.x >= 0 && point.x + item.width <= viewport.width + 1);
+        }
+        verify(toggle.y > surface.field.y);
+        verify(submit.y > surface.field.y);
+        submit.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => {
+            const p = submit.mapToItem(viewport, 0, 0);
+            return p.y >= -1 && p.y + submit.height <= viewport.height + 1;
+        });
+        surface.field.forceActiveFocus(Qt.TabFocusReason);
+        tryVerify(() => surface.field.mapToItem(viewport, 0, 0).y >= -1);
+        typeAndSubmit("compact");
+        compare(pam.starts, 1);
+        verify(lock.locked);
+    }
+
     function test_lock_is_reported_only_after_compositor_confirms() {
         compare(control.state, "unlocked");
         verify(control.lock());
