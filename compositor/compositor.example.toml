@@ -40,6 +40,10 @@ keys = "Ctrl+Alt+BackSpace"
 action = "quit"
 
 
+# Optional: hold Shift alone while dragging to preview and select a custom zone.
+# Put this top-level key before any TOML table or [[binding]].
+# drag_snap_zones = true
+#
 # Optional custom snap zones: [left, top, right, bottom] in 0..10000.
 # Values are relative to the area remaining after dock/panel reservations.
 # [snap_zones]

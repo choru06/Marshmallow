@@ -28,7 +28,7 @@ use crate::{
     state::State,
     wm::{
         focus::{choose_focus, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
-        geometry::{drag_snap_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
+        geometry::{drag_snap_target, drag_zone_target, fit_size, keep_reachable, place_new_window, snap_rect, PlacementMemory, SizeLimits, SnapSide},
         stack::DesktopChange,
     },
 };
@@ -547,10 +547,23 @@ impl State {
         {
             return None;
         }
-        drag_snap_target(
-            self.output_geometry(), self.usable_area(), drag.start, drag.pointer,
-            window_size_limits(window),
-        )
+        let usable = self.usable_area();
+        let limits = window_size_limits(window);
+        let custom_mode = self.config.drag_snap_zones && !self.config.snap_zones.is_empty()
+            && self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.shift && !mods.ctrl && !mods.alt && !mods.logo
+            });
+        if custom_mode {
+            // Shift is an explicit mode switch: gaps and incompatible zones
+            // stay floating, never fall back to an unrelated edge snap.
+            if self.seat.keyboard_shortcuts_inhibited() {
+                return None;
+            }
+            return drag_zone_target(usable, drag.start, drag.pointer,
+                self.config.snap_zones.values().copied(), limits);
+        }
+        drag_snap_target(self.output_geometry(), usable, drag.start, drag.pointer, limits)
     }
 
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
