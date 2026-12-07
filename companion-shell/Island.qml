@@ -1099,6 +1099,30 @@ FocusScope {
                                     columnSpacing: 8
                                     rowSpacing: 8
                                     RoundButton {
+                                        id: resetPaused
+                                        objectName: "islandTimerResetPaused"
+                                        visible: !!island.timer && island.timer.paused && !island.timer.finished
+                                            && typeof island.timer.resetPaused === "function"
+                                        enabled: visible && island.timer.canResetPaused === true
+                                        Layout.fillWidth: true
+                                        Layout.columnSpan: 2
+                                        Layout.minimumWidth: 48
+                                        text: qsTr("시간 초기화")
+                                        Accessible.name: qsTr("일시 정지한 타이머를 전체 설정 시간으로 초기화")
+                                        onClicked: {
+                                            if (activeFocus) islandPause.forceActiveFocus(Qt.TabFocusReason);
+                                            island.timer.resetPaused();
+                                        }
+                                        Keys.onReturnPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) resetPaused.click();
+                                            event.accepted = true;
+                                        }
+                                        Keys.onEnterPressed: event => {
+                                            if (!event.isAutoRepeat && enabled) resetPaused.click();
+                                            event.accepted = true;
+                                        }
+                                    }
+                                    RoundButton {
                                         id: less
                                         objectName: "islandSubtractMinute"
                                         visible: !!island.timer && !island.timer.finished

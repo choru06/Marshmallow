@@ -74,6 +74,31 @@ TestCase {
         verify(countdown.startSeconds(1));
         compare(countdown.total, 1);
     }
+    function test_reset_paused_timer_preserves_focus_ownership_and_persistence() {
+        countdown.startFocus(5);
+        store.finishSave();
+        countdown.tick(countdown.lastTickAt + 120000);
+        countdown.pause();
+        store.finishSave();
+        // Make elapsed time deterministic even when pause corrects a mocked clock.
+        countdown.pausedMilliseconds = 120000;
+        countdown.remaining = 120;
+        verify(countdown.canResetPaused);
+        verify(countdown.resetPaused());
+        verify(countdown.paused && !countdown.running && countdown.focus && countdown.quietOwned);
+        compare(countdown.remaining,300);
+        compare(countdown.progress,0);
+        verify(!countdown.resetPaused());
+        store.finishSave();
+        compare(config.timerSession.pausedMilliseconds,300000);
+        verify(config.timerSession.quietOwned && config.doNotDisturb);
+        countdown.resume();
+        store.finishSave();
+        verify(!countdown.resetPaused());
+        countdown.cancel();
+        store.finishSave();
+        verify(!config.doNotDisturb);
+    }
     function test_subtract_minute_keeps_focus_and_persisted_paused_session() {
         countdown.startFocus(5);
         store.finishSave();

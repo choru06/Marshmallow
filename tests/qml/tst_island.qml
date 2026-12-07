@@ -58,6 +58,12 @@ Item {
             finished = false;
             return true;
         }
+        readonly property bool canResetPaused: paused && !running && !finished && remaining < total
+        function resetPaused() {
+            if (!canResetPaused) return false;
+            remaining = total;
+            return true;
+        }
         property int remaining: 300
         property real progress: 0.5
         readonly property bool canSubtractMinute: (running || paused) && remaining > 60 && total > 60
@@ -591,6 +597,21 @@ Item {
             mouseClick(cancel);
             compare(island.active, false);
             compare(island.expanded, false);
+        }
+        function test_reset_paused_timer_from_island() {
+            openTimer();
+            const reset = findChild(island,"islandTimerResetPaused");
+            const pause = findChild(island,"islandTimerPause");
+            verify(!reset.visible);
+            mouseClick(pause);
+            countdown.remaining = 60;
+            tryVerify(() => reset.visible && reset.enabled && reset.width >= 48 && reset.height >= 48);
+            reset.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(countdown.remaining,countdown.total);
+            verify(countdown.paused && !countdown.running);
+            verify(!reset.enabled);
+            verify(pause.activeFocus);
         }
         function test_island_timer_subtract_minute_and_keyboard() {
             openTimer();
