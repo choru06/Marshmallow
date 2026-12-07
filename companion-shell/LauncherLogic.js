@@ -183,10 +183,18 @@ function recoverApps(index, query, category) {
         const keys = record.keyboardName;
         const tier = !keys ? -1 : keys === compact ? 0 : keys.startsWith(compact) ? 1
             : (" " + keys).includes(" " + compact) ? 2 : -1;
-        if (tier >= 0) layout[tier].push({entry: record.entry, tier: 10 + tier});
-        if (typoQuery && record.latinWords.some(word => oneTypo(compact, word))) {
+        if (tier >= 0) {
+            if (layout[tier].length < 5)
+                layout[tier].push({entry: record.entry, tier: 10 + tier});
+            if (layout[0].length === 5) break;
+        }
+        // Any layout match suppresses all typo results. Until then, retain
+        // only the five candidates per tier that can reach the final slice.
+        if (tier < 0 && !layout.some(group => group.length) && typoQuery
+                && record.latinWords.some(word => oneTypo(compact, word))) {
             const exactName = record.name === record.latinWords[0] && record.latinWords.length === 1;
-            typos[exactName ? 0 : 1].push({entry: record.entry, tier: exactName ? 13 : 14});
+            const group = typos[exactName ? 0 : 1];
+            if (group.length < 5) group.push({entry: record.entry, tier: exactName ? 13 : 14});
         }
     }
     const layoutMatches = [].concat.apply([], layout);

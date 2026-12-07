@@ -701,3 +701,17 @@ test('name recovery stops scanning once five highest-priority matches are found'
     assert.equal(result.length, 5);
     assert.equal(reads, 5);
 });
+
+test('keyboard-layout recovery stops at five exact matches', () => {
+    const index = logic.buildIndex(Array.from({length: 1000}, (_, i) => ({
+        id: String(i), name: '카카오톡'
+    })));
+    let reads = 0;
+    for (const record of index) {
+        const keys = record.keyboardName;
+        Object.defineProperty(record, 'keyboardName', {get() { ++reads; return keys; }});
+    }
+    const result = logic.recoverApps(index, 'zkzkdhxhr', '');
+    assert.equal(result.length, 5);
+    assert.equal(reads, 5);
+});
