@@ -330,21 +330,24 @@ Canvas {
             outline(2.3, 3.8, alpha(accent, 0.12 * grain));
             p.lineCap = "round";
             // Paired yarn loops are actual geometry, not noise or a bitmap.
+            const yarn = alpha(accent, 0.42 * grain);
+            const yarnHighlight = alpha(white, 0.63 * grain);
+            const edgeYarn = alpha(accent, 0.30 * grain);
             for (let i = 0; i < Math.min(90, Math.ceil(w / 9)); ++i) {
                 const x = i * 9 + 4;
                 for (let side = 0; side < 2; ++side) {
                     const y = side ? h - 6 : 6;
-                    p.strokeStyle = alpha(accent, 0.42 * grain); p.lineWidth = 1.45;
+                    p.strokeStyle = yarn; p.lineWidth = 1.45;
                     p.beginPath(); p.moveTo(x - 3.2, y - 3);
                     p.bezierCurveTo(x + 0.8, y - 1, x + 2, y + 1.7, x, y + 3.2);
                     p.bezierCurveTo(x - 2, y + 1.7, x - 0.8, y - 1, x + 3.2, y - 3); p.stroke();
-                    p.strokeStyle = alpha(white, 0.63 * grain); p.lineWidth = 0.65;
+                    p.strokeStyle = yarnHighlight; p.lineWidth = 0.65;
                     p.beginPath(); p.moveTo(x - 2.3, y - 2.7); p.quadraticCurveTo(x + 0.5, y, x, y + 2); p.stroke();
                 }
             }
             for (let i = 0; i < Math.min(70, Math.ceil(h / 10)); ++i) {
                 const y = i * 10 + 5;
-                p.strokeStyle = alpha(accent, 0.30 * grain); p.lineWidth = 1.2;
+                p.strokeStyle = edgeYarn; p.lineWidth = 1.2;
                 p.beginPath(); p.moveTo(3, y - 3); p.quadraticCurveTo(11, y, 3, y + 3); p.stroke();
                 p.beginPath(); p.moveTo(w - 3, y - 3); p.quadraticCurveTo(w - 11, y, w - 3, y + 3); p.stroke();
             }
@@ -422,6 +425,9 @@ Canvas {
                     else ellipse(x, y, 1.3 + i % 2 * 0.5, 1.3 + i % 2 * 0.5, alpha(tone, 0.88 * strength));
                 }
             } else if (effect === "bubbles") {
+                const bubbleFill = alpha(mix(accent, white, 0.6), 0.16 * strength);
+                const bubbleEdge = alpha(mix(accent, white, dark ? 0.7 : 0.2), 0.62 * strength);
+                const bubbleHighlight = alpha(white, 0.98 * strength);
                 const count = Math.min(12, Math.max(4, Math.floor((w + h) / 44)));
                 for (let i = 0; i < count; ++i) {
                     const side = i % 4;
@@ -429,21 +435,23 @@ Canvas {
                     const x = side < 2 ? along % Math.max(1, w - 18) + 9 : side === 2 ? 5.5 : w - 5.5;
                     const y = side < 2 ? side === 0 ? 5.5 : h - 5.5 : along % Math.max(1, h - 18) + 9;
                     const size = 2.4 + i % 3 * 0.7;
-                    ellipse(x - size, y - size, size * 2, size * 2, alpha(mix(accent, white, 0.6), 0.16 * strength));
-                    p.strokeStyle = alpha(mix(accent, white, dark ? 0.7 : 0.2), 0.62 * strength); p.lineWidth = 0.85;
+                    ellipse(x - size, y - size, size * 2, size * 2, bubbleFill);
+                    p.strokeStyle = bubbleEdge; p.lineWidth = 0.85;
                     p.beginPath(); p.arc(x, y, size, 0, Math.PI * 2); p.stroke();
-                    ellipse(x - size * 0.6, y - size * 0.65, size * 0.65, size * 0.44, alpha(white, 0.98 * strength));
+                    ellipse(x - size * 0.6, y - size * 0.65, size * 0.65, size * 0.44, bubbleHighlight);
                 }
             } else if (effect === "stitches") {
+                const stitch = alpha(accent, 0.65 * strength);
+                const stitchHighlight = alpha(white, 0.67 * strength);
                 p.lineCap = "round";
                 for (let i = 0; i < Math.min(96, Math.ceil(w / 10)); ++i) {
                     const x = i * 10 + 5;
-                    p.strokeStyle = alpha(accent, 0.65 * strength); p.lineWidth = 1.35;
+                    p.strokeStyle = stitch; p.lineWidth = 1.35;
                     p.beginPath(); p.moveTo(x - 2, 3.5); p.lineTo(x + 2, 7.5);
                     p.moveTo(x + 2, 3.5); p.lineTo(x - 2, 7.5);
                     p.moveTo(x - 2, h - 7.5); p.lineTo(x + 2, h - 3.5);
                     p.moveTo(x + 2, h - 7.5); p.lineTo(x - 2, h - 3.5); p.stroke();
-                    p.strokeStyle = alpha(white, 0.67 * strength); p.lineWidth = 0.65;
+                    p.strokeStyle = stitchHighlight; p.lineWidth = 0.65;
                     p.beginPath(); p.moveTo(x - 1.6, 3); p.lineTo(x + 1.5, 6.1);
                     p.moveTo(x - 1.6, h - 8); p.lineTo(x + 1.5, h - 4.9); p.stroke();
                 }
