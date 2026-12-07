@@ -1,4 +1,4 @@
-"""Qt host for the read-only file browser; one scan runs outside the UI thread."""
+"""Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -6,7 +6,7 @@ from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
-from .files import scan_directory, filter_rows
+from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
@@ -27,6 +27,7 @@ class FilesHost(AppHost):
         self._rows = []
         self._query = ''
         self._hidden = False
+        self._order = 'name'
         self._error = ''
         self._back = []
         self._forward = []
@@ -40,6 +41,9 @@ class FilesHost(AppHost):
         self._preview_future = None
         self._preview_wanted = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-files')
+        # A cancelled preview may still be reading or decoding. Never queue
+        # folder navigation behind it; each lane admits only one in-flight job.
+        self._preview_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-preview')
         self._poll = QTimer(self)
         self._poll.setInterval(30)
         self._poll.timeout.connect(self._finish)
@@ -112,6 +116,10 @@ class FilesHost(AppHost):
         return self._rows
 
     @Property(str, notify=snapshotChanged)
+    def order(self):
+        return self._order
+
+    @Property(str, notify=snapshotChanged)
     def error(self):
         return self._error
 
@@ -179,7 +187,7 @@ class FilesHost(AppHost):
             self._back = self._back[-100:]
             self._forward = self._forward[-100:]
             self._snapshot = result
-            self._rows = filter_rows(result['rows'], self._query, self._hidden)
+            self._rows = filter_rows(result['rows'], self._query, self._hidden, self._order)
             if previous != self.currentPath:
                 self.pathChanged.emit()
                 self.placesChanged.emit()
@@ -220,7 +228,7 @@ class FilesHost(AppHost):
             self._query, self._hidden = query, hidden
             self._open_target = ''
             self._set_open_message('')
-            self._rows = filter_rows(self._snapshot['rows'], query, hidden)
+            self._rows = filter_rows(self._snapshot['rows'], query, hidden, self._order)
             self.snapshotChanged.emit()
 
     @Property(str, notify=openMessageChanged)
@@ -269,6 +277,15 @@ class FilesHost(AppHost):
         self._set_open_message('기본 앱에 열기 요청을 전달했습니다.' if accepted else
                                '기본 앱으로 열지 못했습니다. 파일 연결을 확인하세요.')
 
+    @Slot(str, result=bool)
+    def sortFiles(self, order):
+        if self._closed or self.busy or order not in SORT_ORDERS or order == self._order:
+            return False
+        self._order = order
+        self._rows = filter_rows(self._snapshot['rows'], self._query, self._hidden, order)
+        self.snapshotChanged.emit()
+        return True
+
     @Slot(str)
     def activateEntry(self, path):
         # Only a currently visible directory can trigger entry navigation.
@@ -304,7 +321,7 @@ class FilesHost(AppHost):
             return False
         self._preview_wanted = True
         self._preview = {'kind': 'loading', 'name': row['name']}
-        self._preview_future = self._pool.submit(load_preview, path, expected)
+        self._preview_future = self._preview_pool.submit(load_preview, path, expected)
         self._preview_poll.start()
         self.previewChanged.emit()
         return True
@@ -339,7 +356,9 @@ class FilesHost(AppHost):
             self._preview_poll.stop()
             self.cancelPreview()
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._preview_pool.shutdown(wait=False, cancel_futures=True)
 
     def wait_for_scan(self):
         self.closeBrowser()
         self._pool.shutdown(wait=True)
+        self._preview_pool.shutdown(wait=True)

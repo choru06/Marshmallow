@@ -47,6 +47,16 @@ MallowWindow {
             host.activateEntry(listing.currentItem.modelData.path)
         else if (previewFile) showPreview()
     }
+    function changeOrder(order) {
+        // A row index can refer to a different file after reordering.
+        const path = selectedPath
+        if (!host.sortFiles(order)) return
+        listing.forceLayout()
+        const index = path ? host.rows.findIndex(row => row.path === path) : -1
+        listing.currentIndex = index
+        if (index >= 0) listing.positionViewAtIndex(index, GridView.Contain)
+        else listing.positionViewAtBeginning()
+    }
     function copyPath() {
         copyStatus = host.copyEntryPath(selectedPath || host.currentPath)
                    ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
@@ -445,6 +455,35 @@ MallowWindow {
                         text: (root.host.limited ? qsTr("최대 5,000개 항목만 조회했습니다. ") : "")
                             + (root.host.skipped ? qsTr("%1개 항목을 표시하지 못했습니다.").arg(root.host.skipped) : "")
                     }
+                    GridLayout {
+                        objectName: "filesSortGrid"
+                        Layout.fillWidth: true
+                        columns: width >= Math.max(300, root.theme.body * 20) ? 3 : 2
+                        columnSpacing: 4
+                        rowSpacing: 4
+                        Repeater {
+                            model: [
+                                {order: "name", key: "filesSortName", label: qsTr("이름순"), spoken: qsTr("이름 오름차순 정렬")},
+                                {order: "size", key: "filesSortSize", label: qsTr("큰 파일순"), spoken: qsTr("파일 크기 내림차순 정렬")},
+                                {order: "modified", key: "filesSortModified", label: qsTr("최근 수정순"), spoken: qsTr("최근 수정한 파일 먼저 정렬")}
+                            ]
+                            MallowButton {
+                                required property var modelData
+                                objectName: modelData.key
+                                theme: root.theme
+                                Layout.fillWidth: true
+                                enabled: !root.host.busy && !previewDialog.visible
+                                primary: root.host.order === modelData.order
+                                text: modelData.label
+                                Accessible.name: modelData.spoken
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.checkable: true
+                                Accessible.checked: primary
+                                Accessible.onToggleAction: if (enabled) root.changeOrder(modelData.order)
+                                onClicked: root.changeOrder(modelData.order)
+                            }
+                        }
+                    }
                     GridView {
                         id: listing
                         objectName: "filesListing"
@@ -484,7 +523,9 @@ MallowWindow {
                             Accessible.description: metadata
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
-                                : modelData.kind === "file" ? qsTr("파일 · %1 B").arg(modelData.size)
+                                : modelData.kind === "file" ? (root.host.order === "modified"
+                                    ? qsTr("수정 · %1").arg(Qt.formatDateTime(new Date(modelData.modifiedMs), "yyyy-MM-dd hh:mm"))
+                                    : qsTr("파일 · %1 B").arg(modelData.size))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
                             onClicked: {

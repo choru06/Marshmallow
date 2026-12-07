@@ -4,12 +4,14 @@ import colorsys
 import math
 from cam16_hct import hct_from_rgb, solve_hct
 from collections import Counter
+from contextlib import ExitStack
 import ctypes
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import select
 import signal
 import stat
 import subprocess
@@ -119,6 +121,64 @@ def parent_guard():
         raise StopRequested()
 
 
+def wait_clipboard(child, clock, deadline):
+    # As in sleep_guard, wait on the owned child and a signal wakeup pipe.
+    # The latter also covers the parent-death SIGTERM and the check/wait race.
+    with ExitStack() as stack:
+        try:
+            child_fd = os.pidfd_open(child.pid)
+            stack.callback(os.close, child_fd)
+            reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+            stack.callback(os.close, reader)
+            stack.callback(os.close, writer)
+            poller = select.poll()
+            for fd in (child_fd, reader):
+                poller.register(fd, select.POLLIN)
+            previous_fd = signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+            stack.callback(signal.set_wakeup_fd, previous_fd)
+        except (AttributeError, OSError, ValueError):
+            pass  # Older kernels/Python or a restricted pidfd syscall.
+        else:
+            timeout = None
+            if deadline is not None:
+                # A BOOTTIME timer includes suspend. Python before 3.13 or
+                # restricted timerfd support uses a bounded poll instead.
+                timeout = 500
+                try:
+                    timer = os.timerfd_create(time.CLOCK_BOOTTIME, flags=os.TFD_CLOEXEC)
+                    stack.callback(os.close, timer)
+                    os.timerfd_settime(timer, flags=os.TFD_TIMER_ABSTIME, initial=deadline)
+                    poller.register(timer, select.POLLIN)
+                    timeout = None
+                except (AttributeError, OSError, ValueError):
+                    pass
+            while not stopping:
+                if deadline is not None and clock() >= deadline:
+                    emit({"expired": True})
+                    return 0
+                code = child.poll()
+                if code is not None:
+                    return code
+                for fd, events in poller.poll(timeout):
+                    if events & (select.POLLERR | select.POLLNVAL):
+                        raise OSError("Clipboard wait descriptor failed")
+                    if fd == reader:
+                        try:
+                            os.read(reader, 4096)
+                        except BlockingIOError:
+                            pass
+            return 0
+    while not stopping:
+        if deadline is not None and clock() >= deadline:
+            emit({"expired": True})
+            return 0
+        try:
+            return child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+    return 0
+
+
 def watch_clipboard(minutes=30):
     if minutes not in (0, 15, 30, 60):
         raise ValueError("Invalid recording duration")
@@ -133,15 +193,7 @@ def watch_clipboard(minutes=30):
             stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         if not stopping:
             emit({"ready": True})
-        while not stopping:
-            if deadline is not None and clock() >= deadline:
-                emit({"expired": True})
-                return 0
-            try:
-                return child.wait(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                pass
-        return 0
+        return wait_clipboard(child, clock, deadline)
     finally:
         if child is not None:
             # Include a clipboard-event child still waiting for its input.

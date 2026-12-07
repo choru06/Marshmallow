@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("microphone_test", Path(__file__).resolve().parents[1] / "companion-shell/microphone_test.py")
 meter = importlib.util.module_from_spec(spec)
@@ -69,6 +70,52 @@ class MicrophoneTest(unittest.TestCase):
         self.assertEqual((reason,events),("stopped",[]))
         reason,events=self.run_measure("import os,time; os.write(1,b'\\0'*3200); time.sleep(5)",duration=2)
         self.assertEqual((reason,events),("finished",[{"event":"level","peak":0}]))
+
+    def test_deadline_after_select_or_read_discards_late_audio(self):
+        for late in ("select", "read"):
+            with self.subTest(late=late):
+                child = Mock()
+                child.stdout.fileno.return_value = 9
+                clock = [0.0]
+                events = []
+
+                def ready(fds, *_):
+                    if len(fds) == 1:
+                        return [], [], []
+                    if late == "select":
+                        clock[0] = 2.0
+                    return [9], [], []
+
+                def read(*_):
+                    clock[0] = 2.0
+                    return bytes(meter.BLOCK)
+
+                with patch.object(meter.subprocess, "Popen", return_value=child), \
+                     patch.object(meter.time, "monotonic", side_effect=lambda: clock[0]), \
+                     patch.object(meter.select, "select", side_effect=ready), \
+                     patch.object(meter.os, "read", side_effect=read) as audio:
+                    self.assertEqual(meter.measure(["pw-record"], 0, events.append, duration=1), "no-samples")
+                self.assertEqual(events, [])
+                self.assertEqual(audio.call_count, 0 if late == "select" else 1)
+                child.stdout.close.assert_called_once_with()
+
+    def test_stalled_child_reap_is_bounded_and_closes_audio_pipe(self):
+        child = Mock()
+        child.stdout.fileno.return_value = 9
+
+        def wait(timeout=None):
+            self.assertEqual(timeout, 0.2)
+            raise meter.subprocess.TimeoutExpired("pw-record", timeout)
+
+        child.wait.side_effect = wait
+        with patch.object(meter.subprocess, "Popen", return_value=child), \
+             patch.object(meter.time, "monotonic", side_effect=[0.0, 2.0]), \
+             patch.object(meter.select, "select", return_value=([], [], [])):
+            with self.assertRaises(meter.subprocess.TimeoutExpired):
+                meter.measure(["pw-record"], 0, lambda _: self.fail("unexpected sample"), duration=1)
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=0.2)
+        child.stdout.close.assert_called_once_with()
 
     def test_fast_provider_cannot_exceed_sample_budget(self):
         code="import os,time; b=bytes(3200); [os.write(1,b) for _ in range(150)]; time.sleep(5)"
