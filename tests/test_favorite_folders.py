@@ -147,6 +147,62 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertIn(str(hit), [row['path'] for row in value['rows']])
         self.assertTrue(value['limited'])
 
+    def test_all_search_round_robin_inspects_only_shared_budget(self):
+        from collections import Counter
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import os
+
+        roots = [str(self.root / name) for name in ('A', 'B', 'C')]
+        for root in roots:
+            for index in range(5):
+                self.make_file(Path(root).relative_to(self.root) / f'model-{index}.blend')
+        original_scandir = os.scandir
+        inspected = []
+
+        class TrackedEntry:
+            def __init__(self, entry):
+                self.entry = entry
+                self.name = entry.name
+
+            def stat(self, *, follow_symlinks):
+                inspected.append(self.name)
+                return self.entry.stat(follow_symlinks=follow_symlinks)
+
+        @contextmanager
+        def tracked_scandir(fd):
+            with original_scandir(fd) as entries:
+                yield (TrackedEntry(entry) for entry in entries)
+
+        with patch.object(favorites.os, 'scandir', tracked_scandir), patch.object(favorites, 'SEARCH_SCAN', 7):
+            value = favorites.search_all(roots, 'ext:blend')
+        self.assertEqual(Counter(row['root'] for row in value['rows']), dict(zip(roots, (3, 2, 2))))
+        self.assertEqual(len(inspected), 7)
+        self.assertTrue(value['limited'])
+        self.assertEqual(value['failedRoots'], 0)
+
+    def test_all_search_releases_descriptors_on_limit_and_exception(self):
+        from unittest.mock import patch
+        import os
+        import recent_files
+
+        roots = []
+        for index in range(favorites.SEARCH_ROOTS):
+            hit = self.make_file(f'Root-{index}/model.blend')
+            self.make_file(f'Root-{index}/model-v2.blend')
+            roots.append(str(hit.parent))
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(favorites, 'SEARCH_SCAN', 1):
+            for _ in range(3):
+                value = favorites.search_all(roots, 'model')
+                self.assertEqual(len(value['rows']), 1)
+                self.assertTrue(value['limited'])
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            with patch.object(recent_files, 'search_rank', side_effect=RuntimeError('injected failure')):
+                with self.assertRaisesRegex(RuntimeError, 'injected failure'):
+                    favorites.search_all(roots, 'model')
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
     def test_all_search_reuses_empty_and_unavailable_root_budget(self):
         from unittest.mock import patch
         empty = self.root / 'Empty'
