@@ -93,6 +93,38 @@ Item {
             store.finish(true);
             compare(card.folders.length, 0);
         }
+        function test_reorder_commits_only_after_save_and_rejects_stale_order() {
+            const a="/home/Work", b="/home/work", c="/home/작업 #";
+            store.favoriteFolders=[a,b,c];
+            const up=findChild(card,"favoriteFolderUp_1");
+            tryVerify(()=>up && up.enabled && up.width>=48 && up.height>=48);
+            verify(!findChild(card,"favoriteFolderUp_0").enabled);
+            verify(!findChild(card,"favoriteFolderDown_2").enabled);
+            const input=findChild(card,"favoriteFolderPath");
+            input.text="/home/다음 작업";
+            up.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(store.pending,[b,a,c]);
+            compare(card.folders,[a,b,c]);
+            verify(!card.move(c,-1,[a,b,c]));
+            store.finish(false);
+            compare(card.folders,[a,b,c]);
+            compare(input.text,"/home/다음 작업");
+            verify(card.message.includes("이전"));
+            verify(!card.move(b,-1,[b,a,c]));
+            verify(card.move(b,-1,[a,b,c]));
+            store.finish(true);
+            compare(card.folders,[b,a,c]);
+            compare(card.message,"즐겨찾기 순서를 저장했습니다.");
+            verify(!request.running);
+            compare(input.text,"/home/다음 작업");
+            card.chooseSearch(b);
+            verify(!card.move(a,-1,[b,a,c]));
+            card.closeSearch();
+            verify(card.move(b,1,[b,a,c]));
+            store.finish(true);
+            compare(card.folders,[a,b,c]);
+        }
         function test_external_folder_add_preserves_manual_draft_and_reports_failure() {
             const input = findChild(card,"favoriteFolderPath");
             input.text = "/home/user/다음 프로젝트";
