@@ -328,8 +328,8 @@ Group {
                 id: searchField
                 objectName: "favoriteSearchField"
                 theme: card.theme
-                label: qsTr("선택한 폴더 안의 파일 및 폴더 이름")
-                placeholderText: qsTr("파일명 또는 폴더명")
+                label: qsTr("이름, 한글 초성, 상위 폴더 또는 확장자")
+                placeholderText: qsTr("예: 캐릭터 ext:blend")
                 maximumLength: 120
                 onTextChanged: card.invalidateSearch()
                 onInputMethodComposingChanged: if (inputMethodComposing) card.invalidateSearch()
@@ -353,6 +353,10 @@ Group {
                     text: qsTr("닫기")
                     onClicked: card.closeSearch(true)
                 }
+            }
+            ToolLabel {
+                theme: card.theme
+                text: qsTr("예: ㅋㄹㅌㅁㄷ, Assets 모델, ext:png. 확장자는 ext:blend처럼 하나만 지정하세요.")
             }
             ToolLabel {
                 theme: card.theme
