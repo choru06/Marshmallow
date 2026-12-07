@@ -1150,6 +1150,17 @@ pub fn strip_reorder_offsets(area: Rectangle<i32, Logical>, sides: &[SnapSide], 
     Some(offsets)
 }
 
+/// Preserve each client's visual position across a committed reorder or
+/// cancellation. The supplied origins must already be in destination order.
+pub fn strip_settle_offsets(area: Rectangle<i32, Logical>, sides: &[SnapSide], visual_origins: &[i32]) -> Option<Vec<i32>> {
+    strip_scroll_bounds(sides, area.size.w)?;
+    if sides.len() != visual_origins.len() { return None; }
+    sides.iter().zip(visual_origins).map(|(&side, &origin)| {
+        let rect = snap_rect(area, side, SizeLimits::default())?;
+        origin.checked_sub(rect.loc.x)
+    }).collect()
+}
+
 pub fn strip_insert_plan(area: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u32], sides: &[SnapSide], source: usize, target: usize, columns: u8, scroll: i32) -> Option<Vec<SnapSide>> {
     let old_scroll = strip_scroll_origin(sides.first().copied());
     if viewport_strip_plan(area, limits, weights, source, columns, old_scroll)?.as_slice() != sides
@@ -1753,6 +1764,41 @@ mod tests {
         assert!(strip_drag_preview(area, &sides, 1, 4, 0, 500.0).is_none());
         assert!(strip_drag_preview(area, &sides, 1, 0, 201, 500.0).is_none());
         assert!(strip_drag_preview(area, &sides, 1, 0, 0, f64::NAN).is_none());
+    }
+
+    #[test]
+    fn strip_settle_preserves_each_visual_origin_after_reorder_and_scroll() {
+        let area = rect(-40, 20, 1001, 600);
+        let weights = [1, 8, 3, 7, 2].map(|w| w * VIEWPORT_WEIGHT_STEP);
+        let limits = [SizeLimits::default(); 5];
+        for source in 0..weights.len() {
+            let old = viewport_strip_plan(area, &limits, &weights, source, 2, 0).unwrap();
+            let (before, after) = strip_scroll_bounds(&old, area.size.w).unwrap();
+            for target in 0..weights.len() {
+                let offsets = strip_reorder_offsets(area, &old, source, target).unwrap();
+                for scroll in [0, before, before + after] {
+                    let delta = before - scroll;
+                    // Mid-animation neighbors and a separately positioned ghost.
+                    let mut origins: Vec<_> = old.iter().zip(&offsets).map(|(&side, &offset)| {
+                        snap_rect(area, side, SizeLimits::default()).unwrap().loc.x + delta + offset / 2
+                    }).collect();
+                    origins[source] = area.loc.x + 17;
+                    let cancel = strip_settle_offsets(area, &old, &origins).unwrap();
+                    for (i, &offset) in cancel.iter().enumerate() {
+                        assert_eq!(snap_rect(area, old[i], limits[i]).unwrap().loc.x + offset, origins[i]);
+                    }
+                    let new = strip_insert_plan(area, &limits, &weights, &old, source, target, 2, scroll).unwrap();
+                    move_strip_item(&mut origins, source, target);
+                    let settle = strip_settle_offsets(area, &new, &origins).unwrap();
+                    for (i, &offset) in settle.iter().enumerate() {
+                        assert_eq!(snap_rect(area, new[i], limits[i]).unwrap().loc.x + offset, origins[i]);
+                    }
+                }
+            }
+        }
+        let plan = viewport_strip_plan(area, &limits, &weights, 0, 2, 0).unwrap();
+        assert!(strip_settle_offsets(area, &plan, &[0]).is_none());
+        assert!(strip_settle_offsets(area, &plan, &[i32::MAX; 5]).is_none());
     }
 
     #[test]
