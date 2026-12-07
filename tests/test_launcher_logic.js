@@ -678,3 +678,33 @@ test('calculator rejects non-finite intermediate results even if later operation
     for (const expression of ['1/(1/0)', '(0/0)^0', '1/(10^400)', '2^(-1/0)', '(1/0)%2', '1/(10^308*10)', '1/(10^308+10^308)'])
         assert.equal(logic.calculate(expression), '', expression);
 });
+
+test('window search ranks exact title and app identity before incidental matches, preserving ties', () => {
+    const rows = [
+        {id:'notes', title:'Notes about Blender', appId:'kate'},
+        {id:'prefix', title:'Blender tutorial', appId:'firefox'},
+        {id:'scene', title:'Scene.blend', appId:'org.blender.Blender.desktop'},
+        {id:'other', title:'Other.blend', appId:'blender'},
+        {id:'exact', title:'Blender', appId:'other'},
+        {id:'icon', title:'Untitled', appId:'other', icon:'blender'},
+        {id:'scene', title:'duplicate', appId:'blender'},
+        {id:'invalid', title:'Unrelated', appId:'other'}, null
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'  BLENDER  ')),
+        ['exact','scene','other','prefix','notes','icon']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'  ')),
+        ['notes','prefix','scene','other','exact','icon','invalid']);
+    assert.equal(logic.windowMatches(rows,'blender')[1], rows[2]);
+    assert.deepEqual(ids(rows.filter(Boolean)), ['notes','prefix','scene','other','exact','icon','scene','invalid']);
+});
+
+test('window search ranks literal Hangul title matches before keyboard-layout recovery', () => {
+    const rows = [
+        {id:'keyboard',title:'Firefox',appId:'firefox'},
+        {id:'exact',title:'략ㄷ랱',appId:'notes'},
+        {id:'prefix',title:'략ㄷ랱 문서',appId:'editor'},
+        {id:'settings',title:'시스템 설정',appId:'settings'}
+    ];
+    assert.deepEqual(ids(logic.windowMatches(rows,'략ㄷ랱')), ['exact','prefix','keyboard']);
+    assert.deepEqual(ids(logic.windowMatches(rows,'ㅅㅅㅌ ㅅㅈ')), ['settings']);
+});

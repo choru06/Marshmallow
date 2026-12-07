@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: MIT
+.pragma library
+
+// A separate namespace, never inferred from a normal application query.
+function query(value) {
+    const text = String(value || '').normalize('NFKC').trim();
+    const match = /^(?:파일\s*검색|file\s+search)(?:\s*:\s*(.*))?$/i.exec(text);
+    return match ? (match[1] || '').trim() : null;
+}
+
+function validQuery(value) {
+    return typeof value === 'string' && value.trim().length > 0 && value.length <= 120;
+}
+
+function ticket(generation, query, roots) {
+    return {generation: generation, query: query, roots: roots.slice()};
+}
+
+function current(request, generation, query, roots, page, composing) {
+    return !!request && page === 'apps' && !composing && validQuery(query)
+        && request.generation === generation && request.query === query
+        && request.roots.length === roots.length
+        && request.roots.every((root, index) => root === roots[index]);
+}
+
+function currentTarget(row, rows, roots) {
+    return !!row && rows.includes(row) && roots.includes(row.root);
+}
