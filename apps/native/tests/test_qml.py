@@ -597,6 +597,58 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_texture_channels(self):
+        from PySide6.QtGui import QImage, QColor
+        from base64 import b64decode
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "texture.png"
+            image = QImage(7, 3, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(32, 96, 192, 128))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            self.load("files", files_home=Path(tmp))
+            self.window.resize(640, 900)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            preview = self.item("filesPreviewImage")
+            viewport = self.item("filesPreviewViewport")
+            original_url = preview.property("source")
+            self.click("filesPreviewZoomIn")
+            for mode, sample in (("r", 32), ("g", 96), ("b", 192), ("a", 128)):
+                self.click("filesPreviewChannelMode")
+                settled()
+                self.assertEqual(self.host.preview["channelMode"], mode)
+                data = b64decode(self.host.preview["channelSource"].split(",", 1)[1])
+                channel = QImage.fromData(data)
+                self.assertFalse(channel.isNull())
+                self.assertEqual(channel.size(), image.size())
+                self.assertEqual(channel.pixelColor(3, 1), QColor(sample, sample, sample, 255))
+                self.assertEqual(preview.property("source"), original_url)
+                self.assertEqual(viewport.property("zoom"), 1.5)
+            self.click("filesPreviewChannelMode")
+            self.assertEqual(self.host.preview["channelMode"], "rgba")
+            self.assertNotIn("channelSource", self.host.preview)
+            self.assertFalse(self.host.requestPreviewChannel("invalid"))
+            self.assertTrue(self.host.requestPreviewChannel("a"))
+            self.assertFalse(self.host.requestPreviewChannel("b"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            settled()
+            self.assertEqual(self.host.preview, {})
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
