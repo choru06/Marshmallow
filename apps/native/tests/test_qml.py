@@ -448,6 +448,30 @@ class QmlTests(unittest.TestCase):
             self.assertGreaterEqual(self.item("fileEntry0").width(), 48)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_readable_sizes_keep_raw_sort_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            for name, size in (("a.txt", 2000001), ("b.txt", 2000002), ("empty.txt", 0)):
+                with (path / name).open("wb") as handle:
+                    handle.truncate(size)
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+            for _ in range(150):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(50)
+            self.assertEqual(self.item("fileEntry0").property("metadata"), "파일 · 2.0 MB")
+            self.assertEqual(self.item("fileEntry1").property("metadata"), "파일 · 2.0 MB")
+            self.assertEqual(self.item("fileEntry2").property("metadata"), "파일 · 0 B")
+            self.click("filesSortSize")
+            self.assertEqual([row["size"] for row in self.host.rows], [2000002, 2000001, 0])
+            self.click("filesViewMode")
+            QTest.qWait(50)
+            self.assertEqual(self.item("fileEntry0").property("metadata"), "파일 · 2.0 MB")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_sort_keeps_selected_path_and_search(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

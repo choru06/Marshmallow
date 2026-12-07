@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "../../../companion-shell/Format.js" as Format
 
 MallowWindow {
     id: root
@@ -615,7 +616,7 @@ MallowWindow {
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
                                 : modelData.kind === "file" ? (root.host.order === "modified"
                                     ? qsTr("수정 · %1").arg(Qt.formatDateTime(new Date(modelData.modifiedMs), "yyyy-MM-dd hh:mm"))
-                                    : qsTr("파일 · %1 B").arg(modelData.size))
+                                    : qsTr("파일 · %1").arg(Format.storageBytes(modelData.size) || qsTr("크기 표시 범위 초과")))
                                 : qsTr("특수 항목")
                             readonly property color ink: down && enabled ? pressedInk : restingInk
                             onClicked: {
