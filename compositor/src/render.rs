@@ -15,10 +15,11 @@ use smithay::{
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
                 surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
+                memory::MemoryRenderBufferRenderElement,
                 render_elements, AsRenderElements, Id, Kind, RenderElementStates,
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
             },
-            utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
+            utils::CommitCounter, Color32F, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
         },
     },
     desktop::{
@@ -72,9 +73,10 @@ impl Scene<'_> {
 }
 
 render_elements! {
-    pub SceneElement<R> where R: ImportAll, R::TextureId: 'static;
+    pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Preview=SolidColorRenderElement,
+    Label=MemoryRenderBufferRenderElement<R>,
     Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
 }
 
@@ -148,7 +150,7 @@ fn preview_physical_rect(rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Re
 }
 
 impl PreviewPaint {
-    fn elements<R: Renderer + ImportAll>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    fn elements<R: Renderer + ImportAll + ImportMem>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
@@ -167,8 +169,8 @@ fn surface_tree<R>(
     scale: Scale<f64>,
 ) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     render_elements_from_surface_tree(
         renderer,
@@ -182,8 +184,8 @@ where
 
 fn layer_elements<R>(renderer: &mut R, output: &Output, layer: Layer, scale: Scale<f64>) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let map = layer_map_for_output(output);
     // `layers_on` yields bottom-to-top; render elements are front-to-back.
@@ -205,8 +207,8 @@ where
 
 fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let Some(location) = space.element_location(window) else {
         return Vec::new();
@@ -223,14 +225,15 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 250],
+    ids: [Id; 251],
+    labels: crate::overview_text::Labels,
 }
 
 impl Default for OverviewPaint {
-    fn default() -> Self { Self { ids: std::array::from_fn(|_| Id::new()) } }
+    fn default() -> Self { Self { ids: std::array::from_fn(|_| Id::new()), labels: Default::default() } }
 }
 
-fn gallery_solid<R: Renderer + ImportAll>(
+fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
     elements: &mut Vec<SceneElement<R>>, id: &Id, rect: Rectangle<i32, Logical>,
     scale: Scale<f64>, color: Color32F,
 ) where R::TextureId: 'static {
@@ -311,7 +314,7 @@ fn card_inner(card: Rectangle<i32, Logical>, inset: i32) -> Rectangle<i32, Logic
 fn append_thumbnail<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
     target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64,
-) where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
     let geometry = window.geometry();
     let source = preview_physical_rect(Rectangle::new(Point::default(), geometry.size), scale);
     let target = preview_physical_rect(target, scale);
@@ -329,11 +332,24 @@ fn append_thumbnail<R>(
     }
 }
 
+fn append_label<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
+    slot: usize, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if rect.size.h < 22 || rect.size.w < 16 { return; }
+    let loc = rect.loc.to_physical_precise_round(scale).to_f64();
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    if let Some(Ok(element)) = paint.labels.with_buffer(slot, text, rect.size.w, raster_scale, |buffer|
+        MemoryRenderBufferRenderElement::from_buffer(renderer, loc, buffer, None, None, None, Kind::Unspecified)) {
+        elements.push(SceneElement::Label(element));
+    }
+}
+
 fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>,
 ) -> Option<Vec<SceneElement<R>>>
-where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
     let area = scene.space.output_geometry(scene.output)?;
     let layout = view.layout(area)?;
     let mut elements = Vec::new();
@@ -345,12 +361,20 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
     for (slot, (index, card)) in layout.cards.iter().enumerate() {
         let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
         let inner = card_inner(*card, inset);
+        let mut thumbnail = inner;
+        if inner.size.h >= 48 {
+            let label_rect = Rectangle::new((inner.loc.x, inner.loc.y + inner.size.h - 24).into(), (inner.size.w, 22).into());
+            if let Some(label) = view.label(*index) {
+                append_label(renderer, &mut elements, paint, slot, &label, label_rect, scale);
+            }
+            thumbnail.size.h -= 26;
+        }
         let entry = view.entry(*index)?;
         let dragging = view.drag.is_some_and(|drag| drag.index == *index);
         // Leave a highlighted placeholder at the source during a drag.
         // The single copy of its actual content is drawn in the floating card.
         if !dragging {
-            append_thumbnail(renderer, &mut elements, &entry.window, inner, scale, view.reveal);
+            append_thumbnail(renderer, &mut elements, &entry.window, thumbnail, scale, view.reveal);
         }
         if entry.minimized {
             // A gold dash outside the thumbnail identifies minimized cards.
@@ -401,7 +425,15 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         } else { (base + variant, tone) };
         gallery_solid(&mut elements, &paint.ids[id], *rect, scale, tone);
     }
-    if let Some(rect) = layout.empty {
+    if let Some(rect) = layout.search {
+        let label = if let Some(query) = &view.search {
+            format!("Search: {}  |  {} results  |  Esc: back", query, view.result_count())
+        } else { "Search all windows  /  Ctrl+F".to_owned() };
+        append_label(renderer, &mut elements, paint, 6, &label,
+            Rectangle::new((rect.loc.x + 4, rect.loc.y + 3).into(), (rect.size.w - 8, 22).into()), scale);
+        gallery_solid(&mut elements, &paint.ids[250], rect, scale, card_bg);
+    }
+    if let Some(rect) = layout.empty.filter(|_| !layout.searching) {
         // Enter arrow in an otherwise empty workspace; clicking the card
         // is an explicit workspace switch, not a window activation.
         let unit = (rect.size.h / 8).min(rect.size.w / 8).clamp(2, 10);
@@ -459,8 +491,8 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
 /// Render elements for the whole output, front (topmost) first.
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
     let mut elements = Vec::new();
@@ -611,8 +643,8 @@ impl std::error::Error for ScreenshotError {}
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
-    R: Renderer + ImportAll + Offscreen<T> + ExportMem,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     let output = scene.output;

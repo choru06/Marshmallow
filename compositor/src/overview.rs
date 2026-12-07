@@ -21,6 +21,7 @@ pub enum Hit {
     Dismiss,
     Workspace(u8),
     EnterWorkspace,
+    Search,
 }
 
 // Movement is measured in logical pixels, independently of output scale.
@@ -116,12 +117,46 @@ pub struct Entry<T> {
     pub minimized: bool,
 }
 
+const MAX_QUERY: usize = 64;
+const MAX_TITLE: usize = 160;
+
+fn safe_text(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .take(MAX_TITLE).collect::<String>().trim().to_owned()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WindowText {
+    title: String,
+    app_id: String,
+    searchable: String,
+}
+
+impl WindowText {
+    fn new(title: &str, app_id: &str) -> Self {
+        let title = safe_text(title);
+        let app_id = safe_text(app_id);
+        let searchable = format!("{} {}", title.to_lowercase(), app_id.to_lowercase());
+        Self { title, app_id, searchable }
+    }
+    fn matches(&self, query: &str) -> bool {
+        query.split_whitespace().all(|token| self.searchable.contains(token))
+    }
+    fn label(&self) -> &str {
+        if !self.title.is_empty() { &self.title }
+        else if !self.app_id.is_empty() { &self.app_id }
+        else { "Untitled window" }
+    }
+}
+
 pub struct Overview<T> {
     entries: Vec<Entry<T>>,
     // Authoritative active workspace at entry; browsing never mutates it.
     pub active_workspace: u8,
     pub workspace: u8,
     indices: Vec<usize>,
+    metadata: Vec<WindowText>,
+    pub search: Option<String>,
     pub selected: usize,
     pub drag: Option<DragVisual>,
     reveal_started: Option<Instant>,
@@ -131,7 +166,8 @@ pub struct Overview<T> {
 impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0, drag: None, reveal_started: None, reveal: 1.0 };
+        let metadata = vec![WindowText::default(); entries.len()];
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, reveal_started: None, reveal: 1.0 };
         view.rebuild_indices();
         Some(view)
     }
@@ -161,15 +197,56 @@ impl<T> Overview<T> {
     fn rebuild_indices(&mut self) {
         self.indices.clear();
         self.drag = None;
+        let query = self.search.as_ref().map(|q| q.to_lowercase());
         for minimized in [false, true] {
-            self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)|
-                (entry.workspace == self.workspace && entry.minimized == minimized).then_some(i)));
+            self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)| {
+                let matches = query.as_ref().map_or(entry.workspace == self.workspace, |q| self.metadata[i].matches(q));
+                (matches && entry.minimized == minimized).then_some(i)
+            }));
         }
         self.selected = 0;
     }
 
+    pub fn set_metadata(&mut self, index: usize, title: &str, app_id: &str) {
+        if let Some(text) = self.metadata.get_mut(index) { *text = WindowText::new(title, app_id); }
+    }
+
+    pub fn label(&self, index: usize) -> Option<String> {
+        let i = *self.indices.get(index)?;
+        let label = self.metadata[i].label();
+        Some(if self.search.is_some() { format!("[{}] {label}", self.entries[i].workspace) } else { label.to_owned() })
+    }
+
+    pub fn result_count(&self) -> usize { self.indices.len() }
+
+    pub fn toggle_search(&mut self) {
+        self.search = if self.search.is_some() { None } else { Some(String::new()) };
+        self.rebuild_indices();
+    }
+
+    pub fn edit_search(&mut self, edit: SearchEdit) -> bool {
+        let Some(query) = &mut self.search else { return false; };
+        let changed = match edit {
+            SearchEdit::Insert(ch) if !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                && query.chars().count() < MAX_QUERY => { query.push(ch); true }
+            SearchEdit::Backspace => query.pop().is_some(),
+            SearchEdit::Clear if !query.is_empty() => { query.clear(); true }
+            _ => false,
+        };
+        if changed { self.rebuild_indices(); }
+        changed
+    }
+
+    fn press_workspace(&self, press: Press) -> u8 {
+        if let Hit::Window(index) = press.origin {
+            if let Some(entry) = self.entry(index) { return entry.workspace; }
+        }
+        self.workspace
+    }
+
     pub fn browse(&mut self, workspace: u8) -> bool {
-        if !(1..=WORKSPACE_COUNT).contains(&workspace) || workspace == self.workspace { return false; }
+        if !(1..=WORKSPACE_COUNT).contains(&workspace) || (workspace == self.workspace && self.search.is_none()) { return false; }
+        self.search = None;
         self.workspace = workspace;
         self.rebuild_indices();
         true
@@ -203,7 +280,7 @@ impl<T> Overview<T> {
 
     pub fn layout(&self, area: Rectangle<i32, Logical>) -> Option<Layout> {
         let first = self.page() * PAGE_SIZE;
-        layout(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1)
+        layout_with_search(area, first, self.indices.len().saturating_sub(first).min(PAGE_SIZE), self.pages() > 1, self.search.is_some())
     }
 
     pub fn move_entry(&self, index: usize, destination: u8) -> Option<&Entry<T>> {
@@ -217,6 +294,20 @@ impl<T> Overview<T> {
 }
 
 impl<T: PartialEq> Overview<T> {
+    pub fn refresh_metadata(&mut self, window: &T, title: &str, app_id: &str) -> bool {
+        let Some(i) = self.entries.iter().position(|entry| &entry.window == window) else { return false; };
+        let new = WindowText::new(title, app_id);
+        if self.metadata[i] == new { return false; }
+        self.metadata[i] = new;
+        if self.search.is_some() {
+            let previous = self.indices.clone();
+            let old_selection = self.selected;
+            self.rebuild_indices();
+            if self.indices == previous { self.selected = old_selection; }
+        }
+        true
+    }
+
     pub fn matches<'a>(&self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
     where T: 'a
     {
@@ -225,11 +316,10 @@ impl<T: PartialEq> Overview<T> {
     }
 
     pub fn shows_live(&self, window: &T) -> bool {
-        if self.workspace != self.active_workspace { return false; }
         let first = self.page() * PAGE_SIZE;
         self.indices.iter().skip(first).take(PAGE_SIZE).any(|&i| {
             let entry = &self.entries[i];
-            !entry.minimized && &entry.window == window
+            entry.workspace == self.active_workspace && !entry.minimized && &entry.window == window
         })
     }
 }
@@ -242,6 +332,8 @@ pub struct Layout {
     pub progress: Option<Rectangle<i32, Logical>>,
     pub workspaces: Vec<(u8, Rectangle<i32, Logical>)>,
     pub empty: Option<Rectangle<i32, Logical>>,
+    pub search: Option<Rectangle<i32, Logical>>,
+    pub searching: bool,
 }
 
 fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
@@ -279,7 +371,8 @@ impl Layout {
         if let Some((workspace, _)) = self.workspaces.iter().find(|(_, rect)| contains(*rect, point)) {
             return Hit::Workspace(*workspace);
         }
-        if self.empty.is_some_and(|r| contains(r, point)) { return Hit::EnterWorkspace; }
+        if self.search.is_some_and(|r| contains(r, point)) { return Hit::Search; }
+        if self.empty.is_some_and(|r| contains(r, point)) { return if self.searching { Hit::Search } else { Hit::EnterWorkspace }; }
         if self.previous.is_some_and(|r| contains(r, point)) { return Hit::Previous; }
         if self.next.is_some_and(|r| contains(r, point)) { return Hit::Next; }
         self.cards.iter().find(|(_, rect)| contains(*rect, point))
@@ -289,7 +382,12 @@ impl Layout {
 
 /// Shared logical coordinates for rendering and input. Use i64 intermediate
 /// arithmetic; reject unrepresentable output coordinates rather than wrap.
+#[cfg(test)]
 fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool) -> Option<Layout> {
+    layout_with_search(area, first, count, paged, false)
+}
+
+fn layout_with_search(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool, searching: bool) -> Option<Layout> {
     let (w, h) = (i64::from(area.size.w), i64::from(area.size.h));
     if w < 120 || h < 120 || count > PAGE_SIZE { return None; }
     let origin_x = i64::from(area.loc.x);
@@ -315,7 +413,11 @@ fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool
     for n in 0..WORKSPACE_COUNT {
         workspaces.push((n + 1, rect((w - strip_width) / 2 + i64::from(n) * (tab_width + tab_gap), margin, tab_width, tab_height)?));
     }
-    let grid_top = margin + tab_height + gap;
+    let header_y = margin + tab_height + gap;
+    let search = if h >= 240 {
+        Some(rect(margin, header_y, w - 2 * margin, 28)?)
+    } else if searching { return None; } else { None };
+    let grid_top = header_y + if search.is_some() { 28 + gap } else { 0 };
     let cols = (if w >= h { 3 } else { 2 }).min(count.max(1)) as i64;
     let rows = (count.max(1) as i64 + cols - 1) / cols;
     let grid_w = w - 2 * margin;
@@ -347,10 +449,46 @@ fn layout(area: Rectangle<i32, Logical>, first: usize, count: usize, paged: bool
         let eh = grid_h.min(120);
         Some(rect((w - ew) / 2, grid_top + (grid_h - eh) / 2, ew, eh)?)
     } else { None };
-    Some(Layout { cards, previous, next, progress, workspaces, empty })
+    Some(Layout { cards, previous, next, progress, workspaces, empty, search, searching })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchEdit { Insert(char), Backspace, Clear }
+
 impl State {
+    pub fn toggle_overview_search(&mut self) {
+        self.validate_overview();
+        let area = self.output_geometry();
+        if self.overview.as_ref().is_some_and(|view| view.search.is_none())
+            && layout_with_search(area, 0, PAGE_SIZE, true, true).is_none() { return; }
+        self.cancel_overview_press();
+        if let Some(view) = &mut self.overview {
+            view.toggle_search();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn edit_overview_search(&mut self, edit: SearchEdit) {
+        self.validate_overview();
+        self.cancel_overview_press();
+        if self.overview.as_mut().is_some_and(|view| view.edit_search(edit)) {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn cancel_overview_or_search(&mut self) {
+        if self.overview.as_ref().is_some_and(|view| view.search.is_some()) {
+            self.toggle_overview_search();
+        } else { self.close_overview(); }
+    }
+
+    pub fn refresh_overview_metadata(&mut self, window: &Window, title: &str, app_id: &str) {
+        if self.overview.as_mut().is_some_and(|view| view.refresh_metadata(window, title, app_id)) {
+            self.cancel_overview_press();
+            self.needs_redraw = true;
+        }
+    }
+
     fn overview_allowed(&self) -> bool {
         self.can_toggle_desktop()
             && !self.seat.keyboard_shortcuts_inhibited()
@@ -387,6 +525,10 @@ impl State {
             self.overview = Overview::new(entries, self.stack.active_workspace())
                 .filter(|view| view.layout(self.output_geometry()).is_some());
             if let Some(view) = &mut self.overview {
+                for index in 0..view.entries.len() {
+                    let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
+                    view.set_metadata(index, &title, &app_id);
+                }
                 view.start_reveal(self.config.overview_animations, Instant::now());
                 self.clear_drag_snap();
                 // Virtual keyboard events can bypass process_input_event;
@@ -431,7 +573,7 @@ impl State {
     /// Change visual feedback only; never move a window before release.
     pub fn set_overview_drag(&mut self, press: Option<Press>) {
         if let Some(view) = &mut self.overview {
-            let drag = press.and_then(|p| p.visual(view.workspace));
+            let drag = press.and_then(|p| p.visual(view.press_workspace(p)));
             if view.drag != drag {
                 view.drag = drag;
                 self.needs_redraw = true;
@@ -447,7 +589,7 @@ impl State {
 
     pub fn release_overview_press(&mut self, press: Press) {
         self.validate_overview();
-        let Some(workspace) = self.overview.as_ref().map(|view| view.workspace) else { return; };
+        let Some(workspace) = self.overview.as_ref().map(|view| view.press_workspace(press)) else { return; };
         self.set_overview_drag(None);
         match press.release(workspace) {
             Some(Release::Activate(hit)) => self.apply_overview_hit(hit),
@@ -510,7 +652,7 @@ impl State {
     pub fn confirm_overview(&mut self) {
         self.validate_overview();
         if let Some(view) = &self.overview {
-            let hit = if view.entry(view.selected).is_some() { Hit::Window(view.selected) } else { Hit::EnterWorkspace };
+            let hit = if view.entry(view.selected).is_some() { Hit::Window(view.selected) } else if view.search.is_some() { return; } else { Hit::EnterWorkspace };
             self.apply_overview_hit(hit);
         }
     }
@@ -519,10 +661,12 @@ impl State {
         self.validate_overview();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
-            let prior = (view.workspace, view.selected, view.drag);
+            let prior = (view.workspace, view.selected, view.drag, view.search.clone());
             if view.browse(workspace) {
                 if view.layout(area).is_none() {
                     view.browse(prior.0);
+                    view.search = prior.3;
+                    view.rebuild_indices();
                     view.selected = prior.1;
                     view.drag = prior.2;
                     return;
@@ -541,9 +685,12 @@ impl State {
             Hit::Previous => self.step_overview(true, true),
             Hit::Next => self.step_overview(false, true),
             Hit::Dismiss => self.close_overview(),
+            Hit::Search => {
+                if self.overview.as_ref().is_some_and(|view| view.search.is_none()) { self.toggle_overview_search(); }
+            }
             Hit::Workspace(workspace) => self.browse_overview(workspace),
             Hit::EnterWorkspace => {
-                let workspace = self.overview.as_ref().filter(|view| view.entry(0).is_none()).map(|view| view.workspace);
+                let workspace = self.overview.as_ref().filter(|view| view.entry(0).is_none() && view.search.is_none()).map(|view| view.workspace);
                 self.close_overview();
                 if let Some(workspace) = workspace { self.switch_workspace(workspace); }
             }
@@ -662,6 +809,52 @@ mod tests {
         assert!(view.move_entry(0, 10).is_none());
         assert_eq!(view.entries, snapshot);
         assert_eq!(view.active_workspace, 1);
+    }
+
+    #[test]
+    fn global_search_matches_title_app_id_and_tokens() {
+        let mut view = Overview::new(vec![
+            Entry { window: 1, workspace: 1, minimized: false },
+            Entry { window: 2, workspace: 4, minimized: true },
+            Entry { window: 3, workspace: 9, minimized: false },
+        ], 1).unwrap();
+        view.set_metadata(0, "Other", "terminal");
+        view.set_metadata(1, "캐릭터 Scene", "org.blender.Blender");
+        view.set_metadata(2, "Scene preview", "krita");
+        view.toggle_search();
+        assert_eq!(view.result_count(), 3);
+        for ch in "BLENDER scene".chars() { assert!(view.edit_search(SearchEdit::Insert(ch))); }
+        assert_eq!(view.result_count(), 1);
+        assert_eq!(view.entry(0).unwrap().window, 2);
+        assert_eq!(view.label(0).unwrap(), "[4] 캐릭터 Scene");
+        assert_eq!(view.press_workspace(Press::new(Hit::Window(0), (0.0, 0.0).into())), 4);
+        assert!(!view.shows_live(&2));
+        assert!(view.refresh_metadata(&2, "Changed", "blender"));
+        assert_eq!(view.result_count(), 0);
+        assert!(view.edit_search(SearchEdit::Clear));
+        for ch in "캐릭터".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        assert_eq!(view.result_count(), 0);
+        assert!(view.browse(4));
+        assert!(view.search.is_none());
+        assert_eq!(view.entry(0).unwrap().window, 2);
+        assert_eq!(view.active_workspace, 1);
+    }
+
+    #[test]
+    fn search_is_bounded_and_empty_search_never_switches_workspace() {
+        let mut view = Overview::new(entries([1], 1), 1).unwrap();
+        view.toggle_search();
+        for _ in 0..100 { view.edit_search(SearchEdit::Insert('가')); }
+        assert_eq!(view.search.as_ref().unwrap().chars().count(), MAX_QUERY);
+        assert!(!view.edit_search(SearchEdit::Insert('\n')));
+        assert!(view.edit_search(SearchEdit::Backspace));
+        assert_eq!(view.search.as_ref().unwrap().chars().count(), MAX_QUERY - 1);
+        let area = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let layout = view.layout(area).unwrap();
+        assert_eq!(layout.hit(layout.empty.unwrap().loc.to_f64()), Hit::Search);
+        assert_eq!(layout.hit(layout.search.unwrap().loc.to_f64()), Hit::Search);
+        assert_eq!(safe_text("hello\u{202e}\nworld"), "helloworld");
+        assert_eq!(safe_text(&"a".repeat(300)).len(), MAX_TITLE);
     }
 
     #[test]

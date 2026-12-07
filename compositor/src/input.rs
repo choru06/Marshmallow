@@ -149,11 +149,18 @@ impl State {
             if state.overview.is_some() && !state.lock.is_locked() && !state.seat.keyboard_shortcuts_inhibited() {
                 use smithay::input::keyboard::xkb;
                 let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
+                let searching = state.overview.as_ref().is_some_and(|view| view.search.is_some());
                 let action = if binding.is_some_and(|b| b.action == Action::Quit || b.action == Action::ToggleOverview) {
                     binding.map(|b| b.action.clone())
                 } else if has("Escape") {
                     Some(Action::OverviewCancel)
-                } else if let Some(workspace) = ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key)) {
+                } else if modifiers.ctrl && has("f") {
+                    Some(Action::OverviewSearch)
+                } else if searching && has("BackSpace") {
+                    Some(Action::OverviewSearchEdit(if modifiers.ctrl { crate::overview::SearchEdit::Clear } else { crate::overview::SearchEdit::Backspace }))
+                } else if !searching && has("slash") && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                    Some(Action::OverviewSearch)
+                } else if let Some(workspace) = (!searching).then(|| ["1", "2", "3", "4", "5", "6", "7", "8", "9"].iter().position(|key| has(key))).flatten() {
                     Some(if modifiers.shift { Action::OverviewMove(workspace as u8 + 1) }
                         else { Action::OverviewWorkspace(workspace as u8 + 1) })
                 } else if has("Return") || has("KP_Enter") {
@@ -170,7 +177,10 @@ impl State {
                 } else if ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name)) {
                     return FilterResult::Forward;
                 } else {
-                    None // Consume ordinary typing while the overview is visible.
+                    if searching && !modifiers.ctrl && !modifiers.alt && !modifiers.logo {
+                        char::from_u32(xkb::keysym_to_utf32(handle.modified_sym())).filter(|ch| !ch.is_control())
+                            .map(|ch| Action::OverviewSearchEdit(crate::overview::SearchEdit::Insert(ch)))
+                    } else { None }
                 };
                 state.suppressed_keys.push(keycode);
                 return FilterResult::Intercept(action);
@@ -256,7 +266,9 @@ impl State {
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
             Action::OverviewMove(workspace) => self.move_selected_overview_window(workspace),
             Action::OverviewDirection(direction) => self.navigate_overview(direction),
-            Action::OverviewCancel => self.close_overview(),
+            Action::OverviewCancel => self.cancel_overview_or_search(),
+            Action::OverviewSearch => self.toggle_overview_search(),
+            Action::OverviewSearchEdit(edit) => self.edit_overview_search(edit),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::Snap(side) => {

@@ -4,11 +4,13 @@ on:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/**'
       - '.github/workflows/compositor.yml'
 permissions:
   contents: read

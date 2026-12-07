@@ -39,6 +39,8 @@ pub enum Action {
     OverviewMove(u8),
     OverviewDirection(crate::overview::Direction),
     OverviewCancel,
+    OverviewSearch,
+    OverviewSearchEdit(crate::overview::SearchEdit),
     Snap(SnapSide),
     RestoreFloating,
     SwitchWorkspace(u8),

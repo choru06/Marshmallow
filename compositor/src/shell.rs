@@ -54,7 +54,7 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
     }
 }
 
-fn title_and_app_id(window: &Window) -> (String, String) {
+pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };
@@ -251,6 +251,7 @@ impl State {
 
     pub fn refresh_toplevel_info(&mut self, window: &Window) {
         let (title, app_id) = title_and_app_id(window);
+        self.refresh_overview_metadata(window, &title, &app_id);
         with_extra(window, |extra| {
             if let Some(handle) = &extra.foreign {
                 handle.send_title(&title);
