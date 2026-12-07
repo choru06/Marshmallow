@@ -10,7 +10,8 @@ MallowWindow {
     height: 620
     readonly property bool gridMode: host.gridMode
     property bool restoringTab: false
-    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !previewDialog.visible
+    readonly property bool modalOpen: previewDialog.visible || trashConfirm.visible || trashDialog.visible
+    readonly property bool canChangeTabs: !host.busy && !host.previewBusy && !root.modalOpen
         && !pathField.inputMethodComposing && !searchField.inputMethodComposing
     function revealTab(index) {
         const tab = tabRepeater.itemAt(index)
@@ -50,9 +51,24 @@ MallowWindow {
     readonly property bool selectedFile: !!listing.currentItem
         && listing.currentItem.modelData.kind === "file"
     readonly property bool canOpen: selectedFile && listing.currentItem.modelData.canOpen === true
-        && !host.busy && !host.previewBusy && !previewDialog.visible && !showingCompactPlaces
+        && !host.busy && !host.previewBusy && !root.modalOpen && !showingCompactPlaces
+    readonly property bool canTrash: selectedFile && listing.currentItem.modelData.canTrash === true
+        && host.trashDirectoryReady
+        && !host.busy && !host.previewBusy && !modalOpen && !showingCompactPlaces
+    function confirmTrash() {
+        if (canTrash && host.prepareTrash(selectedPath)) {
+            trashConfirm.targetPath = selectedPath
+            trashConfirm.open()
+        }
+    }
+    function showTrash() {
+        if (!modalOpen && host.listTrash()) {
+            trashDialog.selectedKey = ""
+            trashDialog.open()
+        }
+    }
     function showPreview() {
-        if (canPreview && !previewDialog.visible && host.requestPreview(selectedPath)) {
+        if (canPreview && !root.modalOpen && host.requestPreview(selectedPath)) {
             previewDialog.targetPath = selectedPath
             previewDialog.open()
         }
@@ -151,6 +167,126 @@ MallowWindow {
             }
         }
     }
+    MallowConfirmDialog {
+        id: trashConfirm
+        objectName: "filesTrashConfirm"
+        parent: Overlay.overlay
+        theme: root.theme
+        property string targetPath: ""
+        width: Math.min(460, parent.width - 32)
+        height: Math.min(340, parent.height - 32)
+        title: qsTr("휴지통으로 이동")
+        confirmationText: qsTr("이동")
+        contentItem: ScrollView {
+            id: trashConfirmScroll
+            contentWidth: availableWidth
+            clip: true
+            ColumnLayout {
+                width: trashConfirmScroll.availableWidth
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("파일을 마시멜로 전용 휴지통으로 이동합니다. 원래 위치에 복원할 수 있습니다.")
+                    wrapMode: Text.Wrap
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: trashConfirm.targetPath
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+        }
+        onAccepted: root.host.trashSelected(targetPath)
+        onRejected: root.host.cancelTrash()
+        onClosed: {
+            if (root.visible && !root.host.busy) listing.forceActiveFocus()
+        }
+    }
+    MallowConfirmDialog {
+        id: trashDialog
+        objectName: "filesTrashDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        property string selectedKey: ""
+        width: Math.min(640, parent.width - 32)
+        height: Math.min(560, parent.height - 32)
+        title: qsTr("휴지통")
+        cancelText: qsTr("닫기")
+        confirmationText: qsTr("원래 위치에 복원")
+        confirmationVisible: selectedKey.length > 0 && !root.host.busy
+        onAccepted: root.host.restoreTrash(selectedKey)
+        onClosed: {
+            if (root.visible && !root.host.busy) placesTrash.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            spacing: 8
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: root.host.trashMessage || qsTr("복원할 파일을 선택하세요. 같은 이름은 덮어쓰지 않습니다.")
+                wrapMode: Text.Wrap
+            }
+            ListView {
+                id: trashList
+                objectName: "filesTrashList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 4
+                model: root.host.trashRows
+                activeFocusOnTab: true
+                Accessible.name: qsTr("휴지통 파일 목록")
+                ScrollBar.vertical: ScrollBar {}
+                delegate: MallowButton {
+                    id: trashRow
+                    required property var modelData
+                    required property int index
+                    objectName: "filesTrashRow" + index
+                    theme: root.theme
+                    width: trashList.width
+                    height: Math.max(theme.target, contentItem.implicitHeight + 20)
+                    text: modelData.name
+                    primary: trashDialog.selectedKey === modelData.id
+                    enabled: !root.host.busy
+                    Accessible.name: modelData.name
+                    Accessible.description: modelData.path
+                    contentItem: ColumnLayout {
+                        spacing: 2
+                        transform: Translate { y: trashRow.paintedY }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: trashRow.modelData.name
+                            color: trashRow.down && trashRow.enabled ? trashRow.pressedInk : trashRow.restingInk
+                            font: trashRow.font
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            textFormat: Text.PlainText
+                            text: trashRow.modelData.path
+                            color: trashRow.down && trashRow.enabled ? trashRow.pressedInk : trashRow.restingInk
+                            font.family: trashRow.font.family
+                            font.pixelSize: root.theme.caption
+                            elide: Text.ElideMiddle
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: Qt.formatDateTime(new Date(trashRow.modelData.time), "yyyy-MM-dd HH:mm")
+                                + " · " + trashRow.modelData.size + " B"
+                            color: trashRow.down && trashRow.enabled ? trashRow.pressedInk : trashRow.restingInk
+                            font.family: trashRow.font.family
+                            font.pixelSize: root.theme.caption
+                            elide: Text.ElideRight
+                        }
+                    }
+                    onClicked: trashDialog.selectedKey = modelData.id
+                }
+            }
+        }
+    }
     Component.onCompleted: host.goHome()
     onClosing: host.closeBrowser()
     Connections {
@@ -177,19 +313,20 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Ctrl+L"
-        enabled: !previewDialog.visible
+        enabled: !root.modalOpen
         onActivated: { root.returnToFiles(); pathField.forceActiveFocus(); pathField.selectAll() }
     }
     Shortcut {
         sequence: "Ctrl+F"
-        enabled: !previewDialog.visible
+        enabled: !root.modalOpen
         onActivated: { root.returnToFiles(); searchField.forceActiveFocus(); searchField.selectAll() }
     }
-    Shortcut { sequence: "Alt+Left"; enabled: !previewDialog.visible && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
-    Shortcut { sequence: "Alt+Right"; enabled: !previewDialog.visible && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
-    Shortcut { sequence: "Alt+Up"; enabled: !previewDialog.visible && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
+    Shortcut { sequence: "Alt+Left"; enabled: !root.modalOpen && !root.host.busy && root.host.canBack; onActivated: root.host.goBack() }
+    Shortcut { sequence: "Alt+Right"; enabled: !root.modalOpen && !root.host.busy && root.host.canForward; onActivated: root.host.goForward() }
+    Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen && !root.host.busy && root.host.canUp; onActivated: root.host.goUp() }
     Shortcut { sequence: "Ctrl+O"; enabled: root.canOpen; onActivated: root.host.openEntry(root.selectedPath) }
-    Shortcut { sequence: "F5"; enabled: !previewDialog.visible && !root.host.busy; onActivated: root.host.refreshFiles() }
+    Shortcut { sequence: "Delete"; enabled: listing.activeFocus && root.canTrash; onActivated: root.confirmTrash() }
+    Shortcut { sequence: "F5"; enabled: !root.modalOpen && !root.host.busy; onActivated: root.host.refreshFiles() }
     Shortcut { sequence: "Ctrl+T"; enabled: root.canChangeTabs && root.host.tabs.length < root.host.tabLimit && root.host.currentPath.length > 0; onActivated: root.host.newTab() }
     Shortcut { sequence: "Ctrl+W"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.host.closeTab() }
     Shortcut { sequence: "Ctrl+Tab"; enabled: root.canChangeTabs && root.host.tabs.length > 1; onActivated: root.cycleTab(1) }
@@ -298,7 +435,7 @@ MallowWindow {
                 theme: root.theme
                 text: "←"
                 Accessible.name: qsTr("이전 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canBack
+                enabled: !root.modalOpen && !root.host.busy && root.host.canBack
                 onClicked: root.host.goBack()
             }
             MallowButton {
@@ -306,7 +443,7 @@ MallowWindow {
                 theme: root.theme
                 text: "→"
                 Accessible.name: qsTr("다음 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canForward
+                enabled: !root.modalOpen && !root.host.busy && root.host.canForward
                 onClicked: root.host.goForward()
             }
             MallowButton {
@@ -314,7 +451,7 @@ MallowWindow {
                 theme: root.theme
                 text: "↑"
                 Accessible.name: qsTr("상위 폴더")
-                enabled: !previewDialog.visible && !root.host.busy && root.host.canUp
+                enabled: !root.modalOpen && !root.host.busy && root.host.canUp
                 onClicked: root.host.goUp()
             }
             MallowField {
@@ -427,6 +564,15 @@ MallowWindow {
                             primary: root.host.currentPath === "/"
                             enabled: !root.host.busy
                             onClicked: { root.returnToFiles(); root.host.openDirectory("/") }
+                        }
+                        MallowButton {
+                            id: placesTrash
+                            objectName: "placesTrash"
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            text: qsTr("휴지통")
+                            enabled: !root.host.busy && !root.host.previewBusy && !root.modalOpen
+                            onClicked: root.showTrash()
                         }
                         MallowLabel {
                             theme: root.theme
@@ -562,7 +708,7 @@ MallowWindow {
                                 objectName: modelData.key
                                 theme: root.theme
                                 Layout.fillWidth: true
-                                enabled: !root.host.busy && !previewDialog.visible
+                                enabled: !root.host.busy && !root.modalOpen
                                 primary: root.host.order === modelData.order
                                 text: modelData.label
                                 Accessible.name: modelData.spoken
@@ -693,16 +839,38 @@ MallowWindow {
             visible: root.host.placesError.length > 0
             text: root.host.placesError
         }
-        MallowButton {
-            objectName: "filesOpen"
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
             visible: !root.showingCompactPlaces && root.selectedFile
-            enabled: root.canOpen
-            text: qsTr("기본 앱으로 열기")
-            Accessible.name: text
-            Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
-            onClicked: root.host.openEntry(root.selectedPath)
+            MallowButton {
+                objectName: "filesOpen"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: root.canOpen
+                text: qsTr("기본 앱으로 열기")
+                Accessible.name: text
+                Accessible.description: enabled ? qsTr("Ctrl+O") : qsTr("지원하는 일반 파일만 열 수 있습니다.")
+                onClicked: root.host.openEntry(root.selectedPath)
+            }
+            MallowButton {
+                objectName: "filesTrash"
+                theme: root.theme
+                Layout.fillWidth: true
+                enabled: root.canTrash
+                text: qsTr("휴지통 이동")
+                Accessible.name: qsTr("선택 파일을 휴지통으로 이동 (Delete)")
+                Accessible.description: !root.host.trashDirectoryReady ? qsTr("먼저 F5로 새로고침하세요.") : qsTr("확인 후 휴지통으로 이동합니다.")
+                onClicked: root.confirmTrash()
+            }
+        }
+        MallowLabel {
+            objectName: "filesTrashStatus"
+            theme: root.theme
+            Layout.fillWidth: true
+            visible: root.host.trashMessage.length > 0 && !trashDialog.visible
+            text: root.host.trashMessage
+            Accessible.role: Accessible.AlertMessage
+            wrapMode: Text.Wrap
         }
         MallowLabel {
             objectName: "filesOpenStatus"

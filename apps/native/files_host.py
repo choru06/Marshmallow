@@ -1,4 +1,5 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
+import errno
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
 from .files_tabs import BrowserTabs, MAX_TABS
+from .files_trash import TrashStore, trash_path
 
 
 class FilesHost(AppHost):
@@ -23,8 +25,9 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    trashChanged = Signal()
 
-    def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
+    def __init__(self, *args, files_home=None, favorites_path=None, trash_root=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._home = str(Path.home() if files_home is None else files_home)
         self._tabs = BrowserTabs()
@@ -36,6 +39,10 @@ class FilesHost(AppHost):
         self._open_target = ''
         self._open_message = ''
         self._open_url = QDesktopServices.openUrl
+        self._trash_store = TrashStore(trash_path() if trash_root is None else trash_root)
+        self._trash_records = []
+        self._trash_message = ''
+        self._trash_target = None
         self._preview = {}
         self._preview_future = None
         self._preview_wanted = False
@@ -231,6 +238,9 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action.startswith('trash-'):
+            self._finish_trash(future, self._action)
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()
@@ -356,6 +366,115 @@ class FilesHost(AppHost):
             return False
         QGuiApplication.clipboard().setText(path)
         return True
+
+    @Property('QVariantList', notify=trashChanged)
+    def trashRows(self):
+        return [{key: row[key] for key in ('id', 'path', 'name', 'time', 'size')}
+                for row in self._trash_records]
+
+    @Property(bool, notify=snapshotChanged)
+    def trashDirectoryReady(self):
+        return self._tab.snapshot.get('trashDirectory') is not None
+
+    @Property(str, notify=trashChanged)
+    def trashMessage(self):
+        return self._trash_message
+
+    def _trash_ready(self):
+        return not (self._closed or self.busy or self.previewBusy or self._preview_wanted)
+
+    @Slot(str, result=bool)
+    def prepareTrash(self, path):
+        self._trash_target = None
+        if not self._trash_ready():
+            return False
+        snapshot = self._tab.snapshot
+        expected = snapshot.get('trashIdentities', {}).get(path)
+        parent = snapshot.get('trashDirectory')
+        if expected is None or parent is None or not any(
+                row['path'] == path and row.get('canTrash') is True for row in self._rows):
+            self._trash_message = '새로고침 후 파일을 다시 선택하세요.'
+            self.trashChanged.emit()
+            return False
+        self._trash_target = (snapshot, path, expected, parent)
+        return True
+
+    @Slot()
+    def cancelTrash(self):
+        self._trash_target = None
+
+    def _start_trash(self, action, job, *args):
+        self._action = action
+        self._future = self._pool.submit(job, *args)
+        self._trash_message = '휴지통을 확인하는 중…' if action == 'trash-list' else '파일을 처리하는 중…'
+        self.trashChanged.emit()
+        self.busyChanged.emit()
+        self._poll.start()
+
+    @Slot(str, result=bool)
+    def trashSelected(self, path):
+        target, self._trash_target = self._trash_target, None
+        if (not self._trash_ready() or target is None or target[0] is not self._tab.snapshot
+                or target[1] != path or not any(row['path'] == path and row.get('canTrash') is True
+                                               for row in self._rows)):
+            return False
+        self._start_trash('trash-put', self._trash_store.put, *target[1:])
+        return True
+
+    @Slot(result=bool)
+    def listTrash(self):
+        if not self._trash_ready():
+            return False
+        self._trash_target = None
+        self._trash_records = []
+        self._start_trash('trash-list', self._trash_store.list)
+        return True
+
+    @Slot(str, result=bool)
+    def restoreTrash(self, key):
+        if not self._trash_ready():
+            return False
+        record = next((row for row in self._trash_records if row['id'] == key), None)
+        if record is None:
+            return False
+        self._start_trash('trash-restore', self._trash_store.restore, record)
+        return True
+
+    def _finish_trash(self, future, action):
+        changed = False
+        try:
+            result = future.result()
+        except FileExistsError:
+            self._trash_message = ('원래 위치에 같은 이름이 있습니다. 휴지통 파일을 유지했습니다.'
+                                   if action == 'trash-restore' else '휴지통 이름 충돌로 이동하지 않았습니다.')
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                self._trash_message = '다른 파일시스템은 지원하지 않습니다. 파일을 이동하지 않았습니다.'
+            else:
+                self._trash_message = '휴지통 작업에 실패했습니다. 경로와 권한 또는 저장장치를 확인하세요.'
+        except (ValueError, RuntimeError):
+            self._trash_message = '파일이나 복구 기록이 변경됐거나 저장 한도를 초과했습니다.'
+        else:
+            if action == 'trash-list':
+                self._trash_records, skipped = result
+                self._trash_message = (f'확인할 수 없는 기록 {skipped}개를 보존했습니다.'
+                                       if skipped else ('휴지통이 비어 있습니다.' if not self._trash_records else ''))
+            else:
+                changed = True
+                self._trash_records = []
+                self._trash_message = ('원래 위치에 복원했습니다.' if action == 'trash-restore'
+                                       else '휴지통으로 이동했습니다.')
+                if result.endswith('-unsynced'):
+                    self._trash_message += ' 저장장치 동기화를 확인하지 못했습니다.'
+        if changed:
+            # Invalidate all cached mutation identities; the active folder
+            # is reloaded and other tabs require F5 before another trash action.
+            for tab in self._tabs.tabs:
+                tab.snapshot = dict(tab.snapshot, trashIdentities={}, trashDirectory=None)
+        self.trashChanged.emit()
+        self.busyChanged.emit()
+        if changed and not self._closed:
+            self.refreshFiles()
 
     @Property('QVariantMap', notify=previewChanged)
     def preview(self):

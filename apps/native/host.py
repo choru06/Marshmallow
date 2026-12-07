@@ -403,7 +403,7 @@ class CalculatorHost(AppHost):
 
 
 
-def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, **kwargs):
+def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=None, files_home=None, favorites_path=None, trash_root=None, **kwargs):
     if app_name == "calculator":
         return CalculatorHost(*args, ai_demo=ai_demo, **kwargs)
     if app_name == "notes":
@@ -414,7 +414,7 @@ def make_host(app_name, *args, ai_demo=False, notes_path=None, process_reader=No
         return ProcessHost(*args, process_reader=process_reader, **kwargs)
     if app_name == "files":
         from .files_host import FilesHost
-        return FilesHost(*args, files_home=files_home, favorites_path=favorites_path, **kwargs)
+        return FilesHost(*args, files_home=files_home, favorites_path=favorites_path, trash_root=trash_root, **kwargs)
     if app_name == "gallery":
         return AppHost(*args, **kwargs)
     raise ValueError("Unknown application")

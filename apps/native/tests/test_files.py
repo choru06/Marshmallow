@@ -7,6 +7,30 @@ from apps.native.files import scan_directory, filter_rows
 
 
 class FilesTests(unittest.TestCase):
+    def test_trash_snapshot_only_single_link_regular_files(self):
+        from apps.native.files_trash import TrashStore, identity, directory_identity
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / 'source'
+            source.mkdir()
+            regular = source / 'scene.blend'
+            regular.write_bytes(b'model')
+            (source / 'shared').touch()
+            os.link(source / 'shared', source / 'alias')
+            (source / 'link').symlink_to(regular)
+            os.mkfifo(source / 'fifo')
+            snapshot = scan_directory(str(source))
+            self.assertEqual(snapshot['trashDirectory'], directory_identity(source.stat()))
+            self.assertEqual(snapshot['trashIdentities'], {str(regular): identity(regular.stat())})
+            self.assertEqual([row['path'] for row in snapshot['rows'] if row['canTrash']], [str(regular)])
+            store = TrashStore(root / 'trash')
+            store.put(str(regular), snapshot['trashIdentities'][str(regular)], snapshot['trashDirectory'])
+            self.assertNotIn(str(regular), [row['path'] for row in scan_directory(str(source))['rows']])
+            records, skipped = store.list()
+            self.assertEqual(skipped, 0)
+            store.restore(records[0])
+            self.assertEqual(regular.read_bytes(), b'model')
+
     def test_order_hidden_and_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

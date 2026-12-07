@@ -80,6 +80,59 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_trash_confirm_restore_collision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "source"
+            path.mkdir()
+            file = path / "작업.blend"
+            file.write_bytes(b"model")
+            self.load("files", files_home=path, trash_root=Path(tmp) / "vault")
+            self.window.resize(1000, 760)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesTrash")
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertTrue(file.exists())
+            self.click("fileEntry0")
+            self.click("filesTrash")
+            self.click("confirmButton")
+            settled()
+            self.assertFalse(file.exists())
+            self.assertEqual(self.item("filesListing").property("count"), 0)
+            file.write_bytes(b"existing")
+            self.click("placesTrash")
+            settled()
+            self.assertEqual(len(self.host.trashRows), 1)
+            self.click("filesTrashRow0")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual(file.read_bytes(), b"existing")
+            self.assertIn("같은 이름", self.host.trashMessage)
+            file.unlink()
+            self.click("placesTrash")
+            settled()
+            self.click("filesTrashRow0")
+            self.click("confirmButton")
+            settled()
+            self.assertEqual(file.read_bytes(), b"model")
+            self.assertEqual(self.item("filesListing").property("count"), 1)
+            self.click("placesTrash")
+            settled()
+            self.assertEqual(self.host.trashRows, [])
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            QTest.qWait(100)
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
