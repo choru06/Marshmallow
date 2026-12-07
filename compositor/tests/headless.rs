@@ -101,7 +101,9 @@ impl Compositor {
         fs::create_dir_all(&runtime_dir).expect("create runtime dir");
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).expect("chmod runtime dir");
         let size = format!("{}x{}", OUTPUT_SIZE.0, OUTPUT_SIZE.1);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"));
+        let binary = std::env::var_os("MARSHMALLOW_TEST_COMPOSITOR")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_marshmallow-compositor").into());
+        let mut command = Command::new(binary);
         command
             .args(["--backend", "headless", "--socket", "wayland-test", "--size", &size])
             .args(["--no-autostart", "--config", "/nonexistent/compositor.toml"])
