@@ -121,6 +121,90 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.host.canBack)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_live_refresh_rebinds_replaced_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "project"
+            folder.mkdir()
+            (folder / "old.txt").write_text("old")
+            self.load("files", files_home=folder)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            path = str(folder)
+            until(lambda: not self.host.busy and self.host.currentPath == path
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            self.assertIn(path, self.host._watcher.directories())
+            old_token = self.host.mutationToken
+            # Simulate the platform dropping its directory watch after rename.
+            # Deliver the corresponding event explicitly for deterministic timing.
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired")
+            folder.mkdir()
+            (folder / "new.txt").write_text("new")
+            self.host._directory_changed(path)
+            until(lambda: [row["name"] for row in self.host.rows] == ["new.txt"])
+            until(lambda: path in self.host._watcher.directories()
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            self.assertNotEqual(self.host.mutationToken, old_token)
+            # The next change must arrive through the newly registered watch.
+            (folder / "added.txt").write_text("added")
+            until(lambda: [row["name"] for row in self.host.rows] == ["added.txt", "new.txt"])
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_failed_refresh_retires_writes_until_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "project"
+            folder.mkdir()
+            (folder / "old.txt").write_text("old")
+            self.load("files", files_home=folder)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            path = str(folder)
+            until(lambda: not self.host.busy and self.host.currentPath == path
+                  and self.host._auto_future is None and not self.host._refresh.pending)
+            before = self.host.rows
+            token = self.host.mutationToken
+            self.assertTrue(token)
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired")
+            self.host._directory_changed(path)
+            until(lambda: bool(self.host.error))
+            self.assertEqual(self.host.rows, before)
+            self.assertEqual(self.host.mutationToken, "")
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertFalse(self.host.mutateEntry(token, "", "unsafe"))
+            self.assertFalse(self.host.setCopySelectionMode(True))
+            folder.mkdir()
+            (folder / "new.txt").write_text("new")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and self.host.copyDestinationReady)
+            self.assertEqual([row["name"] for row in self.host.rows], ["new.txt"])
+            self.assertIn(path, self.host._watcher.directories())
+            self.assertNotEqual(self.host.mutationToken, token)
+            # An explicit refresh failure must also retire the new approval.
+            self.host._watcher.removePaths(self.host._watcher.directories())
+            folder.rename(root / "retired-again")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and bool(self.host.error))
+            self.assertEqual(self.host.mutationToken, "")
+            self.assertFalse(self.host.copyDestinationReady)
+            self.assertEqual([row["name"] for row in self.host.rows], ["new.txt"])
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_live_refresh_defers_file_confirmations(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
