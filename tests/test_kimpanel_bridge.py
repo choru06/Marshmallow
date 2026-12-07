@@ -15,6 +15,29 @@ class KimpanelProtocolTests(unittest.TestCase):
         self.assertEqual(rows[1], {"index": 1, "label": "1", "text": "한글"})
         self.assertEqual(len(rows[-1]["text"]), 256)
 
+    def test_candidate_iteration_stops_at_display_cap(self):
+        class BoundedInput:
+            def __init__(self):
+                self.read = 0
+
+            def __len__(self):
+                return 100000
+
+            def __iter__(self):
+                for index in range(len(self)):
+                    self.read += 1
+                    if self.read > panel.MAX_CANDIDATES:
+                        raise AssertionError("candidate outside the display cap was read")
+                    yield str(index)
+
+        labels, texts = BoundedInput(), BoundedInput()
+        rows = panel.candidate_rows(labels, texts)
+        self.assertEqual(len(rows), panel.MAX_CANDIDATES)
+        self.assertEqual(labels.read, panel.MAX_CANDIDATES)
+        self.assertEqual(texts.read, panel.MAX_CANDIDATES)
+        self.assertEqual(rows[-1], {"index": 31, "label": "31", "text": "31"})
+        self.assertEqual(panel.candidate_rows(BoundedInput(), []), [])
+
     def test_bounded_text_keeps_emoji_and_jamo_clusters_whole(self):
         family = "\U0001F468‍\U0001F469‍\U0001F467"
         self.assertEqual(panel.bounded("a" * 253 + family), "a" * 253)
