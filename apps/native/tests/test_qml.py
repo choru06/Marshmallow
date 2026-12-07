@@ -869,6 +869,47 @@ class QmlTests(unittest.TestCase):
             self.assertIn("새로고침", self.host.openMessage)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_open_rejects_replacement_after_worker_validation(self):
+        from unittest.mock import patch
+        from apps.native.files_open import validate_open
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = root / "scene.txt"
+            document.write_text("original")
+            self.load("files", files_home=root)
+            opened = []
+            self.host._open_url = lambda url: opened.append(url.toLocalFile()) or True
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+
+            def validate_then_replace(path, expected):
+                result = validate_open(path, expected)
+                replacement = root / "replacement"
+                replacement.write_text("different document")
+                replacement.replace(document)
+                return result
+
+            with patch("apps.native.files_host.validate_open", side_effect=validate_then_replace):
+                self.assertTrue(self.host.openEntry(str(document)))
+                until(lambda: not self.host.busy)
+            self.assertEqual(opened, [])
+            self.assertIn("새로고침", self.host.openMessage)
+            self.assertEqual(document.read_text(), "different document")
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy)
+            self.assertTrue(self.host.openEntry(str(document)))
+            until(lambda: not self.host.busy)
+            self.assertEqual(opened, [str(document)])
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_does_not_wait_for_cancelled_preview(self):
         from threading import Event
         from unittest.mock import patch
