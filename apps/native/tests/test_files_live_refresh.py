@@ -81,3 +81,52 @@ class LiveRefreshTests(unittest.TestCase):
             with patch('apps.native.files_tabs.filter_rows', wraps=filter_rows) as filtered:
                 tab.visible_rows('size')
                 self.assertTrue(all(call.args[3] == 'name' for call in filtered.call_args_list))
+
+    def test_replaced_directory_requires_rebinding_same_watch_path(self):
+        from apps.native.files_tabs import watch_needs_reset
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / 'project'
+            folder.mkdir()
+            (folder / 'scene.blend').write_bytes(b'old')
+            before = scan_directory(str(folder))
+            self.assertFalse(watch_needs_reset(before, before, [str(folder)]))
+            self.assertTrue(watch_needs_reset(before, before, []))
+            folder.rename(root / 'retired')
+            folder.mkdir()
+            (folder / 'scene.blend').write_bytes(b'new')
+            after = scan_directory(str(folder))
+            self.assertEqual(before['path'], after['path'])
+            self.assertNotEqual(before['directoryIdentity'], after['directoryIdentity'])
+            self.assertTrue(watch_needs_reset(before, after, [str(folder)]))
+            self.assertFalse(watch_needs_reset(after, after, [str(folder)]))
+
+    def test_failed_scan_retires_write_approvals_without_losing_view_cache(self):
+        from apps.native.files_operation_tabs import invalidate_operation_snapshots
+        from apps.native.files_copy_selection import make_plan
+        from apps.native.files_tabs import watch_needs_reset
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'scene.blend'
+            path.write_bytes(b'old')
+            tabs = BrowserTabs()
+            tab = tabs.active
+            before = scan_directory(tmp)
+            tab.commit(before, 'open')
+            tab.query = 'scene'
+            rows = tab.visible_rows('size')
+            self.assertTrue(tabs.new())
+            invalidate_operation_snapshots((tab,))
+            self.assertIs(tab.snapshot['rows'], before['rows'])
+            self.assertIs(tab.snapshot['identities'], before['identities'])
+            self.assertIsNone(tab.snapshot['directoryIdentity'])
+            self.assertEqual(tab.snapshot['mutationIdentities'], {})
+            self.assertIs(tabs.active.snapshot, before)
+            with self.assertRaises(ValueError):
+                make_plan(tab.snapshot, rows, (str(path),))
+            with patch('apps.native.files_tabs.filter_rows', wraps=filter_rows) as filtered:
+                self.assertEqual(tab.visible_rows('size'), rows)
+                self.assertTrue(all(call.args[3] == 'name' for call in filtered.call_args_list))
+            fresh = scan_directory(tmp)
+            self.assertTrue(watch_needs_reset(tab.snapshot, fresh, [tmp]))
+            tab.commit(fresh, 'refresh')
+            self.assertEqual(make_plan(tab.snapshot, rows, (str(path),)).kind, 'file')
