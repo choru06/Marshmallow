@@ -4,7 +4,7 @@ import base64
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader
 
-from .files_preview import read_preview, channel_png
+from .files_preview import read_preview, channel_png, image_preview_info
 
 MAX_PIXELS = 16_000_000
 MAX_EDGE = 1024
@@ -34,7 +34,10 @@ def load_preview(path, expected):
     output = QBuffer(encoded)
     if not output.open(QIODevice.OpenModeFlag.WriteOnly) or not picture.save(output, 'PNG'):
         raise ValueError('image encoding')
+    info = image_preview_info(size.width(), size.height(), picture.width(), picture.height(),
+                              len(result['data']), result['format'], picture.hasAlphaChannel())
     return {'kind': 'image', 'width': size.width(), 'height': size.height(),
+            'imageInfo': info,
             'source': 'data:image/png;base64,' + bytes(encoded.toBase64()).decode('ascii')}
 
 
