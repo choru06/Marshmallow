@@ -8,6 +8,7 @@ import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
 import "FavoriteFolderLogic.js" as Folders
+import "ScopedFileSearch.js" as Scoped
 import "design.js" as Design
 import "templates" as Templates
 
@@ -41,6 +42,7 @@ ColumnLayout {
         motionReady = true;
         readCapabilities();
         resetRecentSearch();
+        resetScopedSearch();
         queueAppearance();
     }
     function queueAppearance() {
@@ -142,6 +144,7 @@ ColumnLayout {
         // Typed prefixes and commands from other shell surfaces remain valid.
         const candidates = [
             ["settings", Logic.settingQuery(search.text)],
+            ["scoped-files", favoritesAvailable ? Scoped.query(search.text) : null],
             ["files", filePlacesAvailable ? Logic.fileQuery(search.text) : null],
             ["folder", filePlacesAvailable ? Logic.folderQuery(search.text) : null],
             ["favorites", favoritesAvailable ? Folders.favoriteQuery(search.text) : null],
@@ -158,6 +161,7 @@ ColumnLayout {
         {id: "windows", label: "열린 창", icon: "windows", hint: "창 제목이나 앱 이름을 입력하세요", available: windowSearchReady},
         {id: "recent", label: "최근 파일", icon: "memo", hint: "파일 이름을 입력하세요", available: stateModel.standaloneMode === true},
         {id: "favorites", label: "즐겨찾는 폴더", icon: "heart", hint: "폴더 이름을 입력하세요", available: favoritesAvailable},
+        {id: "scoped-files", label: "즐겨찾기 내부 파일", icon: "search", hint: "예: 모델 ext:blend", available: favoritesAvailable},
         {id: "files", label: "파일 위치", icon: "home", hint: "위치 이름을 입력하세요", available: filePlacesAvailable},
         {id: "folder", label: "폴더 경로", icon: "home", hint: "~/문서/프로젝트", available: filePlacesAvailable}
     ]
@@ -190,7 +194,13 @@ ColumnLayout {
     readonly property var windowMonitor: stateModel.standaloneMonitor === true ? stateModel.taskMonitor : null
     readonly property bool windowSearchReady: !!windowMonitor && windowMonitor.ready === true && windowMonitor.canActivate === true
     readonly property bool windowSearchBusy: windowSearching && windowSearchReady && windowMonitor.actionBusy === true
-    readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching
+    readonly property var scopedQuery: activeScope === "scoped-files" ? searchContext.query : null
+    readonly property bool scopedSearching: scopedQuery !== null
+    readonly property var scopedRoots: theme.settingsLoaded === true && favoritesAvailable
+        ? Folders.normalizeFolders(theme.favoriteFolders) : []
+    onScopedQueryChanged: if (motionReady) resetScopedSearch()
+    onScopedRootsChanged: if (motionReady) resetScopedSearch()
+    readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching || scopedSearching
     onRecentQueryChanged: if (motionReady) resetRecentSearch()
     readonly property var ranking: navigationSearching ? [] : Logic.ranked(searchIndex, search.text, searching ? "" : category)
     readonly property var entries: ranking.map(result => result.entry)
@@ -354,7 +364,7 @@ ColumnLayout {
             .map(settingAction)
     readonly property bool noResults: searching && entries.length === 0 && answer === ""
         && actions.length === 0 && settingRows.length === 0
-        && (!recentSearching || (recentLoaded && !recentFailed))
+        && (!recentSearching || (recentLoaded && !recentFailed)) && !scopedSearching
     // The search field also runs the shell's own actions: "타이머 10분", "어둡게", "메모", "캡처".
     // Two kinds, matched differently so a short app prefix ("da", "li", "co")
     // never changes the theme or starts a timer:
@@ -407,6 +417,20 @@ ColumnLayout {
                 symbol: "home", exact: true, folderResult: true,
                 run: () => library.openFavoritePath(path, query)
             }));
+        }
+        if (scopedSearching) {
+            const generation = scopedGeneration;
+            const query = scopedQuery;
+            if (scopedRows.length) return scopedRows.map(row => ({
+                label: row.path.split("/").pop(),
+                hint: (row.kind === "file" ? "포함 폴더 열기 · " : "폴더 열기 · ") + row.path,
+                symbol: row.kind === "folder" ? "home" : "memo", exact: true, folderResult: true,
+                run: () => library.selectScoped(row, generation, query)
+            }));
+            if (!Scoped.validQuery(query) || !scopedRoots.length) return [];
+            return [{label: scopedAttempted ? "다시 검색" : "등록한 폴더에서 검색",
+                hint: scopedRoots.length + "개 폴더 · 이름 검색", symbol: "search", exact: true, folderResult: true,
+                run: () => library.startScopedSearch(generation, query)}];
         }
         if (fileSearching) return Logic.filePlaceMatches(fileQuery).map(place => ({
             label: place.name, hint: qsTr("기본 파일 관리자에서 열기"), symbol: "home", exact: true,
@@ -591,6 +615,94 @@ ColumnLayout {
             }
         }
     }
+    // The scoped search is never started by a binding or typing timer.
+    property var scopedRows: []
+    property int scopedGeneration: 0
+    property bool scopedAttempted: false
+    property string scopedMessage: ""
+    readonly property bool scopedBusy: scopedRequest.running
+    property var openScopedUri: uri => Qt.openUrlExternally(uri)
+
+    function resetScopedSearch() {
+        scopedGeneration++;
+        scopedRows = [];
+        scopedAttempted = false;
+        scopedMessage = "";
+    }
+    function scopedCurrent(ticket) {
+        return Scoped.current(ticket, scopedGeneration, scopedQuery, scopedRoots,
+            stateModel.page, search.inputMethodComposing);
+    }
+    function startScopedSearch(generation, query) {
+        if (!scopedSearching || !Scoped.validQuery(query) || scopedBusy || !scopedRoots.length
+                || generation !== scopedGeneration || query !== scopedQuery
+                || stateModel.page !== "apps" || search.inputMethodComposing) return false;
+        scopedGeneration++;
+        scopedRows = [];
+        scopedAttempted = true;
+        scopedRequest.requestTicket = Scoped.ticket(scopedGeneration, query, scopedRoots);
+        scopedRequest.kind = "search";
+        scopedRequest.targetRow = null;
+        scopedMessage = "즐겨찾기 내부를 찾는 중…";
+        if (scopedRequest.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
+                "search-all", query].concat(scopedRequest.requestTicket.roots))) return true;
+        scopedMessage = "검색을 시작하지 못했습니다. 다시 검색하세요.";
+        return false;
+    }
+    function selectScoped(row, generation, query) {
+        if (scopedBusy || !scopedSearching || generation !== scopedGeneration || query !== scopedQuery
+                || stateModel.page !== "apps" || search.inputMethodComposing
+                || !Scoped.currentTarget(row, scopedRows, scopedRoots)
+                || !Folders.validSearchResult(row, row.root)) return false;
+        scopedRequest.requestTicket = Scoped.ticket(generation, query, scopedRoots);
+        scopedRequest.kind = "resolve";
+        scopedRequest.targetRow = row;
+        scopedMessage = "파일 위치를 다시 확인하는 중…";
+        if (scopedRequest.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
+                "resolve-result", row.root, row.path, row.kind])) return true;
+        scopedMessage = "폴더 열기를 시작하지 못했습니다. 다시 시도하세요.";
+        return false;
+    }
+    BridgeProcess {
+        id: scopedRequest
+        objectName: "launcherScopedRequest"
+        timeoutMs: 5000
+        property var requestTicket: null
+        property string kind: ""
+        property var targetRow: null
+        onFinished: result => {
+            const ticket = requestTicket;
+            const row = targetRow;
+            requestTicket = null;
+            targetRow = null;
+            if (!library.scopedCurrent(ticket)) return;
+            if (!result.ok || !result.value) {
+                library.scopedMessage = result.message || "파일 검색 결과를 확인하지 못했습니다. 다시 시도하세요.";
+                return;
+            }
+            if (kind === "search") {
+                if (!Folders.validAllSearchReply(result.value, ticket.roots)) {
+                    library.scopedMessage = "검색 결과를 확인하지 못했습니다. 다시 검색하세요.";
+                    return;
+                }
+                library.scopedRows = result.value.rows;
+                library.scopedMessage = library.scopedRows.length ? qsTr("검색 결과 %1개").arg(library.scopedRows.length)
+                    : qsTr("일치하는 파일이나 폴더를 찾지 못했습니다.");
+                if (result.value.limited) library.scopedMessage += qsTr(" · 탐색 또는 표시 한도 도달");
+                if (result.value.failedRoots) library.scopedMessage += qsTr(" · 접근하지 못한 폴더 %1개").arg(result.value.failedRoots);
+                if (result.value.skipped) library.scopedMessage += qsTr(" · 확인하지 못한 항목 %1개").arg(result.value.skipped);
+            } else if (kind === "resolve") {
+                if (!Scoped.currentTarget(row, library.scopedRows, library.scopedRoots)
+                        || !Folders.validSearchResult(row, row.root)
+                        || !Folders.acceptedUri(result.value.uri, Folders.resultFolder(row))
+                        || !library.openScopedUri(result.value.uri)) {
+                    library.scopedMessage = "폴더를 열지 못했습니다. 다시 검색하세요.";
+                    return;
+                }
+                library.stateModel.page = "";
+            }
+        }
+    }
     property bool trashPending: false
     property string trashMessage: ""
     readonly property bool trashQuery: !settingsSearching && Logic.isTrashQuery(search.text)
@@ -606,7 +718,7 @@ ColumnLayout {
         function onPageChanged() {
             library.trashPending = false;
             library.trashMessage = "";
-            if (library.motionReady) library.resetRecentSearch();
+            if (library.motionReady) { library.resetRecentSearch(); library.resetScopedSearch(); }
         }
     }
     function openTrash() {
@@ -650,7 +762,7 @@ ColumnLayout {
     function runEnterTarget() {
         if (enterTarget === "answer") sum.clicked();
         else if (enterTarget === "action" && (!fileSearching || stateModel.filePlaceBusy !== true)
-                 && (!recentSearching || !recentSearchBusy) && !windowSearchBusy) actions[0].run();
+                 && (!recentSearching || !recentSearchBusy) && (!scopedSearching || !scopedBusy) && !windowSearchBusy) actions[0].run();
         else if (enterTarget === "app") launch(entries[0]);
         else if (enterTarget === "setting") settingRows[0].run();
     }
@@ -1170,8 +1282,12 @@ ColumnLayout {
                 appMenu.close();
                 library.settleAppearances();
                 if (typeof library.stateModel.cancelFilePlace === "function") library.stateModel.cancelFilePlace();
+                if (library.motionReady && library.scopedSearching) library.resetScopedSearch();
             }
-            onInputMethodComposingChanged: if (library.motionReady && library.recentSearching) library.resetRecentSearch()
+            onInputMethodComposingChanged: if (library.motionReady) {
+                if (library.recentSearching) library.resetRecentSearch();
+                if (library.scopedSearching) library.resetScopedSearch();
+            }
             onAccepted: {
                 if (inputMethodComposing) return;
                 library.runEnterTarget();
@@ -1416,6 +1532,25 @@ ColumnLayout {
         text: "다시 검색"
         onClicked: library.resetRecentSearch()
     }
+    ToolLabel {
+        objectName: "launcherScopedStatus"
+        theme: library.theme
+        Layout.fillWidth: true
+        visible: library.scopedSearching
+        text: library.scopedMessage || (library.scopedBusy ? "이전 요청을 마치는 중입니다."
+            : !library.scopedRoots.length ? "제어 센터에서 즐겨찾기 폴더를 등록하세요."
+            : library.scopedQuery && !Scoped.validQuery(library.scopedQuery) ? "검색어는 120자 이내로 입력하세요."
+            : "등록한 폴더 안에서만 검색합니다. 검색어 입력 후 Enter를 누르세요. 파일은 포함 폴더로 엽니다.")
+        Accessible.role: Accessible.StaticText
+    }
+    TouchButton {
+        objectName: "launcherScopedRetry"
+        theme: library.theme
+        Layout.fillWidth: true
+        visible: library.scopedSearching && library.scopedRows.length > 0 && !library.scopedBusy
+        text: "다시 검색"
+        onClicked: library.startScopedSearch(library.scopedGeneration, library.scopedQuery)
+    }
     // Browsing settings, file places or recent files can list more rows than fit.
     Flickable {
         id: actionScroll
@@ -1449,7 +1584,8 @@ ColumnLayout {
                     id: actionRow
                     objectName: "quickAction-" + index
                     enabled: (!library.fileSearching || library.stateModel.filePlaceBusy !== true)
-                        && (!library.recentSearching || !library.recentSearchBusy) && !library.windowSearchBusy
+                        && (!library.recentSearching || !library.recentSearchBusy)
+                        && (!library.scopedSearching || !library.scopedBusy) && !library.windowSearchBusy
                     enterTarget: library.showEnterTarget && library.enterTarget === "action" && index === 0
                     Keys.onUpPressed: library.focusResult(library.resultRows().indexOf(actionRow) - 1)
                     Keys.onDownPressed: library.focusResult(library.resultRows().indexOf(actionRow) + 1)
