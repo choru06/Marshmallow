@@ -152,10 +152,12 @@ class SnapshotTests(unittest.TestCase):
         self.assert_noop_preserves(name, raw)
         changed = raw.replace(b'"Mint"', b'"Cream"', 1)
         self.path.write_bytes(changed)
-        with self.assertRaisesRegex(ValueError, 'size outside limit'):
-            self.store.preview(name, ['appearance'])
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
         self.assertEqual(self.path.read_bytes(), changed)
-        self.assertEqual(len(self.store.list()), 1)
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), changed)
 
     def test_noop_still_rejects_stale_token_and_invalid_selected_values(self):
         name = self.store.create()
@@ -171,13 +173,53 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid selected field'):
             self.store.preview(invalid, ['accessibility'])
 
-    def test_untouched_precision_loss_refused(self):
+    def test_restore_preserves_untouched_precision_and_format(self):
         name = self.store.create()
-        raw = b'{"schemaVersion":5,"flavour":"Cream","unknown":0.1234567890123456789}'
+        raw = (b' \n{ "schemaVersion":5, "fl\\u0061vour" : "Cream",\n'
+               b' "unknown": [0.1234567890123456789, -0.0, 1e-999, '
+               b'{"flavour":"Cream","memo":"} , \\""}], "memo":"\\ud800" }\r\n')
         self.path.write_bytes(raw)
-        with self.assertRaisesRegex(ValueError, 'precision'):
+        preview = self.store.preview(name, ['appearance'])
+        self.assertEqual(preview['changed'], ['flavour'])
+        self.assertEqual(self.path.read_bytes(), raw)
+        result = self.store.restore(name, ['appearance'], preview['token'])
+        self.assertEqual(self.path.read_bytes(), raw.replace(b'"Cream"', b'"Mint"', 1))
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_inserts_missing_fields_without_rewriting_existing_values(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5, "memo": {"flavour":"Cream"} \n}\n'
+        self.path.write_bytes(raw)
+        preview = self.store.preview(name, ['appearance', 'accessibility'])
+        self.assertEqual(preview['changed'], ['flavour', 'textScale'])
+        result = self.store.restore(name, ['appearance', 'accessibility'], preview['token'])
+        self.assertEqual(self.path.read_bytes(),
+                         b'{"schemaVersion":5, "memo": {"flavour":"Cream"}, "textScale": 1.1, "flavour": "Mint" \n}\n')
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_multiple_existing_and_missing_fields_in_one_pass(self):
+        name = self.store.create()
+        raw = b'{"schemaVersion":5, "flavour":"Cream", "memo":"kept", "reducedMotion":false}'
+        self.path.write_bytes(raw)
+        groups = ['appearance', 'accessibility', 'graphics']
+        preview = self.store.preview(name, groups)
+        self.assertEqual(preview['changed'], ['flavour', 'reducedMotion', 'textScale'])
+        result = self.store.restore(name, groups, preview['token'])
+        self.assertEqual(self.path.read_bytes(),
+                         b'{"schemaVersion":5, "flavour":"Mint", "memo":"kept", "reducedMotion":true, "textScale": 1.1}')
+        self.assertEqual((self.config / snapshots.FOLDER / result['before']).read_bytes(), raw)
+
+    def test_restore_rejects_actual_size_growth_beyond_limit(self):
+        self.write(dict(self.original, flavour='Strawberry'))
+        name = self.store.create()
+        prefix = b'{"schemaVersion":5,"flavour":"Mint","memo":"'
+        raw = prefix + b'a' * (snapshots.LIMIT - len(prefix) - 2) + b'"}'
+        self.assertEqual(len(raw), snapshots.LIMIT)
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, 'size outside limit'):
             self.store.preview(name, ['appearance'])
         self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(len(self.store.list()), 1)
 
     def test_cli_requires_apply_and_token(self):
         script = Path(snapshots.__file__)
