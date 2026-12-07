@@ -174,6 +174,13 @@ Item {
                 panel.clearMark();
             }
         }
+        function onForgetUndoChanged() {
+            if (!panel.captureState.forgetUndo && panel.visible && undoForgetButton.activeFocus) {
+                const target = historyToggle.visible ? historyToggle
+                    : panel.captureState.available ? startButton : recheckButton;
+                if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
+            }
+        }
         function onRecentCapturesChanged() {
             if (panel.captureState.recentCaptures.length === 0) {
                 panel.selectedPath = "";
@@ -504,10 +511,53 @@ Item {
                 onClicked: panel.captureState.retryFailed(panel.captureState.mode, panel.requestedDelay,
                     panel.captureState.includePointer, panel.requestingOutput)
             }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !!panel.captureState.forgetUndo
+                spacing: 4
+                Caption {
+                    text: "제외한 기록은 30초 동안 되돌릴 수 있습니다. 파일은 변경하지 않았습니다."
+                }
+                TouchButton {
+                    id: undoForgetButton
+                    objectName: "captureUndoForget"
+                    property var pressedSnapshot
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 48
+                    enabled: panel.captureState.canUndoForget
+                    text: "기록 제외 되돌리기"
+                    label: "제외한 캡처 기록 복원"
+                    onPressed: pressedSnapshot = panel.captureState.forgetUndo
+                    onCanceled: pressedSnapshot = undefined
+                    onClicked: {
+                        const expected = pressedSnapshot === undefined ? panel.captureState.forgetUndo : pressedSnapshot;
+                        pressedSnapshot = undefined;
+                        if (!expected || !panel.captureState.undoForget(expected)) return;
+                        panel.historyExpanded = true;
+                        panel.selectedPath = expected.path;
+                        historyToggle.forceActiveFocus(Qt.TabFocusReason);
+                    }
+                }
+                TouchButton {
+                    objectName: "captureDismissUndo"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    plain: true
+                    text: "되돌리기 닫기"
+                    label: "제외한 캡처 기록 복구 기회 지우기"
+                    onClicked: {
+                        const target = historyToggle.visible ? historyToggle
+                            : panel.captureState.available ? startButton : recheckButton;
+                        if (target.enabled) target.forceActiveFocus(Qt.TabFocusReason);
+                        panel.captureState.discardForgetUndo();
+                    }
+                }
+            }
             Caption {
                 objectName: "captureHistoryEmpty"
                 visible: panel.captureState.recentCaptures.length === 0
-                text: "아직 저장한 캡처가 없습니다. 이 세션에서 캡처하면 최근 8개까지 여기에 모입니다."
+                text: "표시할 캡처 기록이 없습니다. 이 세션에서 캡처하면 최근 8개까지 여기에 모입니다."
             }
             Rectangle {
                 Layout.fillWidth: true

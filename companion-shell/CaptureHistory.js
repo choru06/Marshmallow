@@ -18,6 +18,21 @@ function forget(history, path) {
     return find(history,path) ? history.filter(row=>row.path !== path) : history;
 }
 
+// A single short-lived undo snapshot for the most recent explicit removal.
+var forgetUndoMilliseconds = 30000;
+function forgetSnapshot(history, path, now) {
+    if (!Number.isSafeInteger(now) || now < 0) return null;
+    const after = forget(history,path);
+    return after === history ? null : {before:history, after:after, path:path, startedAt:now};
+}
+function restoreForgotten(history, snapshot, now) {
+    if (!snapshot || !Number.isSafeInteger(now) || now < snapshot.startedAt
+            || now - snapshot.startedAt >= forgetUndoMilliseconds
+            || history.length !== snapshot.after.length
+            || !history.every((row,index) => row === snapshot.after[index])) return null;
+    return snapshot.before;
+}
+
 // The same path may be replaced, and the implicit latest selection can move.
 // Never retarget a press to a new record.
 function sameTarget(history, selected, target) {

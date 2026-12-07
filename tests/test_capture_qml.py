@@ -1119,6 +1119,27 @@ QtObject {
         QTest.qWait(30)
         self.assertTrue(self.button("captureHistoryEmpty").isVisible())
 
+    def test_undo_last_capture_from_empty_history_and_dismiss(self):
+        self.start_capture()
+        self.complete()
+        QTest.qWait(30)
+        self.click("captureHistoryToggle")
+        self.click("captureForgetSelected")
+        self.assertTrue(self.button("captureHistoryEmpty").isVisible())
+        self.assertTrue(self.button("captureUndoForget").isVisible())
+        self.assertGreaterEqual(self.button("captureUndoForget").height(), 48)
+        self.click("captureUndoForget")
+        self.assertEqual(self.panel.property("selectedPath"), IMAGE["path"])
+        self.assertEqual(self.button("captureSelectedName").property("text"), IMAGE["file"])
+        self.assertFalse(self.button("captureUndoForget").isVisible())
+        self.assertTrue(self.panel.property("historyExpanded"))
+        self.click("captureForgetSelected")
+        self.click("captureDismissUndo")
+        self.assertFalse(self.button("captureUndoForget").isVisible())
+        self.assertEqual(variant(self.state.property("recentCaptures")), [])
+        self.assertEqual(self.worker.property("starts"), 1)
+        self.assertEqual(self.opener.property("starts"), 0)
+
     def test_history_shows_relative_time_from_the_shared_clock(self):
         clock = self.set_clock("new Date(2026, 11, 2, 12, 40, 0)")
         self.two_captures()
