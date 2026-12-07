@@ -1220,3 +1220,28 @@ DesktopEntries 읽기, 렌더링과 전체 셸 로딩 시간은 미측정이다.
 node --test tests/test_launcher_logic.js
 node tests/benchmark_launcher_catalog.js
 ```
+
+
+## 설정 스냅샷 복제의 일반 속성 빠른 경로
+
+일반 JSON 속성은 직접 대입하고 상속된 속성 이름과 충돌하는
+경우에만 기존 defineProperty 경로를 사용한다. __proto__,
+constructor, 상속 setter 및 열거/쓰기/설정 가능 속성 정의를
+기존과 동일하게 유지한다. 배열과 중첩 객체 복제 및 스냅샷
+독립성은 변경하지 않는다.
+
+실제 이전/변경 JS V8 비교에서 3,000개 무작위 중첩 객체의
+301,689개 재귀 값/속성 비교가 일치했다. 상속 setter 호출은 0회.
+기본 설정 및 할 일 100개와 사용자 테마 8개가 있는 합성 설정
+결과도 일치했다. 7회 교차 중앙값(ms, 복제 2,000회/정규화 500회):
+- 기본 설정 복제: 0.074 → 0.028 (2.64배)
+- 복합 설정 복제: 0.6835 → 0.2695 (2.54배)
+- 기본 설정 정규화: 0.052 → 0.048 (1.08배)
+- 복합 설정 정규화: 0.962 → 0.920 (1.05배)
+
+기존 및 신규 설정 테스트를 V8 Node API 어댑터에서 실행했다:
+PASS settings schema: 557 migration, validation, privacy, schedule, and preset assertions. 실제 Qt JS 엔진, 저장 I/O 및 셸 로딩 시간은 포함하지 않는다.
+
+```sh
+node tests/test_settings_schema.js
+```

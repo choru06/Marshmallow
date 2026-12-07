@@ -450,4 +450,27 @@ for (const length of [63, 64, 65, 1000]) {
     equal(schema.unique(input, ["moon-pearl", "future-theme"]), ["moon-pearl", "future-theme"]);
 }
 
+// Fast cloning keeps data descriptors and does not invoke inherited setters.
+const cloneFixture = JSON.parse('{"ordinary":{"nested":[1,{"__proto__":{"polluted":true}}]},"__proto__":{"own":true},"constructor":"value","toString":42,"_fixtureInheritedSetter":{"x":1}}');
+const clonePrototype = Object.getPrototypeOf(schema.clone({}));
+let inheritedCalls = 0;
+Object.defineProperty(clonePrototype, "_fixtureInheritedSetter", {
+    set() { inheritedCalls++; }, configurable: true
+});
+try {
+    const copied = schema.clone(cloneFixture);
+    equal(copied, cloneFixture);
+    equal(inheritedCalls, 0);
+    equal(Object.getPrototypeOf(copied) === clonePrototype, true);
+    for (const key of Object.keys(cloneFixture)) {
+        const descriptor = Object.getOwnPropertyDescriptor(copied, key);
+        equal([descriptor.enumerable, descriptor.writable, descriptor.configurable], [true, true, true]);
+    }
+    equal(Object.hasOwn(copied.ordinary.nested[1], "__proto__"), true);
+    copied.ordinary.nested[1].__proto__.polluted = false;
+    equal(cloneFixture.ordinary.nested[1].__proto__.polluted, true);
+} finally {
+    delete clonePrototype._fixtureInheritedSetter;
+}
+
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

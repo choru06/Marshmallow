@@ -44,10 +44,16 @@ function clone(value) {
     if (Array.isArray(value)) return value.map(clone);
     if (!isObject(value)) return value;
     var result = {};
-    Object.keys(value).forEach(function (key) {
-        // Define an own property even for JSON keys such as __proto__.
-        Object.defineProperty(result, key, {value: clone(value[key]), enumerable: true, writable: true, configurable: true});
-    });
+    for (const key of Object.keys(value)) {
+        const copied = clone(value[key]);
+        // Normal JSON keys need no property descriptor. Inherited names
+        // (including __proto__ and any inherited setter) must remain own
+        // data properties, exactly as in the descriptor-only path.
+        if (key in result)
+            Object.defineProperty(result, key, {value: copied, enumerable: true, writable: true, configurable: true});
+        else
+            result[key] = copied;
+    }
     return result;
 }
 function sameValue(a, b) {
