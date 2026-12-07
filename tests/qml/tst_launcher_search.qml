@@ -438,6 +438,9 @@ Item {
             tryVerify(()=>toggle.visible && toggle.enabled && toggle.width>=48 && toggle.height>=48);
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
+            verify(toggle.activeFocus, "quick action must have keyboard focus");
+            verify(launcher.scopedRows.length === 2, "search results must still exist");
+            verify(launcher.scopedActionRow !== null, "Return must expand the first row");
             compare(launcher.scopedActionRow.path,a.path);
             const copy=findChild(launcher,"launcherScoped_copy_0");
             copy.forceActiveFocus(Qt.TabFocusReason);

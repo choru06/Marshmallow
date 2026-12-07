@@ -23,6 +23,11 @@ function current(request, generation, query, roots, page, composing) {
         && request.roots.every((root, index) => root === roots[index]);
 }
 
+// QML delegates can receive a copy of a QVariantMap in their model data.
+function sameTarget(a, b) {
+    return !!a && !!b && a.root === b.root && a.path === b.path && a.kind === b.kind;
+}
+
 function currentTarget(row, rows, roots) {
     return !!row && rows.includes(row) && roots.includes(row.root);
 }

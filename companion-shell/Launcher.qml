@@ -640,19 +640,24 @@ ColumnLayout {
         return row && row.kind === "file"
             ? FileView.previewKind({name:row.path.split("/").pop(),canOpen:true}) : "";
     }
-    function toggleScopedActions(row,generation,query) {
+    function scopedRowFor(result) {
+        return scopedRows.find(row => Scoped.sameTarget(row, result));
+    }
+    function toggleScopedActions(result,generation,query) {
+        const row = scopedRowFor(result);
         if (!scopedSearching || generation !== scopedGeneration || query !== scopedQuery
                 || stateModel.page !== "apps" || search.inputMethodComposing
                 || !Scoped.currentTarget(row,scopedRows,scopedRoots)
                 || !Folders.validSearchResult(row,row.root)) return false;
-        const same = scopedActionRow === row;
+        const same = Scoped.sameTarget(scopedActionRow, row);
         closeScopedActions();
         if (!same) scopedActionRow = row;
         return true;
     }
-    function runScopedQuick(kind,row,epoch) {
+    function runScopedQuick(kind,result,epoch) {
+        const row = scopedRowFor(result);
         if (scopedBusy || !scopedSearching || stateModel.page !== "apps" || search.inputMethodComposing
-                || !Scoped.actionCurrent(row,epoch,scopedActionRow,scopedActionEpoch,scopedRows,scopedRoots)
+                || !Scoped.actionCurrent(row,epoch,scopedRowFor(scopedActionRow),scopedActionEpoch,scopedRows,scopedRoots)
                 || !Folders.validSearchResult(row,row.root)
                 || (kind !== "copy" && (kind !== "preview" || !scopedPreviewKind(row)))) return false;
         if (kind === "preview") {
@@ -726,12 +731,12 @@ ColumnLayout {
         property int actionEpoch: -1
         onFinished: result => {
             const ticket = requestTicket;
-            const row = targetRow;
+            const row = kind === "copy" || kind === "preview" ? library.scopedRowFor(targetRow) : targetRow;
             requestTicket = null;
             targetRow = null;
             if (!library.scopedCurrent(ticket)) return;
             if (kind === "copy" || kind === "preview") {
-                if (!Scoped.actionCurrent(row,actionEpoch,library.scopedActionRow,library.scopedActionEpoch,
+                if (!Scoped.actionCurrent(row,actionEpoch,library.scopedRowFor(library.scopedActionRow),library.scopedActionEpoch,
                         library.scopedRows,library.scopedRoots)
                         || !Folders.validSearchResult(row,row.root)) return;
                 if (!result.ok || !result.value) {
@@ -1664,7 +1669,7 @@ ColumnLayout {
                     required property int index
                     property alias primary: actionRow
                     readonly property var scopedRow: modelData.scopedRow ?? null
-                    readonly property bool expanded: !!scopedRow && library.scopedActionRow === scopedRow
+                    readonly property bool expanded: Scoped.sameTarget(library.scopedActionRow, scopedRow)
                     Layout.fillWidth: true
                     spacing: 4
                     function revealControl(control) {
@@ -1707,8 +1712,7 @@ ColumnLayout {
                             onClicked: {
                                 const target = pressedAction === undefined ? actionItem.modelData : pressedAction;
                                 pressedAction = undefined;
-                                if (target === actionItem.modelData)
-                                    library.toggleScopedActions(target.scopedRow,target.scopedGeneration,target.scopedQuery);
+                                library.toggleScopedActions(target.scopedRow,target.scopedGeneration,target.scopedQuery);
                             }
                             Keys.onLeftPressed: actionRow.forceActiveFocus(Qt.TabFocusReason)
                             Keys.onEscapePressed: event => {
