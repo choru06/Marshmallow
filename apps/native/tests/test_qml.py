@@ -80,6 +80,94 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_live_refresh_preserves_exact_selection_and_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            chosen = path / "b.txt"
+            chosen.write_text("original")
+            self.load("files", files_home=path)
+            self.window.resize(640, 760)
+
+            def wait_until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            wait_until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("fileEntry0")
+            self.assertEqual(self.window.property("selectedPath"), str(chosen))
+            (path / "a.txt").write_text("new")
+            wait_until(lambda: len(self.host.rows) == 2)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+            self.assertEqual(self.item("filesListing").property("currentIndex"), 1)
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host.canBack)
+
+            self.click("filesPreview")
+            (path / "c.txt").write_text("while preview is open")
+            QTest.qWait(700)
+            self.assertEqual(len(self.host.rows), 2)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            wait_until(lambda: len(self.host.rows) == 3)
+            wait_until(lambda: self.window.property("selectedPath") == str(chosen))
+
+            replacement = path / "replacement.tmp"
+            replacement.write_text("replacement")
+            replacement.replace(chosen)
+            wait_until(lambda: next(row["size"] for row in self.host.rows if row["name"] == "b.txt") == 11)
+            wait_until(lambda: self.item("filesListing").property("currentIndex") == -1)
+            self.assertFalse(self.host.canBack)
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_live_refresh_defers_file_confirmations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chosen = root / "b.txt"
+            chosen.write_text("original")
+            self.load("files", files_home=root)
+            self.window.resize(640, 760)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.click("fileEntry0")
+            QTest.keyClick(self.window, Qt.Key.Key_F2)
+            until(lambda: self.window.property("automaticRefreshBlocked"))
+            token = self.host.mutationToken
+            (root / "a.txt").write_text("external")
+            QTest.qWait(800)
+            self.assertEqual(len(self.host.rows), 1)
+            self.assertEqual(self.host.mutationToken, token)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            until(lambda: len(self.host.rows) == 2)
+            until(lambda: self.window.property("selectedPath") == str(chosen))
+            self.assertNotEqual(self.host.mutationToken, token)
+
+            dest = root / "target"
+            dest.mkdir()
+            until(lambda: len(self.host.rows) == 3)
+            self.assertTrue(self.host.cutEntry(str(chosen)))
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.click("filesActionTools")
+            self.click("filesPasteFile")
+            until(lambda: self.window.property("automaticRefreshBlocked"))
+            (dest / "other.txt").write_text("external")
+            QTest.qWait(800)
+            self.assertEqual(self.host.rows, [])
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            until(lambda: len(self.host.rows) == 1)
+            self.assertTrue(chosen.exists())
+            self.assertFalse((dest / chosen.name).exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_cut_move_confirmation_and_progress(self):
         from unittest.mock import patch
         from apps.native.files_copy import CopyCancelled
