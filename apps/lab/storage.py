@@ -12,7 +12,6 @@ import tempfile
 
 from .catalog import xdg_path
 from .file_io import read_regular
-from .icon_renderer import validate_rendered_svg
 
 
 class LabError(ValueError):
@@ -156,6 +155,8 @@ class Store:
             content = read_regular(path, 4 * 1024 * 1024)
             if digest(content) != record.get("sha256"):
                 return ""
+            # Import the SVG parser only for a saved, hash-matching icon.
+            from .icon_renderer import validate_rendered_svg
             validate_rendered_svg(content)
             return path.as_uri()
         except (OSError, ValueError):

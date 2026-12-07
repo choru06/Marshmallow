@@ -10,9 +10,7 @@ import time
 
 from . import catalog
 from .file_io import read_regular
-from .icon_renderer import IconError, load_icon, render_icon, validate_rendered_svg
 from .storage import LabError, Store, atomic_write, checked_path, digest, json_bytes, private_dir
-from .theme_adapter import build_launch_plan, profile_support, recommend_engine, validate_profile
 
 STYLES = (("badge", "원래 로고"), ("engraved", "단색 각인"), ("monogram", "이니셜"))
 PROFILE_FIELDS = {"engine", "flavour", "appearance", "accent", "radius"}
@@ -29,6 +27,8 @@ CUSTOM_UI = {"blender", "firefox", "chromium", "google-chrome", "code", "codium"
 
 
 def normalize_profile(value):
+    from .theme_adapter import validate_profile
+
     if not isinstance(value, dict) or set(value) - PROFILE_FIELDS:
         raise LabError("invalid-profile", "앱 외형 설정의 항목을 확인해 주세요.")
     engine = value.get("engine", "qt")
@@ -82,6 +82,8 @@ class Manager:
         return entry
 
     def support(self, entry):
+        from .theme_adapter import profile_support, recommend_engine
+
         identity = entry["id"].lower()
         short = identity.rsplit(".", 1)[-1]
         if identity in CUSTOM_UI or short in CUSTOM_UI:
@@ -189,6 +191,8 @@ class Manager:
         raise LabError("invalid-request", "지원하지 않는 실험실 작업입니다.")
 
     def preview_icons(self, entry, profile, dark):
+        from .icon_renderer import IconError, load_icon, render_icon
+
         palette = palette_for(profile, dark)
         source, source_error = None, "이 앱의 원래 아이콘을 찾지 못했습니다. 이니셜을 사용할 수 있습니다."
         path = catalog.icon_file(entry, self.icons)
@@ -251,6 +255,8 @@ class Manager:
             pass
 
     def apply_icon(self, entry, token):
+        from .icon_renderer import validate_rendered_svg
+
         target = self.store.icon_path(token)
         folder = checked_path(self.store.cache / "previews")
         manifest, source = folder / (token + ".json"), folder / (token + ".svg")
@@ -275,6 +281,8 @@ class Manager:
         return self.detail(entry, state, "마시멜로 앱 서랍·독·창 목록에 아이콘을 적용했습니다.")
 
     def launch(self, entry, profile, dark):
+        from .theme_adapter import build_launch_plan
+
         if profile["engine"] == "original":
             gio = shutil.which("gio", path=self.env.get("PATH", os.defpath))
             if not gio:

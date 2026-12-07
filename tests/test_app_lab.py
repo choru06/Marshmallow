@@ -42,6 +42,19 @@ class AppLabTests(unittest.TestCase):
         self.launched = []
         self.manager = self.fresh()
 
+    def test_empty_startup_overrides_do_not_import_rendering_or_theme_engines(self):
+        # A fresh process is required: other tests intentionally import these modules.
+        source = (
+            "import sys; from apps.lab.manager import Manager; "
+            "assert Manager().dispatch({'op': 'overrides'}) == "
+            "{'ok': True, 'icons': {}, 'profiles': {}}; "
+            "assert 'apps.lab.icon_renderer' not in sys.modules; "
+            "assert 'apps.lab.theme_adapter' not in sys.modules"
+        )
+        result = subprocess.run([sys.executable, "-B", "-c", source], cwd=ROOT,
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def write_entry(self, name, body, *, system=False):
         directory = self.root / ("system" if system else "share") / "applications"
         path = directory / (name + ".desktop")

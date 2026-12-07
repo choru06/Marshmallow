@@ -233,6 +233,14 @@ function recoverNameForms(index, query, category) {
 // for application names only, not settings suggestions or shell commands.
 function ranked(index, text, category, recover = true) {
     const query = normalized(text);
+    // Browsing needs neither query recovery nor ten ranking buckets.
+    if (!query) {
+        const rows = [];
+        for (const record of index)
+            if (!category || record.categories.includes(category))
+                rows.push({entry: record.entry, tier: 3});
+        return rows;
+    }
     const words = query.split(/\s+/).filter(Boolean);
     const initialsQuery = isInitialsQuery(query) ? query.replace(/\s+/g, "") : "";
     const keys = query && !initialsQuery ? keyboardText(text) : "";
@@ -282,8 +290,11 @@ function ranked(index, text, category, recover = true) {
 // creates a new ranker, so removed or renamed apps cannot survive a refresh.
 // Results are read-only, like the index itself.
 function createRanker(index) {
-    const recent = new Map();
+    const searches = new Map(), browsing = new Map();
     return function(text, category) {
+        // Typing many queries must not evict the frequently reopened drawer.
+        // Both independent LRUs remain bounded (including unknown categories).
+        const recent = String(text || "") === "" ? browsing : searches;
         const key = JSON.stringify([String(text || ""), String(category || "")]);
         if (recent.has(key)) {
             const result = recent.get(key);
@@ -295,6 +306,36 @@ function createRanker(index) {
         recent.set(key, result);
         if (recent.size > 16) recent.delete(recent.keys().next().value);
         return result;
+    };
+}
+
+// Owned by the catalog singleton, never by a transient drawer. The index is
+// immutable for this generation; a catalog change creates a fresh accessor.
+function createCatalogAccess(index) {
+    let byId = null;
+    const projections = new Map();
+    return {
+        recentEntries(ids) {
+            if (!ids.length) return [];
+            if (byId === null) {
+                byId = Object.create(null);
+                for (const record of index) byId[record.entry.id] = record.entry;
+            }
+            return ids.map(id => byId[id]).filter(Boolean);
+        },
+        entriesFor(ranking) {
+            if (!ranking.length) return [];
+            if (projections.has(ranking)) {
+                const entries = projections.get(ranking);
+                projections.delete(ranking);
+                projections.set(ranking, entries);
+                return entries;
+            }
+            const entries = ranking.map(result => result.entry);
+            projections.set(ranking, entries);
+            if (projections.size > 16) projections.delete(projections.keys().next().value);
+            return entries;
+        }
     };
 }
 

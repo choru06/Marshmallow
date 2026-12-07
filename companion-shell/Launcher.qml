@@ -194,7 +194,7 @@ ColumnLayout {
     readonly property bool navigationSearching: settingsSearching || fileSearching || recentSearching || windowSearching
     onRecentQueryChanged: if (motionReady) resetRecentSearch()
     readonly property var ranking: navigationSearching ? [] : Catalog.LauncherCatalog.ranker(search.text, searching ? "" : category)
-    readonly property var entries: ranking.map(result => result.entry)
+    readonly property var entries: Catalog.LauncherCatalog.access.entriesFor(ranking)
     // The best app is named exactly or by its beginning ("li" → LibreOffice).
     readonly property bool strongApp: searching && ranking.length > 0 && ranking[0].tier <= 1
     readonly property string categoryName: (categories.find(option => option[0] === category) || categories[0])[1]
@@ -299,12 +299,8 @@ ColumnLayout {
         search.forceActiveFocus(Qt.TabFocusReason);
         return accepted !== false;
     }
-    readonly property var recents: {
-        if (!recentRecording) return [];
-        const lookup = Object.create(null);
-        for (const record of searchIndex) lookup[record.entry.id] = record.entry;
-        return library.recentIds.map(id => lookup[id]).filter(Boolean);
-    }
+    readonly property var recents: recentRecording
+        ? Catalog.LauncherCatalog.access.recentEntries(library.recentIds) : []
     // Recents and pins are edited from the newest requested list (Config's
     // editingOptions), so two quick launches or pins never drop the first one.
     function savedList(key) {

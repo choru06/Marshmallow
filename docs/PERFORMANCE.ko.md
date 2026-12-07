@@ -535,3 +535,25 @@ python3 -B tests/test_shell_latency.py
 출력 MM-COMPARISON은 양쪽 revision과 전체 raw 보고서를 보관한다.
 이 환경에는 qs/kwin_wayland가 없으며 github.com 직접 checkout은 DNS
 오류로 불가하여 실제 측정값은 확보하지 못했다. 전체 100배 목표는 미검증이다.
+
+
+## 앱 보관함 재개방 및 선택적 Python 모듈 로딩
+
+앱 카탈로그 세대마다 최근 앱 ID 인덱스를 필요할 때 한 번만 만들고,
+랭킹 배열의 표시용 앱 목록을 최대 16개까지 재사용한다. 앱 설치·삭제·이름 변경 시
+카탈로그와 함께 폐기한다. 검색어 LRU와 빈 검색(카테고리 탐색) LRU는 각각 16개로
+분리하여 연속 검색이 기본 앱 목록을 밀어내지 않게 한다. 빈 검색의 기존 알파벳
+순서, 카테고리 및 tier 3을 보존한다. 최근 앱 기록을 끄면 조회하지 않는다.
+실험실의 시작 시 overrides 조회는 저장된 아이콘/프로필이 없으면 SVG 렌더러 및
+테마 어댑터를 import하지 않는다. 저장된 파일의 해시·SVG 검증과 프로필 검증은 유지한다.
+
+```sh
+node --test tests/test_launcher_logic.js
+node tests/benchmark_launcher_reopen.js
+python3 -B tests/test_app_lab.py
+python3 -B tests/shell_components.py --require-runtime --suite launcher --suite launcher_search --suite app_icon_refresh
+````
+
+벤치마크는 5,000개 앱, 최근 앱 8개, 캐시 적중 재개방 모델 준비 비용만 비교한다.
+새 카탈로그 생성, Qt 객체 생성, 이미지 I/O, 첫 페인트 및 Wayland 시작은 포함하지 않는다.
+전체 로딩 100배 목표는 실제 동일 조건 비교 및 실기기 확인 전에는 달성으로 판정하지 않는다.

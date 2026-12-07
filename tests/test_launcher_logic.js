@@ -673,3 +673,41 @@ test('Korean typo recovery ranks a whole name before a word and remains bounded'
     const metadataOnly = logic.buildIndex([{id:'other',name:'Other',keywords:['블렌더']}]);
     assert.deepEqual(ids(logic.matches(metadataOnly,'블랜더','')),[]);
 });
+
+
+test('catalog access reuses projections and resolves recents without rescanning the index', () => {
+    const rows = logic.buildIndex([
+        {id: 'alpha', name: 'Alpha'}, {id: 'beta', name: 'Beta'},
+        {id: 'hidden', name: 'Hidden', noDisplay: true}, {id: '__proto__', name: 'Special'}
+    ]);
+    let scans = 0;
+    const index = { [Symbol.iterator]() { scans++; return rows[Symbol.iterator](); } };
+    const access = logic.createCatalogAccess(index);
+    assert.equal(access.recentEntries([]).length, 0);
+    assert.equal(scans, 0);
+    const selected = ['beta', 'missing', 'alpha', 'hidden', '__proto__'];
+    for (let i = 0; i < 100; i++)
+        assert.deepEqual(ids(access.recentEntries(selected)), ['beta', 'alpha', '__proto__']);
+    assert.equal(scans, 1);
+    const ranking = logic.ranked(rows, '', '');
+    const first = access.entriesFor(ranking);
+    assert.deepEqual(ids(first), ids(rows.map(row => row.entry)));
+    assert.equal(access.entriesFor(ranking), first);
+    for (let i = 0; i < 16; i++) access.entriesFor([{entry: {id: String(i)}, tier: 3}]);
+    assert.notEqual(access.entriesFor(ranking), first);
+    const fresh = logic.createCatalogAccess(logic.buildIndex([{id: 'beta', name: 'Renamed'}]));
+    assert.deepEqual(Array.from(fresh.recentEntries(selected), entry => entry.name), ['Renamed']);
+});
+
+test('search churn cannot evict the drawer browsing result; browsing is still bounded', () => {
+    const index = logic.buildIndex(applications);
+    const rank = logic.createRanker(index);
+    const all = rank('', '');
+    const network = rank('', 'Network');
+    for (let i = 0; i < 40; i++) rank('missing ' + i, '');
+    assert.equal(rank('', ''), all);
+    assert.equal(rank('', 'Network'), network);
+    assert.deepEqual(rank('  ', 'Network'), logic.ranked(index, '', 'Network'));
+    for (let i = 0; i < 16; i++) rank('', 'unknown-' + i);
+    assert.notEqual(rank('', ''), all);
+});
