@@ -2340,6 +2340,55 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(len(self.host.calculationHistory), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_history_actions_reflow_without_losing_focus(self):
+        self.load("calculator", appearance_settings={"textScale": 1.3})
+        self.window.resize(600, 700)
+        field = self.item("expression")
+        field.setProperty("text", "7+2")
+        self.host.evaluateCalculator()
+        QTest.qWait(80)
+        self.click("openCalculationHistory")
+        actions = self.item("historyActions0")
+        buttons = [self.item(name) for name in
+                   ("historyExpression0", "historyAnswer0", "historyCopy0")]
+        # Simulate wider translated labels/font metrics independently of the
+        # fonts installed in CI; the actual controls keep their hit targets.
+        for button, width in zip(buttons, (120, 150, 80)):
+            self.assertTrue(button.setProperty("implicitWidth", width))
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 3)
+        self.assertTrue(all(b.width() >= b.property("implicitWidth") for b in buttons))
+        buttons[2].forceActiveFocus()
+        self.window.resize(380, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 2)
+        self.assertTrue(buttons[2].hasActiveFocus())
+        self.assertAlmostEqual(buttons[0].y(), buttons[1].y(), delta=1)
+        self.assertGreaterEqual(buttons[2].y(), buttons[0].y() + buttons[0].height())
+        self.assertAlmostEqual(buttons[2].width(), actions.width(), delta=1)
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 1)
+        self.assertTrue(buttons[2].hasActiveFocus())
+        for i, button in enumerate(buttons):
+            self.assertGreaterEqual(button.width(), 48)
+            self.assertGreaterEqual(button.height(), 48)
+            self.assertGreaterEqual(button.width(), button.property("implicitWidth"))
+            self.assertLessEqual(button.x() + button.width(), actions.width() + 1)
+            if i:
+                self.assertGreaterEqual(button.y(), buttons[i-1].y() + buttons[i-1].height())
+        self.app.clipboard().setText("unchanged")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertEqual(self.app.clipboard().text(), "9")
+        self.assertEqual(field.property("text"), "7+2")
+        self.assertEqual(len(self.host.calculationHistory), 1)
+        self.window.resize(600, 700)
+        QTest.qWait(80)
+        self.assertEqual(actions.property("columns"), 3)
+        self.assertTrue(buttons[2].hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator(self):
         self.load("calculator")
         field = self.item("expression")

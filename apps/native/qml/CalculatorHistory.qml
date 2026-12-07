@@ -121,9 +121,18 @@ Dialog {
                                 text: "= " + CalculatorFormat.displayAnswer(entry.modelData.answer)
                                 wrapMode: Text.WrapAnywhere
                             }
-                            RowLayout {
+                            GridLayout {
+                                id: actions
+                                objectName: "historyActions" + entry.index
                                 Layout.fillWidth: true
-                                spacing: 8
+                                columnSpacing: 8
+                                rowSpacing: 8
+                                // Intrinsic label widths reflect font scale and translation.
+                                // Keep the same buttons (and focus) across reflows.
+                                columns: width >= useExpression.implicitWidth + useResult.implicitWidth
+                                                  + copyResultButton.implicitWidth + 2 * columnSpacing ? 3
+                                    : width >= Math.max(useExpression.implicitWidth + useResult.implicitWidth
+                                                       + columnSpacing, copyResultButton.implicitWidth) ? 2 : 1
                                 MallowButton {
                                     id: useExpression
                                     theme: history.theme
@@ -131,7 +140,7 @@ Dialog {
                                     text: qsTr("식 사용")
                                     Accessible.name: qsTr("%1 식 사용").arg(entry.modelData.expression)
                                     Layout.fillWidth: true
-                                    Layout.preferredWidth: 48
+                                    Layout.preferredWidth: implicitWidth
                                     onActiveFocusChanged: if (activeFocus) history.reveal(useExpression)
                                     onClicked: history.reuseRequested(entry.modelData.id, false)
                                 }
@@ -142,18 +151,19 @@ Dialog {
                                     text: qsTr("결과 사용")
                                     Accessible.name: qsTr("%1 결과 사용").arg(entry.modelData.answer)
                                     Layout.fillWidth: true
-                                    Layout.preferredWidth: 48
+                                    Layout.preferredWidth: implicitWidth
                                     onActiveFocusChanged: if (activeFocus) history.reveal(useResult)
                                     onClicked: history.reuseRequested(entry.modelData.id, true)
                                 }
                                 MallowButton {
                                     id: copyResultButton
+                                    Layout.columnSpan: actions.columns === 2 ? 2 : 1
                                     theme: history.theme
                                     objectName: "historyCopy" + entry.index
                                     text: qsTr("복사")
                                     Accessible.name: qsTr("%1 결과 복사").arg(entry.modelData.answer)
                                     Layout.fillWidth: true
-                                    Layout.preferredWidth: 48
+                                    Layout.preferredWidth: implicitWidth
                                     onActiveFocusChanged: if (activeFocus) history.reveal(copyResultButton)
                                     onClicked: {
                                         history.copyResult(entry.modelData.id)
