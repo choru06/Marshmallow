@@ -952,6 +952,28 @@ MallowWindow {
         onActivated: root.openBodySearch()
     }
 
+    Shortcut {
+        sequences: [StandardKey.FindNext]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(1)
+    }
+    Shortcut {
+        sequences: [StandardKey.FindPrevious]
+        enabled: !root.dialogOpen && root.selected && !root.previewOpen && root.bodySearchReady
+            && !replaceField.inputMethodComposing && pane.detailSelected && root.bodyMatches.length > 0
+        onActivated: root.stepBodyMatch(-1)
+    }
+    Shortcut {
+        sequences: [StandardKey.Replace]
+        enabled: !root.dialogOpen && root.selected && !root.noteTrashed && !root.composing
+            && !bodySearchField.inputMethodComposing && !replaceField.inputMethodComposing
+        onActivated: {
+            root.openBodySearch()
+            root.openReplace()
+        }
+    }
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 12
@@ -1338,7 +1360,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "previousBodyMatch"
                                 text: "↑"
-                                Accessible.name: qsTr("이전 검색 결과")
+                                Accessible.name: qsTr("이전 검색 결과 (Shift+F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(-1)
@@ -1347,7 +1369,7 @@ MallowWindow {
                                 theme: root.theme
                                 objectName: "nextBodyMatch"
                                 text: "↓"
-                                Accessible.name: qsTr("다음 검색 결과")
+                                Accessible.name: qsTr("다음 검색 결과 (F3)")
                                 enabled: root.bodySearchReady && root.bodyMatches.length > 0
                                 Layout.preferredWidth: 48
                                 onClicked: root.stepBodyMatch(1)
