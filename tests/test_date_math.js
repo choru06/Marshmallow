@@ -184,4 +184,17 @@ for (const text of ["12/02/2026", "02.12.2026", "2026.2.30", "2026-13-1", "2026.
 for (const [from, to, expected] of [["2024-02-28","2024-03-01","2일 후"],["2024-03-01","2024-02-28","2일 전"],["2026-12-31","2027-01-01","1일 후"],["2026-03-07","2026-03-09","2일 후"],["2026-10-31","2026-11-02","2일 후"],["2024-02-29","2024-02-29","오늘"],["0001-01-01","9999-12-31","3652058일 후"],["2025-02-29","2026-01-01",""],[null,"2026-01-01",""],["2026-01-01",null,""]])
     check(civilDate.relativeDayLabel(parse(from), parse(to)), expected, "relative calendar day " + from + " -> " + to);
 
+
+// ISO weeks start Monday; week 1 contains January 4. The week-year can
+// differ from the calendar year, including at the December/January boundary.
+for (const [date, expected] of [
+    ["0001-01-01", "0001-W01"], ["0099-12-31", "0099-W53"],
+    ["2015-12-31", "2015-W53"], ["2016-01-01", "2015-W53"],
+    ["2016-01-04", "2016-W01"], ["2018-12-31", "2019-W01"],
+    ["2021-01-03", "2020-W53"], ["2021-01-04", "2021-W01"],
+    ["2024-02-29", "2024-W09"], ["2026-12-31", "2026-W53"],
+    ["2027-01-03", "2026-W53"], ["2027-01-04", "2027-W01"],
+    ["9999-12-31", "9999-W52"], [null, ""], ["2025-02-29", ""]
+]) check(civilDate.isoWeekLabel(parse(date)), expected, "ISO week " + date);
+
 console.log(`Civil date arithmetic: ${count} assertions passed (TZ=${process.env.TZ || "system"}).`);

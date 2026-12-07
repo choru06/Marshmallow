@@ -336,6 +336,22 @@ Item {
             verify(calendar.moveMonth(-1, false));
             compareDate(calendar.selectedDate, 1, 0, 31);
         }
+        function test_calendar_iso_week_readout_across_year_and_week_start() {
+            calendar.select(new Date(2027, 0, 3, 12), true);
+            const label = findChild(calendar, "calendarIsoWeek");
+            verify(label.visible);
+            compare(label.text, "ISO 주차 · 2026-W53");
+            config.calendarWeekStart = "sunday";
+            compare(label.text, "ISO 주차 · 2026-W53");
+            tryVerify(() => selectedDay().activeFocus);
+            keyClick(Qt.Key_Right);
+            tryCompare(label, "text", "ISO 주차 · 2027-W01");
+            calendar.select(new Date(2018, 11, 31, 12), false);
+            compare(label.text, "ISO 주차 · 2019-W01");
+            calendar.showToday();
+            verify(!label.visible);
+        }
+
         function test_calendar_locale_and_week_start_override() {
             compare(calendar.firstWeekday, 1, "British locale starts Monday");
             compare(findChild(calendar, "calendarSelectedDate").text, Qt.locale("ko_KR").toString(new Date(2024, 1, 28, 12), Qt.locale("ko_KR").dateFormat(Locale.LongFormat)),
