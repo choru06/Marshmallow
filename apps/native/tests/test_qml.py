@@ -1094,6 +1094,127 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"original")
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_failed_operations_refresh_without_watcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"original")
+            dest = root / "target"
+            dest.mkdir()
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            def names():
+                return {row["name"] for row in self.host.rows}
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            # Do not let a watcher event hide a missing explicit reconciliation.
+            self.host.setAutoRefreshBlocked(True)
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.assertTrue(self.host.newTab())
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy and self.host.currentPath == str(dest))
+            self.assertEqual(names(), set())
+            old_token = self.host.mutationToken
+            target = dest / source.name
+            target.write_bytes(b"existing")
+            self.assertTrue(self.host.pasteEntry())
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name})
+            self.assertNotEqual(self.host.mutationToken, old_token)
+            self.assertIn("덮어쓰지", self.host.copyMessage)
+            self.assertEqual(self.host.copiedName, source.name)
+            self.assertEqual(target.read_bytes(), b"existing")
+            self.assertTrue(self.host.selectTab(0))
+            self.assertFalse(self.host.copyDestinationReady)
+            self.host.refreshFiles()
+            until(lambda: not self.host.busy and self.host.copyDestinationReady)
+            self.assertTrue(self.host.cutEntry(str(source)))
+            self.assertTrue(self.host.selectTab(1))
+            self.assertTrue(self.host.copyDestinationReady)
+            approval = self.host.prepareMove()
+            self.assertTrue(approval)
+            (dest / "external.txt").write_text("external")
+            self.assertTrue(self.host.confirmMove(approval))
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name, "external.txt"})
+            self.assertTrue(self.host.cutMode)
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertEqual(target.read_bytes(), b"existing")
+            token = self.host.mutationToken
+            (dest / "new").mkdir()
+            self.assertTrue(self.host.mutateEntry(token, "", "new"))
+            until(lambda: not self.host.busy)
+            self.assertEqual(names(), {source.name, "external.txt", "new"})
+            self.assertIn("덮어쓰지", self.host.mutationMessage)
+            self.assertNotEqual(self.host.mutationToken, token)
+            self.assertFalse(self.host.mutateEntry(token, "", "stale"))
+            self.assertFalse((dest / "stale").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
+    def test_files_cancel_and_failed_staging_cleanup_reconcile(self):
+        import errno
+        from unittest.mock import patch
+        from apps.native.files_copy import CopyCancelled
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "scene.blend"
+            source.write_bytes(b"original")
+            dest = root / "target"
+            dest.mkdir()
+            self.load("files", files_home=root)
+
+            def until(predicate):
+                for _ in range(250):
+                    if predicate():
+                        return
+                    QTest.qWait(20)
+                self.assertTrue(predicate(), self.warnings)
+
+            until(lambda: not self.host.busy and self.host.currentPath == tmp)
+            self.host.setAutoRefreshBlocked(True)
+            self.assertTrue(self.host.copyEntry(str(source)))
+            self.host.openDirectory(str(dest))
+            until(lambda: not self.host.busy)
+            self.host.filterFiles("", True)
+
+            def cancel(*args):
+                (dest / "external.txt").write_text("external")
+                raise CopyCancelled()
+
+            with patch("apps.native.files_copy._copy_payload", side_effect=cancel):
+                self.assertTrue(self.host.pasteEntry())
+                until(lambda: not self.host.busy)
+            self.assertIn("취소", self.host.copyMessage)
+            self.assertEqual([row["name"] for row in self.host.rows], ["external.txt"])
+            self.assertLess(self.host.copyPercent, 100)
+            real_rmdir = os.rmdir
+
+            def refuse_cleanup(path, **kwargs):
+                if str(path).startswith(".mallow-copy-") and kwargs.get("dir_fd") is not None:
+                    raise OSError(errno.EIO, "staging cleanup failed")
+                return real_rmdir(path, **kwargs)
+
+            with patch("apps.native.files_copy._copy_payload", side_effect=OSError(errno.ENOSPC, "full")), \
+                    patch("apps.native.files_copy.os.rmdir", side_effect=refuse_cleanup):
+                self.assertTrue(self.host.pasteEntry())
+                until(lambda: not self.host.busy)
+            stages = list(dest.glob(".mallow-copy-*"))
+            self.assertEqual(len(stages), 1)
+            self.assertEqual({row["name"] for row in self.host.rows}, {stages[0].name, "external.txt"})
+            self.assertIn("확인", self.host.copyMessage)
+            self.assertLess(self.host.copyPercent, 100)
+            self.assertFalse((dest / source.name).exists())
+            self.assertEqual(source.read_bytes(), b"original")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_navigation_search_grid_and_failed_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
