@@ -2374,6 +2374,54 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_button_checked_hover_and_keyboard_focus_are_distinct(self):
+        self.load("gallery", appearance_settings={"highContrast": True})
+        button = self.item("sampleNormalButton")
+        primary = self.item("samplePrimaryButton")
+        button.setProperty("checkable", True)
+        def border(control):
+            return control.property("background").property("border")
+
+        def verify_border(control, width, role):
+            face = control.property("background")
+            outline = border(control)
+            self.assertEqual(outline.property("width"), width)
+            if width:
+                color = outline.property("color").name()
+                self.assertEqual(color.upper(), self.host.theme[role].upper())
+                self.assertGreaterEqual(contrast(color, face.property("color").name()), 7)
+
+        field = self.item("sampleField")
+        field.forceActiveFocus()
+        self.assertFalse(button.property("checked"))
+        verify_border(button, 0, "accent")
+        # Use actual native keyboard activation, then move focus away.
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(button.property("checked"))
+        verify_border(button, 2, "accent")
+        field.forceActiveFocus()
+        verify_border(button, 1, "accent")
+        self.assertEqual(button.property("contentInk").name().upper(), self.host.theme["accent"].upper())
+        button.setProperty("enabled", False)
+        verify_border(button, 1, "muted")
+        self.assertTrue(button.property("checked"))
+        button.setProperty("enabled", True)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertFalse(button.property("checked"))
+        field.forceActiveFocus()
+        verify_border(button, 0, "accent")
+        # Primary actions previously had no hover paint at all.
+        point = primary.mapToScene(primary.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(50)
+        self.assertTrue(primary.property("hovered"))
+        verify_border(primary, 1, "onAccent")
+        primary.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        verify_border(primary, 2, "onAccent")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
