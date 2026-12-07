@@ -21,7 +21,7 @@ Item {
         const hadFocus = quietDuration.activeFocus || quietDuration.popup.visible;
         quietDuration.popup.close();
         if (hadFocus) Qt.callLater(() => {
-            if (page.timedQuietSelectable) return;
+            if (page.timedQuietSelectable || !page.visible) return;
             if (timedQuietButton.visible && timedQuietButton.enabled)
                 timedQuietButton.forceActiveFocus(Qt.TabFocusReason);
             else searchButton.forceActiveFocus(Qt.TabFocusReason);
@@ -272,7 +272,6 @@ Item {
                 enabled: visible
                 Layout.minimumWidth: 48
                 implicitWidth: Math.max(108, page.theme.typeScale.control * 4 + 48)
-                popupWidth: Math.min(page.width, Math.max(width, 156))
                 label: "방해 금지 시간"
                 model: Policy.temporaryQuietDurations.map(minutes => ({
                     id: minutes, label: minutes < 60 ? minutes + "분" : minutes / 60 + "시간"

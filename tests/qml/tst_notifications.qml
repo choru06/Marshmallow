@@ -152,7 +152,9 @@ Item {
                 tryVerify(() => duration.visible && duration.enabled && duration.width >= 48 && duration.height >= 48);
                 compare(duration.currentValue, 60);
                 duration.forceActiveFocus(Qt.TabFocusReason);
-                keyClick(Qt.Key_Home);
+                keyClick(Qt.Key_Up);
+                tryCompare(duration, "currentValue", 30);
+                keyClick(Qt.Key_Up);
                 tryCompare(duration, "currentValue", 15);
                 compare(liveCenter.temporaryQuietRemaining, 0);
                 toggle.forceActiveFocus(Qt.TabFocusReason);
