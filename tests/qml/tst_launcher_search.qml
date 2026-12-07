@@ -329,8 +329,12 @@ Item {
             verify(!action.enabled);
             verify(!launcher.forgetRecent(old));
             compare(colors.recentApps.join(","),"org.kde.kate,firefox,org.kde.dolphin");
+            colors.recentApps = old.ids.slice();
+            verify(!action.enabled, "a changed menu snapshot never becomes valid again");
+            colors.recentApps = ["org.kde.kate","firefox","org.kde.dolphin"];
             menu.close();
             tryCompare(menu,"opened",false);
+            tryVerify(() => findChild(launcher,"recentApp-1") !== null);
             launcher.openAppMenu(app("firefox"),findChild(launcher,"recentApp-1"),true);
             tryCompare(menu,"opened",true);
             action.forceActiveFocus(Qt.TabFocusReason);

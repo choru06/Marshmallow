@@ -202,6 +202,7 @@ ColumnLayout {
     property var menuEntry: null
     property var menuRecentTarget: null
     property bool menuFocusSearch: false
+    property bool menuRecentInvalidated: false
     property var menuSource: null
     property bool menuByKeyboard: false
     // A context menu anchored to the previous orientation must not cover a new tile.
@@ -252,6 +253,7 @@ ColumnLayout {
         menuRecentTarget = recentRecording && recentIds.includes(entry.id)
             ? {id:entry.id, ids:recentIds.slice()} : null;
         menuFocusSearch = false;
+        menuRecentInvalidated = false;
         menuSource = source;
         menuByKeyboard = keyboard === true;
         const point = source.mapToItem(library, source.width / 2, source.height);
@@ -284,10 +286,20 @@ ColumnLayout {
         && theme.settingsLoaded !== false && theme.savingSettings !== true
     property var recentClearTarget: null
     property bool recentDisableRequested: false
-    onRecentIdsChanged: if (recentClearTarget && !Logic.sameRecentApps(recentClearTarget,recentIds))
-        recentConfirm.cancelConfirmation()
-    onRecentRecordingChanged: if (recentClearTarget) recentConfirm.cancelConfirmation()
-    onRecentHistoryWritableChanged: if (!recentHistoryWritable && recentClearTarget) recentConfirm.cancelConfirmation()
+    onRecentIdsChanged: {
+        if (recentClearTarget && !Logic.sameRecentApps(recentClearTarget,recentIds))
+            recentConfirm.cancelConfirmation();
+        if (menuRecentTarget && !Logic.sameRecentApps(menuRecentTarget.ids,recentIds))
+            menuRecentInvalidated = true;
+    }
+    onRecentRecordingChanged: {
+        if (recentClearTarget) recentConfirm.cancelConfirmation();
+        if (menuRecentTarget) menuRecentInvalidated = true;
+    }
+    onRecentHistoryWritableChanged: {
+        if (!recentHistoryWritable && recentClearTarget) recentConfirm.cancelConfirmation();
+        if (!recentHistoryWritable && menuRecentTarget) menuRecentInvalidated = true;
+    }
     onBrowsingChanged: if (!browsing && recentClearTarget) recentConfirm.cancelConfirmation()
     function requestRecentClear(disable, source) {
         if (!recentHistoryWritable || !recentRecording || (!disable && !recentIds.length)) return;
@@ -305,7 +317,7 @@ ColumnLayout {
         return accepted !== false;
     }
     readonly property bool canForgetRecent: recentHistoryWritable && recentRecording
-        && !!menuRecentTarget && !!menuEntry && menuRecentTarget.id === menuEntry.id
+        && !menuRecentInvalidated && !!menuRecentTarget && !!menuEntry && menuRecentTarget.id === menuEntry.id
         && Logic.forgetRecentApp(recentIds, menuRecentTarget.ids, menuRecentTarget.id) !== recentIds
     function forgetRecent(target) {
         if (!recentHistoryWritable || !recentRecording || !target) return false;
@@ -1083,6 +1095,7 @@ ColumnLayout {
             library.menuSource = null;
             library.menuRecentTarget = null;
             library.menuFocusSearch = false;
+            library.menuRecentInvalidated = false;
         }
         AppMenuItem {
             enabled: false
