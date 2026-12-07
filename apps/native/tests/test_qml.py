@@ -661,6 +661,80 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_files_preview_image_metadata_original_and_decoded(self):
+        from PySide6.QtGui import QImage, QColor
+        from base64 import b64decode
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            source = path / "a-texture.png"
+            image = QImage(2048, 1024, QImage.Format.Format_RGBA8888)
+            image.fill(QColor(32, 96, 192, 128))
+            self.assertTrue(image.save(str(source)))
+            original = source.read_bytes()
+            jpeg = path / "b-photo.jpg"
+            photo = QImage(600, 400, QImage.Format.Format_RGB32)
+            photo.fill(QColor(32, 96, 192))
+            self.assertTrue(photo.save(str(jpeg)))
+            (path / "c.txt").write_text("plain text", encoding="utf-8")
+            self.load("files", files_home=path)
+            self.window.resize(640, 900)
+
+            def settled():
+                for _ in range(150):
+                    if not self.host.busy and not self.host.previewBusy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                self.assertFalse(self.host.previewBusy)
+                QTest.qWait(50)
+
+            settled()
+            self.click("fileEntry0")
+            self.click("filesPreview")
+            settled()
+            info = self.host.preview["imageInfo"]
+            self.assertEqual((self.host.preview["width"], self.host.preview["height"]), (2048, 1024))
+            self.assertEqual((info["previewWidth"], info["previewHeight"]), (1024, 512))
+            self.assertEqual(info["fileBytes"], len(original))
+            self.assertEqual(info["format"], "PNG")
+            self.assertEqual(info["aspectRatio"], "2:1")
+            self.assertTrue(info["previewHasAlpha"])
+            self.assertTrue(info["powerOfTwo"])
+            decoded = QImage.fromData(b64decode(self.host.preview["source"].split(",", 1)[1]))
+            self.assertEqual((decoded.width(), decoded.height()), (info["previewWidth"], info["previewHeight"]))
+            label = self.item("filesPreviewStatus")
+            for part in ("2048", "1024", "512", "PNG", "2:1", info["fileSizeLabel"], str(len(original))):
+                self.assertIn(part, label.property("text"))
+            self.click("filesPreviewZoomIn")
+            self.click("filesPreviewChannelMode")
+            settled()
+            self.assertEqual(self.host.preview["imageInfo"], info)
+            self.window.resize(320, 700)
+            QTest.qWait(80)
+            self.assertGreaterEqual(self.item("filesPreviewViewport").height(), 48)
+            self.assertGreaterEqual(self.item("filesPreviewChannelMode").width(), 48)
+            self.assertEqual(source.read_bytes(), original)
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            settled()
+            self.click("fileEntry1")
+            self.click("filesPreview")
+            settled()
+            info = self.host.preview["imageInfo"]
+            self.assertEqual(info["format"], "JPEG")
+            self.assertEqual(info["aspectRatio"], "3:2")
+            self.assertFalse(info["previewHasAlpha"])
+            self.assertFalse(info["powerOfTwo"])
+            self.assertEqual(info["fileBytes"], jpeg.stat().st_size)
+            self.assertNotIn("2048", label.property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Escape)
+            settled()
+            self.click("fileEntry2")
+            self.click("filesPreview")
+            settled()
+            self.assertNotIn("imageInfo", self.host.preview)
+            self.assertNotIn("PNG", label.property("text"))
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_open_explicit_local_url_and_stale_target(self):
         from unittest.mock import patch
         from threading import Event
