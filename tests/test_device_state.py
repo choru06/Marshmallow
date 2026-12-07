@@ -141,6 +141,17 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_snapshot_normalization_preserves_detached_nested_values(self):
+        self.initialize()
+        result = self.engine.evaluate("""(function () {
+            const snapshot = {wifi: {enabled: true, name: "detached"}};
+            deviceStateUnderTest.accept(snapshot, false);
+            snapshot.wifi.name = "mutated";
+            return deviceStateUnderTest.value.wifi.name;
+        })()""")
+        self.assertFalse(result.isError(), result.toString())
+        self.assertEqual(result.toString(), "detached")
+
     def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
         self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")

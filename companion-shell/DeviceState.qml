@@ -164,7 +164,9 @@ Scope {
         return result;
     }
     function validSnapshot(snapshot, full) {
-        snapshot = plainSnapshot(snapshot);
+        return validSnapshotPlain(plainSnapshot(snapshot), full);
+    }
+    function validSnapshotPlain(snapshot, full) {
         if (!object(snapshot)) return false;
         const required = full ? ["wifi", "dnd", "bluetooth", "notifier", "brightness", "sound"] : ["wifi", "dnd"];
         const owns = key => Object.prototype.hasOwnProperty.call(snapshot, key);
@@ -175,14 +177,18 @@ Scope {
             Object.prototype.hasOwnProperty.call(snapshotFields, key) && snapshotFields[key](snapshot[key]));
     }
     function validPartial(snapshot) {
-        snapshot = plainSnapshot(snapshot);
+        return validPartialPlain(plainSnapshot(snapshot));
+    }
+    function validPartialPlain(snapshot) {
         if (!object(snapshot)) return false;
         const keys = Object.keys(snapshot);
         return keys.length > 0 && keys.every(key => Object.prototype.hasOwnProperty.call(snapshotFields, key)
             && snapshotFields[key](snapshot[key]));
     }
     function accept(snapshot, full) {
-        snapshot = plainSnapshot(snapshot);
+        return acceptPlain(plainSnapshot(snapshot), full);
+    }
+    function acceptPlain(snapshot, full) {
         const next = Object.assign({}, full ? {} : value || {});
         // Keep forward compatibility without copying unexpected helper keys
         // (including __proto__) into the shared state.
@@ -230,10 +236,9 @@ Scope {
     function finishRead(ticket, result) {
         if (activeRead !== ticket || ticket === 0) return;
         if (reader.generation === revision && !mutationBusy) {
-            if (object(result) && result.ok === true
-                    && validSnapshot(result.value, reader.full)) {
-                const snapshot = result.value;
-                accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
+            const snapshot = object(result) && result.ok === true ? plainSnapshot(result.value) : null;
+            if (validSnapshotPlain(snapshot, reader.full)) {
+                acceptPlain(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
                 stale = false;
                 message = "";
             } else failed();
@@ -272,9 +277,9 @@ Scope {
         const snapshot = answered ? plainSnapshot(result.value) : null;
         // A native completion cannot replace another service or consume a
         // queued full refresh. Reject the entire result on unexpected fields.
-        if (validPartial(snapshot) && Object.keys(snapshot).every(key => scopedFields[scope].includes(key))) {
+        if (validPartialPlain(snapshot) && Object.keys(snapshot).every(key => scopedFields[scope].includes(key))) {
             if (value === null) { pending = true; pendingFull = true; }
-            accept(snapshot, false);
+            acceptPlain(snapshot, false);
             if (!result.ok && typeof result.message === "string") message = result.message;
             else if (!stale) message = "";
         } else {
@@ -302,18 +307,19 @@ Scope {
         if (!token) return;
         if (token !== mutationToken) { finishScopedMutation(token, result); return; }
         const answered = object(result) && typeof result.ok === "boolean";
-        if (answered && result.ok && validSnapshot(result.value, true)) {
-            accept(result.value, true);
+        const snapshot = answered ? plainSnapshot(result.value) : null;
+        if (answered && result.ok && validSnapshotPlain(snapshot, true)) {
+            acceptPlain(snapshot, true);
             stale = false;
             message = "";
             pending = false;
             pendingFull = false;
-        } else if (answered && validPartial(result.value)) {
+        } else if (answered && validPartialPlain(snapshot)) {
             if (value === null) {
                 pending = true;
                 pendingFull = true;
             }
-            accept(result.value, false);
+            acceptPlain(snapshot, false);
             if (!result.ok && typeof result.message === "string") message = result.message;
             else if (!stale) message = "";
         } else {
