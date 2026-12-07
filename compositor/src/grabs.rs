@@ -224,6 +224,34 @@ impl PointerGrab<State> for MoveGrab {
     forward_pointer_grab_methods!();
 }
 
+/// Dedicated compositor-owned boundary resize. No client receives the
+/// consumed button or pointer motion during the grab.
+struct ViewportBoundaryGrab {
+    start: PointerGrabStartData<State>,
+    drag: crate::shell::ViewportBoundaryDrag,
+    canceled: bool,
+}
+
+impl PointerGrab<State> for ViewportBoundaryGrab {
+    fn motion(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
+        handle.motion(state, None, event);
+        if !self.canceled {
+            self.canceled = !state.update_viewport_boundary_drag(&mut self.drag, event.location.x - self.start.location.x);
+        }
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if handle.current_pressed().is_empty() {
+            handle.unset_grab(self, state, event.serial, event.time, true);
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+    fn unset(&mut self, _state: &mut State) {}
+    forward_pointer_grab_methods!();
+}
+
 /// Per-surface resize progress, so the final commit can fix the origin when
 /// resizing from the top or left edge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -320,6 +348,13 @@ pub(crate) fn clear_resize_tracking(window: &Window) {
 }
 
 impl State {
+    pub(crate) fn start_viewport_boundary_resize(&mut self, seat: &Seat<State>, window: &Window, start: PointerGrabStartData<State>, serial: Serial) -> bool {
+        let Some(pointer) = seat.get_pointer() else { return false; };
+        let Some(drag) = self.viewport_boundary_drag(window, start.location) else { return false; };
+        pointer.set_grab(self, ViewportBoundaryGrab { start, drag, canceled: false }, serial, Focus::Clear);
+        true
+    }
+
     pub fn start_move(
         &mut self,
         seat: &Seat<State>,

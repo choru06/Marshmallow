@@ -671,6 +671,94 @@ pub fn viewport_width_change(
     Some((next, plan))
 }
 
+/// An internal boundary between two adjacent visible viewport cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportBoundary {
+    pub left: usize,
+    pub right: usize,
+    pub x: i32,
+}
+
+/// Select a boundary belonging to the hit window, never an exterior edge.
+/// The caller must first respect layer and surface hit-testing.
+pub fn viewport_boundary(usable: Rectangle<i32, Logical>, sides: &[SnapSide], hit: usize, point: Point<f64, Logical>) -> Option<ViewportBoundary> {
+    let SnapSide::Viewport(cell) = *sides.get(hit)? else { return None; };
+    if cell.offscreen() || !ViewportClip::for_side_at_offset(usable, Some(sides[hit]), 0).allows_point(point) {
+        return None;
+    }
+    let mut nearest = None;
+    for left in [hit.checked_sub(1), Some(hit)].into_iter().flatten() {
+        let right = left.checked_add(1)?;
+        let Some(&SnapSide::Viewport(a)) = sides.get(left) else { continue; };
+        let Some(&SnapSide::Viewport(b)) = sides.get(right) else { continue; };
+        if a.offscreen() || b.offscreen() || a.cell.columns != b.cell.columns
+            || a.cell.column.checked_add(1) != Some(b.cell.column) { continue; }
+        let rect = snap_rect(usable, sides[right], SizeLimits::default())?;
+        let distance = (point.x - f64::from(rect.loc.x)).abs();
+        if distance <= 24.0 && nearest.as_ref().map_or(true, |(_, best)| distance < *best) {
+            nearest = Some((ViewportBoundary { left, right, x: rect.loc.x }, distance));
+        }
+    }
+    nearest.map(|(boundary, _)| boundary)
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewportBoundaryChoice {
+    pub x: i32,
+    pub weights: [u8; 2],
+    pub sides: Vec<SnapSide>,
+}
+
+/// Precompute all valid pairs for a drag, keeping the sum of the two
+/// weights constant. No third tile can change its allocated rectangle.
+pub fn viewport_boundary_choices(usable: Rectangle<i32, Logical>, limits: &[SizeLimits], weights: &[u8], sides: &[SnapSide], boundary: ViewportBoundary) -> Option<Vec<ViewportBoundaryChoice>> {
+    if sides.len() != limits.len() || sides.len() != weights.len() || sides.len() > MAX_AUTO_WINDOWS
+        || boundary.left.checked_add(1) != Some(boundary.right) { return None; }
+    let SnapSide::Viewport(left) = *sides.get(boundary.left)? else { return None; };
+    let SnapSide::Viewport(right) = *sides.get(boundary.right)? else { return None; };
+    if left.offscreen() || right.offscreen() || left.cell.column.checked_add(1) != Some(right.cell.column) { return None; }
+    let columns = sides.iter().try_fold(0u8, |max, side| {
+        let SnapSide::Viewport(cell) = side else { return None; };
+        Some(max.max(cell.cell.columns))
+    })?;
+    if columns == 0 || viewport_exact_plan(usable, limits, weights, boundary.left, columns, Some(boundary.left / usize::from(columns)))?.as_slice() != sides { return None; }
+    if snap_rect(usable, sides[boundary.right], limits[boundary.right])?.loc.x != boundary.x { return None; }
+    let sum = weights[boundary.left].checked_add(weights[boundary.right])?;
+    let mut choices = Vec::new();
+    for a in 1..=MAX_VIEWPORT_WEIGHT {
+        let Some(b) = sum.checked_sub(a) else { continue; };
+        if !(1..=MAX_VIEWPORT_WEIGHT).contains(&b) { continue; }
+        let mut proposed = weights.to_vec();
+        proposed[boundary.left] = a;
+        proposed[boundary.right] = b;
+        let Some(plan) = viewport_exact_plan(usable, limits, &proposed, boundary.left, columns, Some(boundary.left / usize::from(columns))) else { continue; };
+        if !sides.iter().zip(&plan).enumerate().all(|(index, (&old, &new))| {
+            index == boundary.left || index == boundary.right
+                || snap_rect(usable, old, limits[index]) == snap_rect(usable, new, limits[index])
+        }) { continue; }
+        let x = snap_rect(usable, plan[boundary.right], limits[boundary.right])?.loc.x;
+        if choices.iter().any(|choice: &ViewportBoundaryChoice| choice.x == x) {
+            // Keep the original weight pair for coincident rounded positions.
+            if a == weights[boundary.left] {
+                if let Some(choice) = choices.iter_mut().find(|choice| choice.x == x) {
+                    *choice = ViewportBoundaryChoice { x, weights: [a, b], sides: plan };
+                }
+            }
+        } else {
+            choices.push(ViewportBoundaryChoice { x, weights: [a, b], sides: plan });
+        }
+    }
+    (choices.len() > 1).then_some(choices)
+}
+
+pub fn nearest_viewport_boundary_choice(choices: &[ViewportBoundaryChoice], wanted: f64, current: i32) -> Option<&ViewportBoundaryChoice> {
+    if !wanted.is_finite() { return None; }
+    choices.iter().min_by(|a, b| {
+        (f64::from(a.x) - wanted).abs().total_cmp(&(f64::from(b.x) - wanted).abs())
+            .then_with(|| (a.x != current).cmp(&(b.x != current)))
+    })
+}
+
 /// Verify a uniform page translation without any change to cell sizes or
 /// membership. Return old minus new origin, the visual offset needed to
 /// keep every window in the same apparent position at the start of a slide.
@@ -1162,6 +1250,48 @@ mod tests {
         }
         assert_eq!(auto_tile_plan(area, &limits).unwrap().len(), 5);
         assert_eq!(tile_plan(area, &limits[..1], TileMode::Balanced), None);
+    }
+
+    #[test]
+    fn boundary_drag_only_changes_adjacent_tiles_and_clamps_to_client_limits() {
+        let area = rect(-40, 20, 1201, 701);
+        let normal = SizeLimits::default();
+        let limits = [normal, SizeLimits { min: (300, 0).into(), max: (0, 0).into() }, normal, normal];
+        let weights = [4; 4];
+        let sides = viewport_weighted_plan(area, &limits, &weights, 0, 3).unwrap();
+        let x = snap_rect(area, sides[1], limits[1]).unwrap().loc.x;
+        let boundary = viewport_boundary(area, &sides, 0, (f64::from(x) - 1.0, 30.0).into()).unwrap();
+        assert_eq!((boundary.left, boundary.right, boundary.x), (0, 1, x));
+        let choices = viewport_boundary_choices(area, &limits, &weights, &sides, boundary).unwrap();
+        for choice in &choices {
+            assert_eq!(choice.weights[0] + choice.weights[1], 8);
+            for index in [2, 3] {
+                assert_eq!(snap_rect(area, choice.sides[index], limits[index]), snap_rect(area, sides[index], limits[index]));
+            }
+            assert!(snap_rect(area, choice.sides[1], limits[1]).unwrap().size.w >= 300);
+        }
+        let far = nearest_viewport_boundary_choice(&choices, 10000.0, x).unwrap();
+        assert_eq!(far.weights, [5, 3]);
+        let original = nearest_viewport_boundary_choice(&choices, f64::from(x), far.x).unwrap();
+        assert_eq!(original.weights, [4, 4]);
+        assert!(nearest_viewport_boundary_choice(&choices, f64::NAN, x).is_none());
+        assert!(viewport_boundary(area, &sides, 0, (-39.0, 30.0).into()).is_none());
+        assert!(viewport_boundary(area, &sides, 0, (f64::from(x)-25.0, 30.0).into()).is_none());
+        assert!(viewport_boundary(area, &sides, 3, (f64::from(x), 30.0).into()).is_none());
+        assert!(viewport_boundary(area, &sides, 0, (f64::from(x)-1.0, 19.0).into()).is_none());
+    }
+
+    #[test]
+    fn boundary_drag_refuses_fixed_pairs_and_keeps_current_at_equal_distance() {
+        let area = rect(0, 0, 1000, 600);
+        let normal = SizeLimits::default();
+        let sides = viewport_weighted_plan(area, &[normal; 2], &[8, 8], 0, 2).unwrap();
+        let boundary = viewport_boundary(area, &sides, 1, (500.0, 100.0).into()).unwrap();
+        assert!(viewport_boundary_choices(area, &[normal; 2], &[8, 8], &sides, boundary).is_none());
+        let sides = viewport_weighted_plan(area, &[normal; 2], &[4, 4], 0, 2).unwrap();
+        let choices = viewport_boundary_choices(area, &[normal; 2], &[4, 4], &sides, boundary).unwrap();
+        assert_eq!(nearest_viewport_boundary_choice(&choices, 437.5, 500).unwrap().x, 500);
+        assert_eq!(nearest_viewport_boundary_choice(&choices, 437.5, 375).unwrap().x, 375);
     }
 
     #[test]

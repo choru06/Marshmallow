@@ -360,6 +360,8 @@ impl State {
                     let seat = self.seat.clone();
                     if button == BTN_LEFT {
                         self.start_move(&seat, window.clone(), start, serial);
+                    } else if self.start_viewport_boundary_resize(&seat, window, start.clone(), serial) {
+                        // The dedicated grab consumes the press and release.
                     } else if let Some(geometry) = self.space.element_geometry(window) {
                         let edges = nearest_corner(geometry, location);
                         self.start_resize(

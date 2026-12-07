@@ -178,6 +178,7 @@ pub struct Config {
     pub viewport_columns: u8,
     pub viewport_animation_ms: u16,
     pub viewport_swipe: bool,
+    pub viewport_boundary_resize: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
 }
@@ -194,6 +195,7 @@ impl Default for Config {
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
             viewport_swipe: true,
+            viewport_boundary_resize: true,
             autostart: Vec::new(),
         }
     }
@@ -239,6 +241,8 @@ struct RawConfig {
     viewport_animation_ms: u16,
     #[serde(default = "default_true")]
     viewport_swipe: bool,
+    #[serde(default = "default_true")]
+    viewport_boundary_resize: bool,
     #[serde(default)]
     binding: Vec<RawBinding>,
     #[serde(default)]
@@ -335,6 +339,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         viewport_columns: raw.viewport_columns,
         viewport_animation_ms: raw.viewport_animation_ms,
         viewport_swipe: raw.viewport_swipe,
+        viewport_boundary_resize: raw.viewport_boundary_resize,
         autostart,
     })
 }
@@ -660,6 +665,13 @@ mod tests {
         }
         assert!(lines.next().is_none());
         assert_eq!(binding_report(&parse("default_bindings = false").unwrap()), "keys\taction\n");
+    }
+
+    #[test]
+    fn viewport_boundary_resize_is_optional_and_boolean() {
+        assert!(parse("").unwrap().viewport_boundary_resize);
+        assert!(!parse("viewport_boundary_resize = false").unwrap().viewport_boundary_resize);
+        assert!(parse("viewport_boundary_resize = 1").is_err());
     }
 
     #[test]

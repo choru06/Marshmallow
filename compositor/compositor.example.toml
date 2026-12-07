@@ -50,6 +50,8 @@ viewport_columns = 2
 viewport_animation_ms = 180
 # Three-finger horizontal swipe across available pages; velocity-based settling (requires swipe-capable backend).
 viewport_swipe = true
+# Super+right-button drag near an internal viewport boundary (discrete relative widths).
+viewport_boundary_resize = true
 
 [keyboard]
 layout = "kr"
