@@ -27,6 +27,7 @@ impl SessionLockHandler for State {
         self.clear_drag_snap();
         self.lock = LockState::Pending(confirmation);
         self.lock_surface = None;
+        self.close_overview();
         self.needs_redraw = true;
         self.update_focus();
     }

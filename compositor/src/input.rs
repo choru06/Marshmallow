@@ -155,8 +155,13 @@ impl State {
                     Some(Action::OverviewWorkspace(workspace as u8 + 1))
                 } else if has("Return") || has("KP_Enter") {
                     Some(Action::OverviewConfirm)
-                } else if has("Tab") || has("ISO_Left_Tab") || has("Right") || has("Down") || has("Left") || has("Up") {
-                    Some(Action::OverviewStep { reverse: modifiers.shift || has("Left") || has("Up"), page: false })
+                } else if has("Tab") || has("ISO_Left_Tab") {
+                    Some(Action::OverviewStep { reverse: modifiers.shift, page: false })
+                } else if let Some((_, direction)) = [
+                    ("Left", crate::overview::Direction::Left), ("Right", crate::overview::Direction::Right),
+                    ("Up", crate::overview::Direction::Up), ("Down", crate::overview::Direction::Down),
+                ].into_iter().find(|(key, _)| has(key)) {
+                    Some(Action::OverviewDirection(direction))
                 } else if has("Page_Up") || has("Page_Down") {
                     Some(Action::OverviewStep { reverse: has("Page_Up"), page: true })
                 } else if ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R", "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name)) {
@@ -246,6 +251,7 @@ impl State {
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
+            Action::OverviewDirection(direction) => self.navigate_overview(direction),
             Action::OverviewCancel => self.close_overview(),
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),

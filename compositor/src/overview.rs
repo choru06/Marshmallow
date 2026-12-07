@@ -21,6 +21,9 @@ pub enum Hit {
     EnterWorkspace,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction { Left, Right, Up, Down }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry<T> {
     pub window: T,
@@ -130,6 +133,30 @@ fn contains(rect: Rectangle<i32, Logical>, p: Point<f64, Logical>) -> bool {
 }
 
 impl Layout {
+    /// Directional navigation follows the actual card centers, not the
+    /// linear Tab order. Vertical motion chooses the closest column in
+    /// the adjacent row, including a centered incomplete final row.
+    pub fn neighbor(&self, index: usize, direction: Direction) -> Option<usize> {
+        let center = |rect: &Rectangle<i32, Logical>| (
+            2 * i64::from(rect.loc.x) + i64::from(rect.size.w),
+            2 * i64::from(rect.loc.y) + i64::from(rect.size.h),
+        );
+        let (x, y) = center(&self.cards.iter().find(|(i, _)| *i == index)?.1);
+        self.cards.iter().filter_map(|(i, rect)| {
+            let (nx, ny) = center(rect);
+            let dx = nx - x;
+            let dy = ny - y;
+            let (primary, lateral) = match direction {
+                Direction::Left if dy == 0 => (-dx, 0),
+                Direction::Right if dy == 0 => (dx, 0),
+                Direction::Up => (-dy, dx.abs()),
+                Direction::Down => (dy, dx.abs()),
+                _ => return None,
+            };
+            (primary > 0).then_some((primary, lateral, *i))
+        }).min().map(|(_, _, i)| i)
+    }
+
     pub fn hit(&self, point: Point<f64, Logical>) -> Hit {
         if let Some((workspace, _)) = self.workspaces.iter().find(|(_, rect)| contains(*rect, point)) {
             return Hit::Workspace(*workspace);
@@ -290,6 +317,20 @@ impl State {
         }
     }
 
+    pub fn navigate_overview(&mut self, direction: Direction) {
+        self.validate_overview();
+        let area = self.output_geometry();
+        if let Some(view) = &mut self.overview {
+            let next = view.layout(area).and_then(|layout| layout.neighbor(view.selected, direction));
+            if let Some(next) = next {
+                view.selected = next;
+                self.overview_pointer_press = None;
+                self.overview_touch_press = None;
+                self.needs_redraw = true;
+            }
+        }
+    }
+
     pub fn confirm_overview(&mut self) {
         self.validate_overview();
         if let Some(view) = &self.overview {
@@ -302,10 +343,11 @@ impl State {
         self.validate_overview();
         let area = self.output_geometry();
         if let Some(view) = &mut self.overview {
-            let prior = view.workspace;
+            let prior = (view.workspace, view.selected);
             if view.browse(workspace) {
                 if view.layout(area).is_none() {
-                    view.browse(prior);
+                    view.browse(prior.0);
+                    view.selected = prior.1;
                     return;
                 }
                 self.overview_pointer_press = None;
@@ -404,6 +446,22 @@ mod tests {
         assert!(view.matches(1, snapshot.iter().map(|e| (&e.window, e.workspace, e.minimized))));
         assert!(!view.browse(10));
         assert_eq!(view.entries, snapshot);
+    }
+
+    #[test]
+    fn directional_navigation_follows_rows_not_linear_order() {
+        let landscape = layout(Rectangle::new((0, 0).into(), (1280, 800).into()), 6, 5, false).unwrap();
+        assert_eq!(landscape.neighbor(6, Direction::Right), Some(7));
+        assert_eq!(landscape.neighbor(8, Direction::Right), None);
+        assert_eq!(landscape.neighbor(8, Direction::Down), Some(10));
+        assert_eq!(landscape.neighbor(9, Direction::Up), Some(6));
+        assert_eq!(landscape.neighbor(10, Direction::Down), None);
+        let portrait = layout(Rectangle::new((0, 0).into(), (800, 1280).into()), 0, 6, false).unwrap();
+        assert_eq!(portrait.neighbor(0, Direction::Down), Some(2));
+        assert_eq!(portrait.neighbor(2, Direction::Down), Some(4));
+        assert_eq!(portrait.neighbor(5, Direction::Up), Some(3));
+        assert_eq!(portrait.neighbor(1, Direction::Right), None);
+        assert_eq!(portrait.neighbor(1, Direction::Left), Some(0));
     }
 
     #[test]

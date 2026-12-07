@@ -195,6 +195,10 @@ impl KeyboardShortcutsInhibitHandler for State {
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         // Remote desktop and VM viewers ask for this; quitting the compositor
         // stays possible because `Quit` ignores inhibitors.
+        // The overview temporarily clears actual wl_keyboard focus, so
+        // seat.keyboard_shortcuts_inhibited() alone cannot observe a newly
+        // activated inhibitor on the previously focused client.
+        self.close_overview();
         inhibitor.activate();
     }
 }

@@ -223,7 +223,7 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 224],
+    ids: [Id; 232],
 }
 
 impl Default for OverviewPaint {
@@ -303,7 +303,7 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
             // A gold dash outside the thumbnail identifies minimized cards.
             let marker = Rectangle::new((card.loc.x + inset, card.loc.y + card.size.h - inset).into(),
                 ((card.size.w / 4).max(1), inset.max(1)).into());
-            gallery_solid(&mut elements, &paint.ids[210 + slot], marker, scale, Color32F::new(0.92, 0.73, 0.41, 1.0));
+            gallery_solid(&mut elements, &paint.ids[219 + slot], marker, scale, Color32F::new(0.92, 0.73, 0.41, 1.0));
         }
         gallery_solid(&mut elements, &paint.ids[slot * 3 + 2], inner, scale, card_bg);
         let active = *index == view.selected;
@@ -317,7 +317,7 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         0b111_001_010_010_010, 0b111_101_111_101_111, 0b111_101_111_001_110,
     ];
     for (number, rect) in &layout.workspaces {
-        let base = 48 + (usize::from(*number) - 1) * 18;
+        let base = 48 + (usize::from(*number) - 1) * 19;
         let unit = (rect.size.w / 5).min(rect.size.h / 8).clamp(1, 4);
         let x = rect.loc.x + (rect.size.w - 3 * unit) / 2;
         let y = rect.loc.y + (rect.size.h - 5 * unit) / 2;
@@ -331,14 +331,12 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
             let mark = Rectangle::new((rect.loc.x, rect.loc.y + rect.size.h - 2).into(), (rect.size.w, 2).into());
             gallery_solid(&mut elements, &paint.ids[base + 15], mark, scale, Color32F::new(0.96, 0.96, 0.96, 1.0));
         }
-        // Separate IDs for all three tones, with the active marker occupying
-        // its own ID. Empty and occupied tabs differ even before selection.
-        let chosen = *number == view.workspace;
-        let filled = view.has_windows(*number);
-        let tone = if chosen { selected } else if filled { Color32F::new(0.72, 0.63, 0.74, 1.0) } else { Color32F::new(0.48, 0.42, 0.52, 1.0) };
-        // A commit counter change covers occupied/empty transitions; the
-        // snapshot is closed on any external membership change.
-        gallery_solid(&mut elements, &paint.ids[base + if chosen { 17 } else { 16 }], *rect, scale, tone);
+        // Stable distinct IDs make color-only transitions visible even
+        // when closing and reopening is coalesced into a single frame.
+        let (tone, variant) = if *number == view.workspace { (selected, 18) }
+            else if view.has_windows(*number) { (Color32F::new(0.72, 0.63, 0.74, 1.0), 17) }
+            else { (Color32F::new(0.48, 0.42, 0.52, 1.0), 16) };
+        gallery_solid(&mut elements, &paint.ids[base + variant], *rect, scale, tone);
     }
     if let Some(rect) = layout.empty {
         // Enter arrow in an otherwise empty workspace; clicking the card
@@ -348,9 +346,9 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         let cy = rect.loc.y + rect.size.h / 2;
         for (n, (dx, dy)) in [(-2, 0), (-1, 0), (0, 0), (1, 0), (0, -1), (0, 1)].iter().enumerate() {
             let part = Rectangle::new((cx + *dx * unit - unit / 2, cy + *dy * unit - unit / 2).into(), (unit, unit).into());
-            gallery_solid(&mut elements, &paint.ids[216 + n], part, scale, selected);
+            gallery_solid(&mut elements, &paint.ids[225 + n], part, scale, selected);
         }
-        gallery_solid(&mut elements, &paint.ids[222], rect, scale, card_bg);
+        gallery_solid(&mut elements, &paint.ids[231], rect, scale, card_bg);
     }
 
     for (index, rect, left, enabled) in [

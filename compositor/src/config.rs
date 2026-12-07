@@ -36,6 +36,7 @@ pub enum Action {
     OverviewStep { reverse: bool, page: bool },
     OverviewConfirm,
     OverviewWorkspace(u8),
+    OverviewDirection(crate::overview::Direction),
     OverviewCancel,
     Snap(SnapSide),
     RestoreFloating,
