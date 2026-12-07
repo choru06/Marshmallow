@@ -250,7 +250,7 @@ MallowWindow {
                 }
                 MallowLabel {
                     theme: root.theme
-                    text: root.statusText || (root.snapshot.events.length ? qsTr("%1개 일정").arg(root.snapshot.events.length) : qsTr("일정이 없습니다."))
+                    text: root.statusText || (root.snapshot.events.length ? qsTr("%1개 일정").arg(root.snapshot.events.length) + (root.snapshot.limited ? qsTr(" · 일부만 표시") : "") : qsTr("일정이 없습니다."))
                     textFormat: Text.PlainText
                     Layout.fillWidth: true
                 }
@@ -272,7 +272,7 @@ MallowWindow {
                         width: events.width
                         height: Math.max(root.theme.target, 64)
                         text: modelData.title
-                        Accessible.name: modelData.day + " · " + modelData.title + " · " + (modelData.allDay ? qsTr("종일") : modelData.start + "–" + modelData.end)
+                        Accessible.name: modelData.occurrenceDay + " · " + modelData.title + " · " + (modelData.allDay ? qsTr("종일") : modelData.start + "–" + modelData.end)
                         contentItem: ColumnLayout {
                             spacing: 2
                             Text {
@@ -285,8 +285,9 @@ MallowWindow {
                                 Layout.fillWidth: true
                             }
                             Text {
-                                text: (root.weekly ? entry.modelData.day + " · " : "")
+                                text: (root.weekly ? entry.modelData.occurrenceDay + " · " : "")
                                       + (entry.modelData.allDay ? qsTr("종일") : entry.modelData.start + "–" + entry.modelData.end)
+                                      + (entry.modelData.repeat !== "none" ? qsTr(" · 반복") : entry.modelData.endDay !== entry.modelData.day ? qsTr(" · 여러 날") : "")
                                 color: entry.secondaryContentInk
                                 font.pixelSize: root.theme.caption
                                 elide: Text.ElideRight

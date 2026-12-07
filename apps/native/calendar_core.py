@@ -21,6 +21,10 @@ SCHEMA = '''CREATE TABLE events (
     end TEXT NOT NULL, details TEXT NOT NULL CHECK(length(details)<=2000)
 )'''
 
+SCHEMA_V2 = SCHEMA[:-2].rstrip() + ''',
+    endDay TEXT NOT NULL, repeat TEXT NOT NULL CHECK(repeat IN ('none','daily','weekly','monthly')),
+    repeatUntil TEXT NOT NULL
+)'''
 
 def data_path():
     configured = os.environ.get('XDG_DATA_HOME', '')
@@ -87,6 +91,37 @@ def _content(day, title, all_day, start, end, details):
     return day, title, int(all_day), start, end, details
 
 
+def _schedule(day, all_day, end_day, repeat, until):
+    first = civil(day)
+    last = civil(end_day or day)
+    if last < first or (last != first and not all_day):
+        raise ValueError('invalid-span')
+    if repeat not in ('none', 'daily', 'weekly', 'monthly'):
+        raise ValueError('invalid-repeat')
+    if repeat == 'none':
+        until = ''
+    elif first != last or not until or civil(until) < first:
+        raise ValueError('invalid-repeat')
+    return last.isoformat(), repeat, until
+
+
+def occurs_on(row, target):
+    """Civil dates, inclusive bounds; monthly skips absent calendar dates."""
+    first = civil(row['day'])
+    if target < first:
+        return False
+    repeat = row['repeat']
+    if repeat == 'none':
+        return target <= civil(row['endDay'])
+    if target > civil(row['repeatUntil']):
+        return False
+    if repeat == 'daily':
+        return True
+    if repeat == 'weekly':
+        return (target - first).days % 7 == 0
+    return repeat == 'monthly' and target.day == first.day
+
+
 class CalendarStore:
     def __init__(self, path):
         self.path = private_path(path)
@@ -97,12 +132,20 @@ class CalendarStore:
             with self.transaction():
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
                 objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
+                def matches(schema):
+                    return (len(objects) == 1 and objects[0]['type'] == 'table'
+                            and objects[0]['name'] == 'events'
+                            and ' '.join((objects[0]['sql'] or '').split()) == ' '.join(schema.split()))
                 if version == 0 and not objects:
-                    self.db.execute(SCHEMA)
-                    self.db.execute('PRAGMA user_version=1')
-                elif (version != 1 or len(objects) != 1 or objects[0]['type'] != 'table'
-                      or objects[0]['name'] != 'events'
-                      or ' '.join((objects[0]['sql'] or '').split()) != ' '.join(SCHEMA.split())):
+                    self.db.execute(SCHEMA_V2)
+                    self.db.execute('PRAGMA user_version=2')
+                elif version == 1 and matches(SCHEMA):
+                    self.db.execute('ALTER TABLE events RENAME TO events_v1')
+                    self.db.execute(SCHEMA_V2)
+                    self.db.execute("INSERT INTO events SELECT *,day,'none','' FROM events_v1")
+                    self.db.execute('DROP TABLE events_v1')
+                    self.db.execute('PRAGMA user_version=2')
+                elif version != 2 or not matches(SCHEMA_V2):
                     raise ValueError('unsupported-schema')
         except BaseException:
             self.db.close()
@@ -122,17 +165,19 @@ class CalendarStore:
     def close(self):
         self.db.close()
 
-    def save(self, event_id, revision, day, title, all_day, start, end, details):
+    def save(self, event_id, revision, day, title, all_day, start, end, details,
+             end_day='', repeat='none', until=''):
         content = _content(day, title, all_day, start, end, details)
+        content += _schedule(day, all_day, end_day, repeat, until)
         with self.transaction():
             if event_id == '' and type(revision) is int and revision == 0:
                 if self.db.execute('SELECT count(*) FROM events').fetchone()[0] >= MAX_EVENTS:
                     raise ValueError('event-limit')
                 event_id = uuid.uuid4().hex
-                self.db.execute('INSERT INTO events VALUES (?,1,?,?,?,?,?,?)', (event_id, *content))
+                self.db.execute('INSERT INTO events VALUES (?,1,?,?,?,?,?,?,?,?,?)', (event_id, *content))
             else:
                 _id_revision(event_id, revision)
-                changed = self.db.execute('UPDATE events SET revision=revision+1,day=?,title=?,allDay=?,start=?,end=?,details=? WHERE id=? AND revision=?',
+                changed = self.db.execute('UPDATE events SET revision=revision+1,day=?,title=?,allDay=?,start=?,end=?,details=?,endDay=?,repeat=?,repeatUntil=? WHERE id=? AND revision=?',
                                           (*content, event_id, revision)).rowcount
                 if changed != 1:
                     raise ValueError('conflict')
@@ -148,15 +193,27 @@ class CalendarStore:
         days = view_days(value, weekly)
         first, last = days[0]['iso'], days[-1]['iso']
         rows = [dict(row) for row in self.db.execute(
-            'SELECT * FROM events WHERE day BETWEEN ? AND ? ORDER BY day,allDay DESC,start,title,id LIMIT ?',
-            (first, last, MAX_EVENTS + 1))]
+            "SELECT * FROM events WHERE day <= ? AND (endDay >= ? OR repeatUntil >= ?) "
+            "ORDER BY allDay DESC,start,title,id LIMIT ?", (last, first, first, MAX_EVENTS + 1))]
         if len(rows) > MAX_EVENTS:
             raise ValueError('event-limit')
-        counts = {}
+        agenda = []
+        limited = False
         for row in rows:
-            counts[row['day']] = counts.get(row['day'], 0) + 1
             row['allDay'] = bool(row['allDay'])
         for day in days:
-            day['count'] = counts.get(day['iso'], 0)
-        return {'days': days, 'events': rows if weekly else [r for r in rows if r['day'] == value],
+            target = date.fromisoformat(day['iso'])
+            day['count'] = 0
+            if not day['allowed']:
+                continue
+            for row in rows:
+                if not occurs_on(row, target):
+                    continue
+                day['count'] += 1
+                if weekly or day['iso'] == value:
+                    if len(agenda) < MAX_EVENTS:
+                        agenda.append(dict(row, occurrenceDay=day['iso']))
+                    else:
+                        limited = True
+        return {'days': days, 'events': agenda, 'limited': limited,
                 'label': first + ' ~ ' + last if weekly else value[:7]}

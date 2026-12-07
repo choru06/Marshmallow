@@ -1,0 +1,84 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from apps.native.calendar_core import CalendarStore, SCHEMA
+
+
+class SeriesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'private/events.sqlite3'
+
+    def store(self):
+        store = CalendarStore(self.path)
+        self.addCleanup(store.close)
+        return store
+
+    def add(self, store, day, end_day='', repeat='none', until='', all_day=True):
+        return store.save('', 0, day, '작업', all_day, '09:00', '10:00', '', end_day, repeat, until)
+
+    def test_migrate_v1_preserves_id_revision_and_data(self):
+        self.path.parent.mkdir(mode=0o700)
+        with sqlite3.connect(self.path) as db:
+            db.execute(SCHEMA)
+            db.execute('PRAGMA user_version=1')
+            db.execute('INSERT INTO events VALUES (?,3,?,?,?,?,?,?)', ('a'*32, '2026-12-07', '회의', 0, '09:00', '10:00', '설명'))
+        db.close()
+        self.path.chmod(0o600)
+        store = self.store()
+        row = store.view('2026-12-07', False)['events'][0]
+        self.assertEqual((row['id'], row['revision'], row['title'], row['endDay'], row['repeat'], row['details']), ('a'*32, 3, '회의', '2026-12-07', 'none', '설명'))
+        self.assertEqual(self.store().view('2026-12-07', False)['events'], [row])
+
+    def test_span_crosses_year_and_counts_each_day(self):
+        store = self.store()
+        event = self.add(store, '2026-12-30', '2027-01-02')
+        view = store.view('2027-01-01', True)
+        self.assertEqual([r['occurrenceDay'] for r in view['events']], ['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'])
+        self.assertTrue(all(r['id'] == event and r['day'] == '2026-12-30' for r in view['events']))
+        self.assertEqual(sum(d['count'] for d in view['days']), 4)
+        self.assertEqual(len(store.view('2027-01-01', False)['events']), 1)
+
+    def test_weekly_and_daily_inclusive_end(self):
+        store = self.store()
+        self.add(store, '2026-12-01', repeat='weekly', until='2026-12-15')
+        self.add(store, '2026-12-07', repeat='daily', until='2026-12-09')
+        self.assertEqual([r['occurrenceDay'] for r in store.view('2026-12-07', True)['events']], ['2026-12-07', '2026-12-08', '2026-12-08', '2026-12-09'])
+        self.assertEqual(len(store.view('2026-12-15', False)['events']), 1)
+        self.assertEqual(store.view('2026-12-22', False)['events'], [])
+
+    def test_monthly_skips_missing_days_and_leap(self):
+        store = self.store()
+        self.add(store, '2024-01-31', repeat='monthly', until='2024-04-30')
+        self.add(store, '2024-01-29', repeat='monthly', until='2024-03-29')
+        self.assertEqual(len(store.view('2024-02-29', False)['events']), 1)
+        self.assertEqual(len(store.view('2024-03-31', False)['events']), 1)
+        self.assertEqual(store.view('2024-04-30', False)['events'], [])
+
+    def test_series_revision_and_validation(self):
+        store = self.store()
+        event = self.add(store, '2026-12-07', repeat='daily', until='2026-12-10')
+        with self.assertRaisesRegex(ValueError, 'invalid-span'):
+            self.add(store, '2026-12-07', '2026-12-08', all_day=False)
+        with self.assertRaisesRegex(ValueError, 'invalid-repeat'):
+            self.add(store, '2026-12-07', '2026-12-08', 'daily', '2026-12-10')
+        with self.assertRaisesRegex(ValueError, 'invalid-repeat'):
+            self.add(store, '2026-12-07', repeat='weekly', until='2026-12-06')
+        store.save(event, 1, '2026-12-07', '수정', True, '', '', '', '', 'none', '')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            store.remove(event, 1)
+        self.assertEqual(store.view('2026-12-08', False)['events'], [])
+        store.remove(event, 2)
+        self.assertEqual(store.view('2026-12-07', False)['events'], [])
+
+    def test_agenda_limit_does_not_truncate_day_counts(self):
+        store = self.store()
+        self.add(store, '2026-12-07', repeat='daily', until='2026-12-13')
+        with patch('apps.native.calendar_core.MAX_EVENTS', 2):
+            result = store.view('2026-12-07', True)
+        self.assertTrue(result['limited'])
+        self.assertEqual(len(result['events']), 2)
+        self.assertEqual(sum(d['count'] for d in result['days']), 7)

@@ -1392,6 +1392,24 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calendar_series_view_and_editor(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        QTest.qWait(100)
+        result = self.host.saveEventSeries("", 0, "2026-12-07", "반복 작업", True, "", "", "",
+                                           "", "daily", "2026-12-09")
+        self.assertTrue(result["ok"], result)
+        self.window.setProperty("selectedDay", "2026-12-08")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.click("calendarEvent0")
+        self.assertEqual(self.item("calendarDate").property("text"), "2026-12-07")
+        self.assertEqual(self.item("calendarRepeatUntil").property("text"), "2026-12-09")
+        self.click("calendarCancel")
+        self.click("calendarWeek")
+        self.assertEqual(self.item("calendarAgenda").property("count"), 3)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_create_edit_week_and_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "private/events.sqlite3"

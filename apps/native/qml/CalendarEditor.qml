@@ -11,8 +11,13 @@ Dialog {
     property double revision: 0
     property string statusText: ""
     property bool deleteArmed: false
+    readonly property var repeatKeys: ["none", "daily", "weekly", "monthly"]
+    readonly property var repeatLabels: [qsTr("없음"), qsTr("매일"), qsTr("매주"), qsTr("매월")]
+    property int repeatIndex: 0
+    property bool editingSeries: false
     readonly property bool composing: titleField.inputMethodComposing || dayField.inputMethodComposing
         || startField.inputMethodComposing || endField.inputMethodComposing || detailsField.inputMethodComposing
+        || endDayField.inputMethodComposing || untilField.inputMethodComposing
     signal saved(string day)
     signal removed()
     objectName: "calendarEditor"
@@ -34,14 +39,20 @@ Dialog {
         startField.text = event && !event.allDay ? event.start : "09:00"
         endField.text = event && !event.allDay ? event.end : "10:00"
         detailsField.text = event ? event.details : ""
+        repeatIndex = event ? Math.max(0, repeatKeys.indexOf(event.repeat)) : 0
+        endDayField.text = event && event.endDay !== event.day ? event.endDay : ""
+        untilField.text = event ? event.repeatUntil || "" : ""
+        editingSeries = !!event && (event.repeat !== "none" || event.endDay !== event.day)
         statusText = ""
         deleteArmed = false
         open()
     }
     function save() {
         if (composing || deleteArmed) return
-        const result = host.saveEvent(eventId, revision, dayField.text.trim(), titleField.text,
-                                      allDay.checked, startField.text.trim(), endField.text.trim(), detailsField.text)
+        const result = host.saveEventSeries(eventId, revision, dayField.text.trim(), titleField.text,
+                                      allDay.checked, startField.text.trim(), endField.text.trim(), detailsField.text,
+                                      allDay.checked && repeatIndex === 0 ? endDayField.text.trim() : "",
+                                      repeatKeys[repeatIndex], repeatIndex ? untilField.text.trim() : "")
         if (!result.ok) {
             statusText = result.error
             return
@@ -66,6 +77,10 @@ Dialog {
         deleteArmed = false
         titleField.text = ""
         detailsField.text = ""
+        endDayField.text = ""
+        untilField.text = ""
+        repeatIndex = 0
+        editingSeries = false
     }
 
     background: Rectangle {
@@ -149,6 +164,57 @@ Dialog {
             }
             MallowLabel {
                 theme: panel.theme
+                visible: panel.editingSeries
+                Layout.fillWidth: true
+                text: qsTr("원본 일정을 편집합니다. 저장·삭제는 모든 해당 날짜에 적용됩니다.")
+            }
+            MallowButton {
+                theme: panel.theme
+                objectName: "calendarRepeat"
+                Layout.fillWidth: true
+                text: qsTr("반복: %1").arg(panel.repeatLabels[panel.repeatIndex])
+                Accessible.name: qsTr("반복 주기 변경: %1").arg(panel.repeatLabels[panel.repeatIndex])
+                enabled: !panel.composing && !panel.deleteArmed
+                onClicked: panel.repeatIndex = (panel.repeatIndex + 1) % panel.repeatKeys.length
+            }
+            MallowLabel {
+                theme: panel.theme
+                visible: allDay.checked && panel.repeatIndex === 0
+                Layout.fillWidth: true
+                text: qsTr("종료 날짜 · 비우면 당일 (YYYY-MM-DD)")
+            }
+            MallowField {
+                id: endDayField
+                theme: panel.theme
+                objectName: "calendarEndDay"
+                visible: allDay.checked && panel.repeatIndex === 0
+                Accessible.name: qsTr("종일 일정 종료 날짜")
+                maximumLength: 10
+                Layout.fillWidth: true
+            }
+            MallowLabel {
+                theme: panel.theme
+                visible: panel.repeatIndex > 0
+                Layout.fillWidth: true
+                text: qsTr("반복 종료일 (포함, YYYY-MM-DD)")
+            }
+            MallowField {
+                id: untilField
+                theme: panel.theme
+                objectName: "calendarRepeatUntil"
+                visible: panel.repeatIndex > 0
+                Accessible.name: qsTr("반복 종료일")
+                maximumLength: 10
+                Layout.fillWidth: true
+            }
+            MallowLabel {
+                theme: panel.theme
+                visible: panel.repeatIndex === 3
+                Layout.fillWidth: true
+                text: qsTr("해당 날짜가 없는 달은 건너뜁니다.")
+            }
+            MallowLabel {
+                theme: panel.theme
                 text: qsTr("설명 (최대 2000자)")
                 Layout.fillWidth: true
             }
@@ -170,7 +236,7 @@ Dialog {
             Layout.fillWidth: true
             visible: text.length > 0
             textFormat: Text.PlainText
-            text: panel.statusText || (panel.deleteArmed ? qsTr("영구 삭제하시겠습니까? 복원할 수 없습니다.") : "")
+            text: panel.statusText || (panel.deleteArmed ? (panel.editingSeries ? qsTr("모든 날짜의 일정을 영구 삭제합니다. 복원할 수 없습니다.") : qsTr("영구 삭제하시겠습니까? 복원할 수 없습니다.")) : "")
         }
         RowLayout {
             Layout.fillWidth: true
