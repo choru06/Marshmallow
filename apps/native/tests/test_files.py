@@ -1,4 +1,5 @@
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +8,54 @@ from apps.native.files import scan_directory, filter_rows, FileViewIndex, SORT_O
 
 
 class FilesTests(unittest.TestCase):
+    def test_scan_classification_preserves_pathlib_and_open_policy(self):
+        import random
+        from apps.native.files_open import OPEN_SUFFIXES, BLOCKED_PATH, open_candidate
+        from apps.native.files_preview import folded_suffix, preview_kind, TEXT_SUFFIXES, IMAGE_SUFFIXES
+
+        def blocked(c):
+            return (ord(c) < 32 or 127 <= ord(c) <= 159 or
+                    c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069')
+
+        # Match the exact former predicate, including all Unicode boundaries.
+        self.assertTrue(all(bool(BLOCKED_PATH.search(chr(i))) == blocked(chr(i))
+                            for i in range(0x110000)))
+        rng = random.Random(42)
+        paths = ['', '/', '//', '/a/.', '/a.txt/.', '/a.txt/', '/a.txt/..',
+                 '.txt', '..txt', '...txt', 'a.txt.', 'a..txt', 'a\\b.txt']
+        paths += [''.join(rng.choices('abc./한글 ß\\\n\u202e', k=rng.randrange(30)))
+                  + rng.choice(['', '.txt', '.JPG', '.blend', '.md', '/', '.', '/.', '/..'])
+                  for _ in range(10000)]
+        for path in paths:
+            suffix = Path(path).suffix.casefold()
+            self.assertEqual(folded_suffix(path), suffix, repr(path))
+            self.assertEqual(preview_kind(path), 'text' if suffix in TEXT_SUFFIXES else
+                             'image' if suffix in IMAGE_SUFFIXES else '', repr(path))
+            for mode in (stat.S_IFREG | 0o644, stat.S_IFREG | 0o755,
+                         stat.S_IFDIR, stat.S_IFLNK, stat.S_IFIFO):
+                expected = (os.path.isabs(path) and not any(map(blocked, path))
+                            and stat.S_ISREG(mode) and not mode & 0o111 and suffix in OPEN_SUFFIXES)
+                self.assertEqual(open_candidate(path, mode), expected, repr(path))
+        self.assertEqual(folded_suffix(Path('/a.PNG')), '.png')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('.txt', '..txt', '...txt', 'a\n.txt', 'a\u202e.pdf', 'good.PNG', 'run.txt'):
+                (root / name).touch()
+            (root / 'run.txt').chmod(0o755)
+            (root / 'folder.txt').mkdir()
+            (root / 'link.png').symlink_to(root / 'good.PNG')
+            os.mkfifo(root / 'fifo.txt')
+            snapshot = scan_directory(tmp)
+            rows = {row['name']: row for row in snapshot['rows']}
+            self.assertEqual({name for name, row in rows.items() if row['canOpen']},
+                             {'..txt', '...txt', 'good.PNG'})
+            self.assertEqual({name for name, row in rows.items() if row['previewKind']},
+                             {'..txt', '...txt', 'a\n.txt', 'good.PNG', 'run.txt'})
+            self.assertEqual(set(snapshot['identities']),
+                             {row['path'] for row in rows.values()
+                              if row['canOpen'] or row['previewKind']})
+
     def test_order_hidden_and_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

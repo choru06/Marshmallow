@@ -1,10 +1,11 @@
 """Conservative, bounded document-open validation for the native file browser."""
 import codecs
 import os
+import re
 import stat
 from pathlib import Path
 
-from .files_preview import file_identity
+from .files_preview import file_identity, folded_suffix
 
 PREFIX_LIMIT = 4096
 TEXT_SUFFIXES = frozenset({'.txt', '.md', '.markdown', '.csv', '.log', '.obj'})
@@ -19,11 +20,16 @@ SIGNATURES = {
 OPEN_SUFFIXES = TEXT_SUFFIXES | ZIP_SUFFIXES | SIGNATURES.keys() | {'.webp', '.wav', '.mp4', '.mov'}
 
 
+# Same control and directional formatting characters as the old per-character
+# check. Run the compiled scan only for regular, non-executable documents.
+BLOCKED_PATH = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+
+
 def open_candidate(path, mode):
     return (isinstance(path, str) and os.path.isabs(path)
-            and not any(ord(c) < 32 or 127 <= ord(c) <= 159 or c in '\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069' for c in path)
             and stat.S_ISREG(mode) and not mode & 0o111
-            and Path(path).suffix.casefold() in OPEN_SUFFIXES)
+            and folded_suffix(path) in OPEN_SUFFIXES
+            and BLOCKED_PATH.search(path) is None)
 
 
 def supported_prefix(suffix, data, truncated):

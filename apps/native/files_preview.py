@@ -15,8 +15,21 @@ def file_identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def folded_suffix(path):
+    # Ordinary scan paths end in a basename. Preserve pathlib semantics for
+    # trailing separators, dot segments, trailing dots and Path-like inputs.
+    if isinstance(path, str) and not path.endswith(('/', '/.')):
+        name = path.rsplit('/', 1)[-1]
+        dot = name.rfind('.')
+        if 0 < dot < len(name) - 1:
+            return name[dot:].casefold()
+        if dot < len(name) - 1:
+            return ''
+    return Path(path).suffix.casefold()
+
+
 def preview_kind(path):
-    suffix = Path(path).suffix.casefold()
+    suffix = folded_suffix(path)
     if suffix in TEXT_SUFFIXES:
         return 'text'
     if suffix in IMAGE_SUFFIXES:

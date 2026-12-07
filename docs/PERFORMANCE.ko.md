@@ -820,3 +820,24 @@ read savepoint에 유지되며 출력 순서, 캐시 입장 순서, 16MiB 캐시
 ```sh
 python3 -B -m unittest apps.native.tests.test_notes apps.native.tests.test_notes_cache -v
 ```
+
+
+## 파일 관리자 최초 폴더 스캔의 파일 분류
+
+일반 파일 경로의 확장자는 pathlib 객체 생성 없이 basename에서 추출하며,
+끝 구분자·점 경로·끝 점·Path 입력은 기존 pathlib 경로로 처리한다.
+외부 열기 후보는 일반 파일/실행 비트/확장자 검사 후 기존 금지 문자와
+동일한 컴파일 정규식으로 전체 경로를 검사한다. 실제 열기 시의 inode,
+파일 헤더 및 재검증은 변경하지 않는다.
+
+로컬 Python에서 실제 임시 디렉터리의 5,000개 파일/폴더/링크/FIFO를
+대상으로 기존/변경 분류 함수를 포함한 스캔 본문을 비교했다. 행과 파일
+식별 정보 3,391개가 모두 일치했다. 경로 10,013개(각 5개 파일 모드),
+전체 유니코드 코드포인트 1,114,112개의 금지 문자 판정도 일치했다.
+긴 한글 상위 경로, OS 캐시가 온 조건에서 7회 교차 측정(회당 5회)
+중앙값 143.326→36.601ms(3.92배). 실제 Qt 렌더링 및 전체 앱 로딩은
+포함하지 않으며 짧은 경로/느린 저장장치에서는 향상 폭이 달라질 수 있다.
+
+```sh
+python3 -B -m unittest apps.native.tests.test_files apps.native.tests.test_files_open apps.native.tests.test_files_preview -v
+```
