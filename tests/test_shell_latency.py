@@ -67,5 +67,40 @@ class ComparisonTests(unittest.TestCase):
             benchmark.compare([self.report(100)], [self.report(50)] * 2, 2)
 
 
+    def test_target_requires_every_metric_and_both_percentiles(self):
+        comparison = benchmark.compare([self.report(100)] * 2, [self.report(1)] * 2, 2)
+        metrics = comparison["metrics"]
+        goal = benchmark.assess_target(metrics, 100)
+        self.assertTrue(goal["met"])
+        self.assertEqual(len(goal["checks"]), 18)
+        # A rounded display value of 100.000 must not count as a pass.
+        metrics["repeat.apps"]["candidate"]["p95"] = 2.000001
+        goal = benchmark.assess_target(metrics, 100)
+        self.assertFalse(goal["met"])
+        self.assertEqual([(x["metric"], x["percentile"]) for x in goal["failed"]],
+                         [("repeat.apps", "p95")])
+        self.assertEqual(goal["worst"]["metric"], "repeat.apps")
+        with self.assertRaises(ValueError):
+            benchmark.assess_target({}, 100)
+
+    def test_target_cli_distinguishes_unmet_goal_from_incomplete_measurement(self):
+        argv = ["--baseline", "/baseline", "--candidate", "/candidate",
+                "--runs", "2", "--repeats", "2", "--target-speedup", "100"]
+        for expected, candidate in ((0, self.report(1)), (2, self.report(2)),
+                                    (1, dict(self.report(1), complete=False))):
+            output = io.StringIO()
+            with patch.object(benchmark, "revision", side_effect=lambda root: root.name), \
+                    patch.object(benchmark, "launch", side_effect=lambda root, *_:
+                                 self.report(100) if root.name == "baseline" else candidate), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(benchmark.main(argv), expected)
+            result = json.loads(output.getvalue().split("MM-COMPARISON ", 1)[1])
+            self.assertEqual(result["complete"], expected != 1)
+            if expected != 1:
+                self.assertEqual(result["goal"]["met"], expected == 0)
+            else:
+                self.assertNotIn("goal", result)
+
+
 if __name__ == "__main__":
     unittest.main()

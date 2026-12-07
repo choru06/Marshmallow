@@ -123,6 +123,16 @@ def is_icon_file(entry):
     return entry.is_file(follow_symlinks=True)
 
 
+def icon_name(name):
+    # DirEntry.name is one basename. pathlib treats a single leading dot
+    # as part of the name, but allows additional leading dots in the stem.
+    dot = name.rfind('.')
+    if dot <= 0:
+        return None
+    rank = ICON_FORMAT_ORDER.get(name[dot:].lower())
+    return None if rank is None else (rank, name[:dot])
+
+
 def collect(folder, icons):
     # DirEntry can reuse the file type returned by directory enumeration.
     # Symlinks and filesystems without d_type still perform a target lookup.
@@ -130,10 +140,11 @@ def collect(folder, icons):
         with os.scandir(folder) as entries:
             candidates = []
             for entry in entries:
-                name = Path(entry.name)
-                rank = ICON_FORMAT_ORDER.get(name.suffix.lower())
-                if rank is not None and name.stem not in icons:
-                    candidates.append((rank, entry.name, name.stem, entry))
+                parsed = icon_name(entry.name)
+                if parsed is not None:
+                    rank, key = parsed
+                    if key not in icons:
+                        candidates.append((rank, entry.name, key, entry))
         candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
         return

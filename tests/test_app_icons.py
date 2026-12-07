@@ -306,5 +306,31 @@ Context=Applications
         self.assertEqual(icons.original_icons(), {str(good): good.as_uri()})
 
 
+    def test_icon_basename_fast_path_matches_pathlib(self):
+        import random
+        rng = random.Random(25)
+        names = ['.svg', '..svg', '...svg', '....PNG', '.hidden.svg',
+                 'a.SvGz', 'a.', 'a..png', '한글.svg', 'a\\b.svg', 'a\n.svg']
+        names += [''.join(rng.choices('.abc한글 ', k=rng.randrange(1, 25)))
+                  + rng.choice(['.svg', '.SVGZ', '.txt', '.png', '.XPM', ''])
+                  for _ in range(10000)]
+        for name in names:
+            path = Path(name)
+            rank = icons.ICON_FORMAT_ORDER.get(path.suffix.lower())
+            expected = None if rank is None else (rank, path.stem)
+            self.assertEqual(icons.icon_name(name), expected, repr(name))
+
+    def test_dotfile_and_case_sensitive_stems_remain_distinct(self):
+        folder = self.user / "icons/hicolor/scalable/apps"
+        hidden = self.image(folder / ".hidden.SVG")
+        double_dot = self.image(folder / "..svg")
+        upper = self.image(folder / "Editor.svg")
+        lower = self.image(folder / "editor.png")
+        self.image(folder / ".svg")
+        self.assertEqual(icons.original_icons(), {
+            ".hidden": hidden.as_uri(), ".": double_dot.as_uri(),
+            "Editor": upper.as_uri(), "editor": lower.as_uri()})
+
+
 if __name__ == "__main__":
     unittest.main()

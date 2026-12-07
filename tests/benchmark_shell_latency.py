@@ -64,6 +64,33 @@ def compare(baseline, candidate, runs):
     return {"metadata": left, "metrics": metrics}
 
 
+def assess_target(metrics, target):
+    """Require every measured readiness endpoint at both percentiles.
+
+    Use raw times rather than rounded display ratios. This is not a claim
+    about unmeasured boot, GPU presentation or native application startup.
+    """
+    if not valid_ms(target) or target < 1:
+        raise ValueError("target speedup must be finite and at least 1")
+    expected = {"startupIpc"}
+    for _, page in COMMON_PAGES:
+        expected.update(("first." + page, "repeat." + page))
+    if set(metrics) != expected:
+        raise ValueError("missing or unexpected comparison metrics")
+    checks = []
+    for key, metric in metrics.items():
+        for percentile in ("p50", "p95"):
+            old, new = metric["baseline"][percentile], metric["candidate"][percentile]
+            if not valid_ms(old) or not valid_ms(new):
+                raise ValueError("invalid target timing")
+            ratio = old / new
+            checks.append({"metric": key, "percentile": percentile,
+                           "speedup": ratio, "met": ratio >= target})
+    failed = [check for check in checks if not check["met"]]
+    return {"targetSpeedup": target, "met": not failed, "checks": checks,
+            "failed": failed, "worst": min(checks, key=lambda check: check["speedup"])}
+
+
 def revision(root):
     if not (root / "companion-shell/shell.qml").is_file():
         raise ValueError("missing shell in " + str(root))
@@ -96,9 +123,13 @@ def main(argv=None):
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=10)
     parser.add_argument("--poll-ms", type=int, default=20)
+    parser.add_argument("--target-speedup", type=float,
+                        help="require this speedup at every measured endpoint's p50 and p95")
     args = parser.parse_args(argv)
     if not 2 <= args.runs <= 20 or not 2 <= args.repeats <= 100 or not 10 <= args.poll_ms <= 1000:
         parser.error("runs 2–20, repeats 2–100, poll-ms 10–1000")
+    if args.target_speedup is not None and (not valid_ms(args.target_speedup) or args.target_speedup < 1):
+        parser.error("target speedup must be finite and at least 1")
     roots = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     reports = {"baseline": [], "candidate": []}
     result = {"complete": False, "runs": args.runs, "revisions": {}, "reports": reports}
@@ -118,11 +149,15 @@ def main(argv=None):
         if any(revision(root) != result["revisions"][key] for key, root in roots.items()):
             raise ValueError("checkout changed during measurement")
         result.update(compare(reports["baseline"], reports["candidate"], args.runs))
+        if args.target_speedup is not None:
+            result["goal"] = assess_target(result["metrics"], args.target_speedup)
         result["complete"] = True
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         result["error"] = str(exc)
     print("MM-COMPARISON " + json.dumps(result, separators=(",", ":"), allow_nan=False))
-    return 0 if result["complete"] else 1
+    if not result["complete"]:
+        return 1
+    return 2 if args.target_speedup is not None and not result["goal"]["met"] else 0
 
 
 if __name__ == "__main__":
