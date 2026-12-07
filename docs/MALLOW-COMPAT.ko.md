@@ -162,6 +162,12 @@ MSI/APK는 일반 실행과 별도 설치 요청으로 표시한다. EXE도 설�
 
 사용자 메뉴의 앱 센터 항목은 `python3 -B -m apps.native.compat_launcher register`로 명시적으로 등록한다. `status`/`remove`도 제공하고 기존 task manager entry와 충돌하지 않는다. 표준 desktop entry를 읽는 기존 셸 런처에서도 발견될 수 있다. 사용자 수정 파일은 변경하지 않으며, 앱별 desktop entry/독 자동 고정 및 설치 번들 자동 등록은 별도 단계이다.
 
+## Wine 후보 탐색 및 앱별 메뉴 런처 (Phase 0.13)
+
+사용자가 지정한 기존 Wine prefix의 Program Files/Program Files (x86)에서 bounded PE 헤더 후보를 찾는다. 심볼릭 링크/특수 파일은 열지 않으며 descriptor-relative 디렉터리 탐색, 6,000개 항목 및 6단계 깊이 제한을 적용한다. 등록 전 동일 후보와 file/prefix identity를 재검사하고 catalog planner에서 해당 identity를 다시 비교한다. 설치된 앱임을 보장하지 않으며 .lnk/레지스트리 실행, Wine 시작 또는 자동 설치는 수행하지 않는다.
+
+앱별 표준 desktop entry는 고정된 카탈로그 ID만 인수로 전달하여 앱 센터에서 계획을 열고 별도 승인한다. 앱 경로나 실행 명령을 desktop entry에 넣지 않는다. 메뉴 런처 관리 또는 compat_launcher CLI에서 명시적으로 등록/제거하며 사용자 수정 파일을 보존한다. 앱 등록 해제 전에 런처를 제거해야 한다. 독 고정/실제 창 그룹핑 및 Bottles/Distrobox 탐색은 별도 단계이다.
+
 ## 목표 구조
 
     기존 앱 보관함 / MallowKit 앱 센터

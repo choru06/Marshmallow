@@ -8,15 +8,18 @@ from apps.compat.catalog import Catalog
 from apps.compat.core import CompatError
 from .compat_center import add_app, engine_options, prepare_app, start_catalog_approved
 from .compat_discovery import discover, register_discovered
+from .compat_wine import discover_wine, register_wine
+from .compat_launcher import catalog_launcher
 from .host import AppHost
 
 
 class CompatHost(AppHost):
     changed = Signal()
 
-    def __init__(self, *args, compat_store=None, **kwargs):
+    def __init__(self, *args, compat_store=None, compat_app_id=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._store = Catalog() if compat_store is None else compat_store
+        self._initial_app = compat_app_id
         self._apps = []
         self._discovery = {}
         self._invalid = 0
@@ -91,15 +94,35 @@ class CompatHost(AppHost):
         self._discovery = {}
         return self._submit("discover", discover, source)
 
+    @Slot(str, result=bool)
+    def discoverWine(self, prefix):
+        if self.busy or self._plan is not None:
+            return False
+        self._discovery = {}
+        return self._submit("discover", discover_wine, prefix)
+
+    @Slot(str, str, result=bool)
+    def manageAppLauncher(self, app_id, action):
+        if action not in ("register", "remove", "status") or not self._known(app_id):
+            return False
+        return self._submit("launcher", catalog_launcher, self._store, app_id, action)
+
+    def _register_wine(self, row):
+        result = register_wine(self._store, row)
+        return self._store.list(), result
+
     def _register_discovered(self, source, engine, target):
         result = register_discovered(self._store, source, engine, target)
         return self._store.list(), result
 
     @Slot(str, str, result=bool)
     def registerDiscovered(self, engine, target):
-        if not any(r["engine"] == engine and r["target"] == target
-                   for r in self._discovery.get("apps", [])):
+        row = next((r for r in self._discovery.get("apps", [])
+                    if r["engine"] == engine and r["target"] == target), None)
+        if row is None:
             return False
+        if self._discovery["source"] == "wine":
+            return self._submit("discovered", self._register_wine, row)
         return self._submit("discovered", self._register_discovered,
                             self._discovery["source"], engine, target)
 
@@ -146,6 +169,10 @@ class CompatHost(AppHost):
             if self._action == "plan":
                 self._plan = result
                 self._status = "실행 계획을 확인해 주세요."
+            elif self._action == "launcher":
+                self._status = {"registered": "메뉴 런처가 등록되었습니다.",
+                                "absent": "메뉴 런처가 없습니다.",
+                                "conflict": "사용자 수정 또는 다른 런처와 충돌합니다. 변경하지 않았습니다."}[result]
             elif self._action == "discover":
                 self._discovery = result
                 self._status = "설치 앱 조회를 마쳤습니다. 실제 실행 가능 여부는 확인하지 않았습니다."
@@ -160,6 +187,11 @@ class CompatHost(AppHost):
                                 "discovered": "이미 등록된 앱입니다." if existing else "탐색한 앱을 등록했습니다.",
                                 "remove": "등록만 해제했습니다. 원본 앱과 데이터는 유지됩니다."}[self._action]
         self.changed.emit()
+        if self._action == "refresh" and self._initial_app is not None:
+            app_id, self._initial_app = self._initial_app, None
+            if not self.prepareLaunch(app_id):
+                self._status = "런처의 등록된 앱을 찾을 수 없습니다."
+                self.changed.emit()
 
     @Slot()
     def discardPlan(self):

@@ -165,7 +165,8 @@ class Catalog:
         finally:
             os.close(fd)
 
-    def add(self, name, engine, target, prefix=None, *, reuse_existing=False):
+    def add(self, name, engine, target, prefix=None, *, reuse_existing=False,
+            expected_file_identity=None, expected_prefix_identity=None):
         name = name_value(name)
         plan = self.planner(engine, target, prefix)
         if plan.operation != "launch" or plan.engine not in ENGINES:
@@ -193,6 +194,9 @@ class Catalog:
             identity = None
         else:
             target, identity = plan.argv[-1], None
+        if ((expected_file_identity is not None and identity != list(expected_file_identity))
+                or (expected_prefix_identity is not None and prefix_identity != list(expected_prefix_identity))):
+            raise CompatError("탐색한 파일이나 환경이 변경되었습니다. 다시 확인해 주세요.")
         app_id = uuid.uuid4().hex
         record = check_record({"version": 1, "id": app_id, "name": name, "engine": plan.engine,
                                "target": target, "prefix": dict(plan.environment).get("WINEPREFIX"),

@@ -16,7 +16,7 @@ COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
 REQUIRED = COMPAT_RUNTIME | frozenset({
     'apps/native/files_compat.py', 'apps/native/qml/FilesCompatDialog.qml',
     'apps/native/compat_center.py', 'apps/native/compat_host.py', 'apps/native/qml/CompatCenter.qml',
-    'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py',
+    'apps/native/compat_discovery.py', 'apps/native/compat_launcher.py', 'apps/native/compat_wine.py',
     'apps/native/qml/CompatDiscoveryDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/host.py', 'apps/native/process_host.py', 'apps/native/native_package.py',

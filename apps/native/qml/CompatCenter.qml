@@ -93,6 +93,17 @@ MallowWindow {
                         Layout.fillWidth: true
                         text: card.modelData.engine
                     }
+                    MallowButton {
+                        objectName: "compatMenu" + card.index
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        text: qsTr("메뉴 런처 관리")
+                        enabled: !root.host.busy && !root.hasPlan
+                        onClicked: {
+                            launcherDialog.appId = card.modelData.id
+                            launcherDialog.open()
+                        }
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         MallowButton {
@@ -282,6 +293,33 @@ MallowWindow {
                     Layout.fillWidth: true
                     text: qsTr("신뢰하는 프로그램만 실행하세요. 실행은 사용자 파일을 변경할 수 있으며 보안 격리 또는 실제 호환성을 보장하지 않습니다.")
                     wrapMode: Text.Wrap
+                }
+            }
+        }
+    }
+    MallowConfirmDialog {
+        id: launcherDialog
+        property string appId: ""
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(480, parent.width - 24)
+        title: qsTr("앱 메뉴 런처")
+        confirmationText: qsTr("등록")
+        onAccepted: root.host.manageAppLauncher(appId, "register")
+        contentItem: ColumnLayout {
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("메뉴에서 이 앱의 실행 계획을 엽니다. 자동 실행하지 않습니다. 앱 등록 해제 전에 런처를 제거하세요.")
+                wrapMode: Text.Wrap
+            }
+            MallowButton {
+                theme: root.theme
+                Layout.fillWidth: true
+                text: qsTr("런처 제거")
+                onClicked: {
+                    root.host.manageAppLauncher(launcherDialog.appId, "remove")
+                    launcherDialog.reject()
                 }
             }
         }

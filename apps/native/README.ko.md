@@ -175,3 +175,7 @@ cd "${XDG_DATA_HOME:-$HOME/.local/share}/marshmallow-standalone/0.1.0"
 앱 센터의 **설치된 앱 탐색**에서 Flatpak 또는 Android를 선택하면 기존 bounded inventory를 한 번 조회합니다. Flatpak 사용자/시스템 설치 및 정확한 ref를 구분하며, Android는 이미 실행 중인 Waydroid 세션에서만 조회합니다. 후보별 등록 버튼은 조회를 다시 수행하여 현재 동일한 selector가 존재하는지 확인하고, 동일 등록은 재사용합니다. 자동 설치·실행은 하지 않습니다.
 
 선택적으로 `python3 -B -m apps.native.compat_launcher register`를 실행하여 사용자 애플리케이션 메뉴에 앱 센터를 등록합니다. `status`와 `remove`도 지원합니다. 기존 다른 파일이나 사용자 수정 등록은 보존합니다. 절대 ASCII 경로의 checkout/설치 번들과 Python을 사용하며 자동 등록 또는 독 고정은 수행하지 않습니다.
+
+Wine 탐색은 지정한 기존 prefix의 drive_c/Program Files 및 Program Files (x86)에서 PE 헤더 후보만 조회합니다. 링크·특수 파일·다른 소유자 파일은 건너뛰고 최대 6,000개 항목/6단계 깊이를 검사합니다. 후보 등록 전 파일 및 prefix 식별 정보를 재확인합니다. Wine 명령 실행, 레지스트리 읽기, .lnk 실행은 하지 않습니다. 설치 여부가 아닌 실행 파일 후보이며 설치 제거 프로그램도 나타날 수 있습니다.
+
+등록 앱의 메뉴 런처 관리에서 개별 desktop entry를 등록/제거할 수 있습니다. 메뉴에서 실행하면 해당 앱의 승인 계획을 열 뿐 자동 실행하지 않습니다. CLI: `python3 -B -m apps.native.compat_launcher register --app-id ID` (status/remove 지원). 앱 등록 해제 전에 메뉴 런처를 제거하세요. 사용자 수정 파일은 덮어쓰지 않습니다. 독 고정, 실제 창의 desktop ID 매칭은 별도 단계입니다.

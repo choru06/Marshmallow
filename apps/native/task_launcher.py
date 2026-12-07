@@ -59,7 +59,8 @@ def _inspect(directory, expected, desktop_id=DESKTOP_ID):
 
 
 def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID):
-    if desktop_id not in (DESKTOP_ID, 'org.marshmallow.compat.desktop'):
+    if (desktop_id not in (DESKTOP_ID, 'org.marshmallow.compat.desktop')
+            and not re.fullmatch(r'org\.marshmallow\.compat\.[0-9a-f]{32}\.desktop', desktop_id)):
         raise ValueError('unsupported desktop entry ID')
     if action not in ('status', 'register', 'remove'):
         raise ValueError('invalid action')

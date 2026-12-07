@@ -40,6 +40,29 @@ MallowConfirmDialog {
                 onClicked: dialog.host.discoverApps("android")
             }
         }
+        MallowField {
+            id: winePrefix
+            theme: dialog.theme
+            Layout.fillWidth: true
+            placeholderText: qsTr("기존 Wine 환경 절대 경로")
+            Accessible.name: placeholderText
+            maximumLength: 4096
+        }
+        MallowButton {
+            objectName: "compatDiscoverWine"
+            theme: dialog.theme
+            Layout.fillWidth: true
+            text: qsTr("Wine 프로그램 탐색")
+            enabled: !dialog.host.busy && winePrefix.text.length > 0 && !winePrefix.inputMethodComposing
+            onClicked: dialog.host.discoverWine(winePrefix.text)
+        }
+        MallowLabel {
+            theme: dialog.theme
+            Layout.fillWidth: true
+            visible: dialog.result.source === "wine"
+            text: qsTr("Program Files의 PE 실행 파일 후보입니다. 설치 여부나 호환성을 보장하지 않습니다.")
+            wrapMode: Text.Wrap
+        }
         MallowLabel {
             theme: dialog.theme
             Layout.fillWidth: true
