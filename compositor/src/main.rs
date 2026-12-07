@@ -10,6 +10,7 @@ mod handlers;
 mod input;
 mod render;
 mod shell;
+mod snapshot;
 mod spawn;
 mod state;
 mod wm;

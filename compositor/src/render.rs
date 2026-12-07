@@ -14,7 +14,7 @@ use smithay::{
             damage::OutputDamageTracker,
             element::{
                 default_primary_scanout_output_compare, surface::render_elements_from_surface_tree,
-                surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement, solid::SolidColorRenderElement, texture::TextureRenderElement,
                 render_elements, utils::CropRenderElement, AsRenderElements, Id, Kind, RenderElementStates,
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, Offscreen, Renderer, Texture,
@@ -71,6 +71,7 @@ pub struct Scene<'a> {
     pub viewport_offset: i32,
     pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
     pub(crate) window_fades: WindowFadeScene,
+    pub(crate) close_frames: Vec<crate::snapshot::CloseFrame>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
     /// The topmost window when it is fullscreen; drawn above the top layer.
@@ -99,6 +100,7 @@ render_elements! {
     Surface=WaylandSurfaceRenderElement<R>,
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
+    Snapshot=TextureRenderElement<R::TextureId>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
@@ -309,7 +311,7 @@ where
 /// Render elements for the whole output, front (topmost) first.
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll,
+    R: Renderer + ImportAll + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
@@ -359,6 +361,11 @@ where
         }
     }
     if scene.fullscreen.is_none() {
+        for frame in scene.close_frames.iter().rev() {
+            if let Some(element) = renderer.close_element(frame, scale) {
+                elements.push(SceneElement::Snapshot(element));
+            }
+        }
         for leaving in scene.window_fades.leaving.iter().rev() {
             if !scene.windows.contains(&&leaving.window) {
                 elements.extend(leaving_window_elements(renderer, leaving, scale));
@@ -467,7 +474,7 @@ impl std::error::Error for ScreenshotError {}
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
-    R: Renderer + ImportAll + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + Offscreen<T> + ExportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
