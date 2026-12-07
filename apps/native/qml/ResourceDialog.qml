@@ -8,6 +8,9 @@ Dialog {
     required property var theme
     required property var host
     readonly property var dataSnapshot: host.resources
+    property bool liveRefresh: false
+    signal liveRequested(bool enabled)
+    readonly property var io: dataSnapshot.io || ({})
     readonly property var memory: dataSnapshot.memory || ({})
     readonly property var gpu: dataSnapshot.gpu || ({ status: "unavailable", devices: [] })
     readonly property var processGpu: dataSnapshot.processGpu || ({})
@@ -50,6 +53,7 @@ Dialog {
     }
     contentItem: ScrollView {
         id: scroll
+        objectName: "resourceScroll"
         contentWidth: availableWidth
         clip: true
 
@@ -62,23 +66,38 @@ Dialog {
                 Layout.fillWidth: true
                 text: panel.host.busy ? qsTr("조회 중… · 직전 측정값") : qsTr("호스트 전체 자원 · 조회 시점의 값")
             }
-            ResourceGraph {
-                objectName: "systemCpuGraph"
+            MallowSwitch {
                 theme: panel.theme
+                objectName: "resourceLiveRefresh"
                 Layout.fillWidth: true
-                samples: panel.host.resourceHistory
-                metric: "cpu"
-                metricName: qsTr("CPU 전체")
-                currentText: panel.percent(panel.dataSnapshot.cpuPercent)
+                text: qsTr("자동 갱신 · 2초")
+                checked: panel.liveRefresh
+                enabled: !panel.host.failed && !panel.host.stopPending
+                onToggled: panel.liveRequested(checked)
             }
-            ResourceGraph {
-                objectName: "systemMemoryGraph"
-                theme: panel.theme
+            GridLayout {
                 Layout.fillWidth: true
-                samples: panel.host.resourceHistory
-                metric: "memory"
-                metricName: qsTr("RAM")
-                currentText: panel.percent(panel.memory.percent)
+                columns: width >= 560 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 6
+                ResourceGraph {
+                    objectName: "systemCpuGraph"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    samples: panel.host.resourceHistory
+                    metric: "cpu"
+                    metricName: qsTr("CPU 전체")
+                    currentText: panel.percent(panel.dataSnapshot.cpuPercent)
+                }
+                ResourceGraph {
+                    objectName: "systemMemoryGraph"
+                    theme: panel.theme
+                    Layout.fillWidth: true
+                    samples: panel.host.resourceHistory
+                    metric: "memory"
+                    metricName: qsTr("RAM")
+                    currentText: panel.percent(panel.memory.percent)
+                }
             }
             MallowLabel {
                 theme: panel.theme
@@ -86,6 +105,31 @@ Dialog {
                 Layout.fillWidth: true
                 text: qsTr("RAM 사용 %1 / 전체 %2").arg(panel.memorySize(panel.memory.usedBytes))
                     .arg(panel.memorySize(panel.memory.totalBytes))
+            }
+            ResourceIoPanel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                snapshot: panel.io.disk || ({})
+                history: panel.host.resourceHistory
+                group: "disk"
+                label: qsTr("디스크 I/O")
+                firstName: qsTr("읽기")
+                secondName: qsTr("쓰기")
+            }
+            ResourceIoPanel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                snapshot: panel.io.network || ({})
+                history: panel.host.resourceHistory
+                group: "network"
+                label: qsTr("네트워크")
+                firstName: qsTr("수신")
+                secondName: qsTr("송신")
+            }
+            MallowLabel {
+                theme: panel.theme
+                Layout.fillWidth: true
+                text: qsTr("장치별 전송량입니다. 파티션·가상 장치를 합산하지 않습니다. 첫 조회 또는 5초 초과 중단 시 미확인으로 표시합니다.")
             }
             MallowLabel {
                 theme: panel.theme

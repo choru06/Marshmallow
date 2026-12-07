@@ -320,6 +320,11 @@ class CalculatorHost(AppHost):
             self._lease_timer.stop()
         self.assistantChanged.emit()
 
+    @Slot(str, result="QVariantMap")
+    def evaluateNotebook(self, source):
+        from .calculation_notebook import evaluate_notebook
+        return evaluate_notebook(source)
+
     @Slot(str)
     def editCalculator(self, expression):
         before = self._calculator.revision

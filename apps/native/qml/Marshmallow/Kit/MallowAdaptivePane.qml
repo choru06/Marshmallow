@@ -6,6 +6,10 @@ Item {
     property real breakpoint: 720
     property real navigationWidth: 252
     property bool detailSelected: false
+    // Explicit detail-only mode keeps both slots instantiated.
+    property bool detailOnly: false
+    readonly property bool navigationShown: !detailOnly && (!compact || !detailSelected)
+    readonly property bool detailShown: detailOnly || !compact || detailSelected
     readonly property bool compact: width < breakpoint
     property alias navigation: navigationSlot.data
     property alias detail: detailSlot.data
@@ -15,14 +19,14 @@ Item {
         objectName: "adaptiveNavigationMotion"
         theme: pane.theme
         animate: pane.compact
-        active: !pane.compact || !pane.detailSelected
+        active: pane.navigationShown
     }
     MallowPageMotion {
         id: detailMotion
         objectName: "adaptiveDetailMotion"
         theme: pane.theme
         animate: pane.compact
-        active: !pane.compact || pane.detailSelected
+        active: pane.detailShown
     }
 
     // Both slots retain their objects when hidden. Rotating or resizing a
@@ -32,8 +36,8 @@ Item {
         clip: pane.compact
         Item {
             id: navigationSlot
-            visible: !pane.compact || !pane.detailSelected || navMotion.running
-            enabled: !pane.compact || !pane.detailSelected
+            visible: !pane.detailOnly && (pane.navigationShown || navMotion.running)
+            enabled: pane.navigationShown
             Accessible.ignored: !enabled
             z: enabled ? 1 : 0
             width: pane.compact ? parent.width : Math.min(pane.navigationWidth, parent.width)
@@ -45,11 +49,11 @@ Item {
         }
         Item {
             id: detailSlot
-            visible: !pane.compact || pane.detailSelected || detailMotion.running
-            enabled: !pane.compact || pane.detailSelected
+            visible: pane.detailShown || detailMotion.running
+            enabled: pane.detailShown
             Accessible.ignored: !enabled
             z: enabled ? 1 : 0
-            x: pane.compact ? 0 : navigationSlot.width + 12
+            x: pane.compact || pane.detailOnly ? 0 : navigationSlot.width + 12
             width: Math.max(0, parent.width - x)
             height: parent.height
             opacity: detailMotion.opacity

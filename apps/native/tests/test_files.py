@@ -74,6 +74,17 @@ class FilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 scan_directory('relative')
 
+    def test_transfer_identity_for_unsupported_regular_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            item = path / 'data.unknown'
+            item.write_bytes(b'content')
+            (path / 'link').symlink_to(item)
+            snapshot = scan_directory(tmp)
+            from apps.native.files_transfer import identity, directory_identity
+            self.assertEqual(snapshot['directoryIdentity'], directory_identity(path.stat()))
+            self.assertEqual(snapshot['transferIdentities'], {str(item): identity(item.stat())})
+
     def test_exact_paths_and_parent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

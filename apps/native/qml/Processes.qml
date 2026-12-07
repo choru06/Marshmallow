@@ -51,7 +51,9 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
-        width: Math.min(560, parent.width - 24)
+        liveRefresh: root.liveRefresh
+        onLiveRequested: enabled => root.liveRefresh = enabled
+        width: Math.min(960, parent.width - 24)
         height: Math.min(620, parent.height - 24)
     }
 
@@ -116,7 +118,7 @@ MallowWindow {
             objectName: "openResources"
             theme: root.theme
             Layout.fillWidth: true
-            text: qsTr("시스템 성능 · CPU / RAM / GPU")
+            text: qsTr("시스템 성능 · CPU / RAM / I/O / GPU")
             enabled: !root.host.stopPending
             onClicked: resourceDialog.open()
         }

@@ -84,6 +84,14 @@ class ResourceTests(unittest.TestCase):
             (root/'meminfo').unlink()
             self.assertIsNone(read_resources(before, root, root/'missing')['memory'])
 
+    def test_io_history_is_bounded_and_gap_has_no_rates(self):
+        io = {'disk': {'status': 'ok', 'devices': [{'id': '8:0:sda', 'name': 'sda', 'first': 512, 'second': 0}]}}
+        history = append_history([], {'io': io}, 1)
+        history = append_history(history, {}, 8)
+        self.assertEqual(history[0]['io'], io)
+        self.assertNotIn('io', history[1])
+        self.assertEqual(history[2]['io'], {})
+
     def test_history_bound_gaps_and_unknown(self):
         history = []
         for i in range(65):

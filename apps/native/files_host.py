@@ -1,6 +1,7 @@
 """Qt host for the read-only file browser; scans and previews use independent workers."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Lock
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication, QDesktopServices
@@ -10,7 +11,8 @@ from .files import scan_directory, filter_rows, SORT_ORDERS
 from .files_open import validate_open
 from .files_image_preview import load_preview
 from .files_places import PlacesStore, places_path
-from .files_tabs import BrowserTabs, MAX_TABS
+from .files_tabs import BrowserTabs, MAX_TABS, empty_snapshot
+from .files_transfer import copy_file, CopyCancelled, move_file, MoveUnsupported, MoveUncertain
 
 
 class FilesHost(AppHost):
@@ -23,6 +25,9 @@ class FilesHost(AppHost):
     activeTabChanged = Signal()
     viewChanged = Signal()
     openMessageChanged = Signal()
+    splitChanged = Signal()
+    transferMessageChanged = Signal()
+    transferProgressChanged = Signal()
 
     def __init__(self, *args, files_home=None, favorites_path=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -35,6 +40,12 @@ class FilesHost(AppHost):
         self._action = ''
         self._open_target = ''
         self._open_message = ''
+        self._split = empty_snapshot()
+        self._transfer_message = ''
+        self._copy_cancel = Event()
+        self._transfer_lock = Lock()
+        self._transfer_progress = -1.0
+        self._transfer_reported = -1.0
         self._open_url = QDesktopServices.openUrl
         self._preview = {}
         self._preview_future = None
@@ -214,6 +225,178 @@ class FilesHost(AppHost):
     def busy(self):
         return self._future is not None
 
+    @Property(str, notify=splitChanged)
+    def splitPath(self):
+        return self._split['path']
+
+    @Property('QVariantList', notify=splitChanged)
+    def splitRows(self):
+        return filter_rows(self._split['rows'], '', False)
+
+    @Property(bool, notify=splitChanged)
+    def splitCanUp(self):
+        return bool(self.splitPath and self.splitPath != self._split['parent'])
+
+    @Property(bool, notify=splitChanged)
+    def splitLimited(self):
+        return self._split['limited'] or self._split['skipped'] > 0
+
+    @Property(str, notify=transferMessageChanged)
+    def transferMessage(self):
+        return self._transfer_message
+
+    @Property(bool, notify=busyChanged)
+    def transferBusy(self):
+        return self.busy and self._action in ('split-copy', 'split-move')
+
+    @Property(bool, notify=busyChanged)
+    def transferCanCancel(self):
+        return self.busy and self._action == 'split-copy'
+
+    @Property(float, notify=transferProgressChanged)
+    def transferProgress(self):
+        with self._transfer_lock:
+            return self._transfer_progress
+
+    @Property(bool, notify=transferMessageChanged)
+    def transferCancelling(self):
+        return self._copy_cancel.is_set()
+
+    @Slot()
+    def cancelTransfer(self):
+        if self.transferCanCancel and not self._copy_cancel.is_set():
+            self._copy_cancel.set()
+            self._transfer_status('복사를 취소하는 중…')
+
+    def _transfer_status(self, message):
+        self._transfer_message = message
+        self.transferMessageChanged.emit()
+
+    @Slot(str)
+    def openSplit(self, path):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return
+        self._action = 'split-scan'
+        self._future = self._pool.submit(scan_directory, path)
+        self._transfer_status('다른 폴더를 읽는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+
+    @Slot(str)
+    def activateSplit(self, path):
+        if any(row['path'] == path and row['kind'] == 'directory' for row in self.splitRows):
+            self.openSplit(path)
+
+    @Slot()
+    def splitUp(self):
+        if self.splitCanUp:
+            self.openSplit(self._split['parent'])
+
+    @Slot()
+    def refreshSplit(self):
+        self.openSplit(self.splitPath or self.currentPath or self._home)
+
+    @Slot(str, bool, result=bool)
+    def copyBetween(self, path, from_right):
+        return self._transfer_between(path, from_right, False)
+
+    @Slot(str, bool, result=bool)
+    def moveBetween(self, path, from_right):
+        return self._transfer_between(path, from_right, True)
+
+    def _transfer_between(self, path, from_right, move):
+        if self._closed or self.busy or self.previewBusy or self._preview:
+            return False
+        left = self._tab.snapshot
+        source, destination = (self._split, left) if from_right else (left, self._split)
+        rows = self.splitRows if from_right else self._rows
+        if not any(row['path'] == path and row['kind'] == 'file' for row in rows):
+            return False
+        expected = source.get('transferIdentities', {}).get(path)
+        source_id = source.get('directoryIdentity')
+        destination_id = destination.get('directoryIdentity')
+        if expected is None or not source_id or not destination_id or source_id == destination_id:
+            self._transfer_status('서로 다른 두 폴더를 선택하고 새로고침하세요.')
+            return False
+
+        folders = (left['path'], self._split['path'])
+        folder_ids = (left['directoryIdentity'], self._split['directoryIdentity'])
+        self._copy_cancel.clear()
+        with self._transfer_lock:
+            self._transfer_progress = -1.0
+        self._transfer_reported = -1.0
+        self.transferProgressChanged.emit()
+        cancel = self._copy_cancel
+        lock = self._transfer_lock
+
+        def report(done, total):
+            with lock:
+                self._transfer_progress = done / total if total else 1.0
+
+        def work():
+            uncertain = False
+            try:
+                if move:
+                    synced = move_file(path, expected, source_id, destination['path'], destination_id)
+                else:
+                    synced = copy_file(path, expected, source_id, destination['path'], destination_id,
+                                       progress=report, cancelled=cancel.is_set)
+            except MoveUncertain:
+                synced = False
+                uncertain = True
+            snapshots = []
+            for folder, folder_id in zip(folders, folder_ids):
+                try:
+                    snapshot = scan_directory(folder)
+                    snapshots.append(snapshot if snapshot['directoryIdentity'] == folder_id else None)
+                except (OSError, ValueError, RuntimeError):
+                    snapshots.append(None)
+            return synced, snapshots, uncertain
+
+        self._action = 'split-move' if move else 'split-copy'
+        self._future = self._pool.submit(work)
+        self._transfer_status('파일을 이동하는 중…' if move else '파일을 복사하는 중…')
+        self.busyChanged.emit()
+        self._poll.start()
+        return True
+
+    def _finish_split(self, future):
+        try:
+            result = future.result()
+        except CopyCancelled:
+            self._transfer_status('복사를 취소했습니다. 원본과 기존 파일은 유지됩니다.')
+        except FileExistsError:
+            self._transfer_status('같은 이름의 파일이 있습니다. 기존 파일은 변경하지 않았습니다.')
+        except MoveUnsupported:
+            self._transfer_status('이 위치로 안전하게 이동할 수 없습니다. 복사를 사용하세요.')
+        except (OSError, ValueError, RuntimeError):
+            self._transfer_status('작업을 완료하지 못했습니다. 파일과 폴더를 새로고침한 후 다시 시도하세요.')
+        else:
+            if self._action == 'split-scan':
+                self._split = result
+                self.splitChanged.emit()
+                self._transfer_status('')
+            else:
+                synced, (left, right), uncertain = result
+                move = self._action == 'split-move'
+                if left is not None:
+                    self._tab.commit(left, 'refresh')
+                    self._rows = filter_rows(left['rows'], self._tab.query, self._tab.hidden, self._order)
+                    self.snapshotChanged.emit()
+                else:
+                    # Disable subsequent copies from a snapshot we could not refresh.
+                    self._tab.snapshot = dict(self._tab.snapshot, transferIdentities={})
+                self._split = right if right is not None else dict(self._split, transferIdentities={}, directoryIdentity=None)
+                self.splitChanged.emit()
+                if uncertain:
+                    self._transfer_status('이동 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.')
+                elif not synced:
+                    self._transfer_status('파일 작업은 실행됐지만 저장 완료를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.')
+                elif left is None or right is None:
+                    self._transfer_status('작업했습니다. 목록을 새로고침하세요.')
+                else:
+                    self._transfer_status('파일을 이동했습니다.' if move else '파일을 복사했습니다. 원본은 유지됩니다.')
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
@@ -227,10 +410,22 @@ class FilesHost(AppHost):
         self._poll.start()
 
     def _finish(self):
+        if self.transferBusy:
+            progress = self.transferProgress
+            if progress != self._transfer_reported:
+                self._transfer_reported = progress
+                self.transferProgressChanged.emit()
         if self._future is None or not self._future.done():
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action in ('split-scan', 'split-copy', 'split-move'):
+            self._finish_split(future)
+            if self._action == 'split-copy':
+                self._copy_cancel.clear()
+                self.transferMessageChanged.emit()
+            self.busyChanged.emit()
+            return
         if self._action == 'open-file':
             self._finish_open(future)
             self.busyChanged.emit()

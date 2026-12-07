@@ -80,6 +80,50 @@ class QmlTests(unittest.TestCase):
         QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(round(p.x()), round(p.y())))
         QTest.qWait(30)
 
+    def test_files_split_copy_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            left = Path(tmp) / 'left'
+            right = Path(tmp) / 'right'
+            left.mkdir()
+            right.mkdir()
+            (left / 'first.bin').write_bytes(b'first')
+            (right / 'second.bin').write_bytes(b'second')
+            self.load("files", files_home=left)
+            self.window.resize(1100, 760)
+
+            def settled():
+                for _ in range(200):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(self.host.busy)
+                QTest.qWait(60)
+
+            settled()
+            self.click("filesSplit")
+            settled()
+            self.host.openSplit(str(right))
+            settled()
+            self.assertEqual(self.host.currentPath, str(left))
+            self.assertEqual(self.host.splitPath, str(right))
+            self.click("fileEntry0")
+            self.click("filesCopyToRight")
+            settled()
+            self.assertEqual((right / 'first.bin').read_bytes(), b'first')
+            self.click("filesSplitEntry1")
+            self.click("filesCopyToLeft")
+            settled()
+            self.assertEqual((left / 'second.bin').read_bytes(), b'second')
+            self.assertEqual((left / 'first.bin').read_bytes(), b'first')
+            (left / 'move.bin').write_bytes(b'move')
+            self.host.refreshFiles()
+            settled()
+            self.assertTrue(self.host.moveBetween(str(left / 'move.bin'), False))
+            settled()
+            self.assertFalse((left / 'move.bin').exists())
+            self.assertEqual((right / 'move.bin').read_bytes(), b'move')
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_files_tabs_preserve_navigation_and_filters(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -860,6 +904,53 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(dialog.property("visible"))
         self.assertEqual(self.warnings, [])
 
+    def test_process_io_dashboard_device_selection_and_failure(self):
+        state = {"failed": False, "count": 0}
+        def reader():
+            if state["failed"]:
+                raise OSError("fixture")
+            state["count"] += 1
+            count = state["count"]
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0,
+                                  "memory": {"percent": 50.0},
+                                  "io": {"disk": {"status": "ok", "devices": [
+                                      {"id": "8:0:sda", "name": "sda", "first": 0, "second": 1024 * count},
+                                      {"id": "8:16:sdb", "name": "sdb", "first": None, "second": 2048}]},
+                                      "network": {"status": "ok", "devices": [
+                                          {"id": "eth0", "name": "eth0", "first": 1048576, "second": 0}]}}}}
+        self.load("processes", process_reader=reader)
+        self.window.resize(1000, 950)
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(self.host.busy)
+            QTest.qWait(80)
+        settle()
+        self.click("openResources")
+        QTest.qWait(100)
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "0 B/s")
+        self.assertEqual(self.item("networkFirstGraph").property("currentText"), "1.00 MiB/s")
+        self.click("diskNextDevice")
+        self.assertEqual(self.item("diskFirstGraph").property("currentText"), "미확인")
+        self.assertEqual(self.item("diskSecondGraph").property("currentText"), "2.0 KiB/s")
+        self.host.refreshProcesses()
+        settle()
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        self.assertEqual(len(self.host.resourceHistory), 2)
+        self.window.resize(320, 700)
+        QTest.qWait(80)
+        self.assertTrue(self.item("diskDeviceName").property("text").startswith("sdb"))
+        state["failed"] = True
+        self.host.refreshProcesses()
+        settle()
+        self.assertFalse(self.item("diskFirstGraph").property("visible"))
+        self.assertEqual(self.host.resourceHistory[-1]["io"], {})
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_tree_view_and_context_stop_guard(self):
         from unittest.mock import patch
         rows = [{"pid": 42, "parentPid": 1, "name": "parent", "rssBytes": 4096,
@@ -1390,6 +1481,39 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.readNote(note_id)["value"]["body"], "원본")
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculation_notebook_keeps_calculator_state(self):
+        self.load("calculator")
+        self.window.resize(800, 760)
+        QTest.qWait(80)
+        self.host.editCalculator("2+3")
+        self.host.evaluateCalculator()
+        history = self.host.calculationHistory
+        self.click("openCalculationNotebook")
+        editor = self.item("calculationNotebookSource")
+        editor.setProperty("text", "price=1200\n$price*3\n$ans*(1-10%)")
+        QTest.qWait(300)
+        self.assertEqual(self.item("notebookResult3").property("text"), "3240")
+        self.click("notebookCopy3")
+        self.assertEqual(self.app.clipboard().text(), "3240")
+        self.click("notebookJump2")
+        self.assertEqual(editor.property("selectedText"), "$price*3")
+        editor.setProperty("text", "price=100\n$price*3\n$ans*(1-10%)")
+        self.assertEqual(self.item("calculationNotebookResults").property("count"), 0)
+        QTest.qWait(300)
+        self.assertEqual(self.item("notebookResult3").property("text"), "270")
+        editor.setProperty("text", "price=1200\n$price*3\n$ans*(1-10%)")
+        QTest.qWait(300)
+        self.window.resize(320, 760)
+        QTest.qWait(100)
+        self.assertEqual(editor.property("text"), "price=1200\n$price*3\n$ans*(1-10%)")
+        self.click("closeCalculationNotebook")
+        self.assertEqual(self.host.calculator["answer"], "5")
+        self.assertEqual(self.host.calculationHistory, history)
+        self.click("openCalculationNotebook")
+        self.assertEqual(editor.property("text"), "price=1200\n$price*3\n$ans*(1-10%)")
+        self.click("closeCalculationNotebook")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes(self):
         self.load("notes")
         self.assertFalse(hasattr(self.host, "intent_prepare"))
@@ -1442,6 +1566,45 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(other.get(self.window.property("noteId"))["body"], "내 초안")
         finally:
             other.close()
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_focus_and_outline_preserve_draft_and_cursor(self):
+        self.load("notes")
+        self.window.resize(1000, 760)
+        QTest.qWait(100)
+        self.click("newNote")
+        body = self.item("noteBody")
+        title = self.item("noteTitle")
+        title.setProperty("text", "작업")
+        body.setProperty("text", "😀\n# 첫 번째\n본문\n## 두 번째")
+        body.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(self.window, Qt.Key.Key_Exclam)
+        QTest.qWait(30)
+        self.assertTrue(body.property("canUndo"))
+        cursor = body.property("cursorPosition")
+        self.click("noteFocusMode")
+        self.assertTrue(self.window.property("focusMode"))
+        self.assertFalse(self.item("noteSearch").property("visible"))
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("cursorPosition"), cursor)
+        self.assertTrue(body.property("canUndo"))
+        self.window.resize(320, 760)
+        QTest.qWait(100)
+        self.assertTrue(body.property("visible"))
+        self.click("openNoteOutline")
+        self.click("outlineHeading1")
+        QTest.qWait(100)
+        self.assertEqual(body.property("selectedText"), "## 두 번째!")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertEqual(body.property("text"), "😀\n# 첫 번째\n본문\n## 두 번째!")
+        self.assertTrue(body.property("canUndo"))
+        self.shortcut(Qt.Key.Key_F)
+        self.assertFalse(self.window.property("focusMode"))
+        self.assertTrue(self.item("noteSearch").property("activeFocus"))
+        self.click("resumeDraft")
+        self.click("saveNote")
+        self.assertFalse(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_backup_keeps_editor_and_existing_notes(self):
