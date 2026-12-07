@@ -80,6 +80,7 @@ def inspect_file(value, host=None):
                 raise CompatError("일반 파일만 검사할 수 있습니다.")
             head = stream.read(64)
             kind, architecture, candidate, abis = "unknown", None, None, None
+            elf_class, elf_byte_order = None, None
             if head[:2] == b"MZ":
                 kind = "mz-unclassified"
                 if len(head) >= 64:
@@ -95,7 +96,9 @@ def inspect_file(value, host=None):
                 if path.suffix.lower() == ".msi":
                     candidate = "wine"
             elif head[:4] == b"\x7fELF" and len(head) >= 20 and head[4] in (1, 2) and head[5] in (1, 2):
-                machine = int.from_bytes(head[18:20], "little" if head[5] == 1 else "big")
+                elf_class = 32 if head[4] == 1 else 64
+                elf_byte_order = "little" if head[5] == 1 else "big"
+                machine = int.from_bytes(head[18:20], elf_byte_order)
                 architecture = ELF_MACHINE.get(machine, "unknown")
                 kind = "elf"
                 if head[8:11] in (b"AI\x01", b"AI\x02"):
@@ -123,6 +126,7 @@ def inspect_file(value, host=None):
                 "appimage": {".appimage"}, "apk-candidate": {".apk"}}
     return {"format": kind, "architecture": architecture, "host_architecture": host,
             "architecture_relation": relation, "android_native_abis": abis,
+            "elf_class": elf_class, "elf_byte_order": elf_byte_order,
             "engine_candidate": candidate,
             "extension_matches": path.suffix.lower() in expected[kind] if kind in expected else None,
             "verification": "header-hints-only",

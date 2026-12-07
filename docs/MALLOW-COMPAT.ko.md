@@ -111,9 +111,36 @@ Waydroid status는 session/container의 보고 상태만 보여 주며 앱이 �
 
 `routes`는 기존 bounded inspector의 파일 헤더 힌트, 확장자 기반 후보, PATH 명령 탐지, 설치/실행 구분과 Wine prefix 필요 여부를 JSON으로 보여 준다. 후보는 성공 가능성 순위나 실제 파일 유효성 판단이 아니다. `.exe`에 Wine·Mono·DOSBox가 표시되어도 기본 auto는 Wine 그대로이며, Mono·DOSBox는 사용자가 명시적으로 고른다. JAR만 auto 대상에 추가한다. DLL, 스크립트, DOS 파일, Box64는 명시적 선택만 허용한다. 명령이 없거나 실행에 실패해도 다른 엔진으로 자동 실행하지 않는다. 새 파일 기반 앱도 기존 canonical path/identity 재검증과 등록 계약을 따른다. 등록된 앱은 의존 DLL/JAR/게임 데이터 전체의 해시 또는 런타임 버전까지 고정하지 않는다.
 
-실제 엔진 바이너리를 번들하거나 설치/업데이트하지 않으며, 외부 엔진의 자체 설정·다운로드·파일 접근을 격리하지 않는다. DOSBox의 경로는 따옴표 및 제어 문자를 거절하고 임의 guest command 옵션을 받지 않는다. ScummVM은 보수적인 target 이름만 받으며 설치 상태를 조회하지 않는다. Box64는 ELF/CPU 헤더 힌트만 확인하고 실제 ABI·동적 링커·호스트 지원·GPU는 검증하지 않는다. FEX/QEMU/Distrobox/Bottles 등은 아직 adapter 미구현이다. CLI와 catalog 범위이며 런처 GUI와 MIME 통합, 엔진별 실제 앱 시험은 별도 단계다.
+실제 엔진 바이너리를 번들하거나 설치/업데이트하지 않으며, 외부 엔진의 자체 설정·다운로드·파일 접근을 격리하지 않는다. DOSBox의 경로는 따옴표 및 제어 문자를 거절하고 임의 guest command 옵션을 받지 않는다. ScummVM은 보수적인 target 이름만 받으며 설치 상태를 조회하지 않는다. Box64는 ELF/CPU 헤더 힌트만 확인하고 실제 ABI·동적 링커·호스트 지원·GPU는 검증하지 않는다. FEX/QEMU user-mode/Distrobox/Bottles는 다음 단계에서 추가한다. QEMU system-mode는 별도 후보이다. CLI와 catalog 범위이며 런처 GUI와 MIME 통합, 엔진별 실제 앱 시험은 별도 단계다.
 
 upstream 실행 계약: [Java](https://docs.oracle.com/en/java/javase/17/docs/specs/man/java.html) · [.NET](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet) · [Mono](https://www.mono-project.com/docs/advanced/runtime/) · [DOSBox](https://manpages.debian.org/bookworm/dosbox/dosbox.1.en.html) · [ScummVM](https://docs.scummvm.org/en/v2026.3.0/advanced_topics/command_line.html) · [Box64](https://github.com/ptitSeb/box64).
+
+## CPU 변환 및 기존 실행 환경 연동 (Phase 0.8)
+
+추가 어댑터는 기존 `plan`, `run`, `catalog`, `doctor`를 그대로 사용한다.
+
+| 엔진 | 대상 및 전제 |
+| --- | --- |
+| fex | x86/x86-64 little-endian ELF, 설치된 FEXInterpreter 및 호환 호스트/RootFS |
+| qemu-i386 / qemu-x86_64 | x86 32/64비트 ELF |
+| qemu-arm / qemu-aarch64 | ARM 32/64비트 ELF |
+| qemu-riscv32 / qemu-riscv64 | RISC-V 32/64비트 ELF |
+| bottles | 이미 구성한 Bottle/Program, 설치된 bottles-cli |
+| bottles-flatpak | 이미 구성한 Flatpak Bottles의 Bottle/Program |
+| distrobox | 이미 구성한 rootless Distrobox의 Container/Command |
+
+    python3 -B -m apps.compat routes "/path/to/arm64-app"
+    python3 -B -m apps.compat plan qemu-aarch64 "/path/to/arm64-app"
+    python3 -B -m apps.compat plan fex "/path/to/x86-app"
+    python3 -B -m apps.compat plan bottles-flatpak "Creative Bottle/Program"
+    python3 -B -m apps.compat plan distrobox "fedora-work/krita"
+    python3 -B -m apps.compat catalog add "Fedora Krita" distrobox "fedora-work/krita"
+
+CPU 후보는 ELF machine, 32/64비트 class, little-endian byte order를 함께 확인한다. Box64도 같은 기준으로 보강했다. RISC-V 비트 수를 구분하고 PE/APK/AppImage는 CPU user-mode 엔진에 직접 넘기지 않는다. 헤더가 맞아도 Linux ABI, 실행 가능한 ELF인지, 동적 링커 및 라이브러리, 호스트 ISA/GPU/커널 지원은 확인하지 않는다. QEMU user-mode는 다른 OS의 커널·드라이버·VM 전체를 실행하는 시스템 에뮬레이터가 아니다. 추가 CPU 후보도 auto 실행 대상이 아니다.
+
+Bottles·Distrobox는 정확한 환경과 프로그램을 명시하는 두 부분의 selector를 등록한다. 이름에 제한된 ASCII 문자만 허용하며 임의 명령 인수·셸 문법·root 옵션을 전달하지 않는다. 지원되는 selector의 범위와 엔진 자체의 설정/동작은 별개다. Flatpak 명령 존재 여부는 Bottles 설치 여부가 아니다. Distrobox의 `enter`는 기존 환경의 초기화·시작 등 upstream 동작을 수행할 수 있다. 구성된 신뢰할 수 있는 rootless 환경을 사용해야 하며 공유 홈/장치/Wayland 연결은 샌드박스가 아니다. 컨테이너나 Bottle의 생성·설치·삭제는 구현하지 않는다. 앱 등록을 삭제해도 실행 환경과 앱 데이터는 남는다.
+
+upstream: [QEMU user-mode](https://www.qemu.org/docs/master/user/main.html) · [FEX](https://github.com/FEX-Emu/FEX) · [Bottles CLI](https://docs.usebottles.com/advanced/cli) · [Distrobox enter](https://distrobox.it/usage/distrobox-enter/).
 
 ## 목표 구조
 

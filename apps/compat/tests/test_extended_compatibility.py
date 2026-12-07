@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MIT
-import os
 from pathlib import Path
 import struct
 import tempfile
@@ -49,8 +48,10 @@ class ExtendedCompatibilityTests(unittest.TestCase):
                 item = self.store.add(engine, engine, path)
                 self.assertEqual(self.store.plan(item["id"]).argv, plan.argv)
                 self.assertIn(engine, {x["engine"] for x in core.routes(path, self.lookup)["candidates"]})
-                for bad in (self.elf(machine, 3 - bits), self.elf(machine, bits, 2),
-                            self.elf(machine, bits, appimage=True)):
+                for wrong_bits, endian, appimage in ((3 - bits, 1, False),
+                                                     (bits, 2, False),
+                                                     (bits, 1, True)):
+                    bad = self.elf(machine, wrong_bits, endian, appimage)
                     with self.assertRaises(core.CompatError):
                         self.plan(engine, bad)
 

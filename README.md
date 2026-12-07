@@ -155,7 +155,7 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 셸 외곽을 넘어 전용 앱과 호환성·AI 기반도 같은 저장소에서 함께 개발하고 있습니다.
 
 - **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 15종 등록 컴포넌트), 계산기(계산 기록 포함), 메모(Markdown 서식·읽기 전용 미리보기·태그·초안 복구·리터럴 찾기/바꾸기·JSON 백업), **작업 관리자 `processes`**(OS-09: `pid:` 정확 검색·정렬·프로세스 트리·`pidfd` 종료·DRM/NVIDIA/Intel GPU 상세, `--standalone --task-manager` 번들 런처 설치 지원). [기획 문서](docs/NATIVE-APPS.ko.md)
-- **Mallow Compat ([`apps/compat/`](apps/compat/))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage와 Java·.NET·Mono·Python·Node.js·DOSBox·ScummVM·Box64 런타임을 명시적으로 계획·실행하고 파일별 호환 경로 후보를 조회하는 앱 호환성 CLI/플래너 계층(실제 앱 호환성은 별도 검증 필요). [호환 계층 문서](docs/MALLOW-COMPAT.ko.md)
+- **Mallow Compat ([`apps/compat/`](apps/compat/))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage와 Java·.NET·Mono·Python·Node.js·DOSBox·ScummVM·Box64·FEX·QEMU user-mode·Bottles·Distrobox 런타임을 명시적으로 계획·실행하고 파일별 호환 경로 후보를 조회하는 앱 호환성 CLI/플래너 계층(실제 앱 호환성은 별도 검증 필요). [호환 계층 문서](docs/MALLOW-COMPAT.ko.md)
 - **Mallow AI / Agent Desktop ([`mallow_agent/`](mallow_agent/))**: 승인 기반 프로토콜·OpenAI opt-in 어댑터·QML 미리보기 패널·CU0 의미 기반 컴퓨터 사용 fixture. [AI 기획](docs/AI-ASSISTANT.ko.md) · [CU0 설계](docs/AI-COMPUTER-USE.ko.md)
 
 ## 그래픽 품질

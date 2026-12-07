@@ -44,7 +44,28 @@ RUNTIMES = {
     "dosbox": Runtime("dosbox", "Legacy DOS EXE/COM"),
     "scummvm": Runtime("scummvm", "Configured ScummVM target"),
     "box64": Runtime("box64", "x86_64 Linux ELF via CPU translation"),
+    "fex": Runtime("FEXInterpreter", "x86/x86_64 Linux ELF via FEX"),
+    "bottles": Runtime("bottles-cli", "Configured Bottles program"),
+    "bottles-flatpak": Runtime("flatpak", "Configured Bottles program via Flatpak"),
+    "distrobox": Runtime("distrobox", "Command in a configured Distrobox"),
 }
+# Match machine, ELF class and byte order, not the filename or host CPU.
+QEMU_ELF = {
+    "qemu-i386": ("x86", 32),
+    "qemu-x86_64": ("x86_64", 64),
+    "qemu-arm": ("arm", 32),
+    "qemu-aarch64": ("aarch64", 64),
+    "qemu-riscv32": ("riscv", 32),
+    "qemu-riscv64": ("riscv", 64),
+}
+RUNTIMES.update({engine: Runtime(engine, f"{arch} {bits}-bit Linux ELF via QEMU user-mode")
+                 for engine, (arch, bits) in QEMU_ELF.items()})
+CPU_ELF = {
+    "box64": {("x86_64", 64)},
+    "fex": {("x86", 32), ("x86_64", 64)},
+    **{engine: {pair} for engine, pair in QEMU_ELF.items()},
+}
+SCOPED_ENGINES = {"bottles", "bottles-flatpak", "distrobox"}
 # The last argument of each file launch plan is its canonical target;
 # the catalog uses the same registry to persist target identity.
 FILE_RUNTIME_ARGS = {
@@ -55,14 +76,11 @@ FILE_RUNTIME_ARGS = {
     "node": ({".js", ".mjs", ".cjs"}, ()),
     "dosbox": ({".exe", ".com"}, ()),
 }
-FILE_ENGINES = {"wine", "appimage", "box64"} | set(FILE_RUNTIME_ARGS)
+FILE_ENGINES = {"wine", "appimage"} | set(CPU_ELF) | set(FILE_RUNTIME_ARGS)
 OPTIONAL = {
-    "bottles": "bottles",
     "gamescope": "gamescope",
-    "distrobox": "distrobox",
     "qemu": "qemu-system-x86_64",
     "rdp": "sdl-freerdp3",
-    "fex": "FEXInterpreter",
 }
 SUFFIXES = {".exe": "wine", ".msi": "wine", ".apk": "apk",
             ".appimage": "appimage", ".jar": "java"}
@@ -71,6 +89,8 @@ FLATPAK = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.[A-Z
 SNAP = re.compile(r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)?")
 STEAM = re.compile(r"[1-9][0-9]{0,9}")
 SCUMMVM = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+SCOPE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+BOTTLES_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}")
 
 
 @dataclass(frozen=True)
@@ -168,6 +188,24 @@ def valid_id(pattern, target):
     return target
 
 
+def scoped_target(engine, target):
+    if not isinstance(target, str) or len(target) > 257:
+        raise CompatError("환경/프로그램 형식으로 지정해 주세요.")
+    parts = target.split("/")
+    if len(parts) != 2:
+        raise CompatError("환경/프로그램 형식으로 지정해 주세요.")
+    pattern = SCOPE_NAME if engine == "distrobox" else BOTTLES_NAME
+    if any(not pattern.fullmatch(part) or part != part.strip() for part in parts):
+        raise CompatError("환경 및 프로그램 이름을 확인해 주세요.")
+    return tuple(parts)
+
+
+def matching_cpu(engine, evidence):
+    return (evidence["format"] == "elf"
+            and evidence["elf_byte_order"] == "little"
+            and (evidence["architecture"], evidence["elf_class"]) in CPU_ELF[engine])
+
+
 def valid_flatpak_ref(target):
     if not isinstance(target, str) or len(target) > 512:
         raise CompatError("Flatpak 앱 ref 형식을 확인해 주세요.")
@@ -214,8 +252,9 @@ def routes(target, lookup=shutil.which):
     for engine, (suffixes, _) in FILE_RUNTIME_ARGS.items():
         if suffix in suffixes and engine not in engines:
             engines.append(engine)
-    if evidence["format"] == "elf" and evidence["architecture"] == "x86_64":
-        engines.append("box64")
+    for engine in CPU_ELF:
+        if matching_cpu(engine, evidence):
+            engines.append(engine)
     candidates = []
     for engine in engines:
         spec = RUNTIMES[engine]
@@ -265,19 +304,29 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which):
             raise CompatError("DOSBox에는 따옴표나 제어 문자가 없는 파일 경로를 선택해 주세요.")
         return guarded_plan(engine, "launch",
                             (command(RUNTIMES[engine].command, lookup), *options, str(path)), target=path)
-    if engine == "box64":
+    if engine in CPU_ELF:
         from .inspect import inspect_file
 
         path = checked_file(target, None)
         before = optional_fingerprint(path)
         evidence = inspect_file(str(path))
-        if evidence["format"] != "elf" or evidence["architecture"] != "x86_64":
-            raise CompatError("Box64에는 x86_64 Linux ELF 파일이 필요합니다.")
-        plan = guarded_plan(engine, "launch", (command("box64", lookup), str(path)), target=path)
+        if not matching_cpu(engine, evidence):
+            raise CompatError("선택한 CPU 변환 엔진과 ELF 헤더 형식이 일치하지 않습니다.")
+        plan = guarded_plan(engine, "launch",
+                            (command(RUNTIMES[engine].command, lookup), str(path)), target=path)
         if before is None or not any(p == str(path) and not directory and fp == before
                                      for p, directory, fp in plan.identities):
             raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
         return plan
+    if engine in SCOPED_ENGINES:
+        environment_name, program = scoped_target(engine, target)
+        binary = command(RUNTIMES[engine].command, lookup)
+        if engine == "distrobox":
+            argv = (binary, "enter", "--name", environment_name, "--no-tty", "--", program)
+        else:
+            prefix_args = ("run", "--command=bottles-cli", "com.usebottles.bottles") if engine == "bottles-flatpak" else ()
+            argv = (binary, *prefix_args, "run", "-b", environment_name, "-p", program)
+        return guarded_plan(engine, "launch", argv)
     if engine == "scummvm":
         return guarded_plan(engine, "launch",
                             (command("scummvm", lookup), valid_id(SCUMMVM, target)))

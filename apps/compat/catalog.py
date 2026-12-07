@@ -9,14 +9,15 @@ import re
 import stat
 import uuid
 
-from .core import CompatError, FILE_ENGINES, make_plan, validate_plan_identity
+from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, make_plan,
+                   scoped_target, validate_plan_identity)
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
 
 ID = re.compile(r"[0-9a-f]{32}")
 MAX_RECORD = 32768
 MAX_APPS = 4096
-ENGINES = FILE_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam", "scummvm"}
+ENGINES = FILE_ENGINES | SCOPED_ENGINES | {"android", "flatpak", "flatpak-user", "flatpak-system", "snap", "steam", "scummvm"}
 
 
 def default_root():
@@ -56,6 +57,8 @@ def check_record(record, app_id):
             or not isinstance(record["target"], str) or not 0 < len(record["target"]) <= 4096 or "\0" in record["target"]):
         raise CompatError("저장된 앱 정보 형식이 올바르지 않습니다.")
     name_value(record["name"])
+    if record["engine"] in SCOPED_ENGINES:
+        scoped_target(record["engine"], record["target"])
     if record["version"] == 2:
         if (record["engine"] != "wine" or not isinstance(record["revision"], str)
                 or not ID.fullmatch(record["revision"])):
@@ -183,6 +186,11 @@ class Catalog:
             # Preserve the canonical file path and fingerprint.
             target = identity[0]
             identity = list(identity)
+        elif plan.engine in SCOPED_ENGINES:
+            # Both environment and program are part of the registered identity.
+            # Revalidate the original selector rather than storing argv[-1].
+            target = "/".join(scoped_target(plan.engine, target))
+            identity = None
         else:
             target, identity = plan.argv[-1], None
         app_id = uuid.uuid4().hex
