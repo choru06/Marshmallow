@@ -113,6 +113,7 @@ Item {
         : wifiOffline ? "인터넷 없음"
         : wifiState === "connected" ? (wifi.name ? "연결됨 · " + wifi.name : "연결됨") : ""
     // The saved profile a tap in the network list is activating.
+    property bool networkInfoExpanded: false
     property string wifiConnecting: ""
     property string nearbyJoining: ""
     function connectWifi(name) {
@@ -1021,6 +1022,7 @@ Item {
     readonly property real cardRadius: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius
 
     onVisibleChanged: if (!visible) {
+        networkInfoExpanded = false;
         radioDrawer.expanded = false;
         closeSessionConfirmation(false);
         diagnosticsExpanded = false;
@@ -2709,6 +2711,28 @@ Item {
                         text: "Wi-Fi 끄기"
                         onClicked: controls.stateModel.runAction("wifi", "off")
                     }
+                }
+            }
+
+            // This is independent of the Wi-Fi tile: wired and virtual
+            // interfaces are visible even without a wireless adapter.
+            DisclosureRow {
+                id: networkInfoToggle
+                objectName: "networkInfoToggle"
+                text: qsTr("네트워크 정보")
+                label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
+                symbol: "configure"
+                filled: false
+                expanded: controls.networkInfoExpanded
+                onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+            }
+            Reveal {
+                expanded: controls.networkInfoExpanded
+                opener: () => { controls.networkInfoExpanded = true; }
+                NetworkInfoCard {
+                    objectName: "networkInfoCard"
+                    theme: controls.theme
+                    requested: controls.visible && controls.networkInfoExpanded
                 }
             }
 
