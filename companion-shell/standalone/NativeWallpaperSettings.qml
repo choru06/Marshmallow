@@ -92,7 +92,7 @@ ColumnLayout {
         : picking ? "사진을 고르는 중…"
         : mode === "theme" ? "지금 테마 색으로 그려요."
         : mode === "weather" ? (weather && weather.dataValid ? WeatherLogic.conditionLabel(weather.data.code) : "날씨 설정의 장면")
-            + (preview.isDay ? " · 낮" : " · 밤")
+            + " · " + preview.lightLabel
         : preview.statusText || fileName
 
     component Caption: Text {

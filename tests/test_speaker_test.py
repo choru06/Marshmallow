@@ -31,6 +31,32 @@ class SpeakerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             speaker.tone("all")
 
+    def test_earcon_waveforms_and_output_contract(self):
+        waves = []
+        for kind in speaker.PHRASES:
+            data = speaker.earcon(kind)
+            frames = list(struct.iter_unpack("=hh", data))
+            self.assertLess(len(frames), speaker.RATE * 0.6)
+            self.assertEqual(frames[0], (0, 0))
+            self.assertLessEqual(abs(frames[-1][0]), 2)
+            self.assertTrue(all(left == right for left, right in frames))
+            peak = max(abs(left) for left, _ in frames)
+            self.assertGreater(peak, 100)
+            self.assertLessEqual(peak, 3000)
+            waves.append(bytes(data))
+            argv = speaker.earcon_command("42", kind)
+            self.assertEqual(argv[:3], ["pw-play", "--target", "42"])
+            props = json.loads(argv[argv.index("--properties")+1])
+            self.assertEqual(props["media.role"], "Notification")
+            for key in ("node.dont-fallback", "node.dont-reconnect", "node.dont-move"):
+                self.assertIs(props[key], True)
+        self.assertEqual(len(set(waves)), 3)
+        for serial, kind in [("0", "timer"), ("42", "unknown")]:
+            with self.assertRaises(ValueError):
+                speaker.earcon_command(serial, kind)
+        with self.assertRaises(ValueError):
+            speaker.earcon("unknown")
+
     def test_target_and_mix_policy(self):
         for mode in speaker.MODES:
             cmd = speaker.command("18446744073709551615", mode)
