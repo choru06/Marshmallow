@@ -97,6 +97,7 @@ class NotesStore:
         self._search_cache = {}
         self._search_cache_bytes = 0
         self._search_cache_version = None
+        self._last_search = None
         self.path = private_path(path)
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -165,6 +166,7 @@ class NotesStore:
         self._search_cache.clear()
         self._search_cache_bytes = 0
         self._search_cache_version = None
+        self._last_search = None
 
     def _prepare_search_cache(self):
         # Read data_version only after the metadata SELECT has established
@@ -252,10 +254,22 @@ class NotesStore:
                 raise NotesError("limit")
             if cacheable:
                 self._prepare_search_cache()
+            # A refined AND query can only match a subset of the previous
+            # results if each old normalized term occurs in a new term.
+            # Compare normalized terms, not raw input: IME composition and
+            # Unicode normalization can change an earlier character.
+            candidates = None
+            if cacheable and self._last_search is not None:
+                old_terms, old_trashed, old_tag, old_ids = self._last_search
+                if (old_trashed == trashed and old_tag == tag_key
+                        and all(any(old in new for new in terms) for old in old_terms)):
+                    candidates = old_ids
             found = []
             pending = []
             matched = set()
             for row in rows:
+                if candidates is not None and row["id"] not in candidates:
+                    continue
                 note = dict(row)
                 if tag_key and tag_key not in (search_key(label) for label in note["tags"].split(", ")):
                     continue
@@ -290,6 +304,11 @@ class NotesStore:
         if not trashed:
             # Stable partition: keep the selected order within each group.
             found.sort(key=lambda note: -note["pinned"])
+        if cacheable:
+            # Retain at most MAX_NOTES IDs and one query, never additional
+            # body text. Publish only after the successful read snapshot.
+            self._last_search = (terms, trashed, tag_key,
+                                 frozenset(note["id"] for note in found))
         return found
 
     def get(self, note_id):
