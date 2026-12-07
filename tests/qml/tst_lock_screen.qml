@@ -154,7 +154,7 @@ TestCase {
     }
     function test_compact_lock_keeps_touch_targets_and_scrollable_prompt() {
         surface.width = 220;
-        surface.height = 180;
+        surface.height = 140;
         control.lock();
         lock.secure = true;
         const grid = findChild(surface, "lockInputGrid");
@@ -162,6 +162,7 @@ TestCase {
         const toggle = findChild(surface, "lockTogglePassword");
         const submit = findChild(surface, "lockSubmit");
         tryCompare(grid, "compact", true);
+        tryCompare(viewport, "interactive", true);
         wait(20);
         for (const item of [surface.field, toggle, submit]) {
             verify(item.width >= 48 && item.height >= 48);

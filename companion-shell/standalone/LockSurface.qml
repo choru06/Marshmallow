@@ -147,7 +147,7 @@ FocusScope {
         anchors.topMargin: Math.round(surface.height * (surface.portrait ? 0.12 : 0.10))
         width: Math.max(0, Math.min(parent.width - 32, 720))
         // When the output is too short, password access wins over the clock.
-        visible: promptViewport.y >= 100
+        visible: promptViewport.y >= Math.max(100, 2 * surface.theme.typeScale.section + 56)
         spacing: 4
         Text {
             objectName: "lockClock"
@@ -199,7 +199,7 @@ FocusScope {
         width: Math.max(0, Math.min(surface.width - 16, 420))
         // Reserve room for the permanent controls, not the changing error or
         // retry message. Authentication never moves the input plane.
-        readonly property real reservedHeight: promptCard.padding * 2 + statusRow.implicitHeight
+        readonly property real reservedHeight: promptCard.padding * 2 + Math.max(24, statusRow.implicitHeight)
             + (userLabel.visible ? userLabel.implicitHeight + promptColumn.spacing : 0)
             + inputGrid.implicitHeight + promptColumn.spacing + 36
         y: Math.max(0, Math.min(Math.round(surface.height * (surface.portrait ? 0.52 : 0.48)),
@@ -213,7 +213,7 @@ FocusScope {
         function revealControl(control) {
             if (!interactive || !control) return;
             const top = control.mapToItem(promptCard, 0, 0).y;
-            if (top < contentY) contentY = top;
+            if (top < contentY) contentY = Math.max(0, top);
             else if (top + control.height > contentY + height)
                 contentY = Math.max(0, Math.min(contentHeight - height, top + control.height - height));
         }
