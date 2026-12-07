@@ -113,6 +113,27 @@ Item {
             verify(originalWidth < finish.rasterSize.width, "the settled raster took the final geometry");
         }
 
+        function test_simple_quality_defers_initial_shadow_renderer() {
+            config.applyOptions({graphicsQuality: "simple"});
+            const surface = createTemporaryObject(buttonComponent, root);
+            verify(surface !== null);
+            const loader = findChild(surface, "shadowRendererLoader");
+            verify(loader !== null);
+            compare(loader.active, false);
+            compare(loader.item, null);
+            config.applyOptions({graphicsQuality: "balanced"});
+            tryVerify(() => loader.item !== null);
+            const raster = loader.item;
+            compare(raster.objectName, "shadowRaster");
+            tryVerify(() => raster.available);
+            config.applyOptions({graphicsQuality: "simple"});
+            compare(loader.item, raster);
+            compare(raster.visible, false);
+            config.applyOptions({graphicsQuality: "detail"});
+            compare(loader.item, raster);
+            tryCompare(raster, "visible", true);
+        }
+
         function test_graphics_quality_reduces_raster_work_and_restores_appearance() {
             const surface = make();
             const finish = findChild(surface, "materialFinish");

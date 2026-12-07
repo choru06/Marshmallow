@@ -79,6 +79,12 @@ Item {
     }
     Loader {
         id: renderer
+        objectName: "shadowRendererLoader"
+        // Simple quality never draws either shadow renderer. Defer its first
+        // construction, but retain an existing raster across quality changes.
+        property bool retained: false
+        active: shadow.graphics !== "simple" || retained
+        onLoaded: retained = true
         sourceComponent: shadow.sceneGraphEnabled ? sceneGraphComponent : rasterComponent
     }
     Component {
