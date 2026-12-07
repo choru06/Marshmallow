@@ -28,6 +28,7 @@ class InstalledNativeTests(unittest.TestCase):
             layout.bundle.parent.mkdir(parents=True)
             session.copy_payload(payloads["bundle"], layout.bundle)
             self.assertTrue((layout.bundle / "apps/native/qml/Processes.qml").is_file())
+            self.assertTrue((layout.bundle / "apps/native/qml/Photos.qml").is_file())
             self.assertFalse((layout.bundle / "apps/native/tests").exists())
             self.assertIn(str(layout.bundle).encode(), payloads["task-manager"])
             before = session.recorded(session.signature(layout.bundle))
@@ -47,6 +48,11 @@ class InstalledNativeTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("runtime check: ok", result.stdout)
+            photo_argv = [sys.executable, "-E", "-s", "-B", "-m", "apps.native", "photos", "--check-runtime"]
+            photo = subprocess.run(photo_argv, cwd=layout.bundle, env=env,
+                                   capture_output=True, text=True, timeout=30)
+            self.assertEqual(photo.returncode, 0, photo.stdout + photo.stderr)
+            self.assertIn("runtime check: ok", photo.stdout)
             self.assertEqual(session.recorded(session.signature(layout.bundle)), before)
 
 

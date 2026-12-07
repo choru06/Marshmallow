@@ -9,6 +9,7 @@ ScrollView {
     required property var host
     required property bool compare
     signal compareRequested()
+    signal editingRequested()
     signal saveRequested()
     clip: true
     contentWidth: availableWidth
@@ -37,7 +38,7 @@ ScrollView {
                 text: qsTr("실행 취소")
                 Layout.fillWidth: true
                 enabled: tools.host.canUndo
-                onClicked: tools.host.undo()
+                onClicked: { tools.editingRequested(); tools.host.undo() }
             }
             MallowButton {
                 theme: tools.theme
@@ -45,7 +46,7 @@ ScrollView {
                 text: qsTr("다시 실행")
                 Layout.fillWidth: true
                 enabled: tools.host.canRedo
-                onClicked: tools.host.redo()
+                onClicked: { tools.editingRequested(); tools.host.redo() }
             }
         }
         MallowButton {
@@ -54,7 +55,7 @@ ScrollView {
             text: qsTr("90° 회전")
             Layout.fillWidth: true
             enabled: tools.host.ready && !tools.host.busy
-            onClicked: tools.host.rotate()
+            onClicked: { tools.editingRequested(); tools.host.rotate() }
         }
         MallowLabel {
             theme: tools.theme
@@ -78,7 +79,7 @@ ScrollView {
                     Layout.fillWidth: true
                     checked: tools.host.ratio === modelData.value
                     enabled: tools.host.ready && !tools.host.busy
-                    onClicked: tools.host.setRatio(modelData.value)
+                    onClicked: { tools.editingRequested(); tools.host.setRatio(modelData.value) }
                 }
             }
         }
@@ -96,14 +97,14 @@ ScrollView {
             value: tools.host.brightness
             enabled: tools.host.ready && !tools.host.busy
             Accessible.name: qsTr("밝기")
-            onMoved: tools.host.setBrightness(Math.round(value))
+            onMoved: { tools.editingRequested(); tools.host.setBrightness(Math.round(value)) }
         }
         MallowButton {
             theme: tools.theme
             text: qsTr("원본으로 초기화")
             enabled: tools.host.ready && !tools.host.busy
             Layout.fillWidth: true
-            onClicked: tools.host.reset()
+            onClicked: { tools.editingRequested(); tools.host.reset() }
         }
         MallowButton {
             theme: tools.theme

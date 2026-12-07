@@ -64,6 +64,35 @@ class PhotosTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             edit_photo(read_photo(self.path), 0, "invalid", 0)
 
+    def test_corrupt_middle_entry_can_be_skipped(self):
+        bad = self.folder / "a.png"
+        bad.write_bytes(b"not a photo")
+        other = self.folder / "z.png"
+        self.assertTrue(read_photo(self.path).save(str(other)))
+        host = make_host("photos", reduced_motion=True)
+        try:
+            def settled():
+                for _ in range(200):
+                    if not host.busy:
+                        break
+                    QTest.qWait(20)
+                self.assertFalse(host.busy)
+
+            host.openFile(QUrl.fromLocalFile(str(other)))
+            settled()
+            names = [entry["name"] for entry in host.photos]
+            index = names.index(bad.name)
+            host.select(index)
+            settled()
+            self.assertEqual(host.index, index)
+            self.assertFalse(host.ready)
+            host.select(names.index(self.path.name))
+            settled()
+            self.assertTrue(host.ready)
+            self.assertEqual(host.filename, self.path.name)
+        finally:
+            host.wait_for_photos()
+
     def test_qml_load_navigation_edit_and_save(self):
         other = self.folder / "z.png"
         self.assertTrue(read_photo(self.path).save(str(other)))

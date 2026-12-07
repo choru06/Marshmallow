@@ -185,7 +185,7 @@ MallowWindow {
                         anchors.centerIn: parent
                         width: Math.max(0, parent.width - 24)
                         horizontalAlignment: Text.AlignHCenter
-                        text: root.host.busy ? qsTr("사진을 여는 중입니다…") : qsTr("폴더를 열어 사진을 둘러보세요.")
+                        text: root.host.busy ? qsTr("사진을 여는 중입니다…") : root.host.status
                         visible: !root.host.ready
                     }
                 }
@@ -297,6 +297,7 @@ MallowWindow {
                 host: root.host
                 compare: root.compare
                 onCompareRequested: root.compare = !root.compare
+                onEditingRequested: root.compare = false
                 onSaveRequested: { root.compare = false; saveDialog.open() }
                 visible: root.showTools && root.host.ready
                 Layout.fillWidth: !root.wide
