@@ -2,6 +2,8 @@
 //! A compositor-owned live window overview. The model never changes client
 //! geometry, workspace membership, minimization or stacking before selection.
 
+use std::time::{Duration, Instant};
+
 use smithay::{
     desktop::Window,
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
@@ -23,6 +25,7 @@ pub enum Hit {
 
 // Movement is measured in logical pixels, independently of output scale.
 const DRAG_THRESHOLD: f64 = 12.0;
+const REVEAL_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Release {
@@ -37,6 +40,7 @@ pub struct Press {
     origin: Hit,
     start: Point<f64, Logical>,
     current: Hit,
+    location: Point<f64, Logical>,
     dragged: bool,
     cancelled: bool,
 }
@@ -44,7 +48,7 @@ pub struct Press {
 impl Press {
     pub fn new(hit: Hit, location: Point<f64, Logical>) -> Self {
         Self {
-            origin: hit, start: location, current: hit, dragged: false,
+            origin: hit, start: location, current: hit, location, dragged: false,
             cancelled: !location.x.is_finite() || !location.y.is_finite(),
         }
     }
@@ -56,6 +60,7 @@ impl Press {
             return;
         }
         self.current = hit;
+        self.location = location;
         let dx = location.x - self.start.x;
         let dy = location.y - self.start.y;
         if dx.hypot(dy) >= DRAG_THRESHOLD {
@@ -75,13 +80,13 @@ impl Press {
             Hit::Workspace(workspace) if valid_destination(source_workspace, workspace) => Some(workspace),
             _ => None,
         };
-        Some(DragVisual { index, target })
+        Some(DragVisual { index, target, position: (self.location.x.round() as i32, self.location.y.round() as i32) })
     }
 
     pub fn release(self, source_workspace: u8) -> Option<Release> {
         if self.cancelled { return None; }
         if self.dragged {
-            let DragVisual { index, target } = self.visual(source_workspace)?;
+            let DragVisual { index, target, .. } = self.visual(source_workspace)?;
             Some(Release::Move { index, workspace: target? })
         } else if self.current == self.origin {
             Some(Release::Activate(self.origin))
@@ -98,6 +103,7 @@ fn valid_destination(source: u8, destination: u8) -> bool {
 pub struct DragVisual {
     pub index: usize,
     pub target: Option<u8>,
+    pub position: (i32, i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,14 +124,38 @@ pub struct Overview<T> {
     indices: Vec<usize>,
     pub selected: usize,
     pub drag: Option<DragVisual>,
+    reveal_started: Option<Instant>,
+    pub reveal: f64,
 }
 
 impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0, drag: None };
+        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), selected: 0, drag: None, reveal_started: None, reveal: 1.0 };
         view.rebuild_indices();
         Some(view)
+    }
+
+    /// A bounded, elapsed-time animation. Card hit rectangles do not move:
+    /// only their contents scale inside the frames. Input is never delayed.
+    pub fn start_reveal(&mut self, enabled: bool, now: Instant) {
+        self.reveal_started = enabled.then_some(now);
+        self.reveal = if enabled { 0.0 } else { 1.0 };
+    }
+
+    /// Return true only while another frame is needed. Sampling is done by
+    /// the renderer, not by input events, so frame rate cannot change duration.
+    pub fn advance_reveal(&mut self, now: Instant) -> bool {
+        let Some(start) = self.reveal_started else { return false; };
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= REVEAL_DURATION {
+            self.reveal = 1.0;
+            self.reveal_started = None;
+            return false;
+        }
+        let t = elapsed.as_secs_f64() / REVEAL_DURATION.as_secs_f64();
+        self.reveal = 1.0 - (1.0 - t).powi(3);
+        true
     }
 
     fn rebuild_indices(&mut self) {
@@ -356,7 +386,8 @@ impl State {
             }).collect::<Vec<Entry<Window>>>();
             self.overview = Overview::new(entries, self.stack.active_workspace())
                 .filter(|view| view.layout(self.output_geometry()).is_some());
-            if self.overview.is_some() {
+            if let Some(view) = &mut self.overview {
+                view.start_reveal(self.config.overview_animations, Instant::now());
                 self.clear_drag_snap();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.
@@ -391,6 +422,10 @@ impl State {
     pub fn overview_hit(&self, point: Point<f64, Logical>) -> Hit {
         self.overview.as_ref().and_then(|view| view.layout(self.output_geometry()))
             .map_or(Hit::Dismiss, |layout| layout.hit(point))
+    }
+
+    pub fn advance_overview_animation(&mut self) -> bool {
+        self.overview.as_mut().is_some_and(|view| view.advance_reveal(Instant::now()))
     }
 
     /// Change visual feedback only; never move a window before release.
@@ -448,7 +483,11 @@ impl State {
             // captured on an earlier page. Still consume its matching release.
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
+            let old_page = view.page();
             if page { view.step_page(reverse); } else { view.step(reverse); }
+            if view.page() != old_page {
+                view.start_reveal(self.config.overview_animations, Instant::now());
+            }
             self.needs_redraw = true;
         }
     }
@@ -488,6 +527,7 @@ impl State {
                     view.drag = prior.2;
                     return;
                 }
+                view.start_reveal(self.config.overview_animations, Instant::now());
                 self.overview_pointer_press = None;
                 self.overview_touch_press = None;
                 self.needs_redraw = true;
@@ -531,6 +571,41 @@ mod tests {
     }
 
     #[test]
+    fn reveal_is_monotonic_time_based_and_stops_at_endpoint() {
+        let now = Instant::now();
+        let mut view = Overview::new(entries([1, 2], 1), 1).unwrap();
+        let area = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let cards = view.layout(area).unwrap().cards;
+        view.start_reveal(true, now);
+        assert_eq!(view.reveal, 0.0);
+        assert!(view.advance_reveal(now + Duration::from_millis(45)));
+        let first = view.reveal;
+        assert!(first > 0.0 && first < 1.0);
+        assert!(view.advance_reveal(now + Duration::from_millis(90)));
+        assert!(view.reveal > first && view.reveal < 1.0);
+        assert_eq!(view.layout(area).unwrap().cards, cards);
+        assert!(!view.advance_reveal(now + REVEAL_DURATION));
+        assert_eq!(view.reveal, 1.0);
+        assert!(!view.advance_reveal(now + Duration::from_secs(1)));
+        view.start_reveal(false, now);
+        assert_eq!(view.reveal, 1.0);
+        assert!(!view.advance_reveal(now));
+    }
+
+    #[test]
+    fn drag_visual_updates_inside_same_target_without_changing_drop_policy() {
+        let mut press = Press::new(Hit::Window(1), (100.0, 100.0).into());
+        press.advance((160.0, 20.0).into(), Hit::Workspace(2));
+        let a = press.visual(1).unwrap();
+        press.advance((164.0, 22.0).into(), Hit::Workspace(2));
+        let b = press.visual(1).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(b.position, (164, 22));
+        assert_eq!(a.target, b.target);
+        assert_eq!(press.release(1), Some(Release::Move { index: 1, workspace: 2 }));
+    }
+
+    #[test]
     fn card_drag_requires_threshold_and_valid_workspace_release() {
         let p = (100.0, 100.0).into();
         let mut click = Press::new(Hit::Window(2), p);
@@ -538,10 +613,10 @@ mod tests {
         assert_eq!(click.release(1), Some(Release::Activate(Hit::Window(2))));
         let mut drag = Press::new(Hit::Window(2), p);
         drag.advance((112.0, 100.0).into(), Hit::Window(2));
-        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: None }));
+        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: None, position: (112, 100) }));
         assert_eq!(drag.release(1), None);
         drag.advance((200.0, 10.0).into(), Hit::Workspace(3));
-        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: Some(3) }));
+        assert_eq!(drag.visual(1), Some(DragVisual { index: 2, target: Some(3), position: (200, 10) }));
         assert_eq!(drag.release(1), Some(Release::Move { index: 2, workspace: 3 }));
         drag.advance((150.0, 10.0).into(), Hit::Workspace(1));
         assert_eq!(drag.release(1), None);

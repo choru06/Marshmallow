@@ -97,6 +97,8 @@ pub struct Config {
     pub bindings: Vec<Binding>,
     /// Snap windows when a move grab ends at an output edge.
     pub drag_snap: bool,
+    /// Animate Overview thumbnail reveal; false provides reduced motion.
+    pub overview_animations: bool,
     /// Allow connected Wayland clients to request moves of other windows.
     pub workspace_window_control: bool,
     /// Commands started once the compositor socket is ready (argv form).
@@ -109,6 +111,7 @@ impl Default for Config {
             keyboard: KeyboardConfig::default(),
             bindings: default_bindings(),
             drag_snap: true,
+            overview_animations: true,
             workspace_window_control: false,
             autostart: Vec::new(),
         }
@@ -143,6 +146,8 @@ struct RawConfig {
     default_bindings: bool,
     #[serde(default = "default_true")]
     drag_snap: bool,
+    #[serde(default = "default_true")]
+    overview_animations: bool,
     #[serde(default)]
     workspace_window_control: bool,
     #[serde(default)]
@@ -204,6 +209,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         keyboard: raw.keyboard,
         bindings,
         drag_snap: raw.drag_snap,
+        overview_animations: raw.overview_animations,
         workspace_window_control: raw.workspace_window_control,
         autostart,
     })
@@ -595,6 +601,14 @@ mod tests {
             config.ok().and_then(|c| action_for(&c, "Super+Return")),
             Some(Action::Spawn(vec!["foot".into()]))
         );
+    }
+
+    #[test]
+    fn overview_animation_can_be_disabled() {
+        assert!(Config::default().overview_animations);
+        assert!(parse("").unwrap().overview_animations);
+        assert!(!parse("overview_animations = false").unwrap().overview_animations);
+        assert!(parse("overview_animations = 123").is_err());
     }
 
     #[test]

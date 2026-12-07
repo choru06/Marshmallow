@@ -223,7 +223,7 @@ where
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
 /// ensure color-only selection changes damage both old and new borders.
 pub struct OverviewPaint {
-    ids: [Id; 247],
+    ids: [Id; 250],
 }
 
 impl Default for OverviewPaint {
@@ -260,6 +260,84 @@ fn fit_thumbnail(
     Some((factor, (i32::try_from(dx).ok()?, i32::try_from(dy).ok()?).into()))
 }
 
+/// Centered thumbnail-only reveal, leaving the full card hit target stable.
+/// At rest return the exact destination, including odd-sized rectangles.
+fn reveal_rect(rect: Rectangle<i32, Logical>, reveal: f64) -> Rectangle<i32, Logical> {
+    if reveal >= 1.0 || !reveal.is_finite() || rect.size.w <= 0 || rect.size.h <= 0 {
+        return rect;
+    }
+    let scale = 0.68 + 0.32 * reveal.clamp(0.0, 1.0);
+    let w = (f64::from(rect.size.w) * scale).round() as i32;
+    let h = (f64::from(rect.size.h) * scale).round() as i32;
+    let w = w.max(1);
+    let h = h.max(1);
+    Rectangle::new(
+        (rect.loc.x + (rect.size.w - w) / 2, rect.loc.y + (rect.size.h - h) / 2).into(),
+        (w, h).into(),
+    )
+}
+
+/// Fit a lightweight drag card below the contact, clamped to the output.
+/// Use i64 for positioning, including extreme device coordinates. Do not
+/// enlarge tiny source cards or distort the card's aspect ratio.
+fn drag_rect(
+    area: Rectangle<i32, Logical>,
+    card: Rectangle<i32, Logical>,
+    position: (i32, i32),
+) -> Option<Rectangle<i32, Logical>> {
+    let (aw, ah) = (i64::from(area.size.w), i64::from(area.size.h));
+    if aw < 24 || ah < 24 || card.size.w <= 0 || card.size.h <= 0 { return None; }
+    let ax = i64::from(area.loc.x);
+    let ay = i64::from(area.loc.y);
+    let right = ax + aw;
+    let bottom = ay + ah;
+    i32::try_from(right).ok()?;
+    i32::try_from(bottom).ok()?;
+    let max_w = (aw - 16).min(220);
+    let max_h = (ah - 16).min(148);
+    let factor = (max_w as f64 / f64::from(card.size.w))
+        .min(max_h as f64 / f64::from(card.size.h)).min(1.0);
+    let w = ((f64::from(card.size.w) * factor).round() as i64).max(1);
+    let h = ((f64::from(card.size.h) * factor).round() as i64).max(1);
+    let x = (i64::from(position.0) - w / 2).clamp(ax + 8, right - w - 8);
+    let preferred_y = i64::from(position.1) + 18;
+    let y = if preferred_y + h + 8 <= bottom { preferred_y }
+        else { i64::from(position.1) - h - 18 };
+    let y = y.clamp(ay + 8, bottom - h - 8);
+    Some(Rectangle::new((i32::try_from(x).ok()?, i32::try_from(y).ok()?).into(), (w as i32, h as i32).into()))
+}
+
+fn card_inner(card: Rectangle<i32, Logical>, inset: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        card.loc + Point::from((inset, inset)),
+        (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
+    )
+}
+
+/// Render one window tree in local coordinates without copying its texture
+/// or requiring a Space mapping. Never render the same tree twice for a drag:
+/// Smithay damage/presentation tracking keys on the underlying surface IDs.
+fn append_thumbnail<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
+    target: Rectangle<i32, Logical>, scale: Scale<f64>,
+) where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
+    let geometry = window.geometry();
+    let source = preview_physical_rect(Rectangle::new(Point::default(), geometry.size), scale);
+    let target = preview_physical_rect(target, scale);
+    if let Some((factor, offset)) = fit_thumbnail(source, target) {
+        if let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) {
+            let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
+            for element in window.render_elements::<Element<R>>(renderer, local, scale, 1.0) {
+                let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
+                let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
+                if let Some(cropped) = CropRenderElement::from_element(moved, scale, target) {
+                    elements.push(SceneElement::Thumbnail(cropped));
+                }
+            }
+        }
+    }
+}
+
 fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>,
@@ -275,29 +353,13 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
 
     for (slot, (index, card)) in layout.cards.iter().enumerate() {
         let inset = 8.min(card.size.w / 5).min(card.size.h / 5);
-        let inner = Rectangle::new(
-            card.loc + Point::from((inset, inset)),
-            (card.size.w - 2 * inset, card.size.h - 2 * inset).into(),
-        );
+        let inner = card_inner(*card, inset);
         let entry = view.entry(*index)?;
-        let window = &entry.window;
-        // Use local window geometry even when it is intentionally not in Space.
-        // Only the last committed contents of hidden windows are sampled.
-        let geometry = window.geometry();
-        let source = Rectangle::new(Point::default(), geometry.size);
-        let target = preview_physical_rect(inner, scale);
-        let source = preview_physical_rect(source, scale);
-        if let Some((factor, offset)) = fit_thumbnail(source, target) {
-            if let (Some(x), Some(y)) = (geometry.loc.x.checked_neg(), geometry.loc.y.checked_neg()) {
-                let local = Point::<i32, Logical>::from((x, y)).to_physical_precise_round(scale);
-                for element in window.render_elements::<Element<R>>(renderer, local, scale, 1.0) {
-                    let scaled = RescaleRenderElement::from_element(element, source.loc, factor);
-                    let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
-                    if let Some(cropped) = CropRenderElement::from_element(moved, scale, target) {
-                        elements.push(SceneElement::Thumbnail(cropped));
-                    }
-                }
-            }
+        let dragging = view.drag.is_some_and(|drag| drag.index == *index);
+        // Leave a highlighted placeholder at the source during a drag.
+        // The single copy of its actual content is drawn in the floating card.
+        if !dragging {
+            append_thumbnail(renderer, &mut elements, &entry.window, reveal_rect(inner, view.reveal), scale);
         }
         if entry.minimized {
             // A gold dash outside the thumbnail identifies minimized cards.
@@ -312,6 +374,10 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         } else if active { (slot * 3 + 1, selected) } else { (slot * 3, muted) };
         gallery_solid(&mut elements, &paint.ids[border], *card, scale, color);
     }
+
+    // Workspace controls must stay above the floating drag card so its
+    // target highlight and number remain legible.
+    let cards = std::mem::take(&mut elements);
 
     // Compact 3x5 vector-pixel numbers: no font dependency, no texture upload.
     const DIGITS: [u16; 9] = [
@@ -381,6 +447,20 @@ where R: Renderer + ImportAll, R::TextureId: Clone + Texture + 'static {
         gallery_solid(&mut elements, &paint.ids[40], fill, scale, selected);
         gallery_solid(&mut elements, &paint.ids[41], track, scale, muted);
     }
+    if let Some(drag) = view.drag {
+        if let Some((_, source)) = layout.cards.iter().find(|(index, _)| *index == drag.index) {
+            if let (Some(entry), Some(rect)) = (view.entry(drag.index), drag_rect(area, *source, drag.position)) {
+                let inset = 5.min(rect.size.w / 4).min(rect.size.h / 4);
+                let inner = card_inner(rect, inset);
+                append_thumbnail(renderer, &mut elements, &entry.window, inner, scale);
+                gallery_solid(&mut elements, &paint.ids[247], inner, scale, card_bg);
+                let (id, tone) = if drag.target.is_some() { (249, Color32F::new(0.48, 0.86, 0.74, 1.0)) }
+                    else { (248, selected) };
+                gallery_solid(&mut elements, &paint.ids[id], rect, scale, tone);
+            }
+        }
+    }
+    elements.extend(cards);
     gallery_solid(&mut elements, &paint.ids[42], area, scale, backdrop);
     Some(elements)
 }
@@ -602,6 +682,42 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reveal_rect_stays_inside_card_and_finishes_exactly() {
+        let card = Rectangle::new((-17, 31).into(), (301, 177).into());
+        let first = reveal_rect(card, 0.0);
+        let middle = reveal_rect(card, 0.5);
+        assert!(first.size.w < middle.size.w && middle.size.w < card.size.w);
+        assert!(first.size.h < middle.size.h && middle.size.h < card.size.h);
+        for rect in [first, middle] {
+            assert!(rect.loc.x >= card.loc.x && rect.loc.y >= card.loc.y);
+            assert!(rect.loc.x + rect.size.w <= card.loc.x + card.size.w);
+            assert!(rect.loc.y + rect.size.h <= card.loc.y + card.size.h);
+        }
+        assert_eq!(reveal_rect(card, 1.0), card);
+        assert_eq!(reveal_rect(card, f64::NAN), card);
+    }
+
+    #[test]
+    fn drag_preview_follows_contact_and_remains_in_output() {
+        let area = Rectangle::new((-50, 20).into(), (800, 600).into());
+        let card = Rectangle::new((0, 0).into(), (360, 240).into());
+        let a = drag_rect(area, card, (200, 150)).unwrap();
+        let b = drag_rect(area, card, (220, 160)).unwrap();
+        assert_eq!(b.loc - a.loc, (20, 10).into());
+        for position in [(i32::MIN, i32::MIN), (i32::MAX, i32::MAX), (-50, 20), (749, 619)] {
+            let rect = drag_rect(area, card, position).unwrap();
+            assert!(rect.loc.x >= area.loc.x && rect.loc.y >= area.loc.y);
+            assert!(rect.loc.x + rect.size.w <= area.loc.x + area.size.w);
+            assert!(rect.loc.y + rect.size.h <= area.loc.y + area.size.h);
+            assert!(rect.size.w <= 220 && rect.size.h <= 148);
+        }
+        let small = Rectangle::new((0, 0).into(), (24, 24).into());
+        assert_eq!(drag_rect(small, card, (0, 0)).unwrap().size.w, 8);
+        let invalid = Rectangle::new((i32::MAX - 5, 0).into(), (30, 30).into());
+        assert!(drag_rect(invalid, card, (0, 0)).is_none());
+    }
 
     #[test]
     fn overview_thumbnail_fits_and_centers_without_upscaling() {

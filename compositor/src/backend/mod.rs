@@ -100,6 +100,7 @@ impl State {
     pub fn render_frame(&mut self) {
         self.validate_overview();
         self.needs_redraw = false;
+        let animation_pending = self.advance_overview_animation();
         let cursor = self.cursor_surface();
         let fullscreen = self.top_fullscreen_window();
         let pointer_location = self
@@ -126,6 +127,9 @@ impl State {
             Ok(None) => {}
             Err(err) => warn!(%err, "rendering failed"),
         }
+
+        // Request another backend-paced frame only until the animation ends.
+        self.needs_redraw |= animation_pending;
 
         // Frame callbacks are due even when nothing was damaged, otherwise
         // clients waiting for one would stall.
