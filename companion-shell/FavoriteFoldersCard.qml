@@ -117,6 +117,8 @@ Group {
     property bool pendingAdd: false
     property string pendingMove: ""
     property bool pendingMoveFocus: false
+    property string moveFocusPath: ""
+    onBusyChanged: if (!busy && moveFocusPath) Qt.callLater(restoreMovedFocus)
     property var pendingInput: null
     readonly property var folders: settings && Array.isArray(settings.favoriteFolders) ? settings.favoriteFolders : []
     readonly property bool busy: request.running || pendingFolders !== null || (!!settings && settings.savingSettings === true)
@@ -169,24 +171,31 @@ Group {
         if (next === null) return false;
         pendingMove = path;
         pendingMoveFocus = keyboardFocus;
-        if (keyboardFocus) pathField.forceActiveFocus(Qt.TabFocusReason);
-        save(next, false);
-        return pendingFolders !== null;
+        moveFocusPath = "";
+        // The path field and buttons are disabled while saving. Keep focus on
+        // the card itself, not an editor which is about to become disabled.
+        if (keyboardFocus) card.forceActiveFocus(Qt.TabFocusReason);
+        return save(next, false);
     }
-    function restoreMovedFocus(path, wanted) {
+    function queueMovedFocus(path, wanted) {
         if (!wanted) return;
-        const currentGeneration = generation;
-        Qt.callLater(() => {
-            if (!requested || generation !== currentGeneration || busy || !pathField.activeFocus) return;
-            const index = folders.indexOf(path);
-            const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
-            if (entry) entry.openControl.forceActiveFocus(Qt.TabFocusReason);
-        });
+        moveFocusPath = path;
+        Qt.callLater(restoreMovedFocus);
+    }
+    function restoreMovedFocus() {
+        if (busy || !moveFocusPath) return;
+        const path = moveFocusPath;
+        moveFocusPath = "";
+        // Do not take focus back from a user who navigated away during I/O.
+        if (!requested || !card.activeFocus) return;
+        const index = folders.indexOf(path);
+        const entry = index >= 0 ? favoriteRepeater.itemAt(index) : null;
+        if (entry && entry.openControl.enabled) entry.openControl.forceActiveFocus(Qt.TabFocusReason);
     }
     function save(next, adding, inputText = null) {
         if (!canEdit) {
             message = qsTr("설정 저장을 마친 뒤 다시 시도하세요.");
-            return;
+            return false;
         }
         pendingFolders = next;
         pendingAdd = adding;
@@ -196,11 +205,13 @@ Group {
             pendingFolders = null;
             pendingAdd = false;
             pendingInput = null;
-            restoreMovedFocus(pendingMove, pendingMoveFocus);
+            queueMovedFocus(pendingMove, pendingMoveFocus);
             pendingMove = "";
             pendingMoveFocus = false;
             message = qsTr("즐겨찾기를 저장하지 못했습니다. 다시 시도하세요.");
+            return false;
         }
+        return true;
     }
     function acceptedUri(uri, path) {
         return Folders.acceptedUri(uri, path);
@@ -213,6 +224,7 @@ Group {
         pendingInput = null;
         pendingMove = "";
         pendingMoveFocus = false;
+        moveFocusPath = "";
         if (!requested) {
             if (pathField) pathField.clear();
             closeSearch();
@@ -228,7 +240,7 @@ Group {
                 pathField.clear();
             card.message = card.pendingMove ? qsTr("즐겨찾기 순서를 저장했습니다.")
                 : card.pendingAdd ? qsTr("폴더를 즐겨찾기에 추가했습니다.") : qsTr("즐겨찾기를 해제했습니다.");
-            card.restoreMovedFocus(card.pendingMove, card.pendingMoveFocus);
+            card.queueMovedFocus(card.pendingMove, card.pendingMoveFocus);
             card.pendingMove = "";
             card.pendingMoveFocus = false;
             card.pendingFolders = null;
@@ -240,7 +252,7 @@ Group {
             card.pendingFolders = null;
             card.pendingAdd = false;
             card.pendingInput = null;
-            card.restoreMovedFocus(card.pendingMove, card.pendingMoveFocus);
+            card.queueMovedFocus(card.pendingMove, card.pendingMoveFocus);
             card.pendingMove = "";
             card.pendingMoveFocus = false;
             card.message = qsTr("저장하지 못했습니다. 이전 즐겨찾기를 유지합니다.");

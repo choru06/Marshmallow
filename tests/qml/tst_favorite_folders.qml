@@ -111,10 +111,14 @@ Item {
             compare(card.folders,[a,b,c]);
             compare(input.text,"/home/다음 작업");
             verify(card.message.includes("이전"));
+            tryVerify(()=>findChild(card,"favoriteFolderOpen_1").activeFocus);
             verify(!card.move(b,-1,[b,a,c]));
-            verify(card.move(b,-1,[a,b,c]));
+            const again=findChild(card,"favoriteFolderUp_1");
+            again.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
             store.finish(true);
             compare(card.folders,[b,a,c]);
+            tryVerify(()=>findChild(card,"favoriteFolderOpen_0").activeFocus);
             compare(card.message,"즐겨찾기 순서를 저장했습니다.");
             verify(!request.running);
             compare(input.text,"/home/다음 작업");
