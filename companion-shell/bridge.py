@@ -2132,14 +2132,23 @@ def plasma_capability_probes():
     return shortcuts, pairing, pending
 
 
+def standalone_capability_probes(kwin):
+    # Independent, bounded, read-only observations. No lock, logout or power
+    # command is sent here. KWin pairing is never queried on other compositors.
+    with ThreadPoolExecutor(max_workers=3 if kwin else 2) as pool:
+        pairing = pool.submit(pairing_available) if kwin else None
+        managed = pool.submit(managed_session_request, 'probe')
+        context = pool.submit(local_session)
+        return (pairing.result() if pairing is not None else False,
+                managed.result(), context.result())
+
+
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        pairing = pairing_available() if kwin else False
-        managed = managed_session_request("probe")
         # Share only this read-only observation. Execution paths resolve and
         # validate the current session again when the user confirms an action.
-        context = local_session()
+        pairing, managed, context = standalone_capability_probes(kwin)
         locker = standalone_locker(session_probe=lambda: context)
         allowed = capability_power_actions(context, include_suspend=managed)
         session = (["lock"] if locker else []) + (["logout"] if managed else [])

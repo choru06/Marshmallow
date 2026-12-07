@@ -209,6 +209,51 @@ print(json.dumps({"loaded": loaded, "glance": glance, "digest": digest,
                         bridge.main(["session","suspend"])
                     output.assert_not_called()
 
+    def test_standalone_capability_probes_overlap_independent_reads(self):
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        for backend in ("kwin", "wayfire"):
+            with self.subTest(backend=backend):
+                kwin = backend == "kwin"
+                barrier = threading.Barrier(3 if kwin else 2)
+
+                def read(value):
+                    barrier.wait(timeout=3)
+                    return value
+
+                def locker(*, session_probe):
+                    self.assertEqual(session_probe(), context)
+                    return ("fixture", "locker")
+
+                with patch.dict(os.environ, {"MARSHMALLOW_STANDALONE": "1",
+                                             "MARSHMALLOW_COMPOSITOR": backend}, clear=True), \
+                        patch.object(bridge, "pairing_available", side_effect=lambda: read(None)) as pairing, \
+                        patch.object(bridge, "managed_session_request", side_effect=lambda command: read(True)) as managed, \
+                        patch.object(bridge, "local_session", side_effect=lambda: read(context)) as local, \
+                        patch.object(bridge, "standalone_locker", side_effect=locker), \
+                        patch.object(bridge, "capability_power_actions", return_value=["suspend", "reboot"]) as power, \
+                        patch.object(bridge, "capture_available", return_value=False):
+                    result = bridge.capabilities()
+                self.assertEqual(result["session"], ["lock", "logout", "suspend", "reboot"])
+                self.assertEqual(result["nativeSuspend"], not kwin)
+                self.assertFalse(result["pairing"])
+                self.assertEqual(result["pending"], ["pairing"] if kwin else [])
+                managed.assert_called_once_with("probe")
+                local.assert_called_once_with()
+                power.assert_called_once_with(context, include_suspend=True)
+                if kwin:
+                    pairing.assert_called_once_with()
+                else:
+                    pairing.assert_not_called()
+
+    def test_standalone_capability_probes_preserve_unavailable_session(self):
+        for kwin in (True, False):
+            with self.subTest(kwin=kwin), \
+                    patch.object(bridge, "pairing_available", return_value=True), \
+                    patch.object(bridge, "managed_session_request", return_value=False), \
+                    patch.object(bridge, "local_session", return_value=None):
+                self.assertEqual(bridge.standalone_capability_probes(kwin),
+                                 (kwin, False, None))
+
     def test_standalone_pairing_probes_kwin_only_and_retries_pending(self):
         env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
         with patch.dict(os.environ, env, clear=True), patch.object(bridge, "pairing_available", side_effect=[None, True, False]) as pairing, patch.object(bridge, "standalone_locker", return_value=None):
