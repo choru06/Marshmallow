@@ -23,11 +23,12 @@ Button {
     readonly property real paintedRotation: pressMotion.rotation
     readonly property real paintedScale: paintedScaleY
     readonly property real paintedY: pressMotion.y
-    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + 24)
-    implicitHeight: Math.max(theme.target, contentItem.implicitHeight + 16)
+    // Honor actual padding, including application-specific asymmetric values.
+    implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
+    implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
     padding: 12
     Layout.minimumWidth: theme.target
-    Layout.minimumHeight: theme.target
+    Layout.minimumHeight: implicitHeight
     focusPolicy: Qt.StrongFocus
     Keys.onPressed: event => Activation.activate(control, event)
     Keys.onReleased: event => Activation.release(event)
