@@ -468,6 +468,25 @@ impl<T> Overview<T> {
 }
 
 impl<T: PartialEq> Overview<T> {
+    /// Rebuild from authoritative membership without treating a numeric
+    /// card index as an identity. Selection follows a surviving window
+    /// even if a new window shifts it onto another page.
+    fn reconcile(&self, entries: Vec<Entry<T>>, preferred: Option<&T>,
+        mut metadata: impl FnMut(&T) -> (String, String)) -> Option<Self> {
+        let previous = preferred.or_else(|| self.entry(self.selected).map(|entry| &entry.window));
+        let mut next = Self::new(entries, self.active_workspace)?;
+        next.workspace = self.workspace;
+        next.search = self.search.clone();
+        for (index, entry) in next.entries.iter().enumerate() {
+            let (title, app_id) = metadata(&entry.window);
+            next.metadata[index] = WindowText::new(&title, &app_id);
+        }
+        next.rebuild_indices();
+        next.selected = previous.and_then(|window| next.indices.iter().position(|&i| &next.entries[i].window == window))
+            .unwrap_or_else(|| self.selected.min(next.indices.len().saturating_sub(1)));
+        Some(next)
+    }
+
     pub fn refresh_metadata(&mut self, window: &T, title: &str, app_id: &str) -> bool {
         let Some(i) = self.entries.iter().position(|entry| &entry.window == window) else { return false; };
         let new = WindowText::new(title, app_id);
@@ -808,6 +827,37 @@ impl State {
                 || !view.matches(self.stack.active_workspace(), self.stack.overview_entries().rev())
                 || view.layout(self.output_geometry()).is_none()
         }) {
+            self.close_overview();
+        }
+    }
+
+    /// Called only for mapped-window lifecycle changes and local edits.
+    /// Other stack/focus changes still go through strict validation and
+    /// cancel the modal. This is synchronous with the authoritative stack.
+    pub fn reconcile_overview_windows(&mut self, preferred: Option<&Window>) {
+        let Some(old) = &self.overview else { return; };
+        if !self.overview_allowed() || old.active_workspace != self.stack.active_workspace() {
+            self.close_overview();
+            return;
+        }
+        if old.matches(self.stack.active_workspace(), self.stack.overview_entries().rev()) {
+            return;
+        }
+        let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
+            window: window.clone(), workspace, minimized,
+        }).collect();
+        let updated = old.reconcile(entries, preferred, crate::shell::title_and_app_id)
+            .filter(|view| view.layout(self.output_geometry()).is_some());
+        // Invalidate all old index-bearing transactions before replacing
+        // the snapshot. Keep consumed button/touch IDs until their release.
+        self.cancel_overview_press();
+        self.overview_scroll.reset();
+        if let Some(view) = updated {
+            self.overview = Some(view);
+            self.needs_redraw = true;
+            self.refresh_workspace_pointer();
+        } else {
+            // Last window vanished, or layout no longer fits.
             self.close_overview();
         }
     }
@@ -1156,33 +1206,8 @@ impl State {
         else { self.minimize(&entry.window); }
         self.overview_editing = false;
 
-        // Rebuild from authoritative stacking/membership after the mutation,
-        // rather than patching a filtered numeric index. Preserve the query,
-        // browsed workspace, and selected window identity if still present.
-        let Some(old) = self.overview.take() else { return; };
-        let entries = self.stack.overview_entries().rev().map(|(window, workspace, minimized)| Entry {
-            window: window.clone(), workspace, minimized
-        }).collect();
-        let Some(mut view) = Overview::new(entries, self.stack.active_workspace()) else {
-            // No client window remains; restore ordinary focus via close.
-            self.overview = Some(old);
-            self.close_overview();
-            return;
-        };
-        view.workspace = old.workspace;
-        view.search = old.search;
-        for n in 0..view.entries.len() {
-            let (title, app_id) = crate::shell::title_and_app_id(&view.entries[n].window);
-            view.set_metadata(n, &title, &app_id);
-        }
-        view.rebuild_indices();
-        if let Some(selected) = view.indices.iter().position(|&n| view.entries[n].window == entry.window) {
-            view.selected = selected;
-        }
-        self.overview = Some(view);
-        self.validate_overview();
-        self.needs_redraw = true;
-        self.refresh_workspace_pointer();
+        // Preserve the managed window by identity rather than its old index.
+        self.reconcile_overview_windows(Some(&entry.window));
     }
 
     pub fn apply_overview_hit(&mut self, hit: Hit) {
@@ -1566,6 +1591,49 @@ mod tests {
         assert!(view.matches(1, snapshot.iter().map(|e| (&e.window, e.workspace, e.minimized))));
         assert!(!view.browse(10));
         assert_eq!(view.entries, snapshot);
+    }
+
+    #[test]
+    fn lifecycle_reconcile_preserves_query_selection_and_invalidates_old_transactions() {
+        let mut view = Overview::new(entries(1..=7, 1), 1).unwrap();
+        let text = |window: &u32| (format!("fixture {window}"), "modeler".to_owned());
+        for n in 0..view.entries.len() {
+            let (title, app) = text(&view.entries[n].window);
+            view.set_metadata(n, &title, &app);
+        }
+        assert!(view.browse(3));
+        view.toggle_search();
+        for ch in "fixture".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        view.selected = 5;
+        assert_eq!(view.entry(5).unwrap().window, 6);
+        view.request_close(5, Instant::now());
+        view.drag = Some(DragVisual { index: 5, target: Some(2), position: (10, 20) });
+        let updated = view.reconcile(entries(0..=7, 1), None, text).unwrap();
+        assert_eq!(updated.workspace, 3);
+        assert_eq!(updated.active_workspace, 1);
+        assert_eq!(updated.search.as_deref(), Some("fixture"));
+        assert_eq!(updated.entry(updated.selected).unwrap().window, 6);
+        assert_eq!(updated.selected, 6);
+        assert_eq!(updated.page(), 1);
+        assert_eq!(updated.armed_close(), None);
+        assert!(updated.drag.is_none());
+        assert_eq!(updated.reveal, 1.0);
+        assert!(!updated.entering);
+
+        // Removal of the selected window clamps to a surviving result.
+        let fewer = updated.reconcile(entries([1, 2], 1), None, text).unwrap();
+        assert_eq!(fewer.selected, 1);
+        assert_eq!(fewer.entry(fewer.selected).unwrap().window, 2);
+        assert!(fewer.reconcile(Vec::new(), None, text).is_none());
+        let empty = fewer.reconcile(entries([9], 2), None, |_| ("other".into(), "".into())).unwrap();
+        assert_eq!(empty.result_count(), 0);
+        assert_eq!(empty.selected, 0);
+        assert_eq!(empty.pages(), 1);
+        let matching = empty.reconcile(entries([10, 9], 2), None, |window| {
+            if *window == 10 { ("fixture new".into(), "".into()) } else { ("other".into(), "".into()) }
+        }).unwrap();
+        assert_eq!(matching.entry(0).unwrap().window, 10);
+        assert_eq!(matching.workspace, 3);
     }
 
     #[test]

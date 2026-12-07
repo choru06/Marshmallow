@@ -208,7 +208,7 @@ impl State {
         let (title, app_id) = title_and_app_id(&window);
         debug!(title, app_id, x = location.x, y = location.y, "window mapped");
         self.sync_space();
-        self.update_focus();
+        self.update_focus_after_window_lifecycle();
     }
 
     /// The client removed its buffer; it may map again later.
@@ -228,7 +228,7 @@ impl State {
             self.unmapped.push(window.clone());
         }
         self.needs_redraw = true;
-        self.update_focus();
+        self.update_focus_after_window_lifecycle();
     }
 
     pub fn remove_window(&mut self, window: &Window) {
@@ -238,7 +238,19 @@ impl State {
         self.unmapped.retain(|other| other != window);
         self.retract_toplevel(window);
         self.needs_redraw = true;
+        self.update_focus_after_window_lifecycle();
+    }
+
+    /// Ordinary map/unmap/destruction changes the logical top window,
+    /// not the modal's ownership of input. A lock or keyboard layer still
+    /// overrides it in update_focus. External activation/workspace changes
+    /// use the original focus path and are not silently accepted.
+    fn update_focus_after_window_lifecycle(&mut self) {
+        let previous = self.overview_editing;
+        self.overview_editing |= self.overview.is_some();
         self.update_focus();
+        self.overview_editing = previous;
+        self.reconcile_overview_windows(None);
     }
 
     fn publish_toplevel(&mut self, window: &Window) {

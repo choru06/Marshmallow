@@ -1088,6 +1088,90 @@ fn nested_overview_multiple_pages() {
     assert!(client.close_requests.is_empty());
 }
 
+/// Lifecycle changes must update the active gallery without activating a
+/// new app or reinterpreting a held button on an old card index.
+#[test]
+#[ignore = "requires private Xvfb, Mesa software GLES and xdotool"]
+fn nested_overview_window_lifecycle() {
+    assert_eq!(std::env::var("MM_NESTED_TEST").as_deref(), Ok("1"));
+    assert!(std::env::var("DISPLAY").expect("private Xvfb display").starts_with(':'));
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    assert!(std::env::var_os("WAYLAND_SOCKET").is_none());
+    let compositor = Compositor::start(&["--backend", "winit"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let fallback = create_toplevel(&client, &qh, "Fallback");
+    map_toplevel(&mut queue, &mut client, &fallback, (320, 240), 0xff_20_40_80);
+    wait_until(&mut queue, &mut client, "fallback focus", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
+    let first = create_toplevel(&client, &qh, "Target original");
+    map_toplevel(&mut queue, &mut client, &first, (320, 240), 0xff_80_40_20);
+    wait_until(&mut queue, &mut client, "target focus", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    let output = Command::new("xdotool").args(["search", "--onlyvisible", "--name", r"^Marshmallow compositor \(nested\)$"])
+        .output().expect("xdotool search");
+    assert!(output.status.success());
+    let ids = String::from_utf8(output.stdout).expect("window id");
+    let mut ids = ids.lines();
+    let id = ids.next().expect("nested window");
+    assert!(ids.next().is_none());
+    let xdo = |args: &[&str]| {
+        assert!(Command::new("xdotool").args(args).status().expect("xdotool").success(), "xdotool failed: {args:?}");
+    };
+    xdo(&["windowfocus", "--sync", id]);
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "lifecycle overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    // New matching result is inserted above the original. The original
+    // must remain selected by identity, and no real enter may be sent.
+    let second = create_toplevel(&client, &qh, "Target new");
+    map_toplevel(&mut queue, &mut client, &second, (320, 240), 0xff_30_90_50);
+    wait_until(&mut queue, &mut client, "new gallery membership", |c| c.membership_rows.len() == 3);
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "surviving selection", |c| c.keyboard_focus.as_ref() == Some(&first.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&first.surface));
+
+    // Reenter and filter to the two target cards. Hold a press on the
+    // first card while its client is destroyed. The release must not
+    // activate the new card that occupies that index.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "removal overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    xdo(&["mousemove", "--window", id, "340", "450"]);
+    xdo(&["mousedown", "1"]);
+    first.toplevel.destroy();
+    first.xdg_surface.destroy();
+    first.surface.destroy();
+    wait_until(&mut queue, &mut client, "removed gallery membership", |c| c.membership_rows.len() == 2);
+    xdo(&["mouseup", "1"]);
+    queue.roundtrip(&mut client).expect("stale card release");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "remaining matching result", |c| c.keyboard_focus.as_ref() == Some(&second.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&second.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+    assert!(client.close_requests.is_empty());
+
+    // Last mapped window disappearing must close the modal rather than
+    // trap the user in a permanently empty snapshot.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "last windows overview", |c| c.keyboard_focus.is_none());
+    for window in [&second, &fallback] {
+        window.toplevel.destroy();
+        window.xdg_surface.destroy();
+        window.surface.destroy();
+    }
+    wait_until(&mut queue, &mut client, "all gallery windows removed", |c| c.membership_rows.is_empty());
+    let fresh = create_toplevel(&client, &qh, "Fresh after empty");
+    map_toplevel(&mut queue, &mut client, &fresh, (320, 240), 0xff_40_60_a0);
+    wait_until(&mut queue, &mut client, "ordinary focus after empty", |c| c.keyboard_focus.as_ref() == Some(&fresh.surface));
+}
+
 #[test]
 fn screenshot_shows_window_contents() {
     let dir = std::env::temp_dir().join(format!("mm-compositor-shot-{}", std::process::id()));
