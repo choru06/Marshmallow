@@ -238,6 +238,50 @@ Item {
             windowState.standaloneMode=false;
             tryCompare(part("windowWorkspacePreset"),"visible",false);
         }
+        function test_workspace_preset_name_editor_commits_and_cancels() {
+            windowState.standaloneMode=true;
+            const checkpoint={entries:[{id:"a"}]};
+            const model={supported:true,canSave:true,canRestore:true,busy:false,
+                selectedSlot:0,savedCount:1,summary:{saved:1,changed:0},canForget:true,
+                canRename:true,preset:checkpoint,presetName:"3D 작업",
+                slotChoices:[{id:0,label:"배치 1 · 3D 작업 · 창 1개"},{id:1,label:"배치 2 · 비어 있음"},{id:2,label:"배치 3 · 비어 있음"}],
+                validName:name=>name.length<=32,
+                rename:(index,expected,name)=>{
+                    if (index!==0 || expected!==checkpoint) return false;
+                    windowState.runAction("preset-rename",name);
+                    return true;
+                },message:""};
+            windowState.standaloneWorkspacePreset=model;
+            root.height=640;
+            open([windowRow("a")],"");
+            const rename=part("workspacePresetRename");
+            const field=part("workspacePresetName");
+            verify(rename.visible && rename.enabled);
+            rename.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(field,"activeFocus",true);
+            compare(field.text,"3D 작업");
+            field.text="개발";
+            keyClick(Qt.Key_Escape);
+            tryCompare(field,"visible",false);
+            compare(windowState.calls.length,0);
+            rename.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(field,"activeFocus",true);
+            compare(field.text,"3D 작업");
+            field.text="개발";
+            keyClick(Qt.Key_Return);
+            tryCompare(field,"visible",false);
+            compare(lastCall().action,"preset-rename");
+            compare(lastCall().argument,"개발");
+
+            rename.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            tryCompare(field,"activeFocus",true);
+            windowState.standaloneWorkspacePreset={...model,selectedSlot:1,preset:{entries:[{id:"b"}]}};
+            tryCompare(field,"visible",false);
+            compare(windowState.calls.length,1);
+        }
         function test_workspace_actions_follow_native_capabilities() {
             root.height=640;
             open([windowRow("a")],"");

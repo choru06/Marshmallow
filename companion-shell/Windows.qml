@@ -1109,7 +1109,7 @@ Item {
             spacing: 4
             property int editSlot: -1
             property var editPreset: null
-            readonly property bool editingName: !!page.workspacePreset && !!editPreset
+            readonly property bool editingName: page.visible && visible && !!page.workspacePreset && !!editPreset
                 && page.workspacePreset.canRename === true
                 && page.workspacePreset.selectedSlot === editSlot
                 && page.workspacePreset.preset === editPreset
