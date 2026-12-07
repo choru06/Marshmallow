@@ -514,7 +514,9 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.host.order, "cpu")
         self.click("sortMemory")
         self.assertEqual(self.host.rows[0]["pid"], 42)
-        self.item("processSearch").forceActiveFocus()
+        self.item("processList").forceActiveFocus()
+        self.shortcut(Qt.Key.Key_F)
+        self.assertTrue(self.item("processSearch").property("activeFocus"))
         for key in (Qt.Key.Key_B, Qt.Key.Key_L, Qt.Key.Key_E, Qt.Key.Key_N,
                     Qt.Key.Key_D, Qt.Key.Key_E, Qt.Key.Key_R):
             QTest.keyClick(self.window, key)
@@ -523,7 +525,9 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(30)
         self.assertEqual(self.item("processList").property("count"), 2)
-        self.click("refreshProcesses")
+        self.shortcut(Qt.Key.Key_F)
+        self.assertEqual(self.item("processSearch").property("selectedText"), "")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
         for _ in range(50):
             if not self.host.busy:
                 break

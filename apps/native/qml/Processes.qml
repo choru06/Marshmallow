@@ -26,6 +26,17 @@ MallowWindow {
         host.closeMonitor()
     }
 
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: !root.host.stopPending && !stopDialog.visible && !resourceDialog.visible && !search.inputMethodComposing
+        onActivated: { search.forceActiveFocus(); search.selectAll() }
+    }
+    Shortcut {
+        sequence: "F5"
+        enabled: !root.host.busy && !root.host.stopPending && !stopDialog.visible && !resourceDialog.visible && !search.inputMethodComposing
+        onActivated: root.host.refreshProcesses()
+    }
+
     Timer {
         id: liveTimer
         interval: 2000
@@ -127,11 +138,18 @@ MallowWindow {
             Layout.fillWidth: true
             maximumLength: 128
             placeholderText: qsTr("이름 또는 PID (pid:42)")
-            Accessible.name: qsTr("프로세스 검색")
+            Accessible.name: qsTr("프로세스 검색 (Ctrl+F)")
             Accessible.description: qsTr("여러 단어를 입력하거나 pid:42처럼 정확한 PID를 검색하세요.")
             onTextChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
             onInputMethodComposingChanged: if (!inputMethodComposing) root.host.searchProcesses(text)
-            Keys.onEscapePressed: clear()
+            Keys.onEscapePressed: event => {
+                if (inputMethodComposing || !text.length || root.host.stopPending) {
+                    event.accepted = false
+                    return
+                }
+                clear()
+                event.accepted = true
+            }
             Keys.onDownPressed: event => {
                 // Do not take the Korean IME candidate navigation away from the field.
                 if (inputMethodComposing || processes.count === 0
@@ -204,6 +222,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             text: root.host.busy ? qsTr("조회 중…") : qsTr("새로 고침")
+            Accessible.name: qsTr("프로세스 새로 고침 (F5)")
             enabled: !root.host.busy && !root.host.stopPending
             onClicked: root.host.refreshProcesses()
         }
