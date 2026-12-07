@@ -135,8 +135,13 @@ def collect(folder, icons):
                 # while multiple leading dots still follow Path.suffix.
                 stem, dot, suffix = entry.name.rpartition('.')
                 rank = ICON_FORMAT_ORDER.get(dot + suffix.lower())
-                if stem and rank is not None and stem not in icons:
-                    candidates.append((rank, entry.name, stem, entry))
+                if not stem or rank is None or stem in icons:
+                    continue
+                # Python versions differ on an all-dot prefix. Preserve the
+                # running interpreter's Path semantics for that rare case.
+                if not stem.strip('.') and not Path(entry.name).suffix:
+                    continue
+                candidates.append((rank, entry.name, stem, entry))
         candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
         return
