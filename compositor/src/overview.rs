@@ -235,6 +235,9 @@ impl WindowText {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MetadataUpdate { Unchanged, Label, Results }
+
 #[derive(Clone)]
 pub struct Overview<T> {
     entries: Vec<Entry<T>>,
@@ -487,24 +490,26 @@ impl<T: PartialEq> Overview<T> {
         Some(next)
     }
 
-    pub fn refresh_metadata(&mut self, window: &T, title: &str, app_id: &str) -> bool {
-        let Some(i) = self.entries.iter().position(|entry| &entry.window == window) else { return false; };
+    fn refresh_metadata(&mut self, window: &T, title: &str, app_id: &str) -> MetadataUpdate {
+        let Some(i) = self.entries.iter().position(|entry| &entry.window == window) else { return MetadataUpdate::Unchanged; };
         let new = WindowText::new(title, app_id);
-        if self.metadata[i] == new { return false; }
+        if self.metadata[i] == new { return MetadataUpdate::Unchanged; }
+        // Only a change in search membership can reflow the cards. Compare
+        // the old/new text directly; don't clone the whole result vector on
+        // every title update (terminal/browser titles change frequently).
+        let results_changed = self.search.as_ref().is_some_and(|query| {
+            let query = query.to_lowercase();
+            self.metadata[i].matches(&query) != new.matches(&query)
+        });
         self.metadata[i] = new;
         self.disarm_close();
-        if self.search.as_ref().is_some_and(|query| {
-            let query = query.to_lowercase();
-            let included = self.indices.contains(&i);
-            included != self.metadata[i].matches(&query)
-        }) {
-            let selected_entry = self.indices.get(self.selected).copied();
-            self.rebuild_indices();
-            if let Some(index) = selected_entry.and_then(|entry| self.indices.iter().position(|i| *i == entry)) {
-                self.selected = index;
-            }
-        }
-        true
+        if !results_changed { return MetadataUpdate::Label; }
+        let previous_index = self.selected;
+        let selected_entry = self.indices.get(previous_index).copied();
+        self.rebuild_indices();
+        self.selected = selected_entry.and_then(|entry| self.indices.iter().position(|i| *i == entry))
+            .unwrap_or_else(|| previous_index.min(self.indices.len().saturating_sub(1)));
+        MetadataUpdate::Results
     }
 
     pub fn matches<'a>(&self, workspace: u8, windows: impl Iterator<Item = (&'a T, u8, bool)>) -> bool
@@ -789,18 +794,20 @@ impl State {
 
     pub fn refresh_overview_metadata(&mut self, window: &Window, title: &str, app_id: &str) {
         let Some(view) = &mut self.overview else { return; };
-        let previous = view.indices.clone();
-        if view.refresh_metadata(window, title, app_id) {
-            // A changed label can repaint without cancelling an ordinary
-            // drag. A changed index mapping or an armed management press
-            // must still invalidate the captured transaction.
-            let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)))
-                || self.overview_touch_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)));
-            if previous != view.indices || controls_pressed {
-                self.cancel_overview_press();
-            }
-            self.needs_redraw = true;
+        let update = view.refresh_metadata(window, title, app_id);
+        if update == MetadataUpdate::Unchanged { return; }
+        // A changed label can repaint without cancelling an ordinary drag.
+        // Any reflow or pressed management control invalidates the captured
+        // transaction; also discard wheel deltas accumulated for old cards.
+        let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)))
+            || self.overview_touch_press.is_some_and(|(_, p)| matches!(p.origin, Hit::Manage(_, _)));
+        if update == MetadataUpdate::Results {
+            self.overview_scroll.reset();
         }
+        if update == MetadataUpdate::Results || controls_pressed {
+            self.cancel_overview_press();
+        }
+        self.needs_redraw = true;
     }
 
     fn overview_allowed(&self) -> bool {
@@ -1294,7 +1301,7 @@ mod tests {
         view.toggle_search();
         assert_eq!(view.armed_close(), None);
         assert_eq!(view.request_close(0, now), Some(CloseDecision::Arm));
-        assert!(view.refresh_metadata(&1, "changed", ""));
+        assert_eq!(view.refresh_metadata(&1, "changed", ""), MetadataUpdate::Label);
         assert_eq!(view.armed_close(), None);
     }
 
@@ -1488,7 +1495,7 @@ mod tests {
         assert_eq!(view.label(0).unwrap(), "[4] 캐릭터 Scene");
         assert_eq!(view.press_workspace(Press::new(Hit::Window(0), (0.0, 0.0).into())), 4);
         assert!(!view.shows_live(&2));
-        assert!(view.refresh_metadata(&2, "Changed", "blender"));
+        assert_eq!(view.refresh_metadata(&2, "Changed", "blender"), MetadataUpdate::Results);
         assert_eq!(view.result_count(), 0);
         assert!(view.edit_search(SearchEdit::Clear));
         for ch in "캐릭터".chars() { view.edit_search(SearchEdit::Insert(ch)); }
@@ -1509,15 +1516,45 @@ mod tests {
         for ch in "scene".chars() { view.edit_search(SearchEdit::Insert(ch)); }
         view.step(false);
         assert_eq!(view.entry(view.selected).unwrap().window, 3);
-        assert!(view.refresh_metadata(&1, "Scene A", ""));
+        assert_eq!(view.refresh_metadata(&1, "Scene A", ""), MetadataUpdate::Results);
         assert_eq!(view.selected, 2);
         assert_eq!(view.entry(view.selected).unwrap().window, 3);
-        assert!(view.refresh_metadata(&2, "Other", ""));
+        assert_eq!(view.refresh_metadata(&2, "Other", ""), MetadataUpdate::Results);
         assert_eq!(view.selected, 1);
         assert_eq!(view.entry(view.selected).unwrap().window, 3);
-        assert!(view.refresh_metadata(&3, "Other", ""));
+        assert_eq!(view.refresh_metadata(&3, "Other", ""), MetadataUpdate::Results);
         assert_eq!(view.selected, 0);
         assert_eq!(view.entry(view.selected).unwrap().window, 1);
+    }
+
+    #[test]
+    fn metadata_reflow_keeps_nearest_result_and_distinguishes_label_only_updates() {
+        let mut view = Overview::new(entries(0..15, 1), 1).unwrap();
+        for n in 0..15 { view.set_metadata(n, &format!("Scene {n}"), "modeler"); }
+        view.toggle_search();
+        for ch in "scene".chars() { view.edit_search(SearchEdit::Insert(ch)); }
+        view.selected = 8;
+        let drag = DragVisual { index: 8, target: Some(3), position: (10, 20) };
+        view.drag = Some(drag);
+        assert_eq!(view.refresh_metadata(&99, "Scene", ""), MetadataUpdate::Unchanged);
+        assert_eq!(view.refresh_metadata(&8, "Scene 8", "modeler"), MetadataUpdate::Unchanged);
+        assert_eq!(view.drag, Some(drag));
+        assert_eq!(view.refresh_metadata(&8, "Scene updated", "modeler"), MetadataUpdate::Label);
+        assert_eq!(view.drag, Some(drag));
+        assert_eq!(view.entry(view.selected).unwrap().window, 8);
+        assert_eq!(view.refresh_metadata(&8, "Other", "modeler"), MetadataUpdate::Results);
+        assert_eq!(view.selected, 8);
+        assert_eq!(view.page(), 1);
+        assert_eq!(view.entry(view.selected).unwrap().window, 9);
+        assert!(view.drag.is_none());
+        view.selected = 13;
+        assert_eq!(view.entry(view.selected).unwrap().window, 14);
+        assert_eq!(view.refresh_metadata(&14, "Other", "modeler"), MetadataUpdate::Results);
+        assert_eq!(view.selected, 12);
+        assert_eq!(view.entry(view.selected).unwrap().window, 13);
+        // App ID updates participate in exactly the same classification.
+        assert_eq!(view.refresh_metadata(&8, "Other", "scene"), MetadataUpdate::Results);
+        assert_eq!(view.entry(view.selected).unwrap().window, 13);
     }
 
     #[test]
@@ -1765,10 +1802,10 @@ mod tests {
         for ch in "blender".chars() { view.edit_search(SearchEdit::Insert(ch)); }
         let drag = DragVisual { index: 0, target: Some(3), position: (100, 100) };
         view.drag = Some(drag);
-        assert!(view.refresh_metadata(&1, "Blender scene B", ""));
+        assert_eq!(view.refresh_metadata(&1, "Blender scene B", ""), MetadataUpdate::Label);
         assert_eq!(view.drag, Some(drag));
         assert_eq!(view.result_count(), 1);
-        assert!(view.refresh_metadata(&2, "Blender another", ""));
+        assert_eq!(view.refresh_metadata(&2, "Blender another", ""), MetadataUpdate::Results);
         assert_eq!(view.drag, None);
         assert_eq!(view.result_count(), 2);
     }

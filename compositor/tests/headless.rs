@@ -1157,6 +1157,28 @@ fn nested_overview_window_lifecycle() {
     assert_eq!(client.workspace_committed, ["marshmallow:1"]);
     assert!(client.close_requests.is_empty());
 
+    // A title update can remove a selected result without destroying
+    // its surface. Enter on an empty result set must remain inert.
+    xdo(&["key", "Super_L+Tab"]);
+    wait_until(&mut queue, &mut client, "metadata overview", |c| c.keyboard_focus.is_none());
+    client.keyboard_enters.clear();
+    xdo(&["key", "ctrl+f"]);
+    xdo(&["type", "--delay", "25", "target"]);
+    second.toplevel.set_title("Renamed document".into());
+    queue.roundtrip(&mut client).expect("title no longer matches search");
+    xdo(&["key", "Return"]);
+    queue.roundtrip(&mut client).expect("empty search confirmation");
+    assert!(client.keyboard_focus.is_none());
+    assert!(client.keyboard_enters.is_empty());
+
+    // A different app becomes a match through its app ID (not title).
+    fallback.toplevel.set_app_id("org.marshmallow.target".into());
+    queue.roundtrip(&mut client).expect("new app id matches search");
+    xdo(&["key", "Return"]);
+    wait_until(&mut queue, &mut client, "new metadata match", |c| c.keyboard_focus.as_ref() == Some(&fallback.surface));
+    assert_eq!(client.keyboard_enters.as_slice(), std::slice::from_ref(&fallback.surface));
+    assert_eq!(client.workspace_committed, ["marshmallow:1"]);
+
     // Last mapped window disappearing must close the modal rather than
     // trap the user in a permanently empty snapshot.
     xdo(&["key", "Super_L+Tab"]);
