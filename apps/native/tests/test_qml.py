@@ -2374,6 +2374,44 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("noteId"), note["id"])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_confirmation_actions_reflow_without_losing_focus(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", appearance_settings={"textScale": 1.3})
+        self.click("tabDialogs")
+        self.click("openConfirm")
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        dialog.setProperty("cancelText", "저장하지 않고 이동")
+        dialog.setProperty("confirmationText", "변경 사항 저장하기")
+        QTest.qWait(50)
+        cancel = self.item("cancelButton")
+        confirm = self.item("confirmButton")
+
+        def verify_targets():
+            for button in (cancel, confirm):
+                self.assertGreaterEqual(button.width(), 48)
+                self.assertGreaterEqual(button.height(), 48)
+                self.assertGreaterEqual(button.width() + 1, button.property("implicitWidth"))
+
+        # At narrow width the full labels do not fit side by side.
+        self.assertGreater(confirm.y(), cancel.y())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(800, 700)
+        QTest.qWait(50)
+        self.assertAlmostEqual(confirm.y(), cancel.y(), delta=1)
+        self.assertGreater(confirm.x(), cancel.x())
+        verify_targets()
+        self.assertTrue(cancel.property("activeFocus"))
+        self.window.resize(320, 700)
+        QTest.qWait(50)
+        self.assertGreater(confirm.y(), cancel.y())
+        self.assertTrue(cancel.property("activeFocus"))
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        QTest.qWait(50)
+        self.assertEqual(self.window.property("statusText"), "취소했습니다.")
+        self.assertTrue(self.item("openConfirm").property("activeFocus"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_keyboard_activation_focus_and_high_contrast_fallback(self):
         self.load("gallery", appearance_settings={"highContrast": True, "colorMode": "custom",
             "customTint": "#777777", "customAccent": "#888888"})
