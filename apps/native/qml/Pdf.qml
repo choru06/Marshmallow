@@ -27,7 +27,7 @@ MallowWindow {
     }
     function saveDocument(extract) {
         extractPage = extract
-        saveDialog.open()
+        exportWarning.open()
     }
     FileDialog {
         id: openDialog
@@ -56,6 +56,15 @@ MallowWindow {
                 root.close()
             } else openDialog.open()
         }
+    }
+    MallowConfirmDialog {
+        id: exportWarning
+        theme: root.theme
+        width: Math.min(root.width - 24, 460)
+        title: qsTr("새 PDF 저장")
+        message: qsTr("원본은 유지합니다. 복사본에는 북마크, 전자서명, 양식 등이 유지되지 않을 수 있습니다.")
+        confirmationText: qsTr("저장 위치 선택")
+        onAccepted: saveDialog.open()
     }
     MallowConfirmDialog {
         id: removeDialog
@@ -125,6 +134,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                objectName: "pdfOrganize"
                 text: qsTr("페이지 편집")
                 checkable: true
                 checked: root.organize
@@ -172,7 +182,8 @@ MallowWindow {
             columns: root.wide ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 8
+            rowSpacing: 8
+            columnSpacing: 8
 
             ListView {
                 id: thumbnailList
@@ -236,6 +247,8 @@ MallowWindow {
                     clip: true
                     contentWidth: width * root.zoom
                     contentHeight: height * root.zoom
+                    onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
+                    onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
                     interactive: root.zoom > 1
                     boundsBehavior: Flickable.StopAtBounds
                     Image {
@@ -260,10 +273,14 @@ MallowWindow {
             }
         }
 
-        RowLayout {
+        GridLayout {
+            columns: root.width >= 600 ? 6 : 3
+            rowSpacing: 6
+            columnSpacing: 6
             Layout.fillWidth: true
             MallowButton {
                 theme: root.theme
+                Layout.fillWidth: true
                 text: "‹"
                 Accessible.name: qsTr("이전 페이지")
                 enabled: root.host.index > 0 && !root.host.busy
@@ -277,6 +294,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                Layout.fillWidth: true
                 text: "›"
                 Accessible.name: qsTr("다음 페이지")
                 enabled: root.host.index + 1 < root.host.count && !root.host.busy
@@ -284,6 +302,7 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                Layout.fillWidth: true
                 text: "−"
                 Accessible.name: qsTr("축소")
                 enabled: root.zoom > 1
@@ -291,12 +310,14 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
+                Layout.fillWidth: true
                 text: Math.round(root.zoom * 100) + "%"
                 Accessible.name: qsTr("화면 맞춤")
                 onClicked: root.zoom = 1
             }
             MallowButton {
                 theme: root.theme
+                Layout.fillWidth: true
                 text: "+"
                 Accessible.name: qsTr("확대")
                 enabled: root.zoom < 3

@@ -30,6 +30,7 @@ GridLayout {
     }
     MallowButton {
         theme: tools.theme
+        objectName: "pdfRotate"
         text: qsTr("회전")
         Layout.fillWidth: true
         enabled: !tools.host.busy && tools.host.index >= 0

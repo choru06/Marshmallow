@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl, QPoint, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
@@ -44,7 +44,25 @@ class PdfQtTests(unittest.TestCase):
                 host.openPdf(QUrl.fromLocalFile(str(path)), False)
                 settle()
                 self.assertEqual(host.count, 2)
-                host.rotate()
+                def click(name):
+                    pending = [window.contentItem()]
+                    while pending:
+                        item = pending.pop()
+                        if item.objectName() == name:
+                            self.assertGreaterEqual(item.width(), 48)
+                            self.assertGreaterEqual(item.height(), 48)
+                            point = item.mapToScene(item.boundingRect().center())
+                            QTest.mouseClick(window, Qt.MouseButton.LeftButton,
+                                             Qt.KeyboardModifier.NoModifier,
+                                             QPoint(round(point.x()), round(point.y())))
+                            QTest.qWait(50)
+                            return
+                        pending.extend(item.childItems())
+                    self.fail("Missing button: " + name)
+
+                click('pdfOrganize')
+                click('pdfRotate')
+                self.assertTrue(host.dirty)
                 host.move(1)
                 self.assertEqual(host.index, 1)
                 self.assertTrue(host.dirty)

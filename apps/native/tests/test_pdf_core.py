@@ -41,3 +41,26 @@ class PdfTests(unittest.TestCase):
             load_document('x.pdf', b'not PDF')
         with self.assertRaises(ValueError):
             export_pdf((), (), io.BytesIO())
+
+    def test_text_search(self):
+        stream = b'BT /F1 12 Tf 10 30 Td (Marshmallow) Tj ET'
+        objects = [b'<< /Type /Catalog /Pages 2 0 R >>',
+                   b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+                   b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+                   b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+                   b'<< /Length ' + str(len(stream)).encode() + b' >>\nstream\n' + stream + b'\nendstream']
+        data = b'%PDF-1.4\n'
+        offsets = [0]
+        for i, obj in enumerate(objects, 1):
+            offsets.append(len(data))
+            data += str(i).encode() + b' 0 obj\n' + obj + b'\nendobj\n'
+        xref = len(data)
+        data += b'xref\n0 6\n0000000000 65535 f \n'
+        for offset in offsets[1:]:
+            data += f'{offset:010d} 00000 n \n'.encode()
+        data += b'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + str(xref).encode() + b'\n%%EOF\n'
+        document = load_document('text.pdf', data)
+        docs, pages = append_document((), (), document)
+        self.assertEqual(search_pages(docs, pages, 'mallow'), [0])
+        self.assertEqual(search_pages(docs, pages, 'MARSHMALLOW'), [0])
+        self.assertEqual(search_pages(docs, pages, 'missing'), [])
