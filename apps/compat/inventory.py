@@ -6,14 +6,15 @@ import selectors
 import shutil
 import subprocess
 import time
+import unicodedata
 
-from .core import CompatError, command, valid_flatpak_ref
+from .core import CompatError, PACKAGE, command, valid_flatpak_ref, valid_id
 
 MAX_OUTPUT = 256 * 1024
 MAX_SECONDS = 4.0
 
 
-def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT):
+def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT, *, env=None):
     """Bound the immediate query child's stdout and deadline; discard stderr.
 
     Never signal a shared engine or service. A child that cannot be reaped
@@ -21,7 +22,7 @@ def bounded_query(argv, timeout=MAX_SECONDS, limit=MAX_OUTPUT):
     """
     if os.geteuid() == 0:
         return "root-refused", ""
-    environment = dict(os.environ, LC_ALL="C", LANG="C", NO_COLOR="1")
+    environment = dict(os.environ if env is None else env, LC_ALL="C", LANG="C", NO_COLOR="1")
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env=environment, shell=False)
@@ -143,3 +144,90 @@ def waydroid_status(lookup=shutil.which, runner=bounded_query):
     if result != "ok":
         return {"status": result, "session": None, "container": None}
     return {**parse_waydroid_status(raw), "verification": "reported-state-only"}
+
+
+def parse_android_apps(text):
+    """Parse the reported Name/packageName/categories records, never execute labels."""
+    if not isinstance(text, str) or len(text) > MAX_OUTPUT:
+        return [], 1
+    apps, conflicts = {}, set()
+    invalid = 0
+    record = None
+
+    def finish(item):
+        nonlocal invalid
+        if item is None:
+            return
+        name = item.get("name")
+        package = item.get("package")
+        if (item.get("bad") or not name or not package or not item.get("categories")
+                or len(name) > 240 or any(unicodedata.category(ch) in ("Cc", "Cf", "Cs") for ch in name)):
+            invalid += 1
+            return
+        try:
+            valid_id(PACKAGE, package)
+        except CompatError:
+            invalid += 1
+            return
+        if package in conflicts:
+            invalid += 1
+            return
+        previous = apps.get(package)
+        if previous is not None and previous["name"] != name:
+            del apps[package]
+            conflicts.add(package)
+            invalid += 1
+            return
+        apps[package] = {"engine": "android", "target": package, "app_id": package, "name": name}
+
+    for line in text.split("\n"):
+        line = line.rstrip("\r")
+        if line.startswith("Name:"):
+            finish(record)
+            record = {"name": line[5:].strip()}
+        elif line.startswith("packageName:") and record is not None:
+            if "package" in record or record.get("categories"):
+                record["bad"] = True
+            record["package"] = line[len("packageName:"):].strip()
+        elif line == "categories:" and record is not None:
+            if record.get("categories") or "package" not in record:
+                record["bad"] = True
+            record["categories"] = True
+        elif not line.strip() or (record is not None and record.get("categories") and line.startswith("\t")):
+            continue
+        else:
+            invalid += 1
+            if record is not None:
+                record["bad"] = True
+    finish(record)
+    return sorted(apps.values(), key=lambda item: (item["name"].casefold(), item["app_id"])), invalid
+
+
+def android_inventory(lookup=shutil.which, runner=bounded_query):
+    """Explicit app listing, gated on reported running session/container.
+
+    Upstream app list can unfreeze/refreeze on its own if state changes. The
+    status check is a best-effort gate, not a transaction with the container.
+    """
+    try:
+        binary = command("waydroid", lookup)
+    except CompatError:
+        return {"status": "command-missing", "apps": []}
+    before_status, before_raw = runner((binary, "status"))
+    before = parse_waydroid_status(before_raw) if before_status == "ok" else {"status": before_status}
+    if before["status"] != "reported-running":
+        return {"status": "session-not-confirmed-running", "session_status": before["status"],
+                "apps": [], "verification": "not-queried"}
+    status, raw = runner((binary, "app", "list"))
+    if status != "ok":
+        return {"status": status, "apps": [], "verification": "query-failed"}
+    after_status, after_raw = runner((binary, "status"))
+    after = parse_waydroid_status(after_raw) if after_status == "ok" else {"status": after_status}
+    if after["status"] != "reported-running":
+        return {"status": "session-changed-or-unknown", "session_status": after["status"],
+                "apps": [], "verification": "discarded"}
+    apps, invalid = parse_android_apps(raw)
+    # Upstream can return 0 with no stdout even when the service failed.
+    result = "reported-apps" if apps and not invalid else "partial" if apps else "empty-or-unavailable"
+    return {"status": result, "apps": apps, "invalid_count": invalid,
+            "verification": "reported-app-records-only"}

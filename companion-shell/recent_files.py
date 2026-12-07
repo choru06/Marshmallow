@@ -345,25 +345,34 @@ def preview(path, key):
             before = target.lstat()
             if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o111:
                 raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
-            fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-            with os.fdopen(fd, 'rb') as stream:
-                signature = preview_signature(before)
-                if preview_signature(os.fstat(stream.fileno())) != signature:
+            # Pin the object without opening it for I/O (as in the native
+            # file browser). A replacement FIFO/device must never be opened
+            # for reading just to discover that the identity changed.
+            signature = preview_signature(before)
+            pinned = os.open(target, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                if preview_signature(os.fstat(pinned)) != signature:
                     raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
                 if image_kind and before.st_size > 16 * 1024 * 1024:
                     raise RecentError('이미지가 너무 큽니다. 파일을 직접 여세요.')
                 if pdf_kind and before.st_size > 16 * 1024 * 1024:
                     raise RecentError('PDF가 너무 큽니다. 파일을 직접 여세요.')
-                if text_kind:
-                    value = text_preview(stream)
-                elif pdf_kind:
-                    value = pdf_preview(stream)
-                else:
-                    value = image_preview(stream, suffix)
-                if (preview_signature(os.fstat(stream.fileno())) != signature
-                        or preview_signature(target.lstat()) != signature):
-                    raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
-                return {'id': key, **value}
+                fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+                with os.fdopen(fd, 'rb') as stream:
+                    if preview_signature(os.fstat(stream.fileno())) != signature:
+                        raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                    if text_kind:
+                        value = text_preview(stream)
+                    elif pdf_kind:
+                        value = pdf_preview(stream)
+                    else:
+                        value = image_preview(stream, suffix)
+                    if (preview_signature(os.fstat(stream.fileno())) != signature
+                            or preview_signature(target.lstat()) != signature):
+                        raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                    return {'id': key, **value}
+            finally:
+                os.close(pinned)
         except (OSError, UnicodeError) as error:
             raise RecentError('파일을 미리 볼 수 없습니다. 파일을 직접 여세요.') from error
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')

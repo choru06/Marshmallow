@@ -13,6 +13,7 @@ import sys
 import time
 
 DURATION = 10.0
+REAP_TIMEOUT = 0.2
 RATE = 16000
 BLOCK = RATE // 10 * 2
 MAX_SERIAL = 2**64 - 1
@@ -66,7 +67,12 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
                 return "stopped"
             if fd not in readable:
                 continue
+            # Readiness may be observed after the scheduler has delayed us.
+            if time.monotonic() >= deadline:
+                return "finished" if received else "no-samples"
             chunk = os.read(fd, BLOCK - len(buffer))
+            if time.monotonic() >= deadline:
+                return "finished" if received else "no-samples"
             if not chunk:
                 return "disconnected"
             buffer.extend(chunk)
@@ -80,13 +86,16 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
                 if received >= int(DURATION * 10):
                     return "finished"
     finally:
-        # Reap even if stdout is closed, the deadline expires or SIGTERM arrives.
+        # A recorder stuck in the kernel may not exit promptly after SIGKILL.
+        # Keep cleanup bounded and let main report unavailable if reaping fails.
         try:
-            process.kill()
-        except ProcessLookupError:
-            pass
-        process.wait()
-        process.stdout.close()
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=REAP_TIMEOUT)
+        finally:
+            process.stdout.close()
 
 
 def main(argv):

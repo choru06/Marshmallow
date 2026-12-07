@@ -66,7 +66,20 @@ def search_terms(query):
     terms = unicodedata.normalize('NFKC', query).casefold().split()
     if not terms:
         raise FolderError('검색어를 입력하세요.')
-    return terms
+    # One explicit final-extension filter; an extension-only query is valid.
+    extension = None
+    literals = []
+    for term in terms:
+        if not term.startswith('ext:'):
+            literals.append(term)
+            continue
+        suffix = term[4:]
+        if suffix.startswith('.'):
+            suffix = suffix[1:]
+        if extension is not None or not re.fullmatch(r'[a-z0-9][a-z0-9_+-]{0,15}', suffix):
+            raise FolderError('확장자는 ext:blend처럼 하나만 입력하세요.')
+        extension = '.' + suffix
+    return literals, extension
 
 
 @contextmanager
@@ -111,7 +124,10 @@ def search_directory_fd(root_fd, chain):
 
 
 def search_folder(value, query):
-    terms = search_terms(query)
+    # Reuse recent-file relevance and Korean initial matching. A relative
+    # path deliberately excludes the selected root and its ancestors.
+    from recent_files import search_rank
+    terms, extension = search_terms(query)
     phrase = ' '.join(terms)
     matches = []
     scanned, skipped, limited = 0, 0, False
@@ -144,9 +160,11 @@ def search_folder(value, query):
                             if not is_dir and not stat.S_ISREG(info.st_mode):
                                 continue
                             name = unicodedata.normalize('NFKC', entry.name).casefold()
-                            if all(term in name for term in terms):
-                                rank = 0 if name == phrase else 1 if name.startswith(phrase) else 2
-                                matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
+                            suffix = unicodedata.normalize('NFKC', target.suffix).casefold()
+                            if extension is None or (not is_dir and suffix == extension):
+                                rank = search_rank(target.relative_to(root), terms, phrase) if terms else 0
+                                if rank is not None:
+                                    matches.append((rank, name, str(target), 'folder' if is_dir else 'file'))
                             if is_dir:
                                 if len(chain) >= SEARCH_DEPTH:
                                     limited = True
@@ -193,7 +211,76 @@ def resolve_result(value, path, kind):
             os.close(fd)
 
 
+def preview_result(value, path):
+    # Only a single explicitly selected scoped file is decoded. Reuse the
+    # existing recent-file decoders, not the recent-history membership check.
+    import recent_files as recent
+    target = checked_path(path)
+    if str(target) != path:
+        raise FolderError('검색 결과를 다시 선택하세요.')
+    suffix = target.suffix.casefold()
+    text = suffix in ('.txt', '.md', '.csv', '.log')
+    image = suffix in ('.png', '.jpg', '.jpeg', '.webp')
+    pdf = suffix == '.pdf'
+    if not (text or image or pdf):
+        raise FolderError('이 파일은 미리 볼 수 없습니다.')
+    try:
+        with scope_fd(value) as (root, root_fd, device):
+            parts = target.relative_to(root).parts
+            if (not parts or len(parts) > SEARCH_DEPTH + 1
+                    or any(part.startswith('.') for part in parts)):
+                raise FolderError('검색 결과를 다시 선택하세요.')
+            root_info = os.fstat(root_fd)
+            chain = []
+            parent_fd = os.dup(root_fd)
+            try:
+                for part in parts[:-1]:
+                    child = os.open(part, DIRECTORY_FLAGS, dir_fd=parent_fd)
+                    os.close(parent_fd)
+                    parent_fd = child
+                    info = os.fstat(parent_fd)
+                    if info.st_dev != device:
+                        raise FolderError('검색 폴더의 파일 시스템이 변경되었습니다.')
+                    chain.append((part, info.st_dev, info.st_ino))
+                before = os.stat(parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+                if (not stat.S_ISREG(before.st_mode) or before.st_dev != device
+                        or before.st_mode & 0o111):
+                    raise FolderError('이 파일은 미리 볼 수 없습니다.')
+                if (image or pdf) and before.st_size > 16 * 1024 * 1024:
+                    raise FolderError('파일이 너무 큽니다. 포함 폴더에서 확인하세요.')
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                             dir_fd=parent_fd)
+                with os.fdopen(fd, 'rb') as stream:
+                    signature = recent.preview_signature(before)
+                    if recent.preview_signature(os.fstat(stream.fileno())) != signature:
+                        raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
+                    preview = (recent.text_preview(stream) if text else recent.pdf_preview(stream)
+                               if pdf else recent.image_preview(stream, suffix))
+                    # Reopen the original root and chain after decoding. A
+                    # retained parent FD alone cannot detect a renamed parent.
+                    with scope_fd(value) as (_, current_root, _):
+                        current = os.fstat(current_root)
+                        if (current.st_dev, current.st_ino) != (root_info.st_dev, root_info.st_ino):
+                            raise FolderError('검색 폴더가 변경되었습니다. 다시 검색하세요.')
+                        with search_directory_fd(current_root, chain) as current_parent:
+                            current_file = os.stat(parts[-1], dir_fd=current_parent, follow_symlinks=False)
+                            if (recent.preview_signature(current_file) != signature
+                                    or recent.preview_signature(os.fstat(stream.fileno())) != signature):
+                                raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
+                    return {'path': path, **preview}
+            finally:
+                os.close(parent_fd)
+    except FolderError:
+        raise
+    except recent.RecentError as error:
+        raise FolderError(str(error)) from error
+    except (OSError, ValueError, UnicodeError) as error:
+        raise FolderError('파일을 미리 볼 수 없습니다. 다시 검색하세요.') from error
+
+
 def main(args):
+    if len(args) == 3 and args[0] == 'preview-result':
+        return preview_result(args[1], args[2])
     if len(args) == 3 and args[0] == 'search':
         return search_folder(args[1], args[2])
     if len(args) == 4 and args[0] == 'resolve-result':

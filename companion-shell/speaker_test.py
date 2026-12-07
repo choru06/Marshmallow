@@ -18,6 +18,7 @@ FRAMES = RATE * 3 // 5
 FADE = RATE // 50
 AMPLITUDE = 3276
 DEADLINE = 4.0
+REAP_TIMEOUT = 0.2
 MODES = ("left", "right", "both")
 
 
@@ -80,13 +81,17 @@ def play(argv, data, control_fd, *, timeout=DEADLINE):
                 return False
             status = process.poll()
             if status is not None:
-                return status == 0
+                return status == 0 and time.monotonic() < deadline
     finally:
         os.close(fd)
-        if process is not None:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
+        if process is not None and process.poll() is None:
+            process.kill()
+            # A child blocked in the kernel may not exit promptly even after
+            # SIGKILL. Do not let cleanup defeat the playback deadline.
+            try:
+                process.wait(timeout=REAP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                pass  # The one-shot helper exits; parent-death protection remains.
 
 
 def main(argv):

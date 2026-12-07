@@ -6,8 +6,10 @@ from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
 from .files_mutations import directory_identity, entry_identity, open_directory
+from .files_open import open_candidate
 
 MAX_ENTRIES = 5000
+SORT_ORDERS = ('name', 'size', 'modified')
 
 
 def _key(value):
@@ -52,14 +54,16 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             entry_path = os.path.join(directory, entry.name)
             preview = preview_kind(entry_path) if kind == 'file' else ''
-            if preview:
+            can_open = open_candidate(entry_path, mode)
+            if preview or can_open:
                 identities[entry_path] = file_identity(info)
             if kind in ('file', 'directory'):
                 mutation_identities[entry_path] = entry_identity(info)
             rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
-                         'previewKind': preview,
+                         'previewKind': preview, 'canOpen': can_open,
                          'hidden': entry.name.startswith('.'),
-                         'size': info.st_size if kind == 'file' else 0})
+                         'size': info.st_size if kind == 'file' else 0,
+                         'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
         if directory_identity(os.lstat(directory)) != directory_id:
             raise ValueError('directory changed during scan')
     rows.sort(key=lambda row: (row['kind'] != 'directory', _key(row['name']), row['name']))
@@ -68,7 +72,25 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities}
 
 
-def filter_rows(rows, query, show_hidden):
+def filter_rows(rows, query, show_hidden, order='name'):
+    if order not in SORT_ORDERS:
+        raise ValueError('invalid sort order')
     needle = _key(query)
-    return [row for row in rows if (show_hidden or not row['hidden'])
-            and (not needle or needle in _key(row['name']))]
+    visible = [row for row in rows if (show_hidden or not row['hidden'])
+               and (not needle or needle in _key(row['name']))]
+    if order == 'name':
+        # The scan already returns folder-first name order.
+        return visible
+
+    def sort_key(row):
+        # Never treat a directory's inode size as the size of its contents,
+        # or special files/links as ordinary files with zero bytes.
+        name = (_key(row['name']), row['name'])
+        if row['kind'] == 'directory':
+            return (0, 0, *name)
+        if row['kind'] != 'file':
+            return (2, 0, *name)
+        value = row['size'] if order == 'size' else row['modifiedMs']
+        return (1, -value, *name)
+
+    return sorted(visible, key=sort_key)
