@@ -74,10 +74,35 @@ def accessible_palette(colors, dark, minimum=4.5):
             return color
         start = [int(color[i:i+2], 16) for i in (1, 3, 5)]
         end = 255 if pole == white else 0
+        def candidate(step):
+            return "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
+
+        if minimum in (4.5, 7):
+            # Each channel moves monotonically toward the selected pole.
+            # After the original color fails, these WCAG predicates can
+            # only transition from failing to passing in that direction.
+            # The repaired backgrounds share one polarity, so a readable
+            # foreground cannot fit between two of them at either ratio.
+            lo, hi = 1, 1
+            while not acceptable(candidate(hi)):
+                if hi == 100:
+                    raise ValueError("No accessible tone")
+                lo, hi = hi + 1, min(100, hi * 2)
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if acceptable(candidate(mid)):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            tone = candidate(lo)
+            if acceptable(tone):
+                return tone
+            raise ValueError("No accessible tone")
+        # Retain the general linear search for other caller thresholds.
         for step in range(1, 101):
-            candidate = "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
-            if acceptable(candidate):
-                return candidate
+            tone = candidate(step)
+            if acceptable(tone):
+                return tone
         raise ValueError("No accessible tone")
 
     for role in backgrounds:

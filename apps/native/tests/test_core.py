@@ -329,6 +329,57 @@ class ThemeTests(unittest.TestCase):
                                    ("onPressedStrong", "pressedStrong")):
                         self.assertGreaterEqual(contrast(repaired[fg], repaired[bg]), minimum)
 
+    def test_accessible_palette_matches_first_linear_repair_step(self):
+        import random
+
+        backgrounds = ("window", "view", "card", "controlSurface", "tint")
+        roles = backgrounds + ("accent", "ink", "muted", "pressed", "pressedStrong")
+
+        def reference(colors, dark, minimum):
+            result = dict(colors)
+            white, black = "#FFFFFF", "#000000"
+            paper, ink = (black, white) if dark else (white, black)
+
+            def best_text(background):
+                return max((white, black), key=lambda c: contrast(c, background))
+
+            def toward(color, pole, acceptable):
+                if acceptable(color):
+                    return color
+                start = [int(color[i:i+2], 16) for i in (1, 3, 5)]
+                end = 255 if pole == white else 0
+                for step in range(1, 101):
+                    candidate = "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
+                    if acceptable(candidate):
+                        return candidate
+                raise ValueError("No accessible tone")
+
+            for role in backgrounds:
+                result[role] = toward(result[role], paper, lambda c: contrast(c, ink) >= minimum)
+            for role in ("ink", "muted", "accent"):
+                result[role] = toward(result[role], ink, lambda c: all(
+                    contrast(c, result[bg]) >= minimum for bg in backgrounds))
+            result["onAccent"] = best_text(result["accent"])
+            for color, foreground, preferred in (("pressed", "onPressed", "ink"),
+                                                  ("pressedStrong", "onPressedStrong", "onAccent")):
+                result[color] = toward(result[color], paper if color == "pressed" else ink,
+                                       lambda c: contrast(best_text(c), c) >= minimum)
+                result[foreground] = (result[preferred] if contrast(result[preferred], result[color]) >= minimum
+                                      else best_text(result[color]))
+            return result
+
+        rng = random.Random(362)
+        for dark in (False, True):
+            for minimum in (4.5, 7, 3, 4.51):
+                cases = [{key: f"#{rng.randrange(16777216):06X}" for key in roles}
+                         for _ in range(64)]
+                cases += [{key: "#" + f"{(value if i % 2 else 255-value):02X}" * 3
+                           for i, key in enumerate(roles)} for value in range(0, 256, 5)]
+                for original in cases:
+                    self.assertEqual(accessible_palette(original, dark, minimum),
+                                     reference(original, dark, minimum),
+                                     (original, dark, minimum))
+
     def test_all_palettes(self):
         for flavour in FLAVOURS:
             for dark in (False, True):
