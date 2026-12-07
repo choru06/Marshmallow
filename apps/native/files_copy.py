@@ -88,8 +88,10 @@ def copy_file(source, expected, destination, expected_directory, control):
                     if copy_identity(os.fstat(fd)) != expected:
                         raise ValueError('source changed')
                     os.fsync(tmp)
-                    if copy_identity(os.fstat(fd)) != expected:
-                        raise ValueError('source changed')
+                    if (copy_identity(os.fstat(fd)) != expected
+                            or copy_identity(os.lstat(source)) != expected
+                            or directory_identity(os.lstat(destination)) != expected_directory):
+                        raise ValueError('source or destination changed')
                     control.check()
                     # Atomic linkat with no replacement, including symlinks.
                     os.link(f'/proc/self/fd/{tmp}', name, dst_dir_fd=directory, follow_symlinks=True)

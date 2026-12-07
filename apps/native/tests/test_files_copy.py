@@ -93,6 +93,19 @@ class CopyTests(unittest.TestCase):
                 self.copy()
         self.assertEqual(list(self.dest.iterdir()), [])
 
+    def test_changed_destination_before_publication_is_rejected(self):
+        moved = self.root / 'old'
+        original = os.fsync
+        def sync(fd):
+            original(fd)
+            self.dest.rename(moved)
+            self.dest.mkdir()
+        with patch('apps.native.files_copy.os.fsync', side_effect=sync):
+            with self.assertRaisesRegex(ValueError, 'source or destination changed'):
+                self.copy()
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertEqual(list(moved.iterdir()), [])
+
     def test_directory_sync_failure_after_publish(self):
         real_sync = os.fsync
         def sync(fd):
