@@ -889,3 +889,28 @@ test("idle lease eligibility rejects lock, sleep and inactive managed sessions",
     assert.equal(context.idleSessionAllowed(live,false,"secure",""),false);
     assert.equal(context.idleSessionAllowed(live,false,"unlocked","lock"),false);
 });
+
+test("saved Wi-Fi name search preserves exact profile rows and order", () => {
+    const rows=[{name:"Home",active:true},{name:"Cafe 5G",active:false},{name:"Ｃａｆｅ 2G",active:false},{name:"한글 작업실",active:false}];
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows," ＣＡＦＥ ")),[rows[1],rows[2]]);
+    assert.equal(context.savedWifiFilter(rows,"cafe")[0],rows[1]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows,"작업실")),[rows[3]]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows," ")),rows);
+    assert.deepEqual(Array.from(context.savedWifiFilter(rows,"missing")),[]);
+    assert.deepEqual(Array.from(context.savedWifiFilter(undefined,"")),[]);
+    assert.deepEqual(Array.from(context.savedWifiFilter([null,{},...rows],"")),rows);
+});
+test("saved Wi-Fi actions require an exact still-visible profile and unchanged connection status", () => {
+    const a={name:"Cafe",active:false}, b={name:"Ｃａｆｅ",active:false}, c={name:"Home",active:true,disconnectId:"id@1"};
+    const rows=[a,b,c], visible=context.savedWifiFilter(rows,"cafe");
+    assert.equal(context.savedWifiTarget(visible,a),a);
+    assert.equal(context.savedWifiTarget(visible,b),b);
+    assert.equal(context.savedWifiTarget(visible,c),null);
+    assert.equal(context.savedWifiTarget([b],a),null,"normalized match is not an action identity");
+    assert.equal(context.savedWifiTarget([{...a,active:true}],a),null);
+    assert.equal(context.savedWifiTarget([{...c,disconnectId:"id@2"}],c),null);
+    assert.equal(context.savedWifiTarget([a,{...a}],a),null);
+    assert.equal(context.savedWifiTarget(rows,null),null);
+    assert.equal(context.savedWifiTarget(rows,{name:"Cafe"}),null);
+    assert.equal(context.savedWifiTarget([null,a],a),a);
+});

@@ -779,6 +779,39 @@ Item {
             activate("wifiProfile_우리 집");
             compare(scene.actions[2], {action: "wifi-connect", value: "우리 집"});
         }
+        function test_saved_wifi_name_filter_is_independent_and_guards_targets() {
+            controls.width = 260;
+            const home = {name:"Home",active:true};
+            const cafe = {name:"Cafe 5G",active:false};
+            const work = {name:"한글 작업실",active:false};
+            scene.device = {wifi:{enabled:true,name:"Home",state:"connected"},wifiList:[home,cafe,work]};
+            activate("wifiSettings");
+            const field = findChild(controls,"wifiSavedNameFilter");
+            tryVerify(()=>field.visible && field.height>=48);
+            field.text = "ＣＡＦＥ";
+            tryVerify(()=>findChild(controls,"wifiProfile_Home")===null && findChild(controls,"wifiProfile_한글 작업실")===null);
+            compare(findChild(controls,"wifiSavedFilterCount").text,"저장된 Wi-Fi 1개 / 3개");
+            const count = scene.actions.length;
+            verify(!controls.connectSavedWifi(work));
+            compare(scene.actions.length,count);
+            activate("wifiProfile_Cafe 5G");
+            compare(scene.actions[count],{action:"wifi-connect",value:"Cafe 5G"});
+            scene.actionMessage = "연결하지 못했습니다.";
+            field.text = "없음";
+            verify(findChild(controls,"wifiSavedFilterCount").text.includes("없습니다"));
+            field.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            compare(field.text,"");
+            verify(findChild(controls,"radioDrawer").expanded);
+            field.text = "작업실";
+            activate("wifiSavedFilterReset");
+            compare(field.text,"");
+            field.text = "Cafe";
+            activate("wifiSettings");
+            activate("wifiSettings");
+            compare(field.text,"");
+            tryVerify(()=>findChild(controls,"wifiProfile_한글 작업실")!==null);
+        }
         function test_wifi_rows_show_connecting_until_the_result() {
             scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"},
                             wifiList: [{name: "우리 집", active: true}, {name: "작업실", active: false},
