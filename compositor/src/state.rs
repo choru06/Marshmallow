@@ -19,7 +19,7 @@ use smithay::{
             Client, Display, DisplayHandle,
         },
     },
-    utils::{Clock, Logical, Monotonic, Rectangle},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle},
     wayland::{
         alpha_modifier::AlphaModifierState,
         compositor::{CompositorClientState, CompositorState},
@@ -154,6 +154,7 @@ pub struct State {
     pub assist_pointer: crate::wm::snap_assist::SelectionGesture<u32, crate::wm::snap_assist::Card<Window>>,
     pub assist_touch: crate::wm::snap_assist::SelectionGesture<smithay::backend::input::TouchSlot, crate::wm::snap_assist::Card<Window>>,
     pub normal_touch_slots: Vec<smithay::backend::input::TouchSlot>,
+    pub assist_touch_location: Option<Point<f64, Logical>>,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -349,6 +350,7 @@ impl State {
             assist_pointer: Default::default(),
             assist_touch: Default::default(),
             normal_touch_slots: Vec::new(),
+            assist_touch_location: None,
             compositor_state,
             xdg_shell_state,
             layer_shell_state,

@@ -56,6 +56,7 @@ impl State {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
                 if self.assist_touch.owns(&event.slot()) {
+                    self.assist_touch_location = Some(location);
                     if self.assist_touch.selection().is_some_and(|card| !snap_assist::contains(card.rect, location)) {
                         self.assist_touch.cancel();
                     }
@@ -78,8 +79,11 @@ impl State {
                 let slot = event.slot();
                 if self.assist_touch.owns(&slot) {
                     if let Some(card) = self.assist_touch.release(&slot) {
-                        self.accept_assist_card(&card);
+                        if self.assist_touch_location.and_then(|point| self.assist_card_at(point)).as_ref() == Some(&card) {
+                            self.accept_assist_card(&card);
+                        }
                     }
+                    if !self.assist_touch.active() { self.assist_touch_location = None; }
                     return;
                 }
                 self.normal_touch_slots.retain(|active| *active != slot);
@@ -101,6 +105,7 @@ impl State {
             }
             InputEvent::TouchCancel { .. } => {
                 self.assist_touch.reset();
+                self.assist_touch_location = None;
                 self.normal_touch_slots.clear();
                 self.clear_snap_assist();
                 if let Some(touch) = self.seat.get_touch() {
@@ -313,7 +318,11 @@ impl State {
             return;
         }
         if button_state == ButtonState::Pressed {
-            if button == BTN_LEFT && !pointer.is_grabbed() && !self.assist_touch.active()
+            let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
+                let mods = keyboard.modifier_state();
+                mods.logo || mods.ctrl || mods.alt || mods.shift
+            });
+            if button == BTN_LEFT && !modified && !pointer.is_grabbed() && !self.assist_touch.active()
                 && self.normal_touch_slots.is_empty() {
                 if let Some(card) = self.assist_card_at(location) {
                     self.assist_pointer.begin(button, card);
@@ -405,6 +414,7 @@ impl State {
         if !self.assist_pointer.active() && self.normal_touch_slots.is_empty() {
             if let Some(card) = self.assist_card_at(location) {
                 self.assist_touch.begin(slot, card);
+                self.assist_touch_location = Some(location);
                 return;
             }
         }

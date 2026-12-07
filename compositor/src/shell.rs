@@ -730,6 +730,7 @@ impl State {
     }
 
     pub fn assist_card_at(&self, point: Point<f64, Logical>) -> Option<Card<Window>> {
+        if self.snap_assist.is_none() { return None; }
         // Do not intercept a shell overlay or top panel drawn above the cards.
         let output_loc = self.output_geometry().loc.to_f64();
         let map = layer_map_for_output(&self.output);
